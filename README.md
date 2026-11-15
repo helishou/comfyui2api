@@ -37,6 +37,21 @@
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
 
+## 与画布的模型表对等
+
+引擎的模型表以画布的 `ai.config`（`kind=comfyui` 渠道）为准，同步是一条命令：
+
+```bash
+python scripts/sync-canvas-models.py            # 同步 + 逐条对账（名称/能力/场景路由）
+python scripts/sync-canvas-models.py --dry-run  # 只看会做什么
+```
+
+- 端点：`POST /api/models/sync`，体 `{channel, models[], prune}`；`prune` 只删同步/播种来的模型，
+  手建的保留。返回 `created/updated/removed/unchanged/missingWorkflows`。
+- 画布的 `__unsupported__` 哨兵原样搬过来：调用不支持的场景返回 `400 route_unsupported`。
+- **播种只做一次**（`models.seededAt`）：否则同步成 16 条后，没被引用的工作流会被重新播种，
+  一刷新又变成 34 条（踩过）。没被任何模型引用的工作流仍可按文件名直调。
+
 ## 回归测试：迁移前后 ComfyUI 入参必须一致
 
 `src/models/param-harness.ts` 会起一个**假 ComfyUI**，把每次 `/prompt` 收到的图录下来；只走对外
@@ -158,6 +173,21 @@ schtasks /create /tn "media-engine" /tr "\"E:\无限画布\media-engine\start-en
   调用方行为不变。
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
+
+## 与画布的模型表对等
+
+引擎的模型表以画布的 `ai.config`（`kind=comfyui` 渠道）为准，同步是一条命令：
+
+```bash
+python scripts/sync-canvas-models.py            # 同步 + 逐条对账（名称/能力/场景路由）
+python scripts/sync-canvas-models.py --dry-run  # 只看会做什么
+```
+
+- 端点：`POST /api/models/sync`，体 `{channel, models[], prune}`；`prune` 只删同步/播种来的模型，
+  手建的保留。返回 `created/updated/removed/unchanged/missingWorkflows`。
+- 画布的 `__unsupported__` 哨兵原样搬过来：调用不支持的场景返回 `400 route_unsupported`。
+- **播种只做一次**（`models.seededAt`）：否则同步成 16 条后，没被引用的工作流会被重新播种，
+  一刷新又变成 34 条（踩过）。没被任何模型引用的工作流仍可按文件名直调。
 
 ## 回归测试：迁移前后 ComfyUI 入参必须一致
 
