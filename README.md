@@ -56,6 +56,25 @@ OpenAI 的标准参数（`size` / `seed` / `steps` / `quality` / `voice` / `lang
 | `image` / `video` / `audio` | `input_image` / `input_video` / `input_audio` | 媒体槽按顺序填 |
 | `output_format` / `background` / `moderation` / `user` | — | **明确不做**：引擎回传 ComfyUI 原始字节，不转码/不抠透明/不审图；`user` 只记日志 |
 
+### 补齐缺失字段（从图里找）
+
+很多工作流只暴露了 `Image` 一个字段，但图里其实有提示词/宽高/seed 这些输入，只是没露出来。
+「补齐标准字段」（`POST /api/workflows/{name}/standard-fields/fill`）会从 API 格式图里补：
+
+| 角色 | 怎么找 | 说明 |
+| --- | --- | --- |
+| `prompt` | 采样器 `positive` 连线指向的文本节点 | 靠连线判断正负，不靠节点名猜 |
+| `negative_prompt` | 采样器 `negative` 连线指向的文本节点 | 没有就不补 |
+| `width` / `height` | `Empty*LatentImage` 优先，其次 `ImageResize/Scale` | 出图尺寸优先于后处理缩放 |
+| `seed` / `steps` / `cfg` | `KSampler*` 的 `seed/noise_seed`、`steps`、`cfg` | 字面量才补（连线输入填了也注入不进去） |
+| `fps` | `VideoCombine/SaveVideo` 的 `frame_rate` | 只在这些节点上找，避免误当出图参数 |
+
+纪律：已有的 `(node,input)` 不重复加、一个角色只补一个字段、拿不准就不补。
+
+实测在本机 37 个工作流上补了 **19 个工作流 / 45 个字段**（「图生四视图」从 1 个字段变成 8 个：
+输入图片·提示词·负面提示词·宽度·高度·随机种子·步数·CFG）。剩下的 6 个（姿态图生成、DLSS、FlashVSR、
+moyou 自动色阶、seevr 放大、Topaz）图里压根没有文本输入，属于结构性缺失，不硬凑。
+
 ### 绑定与识别
 
 - 字段页签新增「标准角色」列：人可以直接给字段挂角色，改完保存即生效；
@@ -383,6 +402,25 @@ OpenAI 的标准参数（`size` / `seed` / `steps` / `quality` / `voice` / `lang
 | `voice: "达妮娅"` | `voice` | 音色档案按包含匹配（`达妮娅 → 达妮娅.safetensors`） |
 | `image` / `video` / `audio` | `input_image` / `input_video` / `input_audio` | 媒体槽按顺序填 |
 | `output_format` / `background` / `moderation` / `user` | — | **明确不做**：引擎回传 ComfyUI 原始字节，不转码/不抠透明/不审图；`user` 只记日志 |
+
+### 补齐缺失字段（从图里找）
+
+很多工作流只暴露了 `Image` 一个字段，但图里其实有提示词/宽高/seed 这些输入，只是没露出来。
+「补齐标准字段」（`POST /api/workflows/{name}/standard-fields/fill`）会从 API 格式图里补：
+
+| 角色 | 怎么找 | 说明 |
+| --- | --- | --- |
+| `prompt` | 采样器 `positive` 连线指向的文本节点 | 靠连线判断正负，不靠节点名猜 |
+| `negative_prompt` | 采样器 `negative` 连线指向的文本节点 | 没有就不补 |
+| `width` / `height` | `Empty*LatentImage` 优先，其次 `ImageResize/Scale` | 出图尺寸优先于后处理缩放 |
+| `seed` / `steps` / `cfg` | `KSampler*` 的 `seed/noise_seed`、`steps`、`cfg` | 字面量才补（连线输入填了也注入不进去） |
+| `fps` | `VideoCombine/SaveVideo` 的 `frame_rate` | 只在这些节点上找，避免误当出图参数 |
+
+纪律：已有的 `(node,input)` 不重复加、一个角色只补一个字段、拿不准就不补。
+
+实测在本机 37 个工作流上补了 **19 个工作流 / 45 个字段**（「图生四视图」从 1 个字段变成 8 个：
+输入图片·提示词·负面提示词·宽度·高度·随机种子·步数·CFG）。剩下的 6 个（姿态图生成、DLSS、FlashVSR、
+moyou 自动色阶、seevr 放大、Topaz）图里压根没有文本输入，属于结构性缺失，不硬凑。
 
 ### 绑定与识别
 

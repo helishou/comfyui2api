@@ -217,6 +217,11 @@ export const api = {
             `/api/workflows/${encodeURIComponent(name)}/standard-fields/detect`,
             { method: "POST", body: JSON.stringify({ apply }) },
         ),
+    fillStandardFields: (name: string) =>
+        call<StandardFieldCoverage & { applied?: boolean; added: Array<{ id: string; role: string; node: string; input: string }> }>(
+            `/api/workflows/${encodeURIComponent(name)}/standard-fields/fill`,
+            { method: "POST", body: JSON.stringify({}) },
+        ),
     saveStandardFields: (name: string, bindings: Record<string, string | null>) =>
         call<StandardFieldCoverage>(`/api/workflows/${encodeURIComponent(name)}/standard-fields`, { method: "PUT", body: JSON.stringify({ bindings }) }),
     run: (name: string, fields: Record<string, unknown>) => call<{ taskId: string }>(`/api/workflows/${encodeURIComponent(name)}/run`, { method: "POST", body: JSON.stringify({ fields }) }),

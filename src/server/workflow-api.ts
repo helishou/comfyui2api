@@ -1,6 +1,7 @@
 import type { WorkflowConfig } from "../contracts.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { detectRoles, roleCoverage } from "../workflows/standard-fields.js";
+import { fieldIdFor, suggestStandardFields } from "../workflows/standard-field-suggest.js";
 import { openInComfy } from "../comfyui/open-in-comfy.js";
 import { loadInstances } from "../comfyui/instances.js";
 import { readLocalComfyWorkflow } from "../comfyui/local-workflow-file.js";
@@ -120,14 +121,14 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
     if (path.startsWith(NAME_PREFIX)) {
         const rest = path.slice(NAME_PREFIX.length);
         // 标准字段：查询现状 / 自动识别（可落库）/ 手工绑定
-        const standardMatch = /^(.*?)\/standard-fields(\/detect)?$/.exec(rest);
+        const standardMatch = /^(.*?)\/standard-fields(\/detect|\/fill)?$/.exec(rest);
         if (standardMatch) {
             const target = decode(standardMatch[1]);
             const detail = await engine.workflows.get(target);
             if (method === "GET" && !standardMatch[2]) {
                 return { status: 200, body: { name: target, ...roleCoverage(detail.config?.fields ?? []) } };
             }
-            if (method === "POST" && standardMatch[2]) {
+            if (method === "POST" && standardMatch[2] === "/detect") {
                 const payload = await body();
                 const proposals = detectRoles(detail.config?.fields ?? []);
                 if (payload.apply !== true) return { status: 200, body: { name: target, applied: false, proposals } };
@@ -143,6 +144,31 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
                 });
                 const saved = await engine.workflows.saveConfig(target, { ...detail.config, fields } as WorkflowConfig);
                 return { status: 200, body: { name: target, applied: true, proposals, ...roleCoverage(saved.config?.fields ?? []) } };
+            }
+            if (method === "POST" && standardMatch[2] === "/fill") {
+                // 补「本来能改但没露出来」的输入：从 API 格式图里找字面量，生成字段并绑角色
+                const raw = detail.workflow as Record<string, unknown>;
+                const graph = (Array.isArray(raw.nodes) ? convertComfyWorkflowToApi(raw) : raw) as never;
+                const suggestions = suggestStandardFields(graph, detail.config?.fields ?? []);
+                if (!suggestions.length) {
+                    return { status: 200, body: { name: target, added: [], ...roleCoverage(detail.config?.fields ?? []) } };
+                }
+                const fields = [...(detail.config?.fields ?? [])];
+                const added: Array<{ id: string; role: string; node: string; input: string }> = [];
+                for (const suggestion of suggestions) {
+                    const id = fieldIdFor(suggestion.role, fields);
+                    fields.push({
+                        id,
+                        node: suggestion.node,
+                        input: suggestion.input,
+                        name: suggestion.name,
+                        type: suggestion.type,
+                        role: suggestion.role,
+                    } as WorkflowConfig["fields"][number]);
+                    added.push({ id, role: suggestion.role, node: suggestion.node, input: suggestion.input });
+                }
+                const saved = await engine.workflows.saveConfig(target, { ...detail.config, fields } as WorkflowConfig);
+                return { status: 200, body: { name: target, added, ...roleCoverage(saved.config?.fields ?? []) } };
             }
             if (method === "PUT") {
                 const payload = await body();

@@ -103,6 +103,18 @@ export function WorkflowPage() {
 
     const loadRef = useRef<() => void>(() => undefined);
 
+    const fillStandardFields = useCallback(async () => {
+        try {
+            const result = await api.fillStandardFields(name);
+            setCoverage({ supported: result.supported, missing: result.missing });
+            loadRef.current();
+            const roles = (result.added ?? []).map((item) => item.role);
+            message.success(roles.length ? `补齐 ${roles.length} 个字段：${roles.join(" / ")}` : "图里没有可补的标准输入");
+        } catch (error) {
+            message.error((error as Error).message);
+        }
+    }, [name, message]);
+
     const autoDetectStandardFields = useCallback(async () => {
         try {
             const result = await api.detectStandardFields(name, true);
@@ -804,6 +816,11 @@ export function WorkflowPage() {
                                         <Button size="small" type="primary" ghost onClick={autoDetectStandardFields}>
                                             自动识别标准字段
                                         </Button>
+                                        <Tooltip title="从节点图里找「本来能改但没露出来」的输入（提示词 / 宽高 / seed / steps / cfg），补成字段并绑好角色">
+                                            <Button size="small" onClick={fillStandardFields}>
+                                                补齐标准字段
+                                            </Button>
+                                        </Tooltip>
                                         {coverage ? (
                                             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                                                 {coverageText(coverage)}
