@@ -409,15 +409,17 @@ export function WorkflowPage() {
         api
             .openInComfy(name)
             .then((result) => {
-                if (!result.ok) {
-                    message.warning(result.error ?? "打不开");
-                    if (result.url) window.open(result.url, "_blank");
+                // 推送成功 = 已经在开着的 ComfyUI 里载入了，不用再开标签页（与画布一致）
+                if (result.ok && result.pushed) {
+                    message.success(`已在 ComfyUI 客户端打开：${result.file}`);
                     return;
                 }
-                if (result.url) window.open(result.url, "_blank");
-                if (result.pushed) message.success(`已在 ComfyUI 打开：${result.file}`);
-                else if (result.written) message.info(`已写入 ${result.file}（${result.pushError ?? "无自动推送"}），在 ComfyUI 里 File → Load 载入`);
-                else message.warning(result.pushError ?? "已推送，但 ComfyUI 页面没开");
+                if (result.url) window.open(result.url, "_blank", "noopener");
+                if (result.ok && result.written) {
+                    message.info(`已写入 ${result.file}（${result.pushError ?? "未推送"}），在 ComfyUI 里 File → Load 载入`);
+                    return;
+                }
+                message.warning(result.error ?? "打开失败");
             })
             .catch((error: Error) => message.error(error.message));
 

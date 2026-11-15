@@ -44,43 +44,16 @@ export async function openInComfy(engine: Engine, name: string): Promise<OpenInC
     }
 
     const data = await loadInstances();
-    // 优先用引擎配置的那个 ComfyUI，其次用实例列表里的第一个
     const configured = normalizeAddress(engine.bridge.getUrl());
     const listed = (data.instances ?? []).map(normalizeAddress).filter(Boolean);
     const address = listed.includes(configured) ? configured : listed[0] ?? configured;
     if (!address) return { ok: false, reason: "no-instance", error: "未配置 ComfyUI 实例" };
 
     const url = `http://${address}/`;
-    const host = address.slice(0, address.lastIndexOf(":"));
-    if (host !== "127.0.0.1" && host !== "localhost") {
-        return { ok: false, reason: "remote", url, error: "远程实例无法写入磁盘，请先「导出」再在 ComfyUI 里加载" };
-    }
-
-    const root = data.roots?.[address] ?? "";
-    if (!root) {
-        return { ok: false, reason: "no-root", url, error: "还没登记这个实例的本机根目录：到「实例」页填一次 ComfyUI 安装目录" };
-    }
-    try {
-        await fs.access(path.join(root, "main.py"));
-    } catch {
-        return { ok: false, reason: "bad-root", url, error: `不是 ComfyUI 根目录（缺 main.py）：${root}` };
-    }
-
-    let file = path.basename(name).split("\\").join("/");
-    if (!file.toLowerCase().endsWith(".json")) file += ".json";
-
-    // 只有 UI 原图才能塞进 user/default/workflows：ComfyUI 的 File→Load 读的是 nodes/links，
-    // 把 API 图（id → {class_type}）写进去只会得到一个打不开的文件。
+    const file = fileNameOf(name);
     const writable = isUiWorkflow(detail.workflow);
-    let target: string | null = null;
-    if (writable) {
-        const workflowsDir = path.join(root, "user", "default", "workflows");
-        await fs.mkdir(workflowsDir, { recursive: true });
-        target = path.join(workflowsDir, file);
-        await fs.writeFile(target, JSON.stringify(detail.workflow, null, 2), "utf8");
-    }
 
-    // 推送（可选）：伴生扩展把 API 图转成 LiteGraph 塞进客户端
+    // 1) 先推送：这才是"打开"的主路径，也不依赖本机磁盘（远程实例同样可以推送）
     let pushed = false;
     let pushError: string | undefined;
     try {
@@ -94,20 +67,57 @@ export async function openInComfy(engine: Engine, name: string): Promise<OpenInC
         const payload = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string; clients?: number };
         pushed = Boolean(payload.ok);
         if (!pushed) pushError = payload.error ? String(payload.error) : `HTTP ${response.status}`;
-        else if (!payload.clients) pushError = "ComfyUI 里没有打开的页面，已写入工作流目录，手动 File→Load 即可";
+        else if (!payload.clients) pushError = "ComfyUI 服务在跑，但没有打开的页面（推送需页面在线）";
     } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         // fetch 失败＝ComfyUI 没开（或端口改过）；说人话，别把 fetch failed 直接甩给用户
         pushError = reason === "fetch failed" ? "ComfyUI 没启动（连接被拒）" : reason;
     }
 
-    if (!writable && !pushed) {
+    // 2) 再写盘（可选兜底，仅本机 + 已登记根目录 + UI 原图）
+    let target: string | null = null;
+    let rootError: OpenInComfyResult | null = null;
+    const host = address.slice(0, address.lastIndexOf(":"));
+    const local = host === "127.0.0.1" || host === "localhost";
+    if (local && writable) {
+        const root = data.roots?.[address] ?? "";
+        if (!root) {
+            rootError = { ok: false, reason: "no-root", url, error: "还没登记这个实例的本机根目录：到「实例」页填一次 ComfyUI 安装目录" };
+        } else {
+            try {
+                await fs.access(path.join(root, "main.py"));
+            } catch {
+                rootError = { ok: false, reason: "bad-root", url, error: `不是 ComfyUI 根目录（缺 main.py）：${root}` };
+            }
+            if (!rootError) {
+                const workflowsDir = path.join(root, "user", "default", "workflows");
+                await fs.mkdir(workflowsDir, { recursive: true });
+                target = path.join(workflowsDir, file);
+                await fs.writeFile(target, JSON.stringify(detail.workflow, null, 2), "utf8");
+            }
+        }
+    }
+
+    // 推送成功就算打开成功（画布也是这么判的）；否则要有落盘兜底
+    if (pushed) return { ok: true, url, file, path: target, written: Boolean(target), pushed, ...(pushError ? { pushError } : {}) };
+    if (target) return { ok: true, url, file, path: target, written: true, pushed, ...(pushError ? { pushError } : {}) };
+
+    if (!writable) {
         return {
             ok: false,
             reason: "api-only",
             url,
-            error: `库里这份是 API 格式节点图（不能当 ComfyUI 工作流文件保存），推送也没成功：${pushError ?? "未知原因"}。装好伴生扩展并保持 ComfyUI 页面打开，或改用有 UI 原图的工作流。`,
+            error: `库里这份是 API 格式节点图，写进 workflows 目录 ComfyUI 也打不开（只有 UI 原图能 File → Load）；自动推送也没成功：${pushError ?? "未知原因"}`,
         };
     }
-    return { ok: true, url, file, path: target, written: writable, pushed, ...(pushError ? { pushError } : {}) };
+    if (rootError && !rootError.ok) return rootError;
+    if (!local) {
+        return { ok: false, reason: "remote", url, error: `远程实例无法写入磁盘，推送也没成功：${pushError ?? "未知原因"}` };
+    }
+    return { ok: false, reason: "no-root", url, error: pushError ?? "打开失败" };
+}
+
+function fileNameOf(name: string): string {
+    const base = path.basename(name).split("\\").join("/");
+    return base.toLowerCase().endsWith(".json") ? base : `${base}.json`;
 }

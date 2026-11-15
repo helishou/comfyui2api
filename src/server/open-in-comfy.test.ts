@@ -15,7 +15,7 @@ import { createEngineServer } from "./http.js";
  *  - 远程实例 / 没登记根目录要给明确 reason，让前端走下载兜底。
  */
 
-function startFakeComfy() {
+function startFakeComfy(options: { respond?: boolean } = {}) {
     const pushes: Array<{ path: string; body: unknown }> = [];
     const server = http.createServer((req, res) => {
         const chunks: Buffer[] = [];
@@ -23,7 +23,7 @@ function startFakeComfy() {
         req.on("end", () => {
             const raw = Buffer.concat(chunks);
             const url = req.url ?? "/";
-            if (url === "/infinite-canvas/open-workflow") {
+            if (url === "/infinite-canvas/open-workflow" && options.respond !== false) {
                 pushes.push({ path: url, body: JSON.parse(raw.toString("utf8") || "{}") });
                 res.writeHead(200, { "content-type": "application/json" });
                 return res.end(JSON.stringify({ ok: true, clients: 1 }));
@@ -43,9 +43,9 @@ const UI_WORKFLOW = {
     links: [[1, 1, 0, 2, 0, "IMAGE"]],
 };
 
-async function boot(options: { root?: string; address?: string }) {
+async function boot(options: { root?: string; address?: string; respond?: boolean }) {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "engine-open-comfy-"));
-    const comfy = startFakeComfy();
+    const comfy = startFakeComfy({ respond: options.respond });
     await new Promise<void>((resolve) => comfy.server.listen(0, "127.0.0.1", resolve));
     const comfyPort = (comfy.server.address() as { port: number }).port;
     const address = options.address ?? `127.0.0.1:${comfyPort}`;
@@ -142,8 +142,48 @@ test("在 ComfyUI 打开：API 格式的图不写盘，推不出去就报 api-on
     }
 });
 
-test("在 ComfyUI 打开：没登记根目录 → no-root，远程实例 → remote", async () => {
-    const ctx = await boot({});
+test("在 ComfyUI 打开：API 格式的工作流靠推送也能打开（这才是画布的行为）", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "comfy-root-api-push-"));
+    fs.writeFileSync(path.join(root, "main.py"), "# fake", "utf8");
+    fs.mkdirSync(path.join(root, "input"), { recursive: true });
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "engine-open-api-push-"));
+    const comfy = startFakeComfy();
+    await new Promise<void>((resolve) => comfy.server.listen(0, "127.0.0.1", resolve));
+    const address = `127.0.0.1:${(comfy.server.address() as { port: number }).port}`;
+    // 注意：故意不登记根目录——推送不需要磁盘
+    fs.writeFileSync(path.join(dataDir, "comfyui-instances.json"), JSON.stringify({ instances: [address] }), "utf8");
+    const engine = createEngine({ dirs: { dataDir, mediaDir: path.join(dataDir, "media") }, comfyUrl: `http://${address}` });
+    await engine.workflows.upload("api-push.json", {
+        "1": { class_type: "LoadImage", inputs: { image: "in.png" } },
+        "2": { class_type: "SaveImage", inputs: { images: ["1", 0], filename_prefix: "out" } },
+    } as unknown as Record<string, unknown>);
+    const server = createEngineServer(engine, { token: "t" });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+        const response = await fetch(`${base}/api/workflows/${encodeURIComponent("custom/api-push.json")}/open-in-comfyui`, {
+            method: "POST",
+            headers: { authorization: "Bearer t", "content-type": "application/json" },
+            body: "{}",
+        });
+        assert.equal(response.status, 200, "推送成功就算打开成功，不该因为格式/根目录失败");
+        const payload = (await response.json()) as { ok: boolean; pushed: boolean; written: boolean };
+        assert.equal(payload.ok, true);
+        assert.equal(payload.pushed, true);
+        assert.equal(payload.written, false, "API 图不写盘，避免在 ComfyUI 里放打不开的文件");
+        assert.equal(comfy.pushes.length, 1);
+        assert.ok((comfy.pushes[0].body as { graph: Record<string, unknown> }).graph["2"], "推送的是 API 图");
+    } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        engine.close();
+        await new Promise<void>((resolve) => comfy.server.close(() => resolve()));
+        fs.rmSync(dataDir, { recursive: true, force: true });
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("在 ComfyUI 打开：没登记根目录 → no-root，远程实例 → remote（推送也失败时）", async () => {
+    const ctx = await boot({ respond: false });
     try {
         const noRoot = await fetch(`${ctx.base}/api/workflows/${encodeURIComponent("custom/open-test.json")}/open-in-comfyui`, {
             method: "POST",
@@ -160,7 +200,7 @@ test("在 ComfyUI 打开：没登记根目录 → no-root，远程实例 → rem
         fs.rmSync(ctx.dataDir, { recursive: true, force: true });
     }
 
-    const remote = await boot({ root: "C:/nope", address: "192.168.1.50:8188" });
+    const remote = await boot({ root: "C:/nope", address: "192.168.1.50:8188", respond: false });
     try {
         const response = await fetch(`${remote.base}/api/workflows/${encodeURIComponent("custom/open-test.json")}/open-in-comfyui`, {
             method: "POST",

@@ -39,20 +39,19 @@
 
 ## 在 ComfyUI 里打开工作流
 
-详情页右上角「在 ComfyUI 打开」→ `POST /api/workflows/{name}/open-in-comfyui`，两步：
+详情页右上角「在 ComfyUI 打开」→ `POST /api/workflows/{name}/open-in-comfyui`。和画布同一套做法：
 
-1. **写盘**：UI 原图（`nodes`/`links`）写进 `<comfy_root>/user/default/workflows/<file>`，
-   重启 ComfyUI 后 `File → Load` 里仍在；
-2. **推送**：把 **API 格式**图 POST 给伴生扩展 `POST /infinite-canvas/open-workflow`
-   （`custom_nodes/infinite-canvas-open-workflow`），已连接的浏览器直接载入，不用手动 Load。
+1. **主路径：推送**。把 **API 格式**图 POST 给伴生扩展 `POST /infinite-canvas/open-workflow`
+   （`custom_nodes/infinite-canvas-open-workflow`），浏览器端把它转成 LiteGraph 直接载入。
+   这一步**不依赖磁盘、也不需要登记根目录**，远程实例同样能用；API 格式的流程也照样能打开。
+2. **兜底：写盘**。仅当库里是 UI 原图（有 `nodes`/`links`）、实例在本机、且登记过根目录时，
+   额外写 `<comfy_root>/user/default/workflows/<file>`，重启 ComfyUI 后 `File → Load` 里还在。
 
-要点：
+返回值：`{ok, url, file, written, pushed, pushError?}`；推送成功时前端只提示不开新标签页
+（与画布一致），没推送成功才新开标签并提示 File → Load。
 
-- 只有 **UI 原图** 能写盘。库里如果是 API 图（`id → {class_type}`），写进工作流目录只会得到一个打不开的
-  文件，所以接口返回 `reason: "api-only"` 而不是制造垃圾文件；这种情况只能靠伴生扩展推送。
-- 推送失败不影响写盘（ComfyUI 没开 → `pushed:false` + `pushError`），前端提示 File → Load。
-- 远程实例写不了别人的磁盘 → `reason: "remote"`，前端走导出下载。
-- 实例根目录在「实例」页登记（`~/.media-engine/comfyui-instances.json` 的 `roots`），没登记报 `no-root`。
+边界：API 格式的图**不会**写进工作流目录（ComfyUI 的 File→Load 只认 UI 格式，写进去是打不开的
+死文件）；推送也失败时返回 `reason:"api-only"` 说明原因。
 
 ## 接入 OpenAI 兼容的上游模型
 
