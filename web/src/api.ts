@@ -123,7 +123,7 @@ export type EngineModel = {
     exposed?: boolean;
     tags?: string[];
     description?: string;
-    origin?: "workflow-seed" | "manual";
+    origin?: "workflow-seed" | "manual" | "canvas-sync";
     createdAt: string;
     updatedAt: string;
     capability_resolved: ModelCapability;

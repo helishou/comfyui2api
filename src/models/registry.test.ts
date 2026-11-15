@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { createEngine } from "../server/engine.js";
 import { createEngineServer } from "../server/http.js";
-import { buildModelViews, capabilityOf } from "./registry.js";
+import { buildModelViews, capabilityOf, syncModels } from "./registry.js";
 
 test("能力从输出节点派生，不认工作流名", () => {
     assert.equal(capabilityOf([{ id: "9", classType: "SaveImage" }]), "image");
@@ -74,6 +74,68 @@ test("模型注册表：工作流派生能力与输入槽，覆盖项生效，/v
         assert.equal(after.filter((model) => model.workflows.includes(name)).length, 2, "同一工作流可被多个模型绑定");
     } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
+        engine.close();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("画布同步：整表覆盖、清理播种模型、__unsupported__ 路由原样保留，且同步后不再自动播种", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "engine-model-sync-"));
+    const engine = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: "http://127.0.0.1:8199" });
+    try {
+        const upload = async (name: string, workflow: Record<string, unknown>) => engine.workflows.upload(name, workflow);
+        const graph = (output: string) => ({
+            "1": { class_type: "PrimitiveString", inputs: { value: "x" } },
+            "9": { class_type: output, inputs: { filename_prefix: "o", images: ["1", 0] } },
+        });
+        await upload("t2i.json", graph("SaveImage"));
+        await upload("i2v.json", graph("SaveVideo"));
+        await upload("unused.json", graph("SaveImage"));
+
+        // 首次：按工作流播种（引擎还自带若干内置工作流，数量以工作流库为准）
+        const seeded = await buildModelViews(engine);
+        const libraryCount = (await engine.workflows.list()).length;
+        assert.equal(seeded.length, libraryCount, "首次启动时每条工作流各播种一个模型");
+        assert.ok(seeded.some((model) => model.name === "custom/t2i.json"), "上传的工作流也要有默认模型");
+
+        // 画布表只有一条，带单图不支持
+        const result = await syncModels(engine, {
+            channel: "local-comfyui",
+            models: [
+                {
+                    name: "krea2",
+                    capability: "image",
+                    workflows: ["custom/t2i.json", "custom/i2v.json"],
+                    workflowRouting: { text: "custom/t2i.json", single: "__unsupported__", multi: "custom/i2v.json" },
+                    workflowParams: { text: { seed: 7 } },
+                },
+            ],
+        });
+        assert.deepEqual(result.created, ["krea2"]);
+        assert.equal(result.removed.length, libraryCount, "画布里没有的播种模型要被清掉");
+
+        const after = await buildModelViews(engine);
+        assert.deepEqual(after.map((model) => model.name), ["krea2"], "同步后不能又被自动播种补回来");
+        assert.equal(after[0].routing_resolved.single, "__unsupported__", "不支持场景的哨兵要原样保留");
+        assert.equal(after[0].params?.text?.seed, 7);
+        assert.equal(after[0].origin, "canvas-sync");
+
+        // 再同步一次：内容没变应全部 unchanged，且不重复创建
+        const again = await syncModels(engine, {
+            channel: "local-comfyui",
+            models: [
+                {
+                    name: "krea2",
+                    capability: "image",
+                    workflows: ["custom/t2i.json", "custom/i2v.json"],
+                    workflowRouting: { text: "custom/t2i.json", single: "__unsupported__", multi: "custom/i2v.json" },
+                    workflowParams: { text: { seed: 7 } },
+                },
+            ],
+        });
+        assert.deepEqual(again.unchanged, ["krea2"], "幂等：第二次同步不应产生变更");
+        assert.equal((await buildModelViews(engine)).length, 1);
+    } finally {
         engine.close();
         fs.rmSync(root, { recursive: true, force: true });
     }

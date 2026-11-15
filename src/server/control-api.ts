@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { loadInstances, saveInstances, validateInstance } from "../comfyui/instances.js";
-import { buildModelViews, createModel, deleteModel, duplicateModel, updateModel, type ModelPatch } from "../models/registry.js";
+import { buildModelViews, createModel, deleteModel, duplicateModel, syncModels, updateModel, type ModelPatch, type SyncedModelInput } from "../models/registry.js";
 import type { Engine } from "./engine.js";
 
 /** RunningHub 站点；不合法的值交给后端 normalizeSite 兜底成 default。 */
@@ -189,6 +189,16 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
         const capability = url.searchParams.get("capability");
         const models = await buildModelViews(engine);
         return { status: 200, body: { object: "list", data: capability ? models.filter((model) => model.capability_resolved === capability) : models } };
+    }
+    if (path === "/api/models/sync" && method === "POST") {
+        const payload = (await body()) as { channel?: string; models?: SyncedModelInput[]; prune?: boolean };
+        if (!Array.isArray(payload.models)) return err(400, "models 必须是数组");
+        const result = await syncModels(engine, {
+            ...(payload.channel ? { channel: String(payload.channel) } : {}),
+            models: payload.models,
+            ...(payload.prune === false ? { prune: false } : {}),
+        });
+        return { status: 200, body: result };
     }
     if (path === "/api/models" && method === "POST") {
         const payload = await body();

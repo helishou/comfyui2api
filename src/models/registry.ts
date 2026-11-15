@@ -34,7 +34,7 @@ export type EngineModelEntry = {
     tags?: string[];
     description?: string;
     /** 迁移来源：`workflow-seed` 表示从工作流自动建出来的默认模型。 */
-    origin?: "workflow-seed" | "manual";
+    origin?: "workflow-seed" | "manual" | "canvas-sync";
     createdAt: string;
     updatedAt: string;
 };
@@ -45,6 +45,7 @@ export type ResolvedModel =
     | { ok: false; reason: "not_found" | "unsupported" | "no_workflow"; scenario: InputScenario };
 
 const REGISTRY_KEY = "models.registry";
+const SEEDED_KEY = "models.seededAt";
 
 export function scenarioFromReferenceCount(count: number): InputScenario {
     return count <= 0 ? "text" : count === 1 ? "single" : "multi";
@@ -67,7 +68,9 @@ function asEntry(value: unknown): EngineModelEntry | null {
         ...(record.exposed === false ? { exposed: false } : {}),
         ...(Array.isArray(record.tags) ? { tags: record.tags.map(String) } : {}),
         ...(typeof record.description === "string" ? { description: record.description } : {}),
-        ...(record.origin === "workflow-seed" || record.origin === "manual" ? { origin: record.origin } : {}),
+        ...(record.origin === "workflow-seed" || record.origin === "manual" || record.origin === "canvas-sync"
+            ? { origin: record.origin }
+            : {}),
         createdAt: typeof record.createdAt === "string" ? record.createdAt : new Date().toISOString(),
         updatedAt: typeof record.updatedAt === "string" ? record.updatedAt : new Date().toISOString(),
     };
@@ -101,16 +104,22 @@ export function seedModelFor(workflowName: string): EngineModelEntry {
     };
 }
 
-/** 库里没模型时按工作流补默认模型（迁移的第一步），已有记录不动。 */
+/**
+ * 首次启动时按工作流补一批默认模型（迁移的第一步）。
+ *
+ * 只在"从没播种过"时执行：一旦 `models.seededAt` 落库，就不再自动补。
+ * 否则同步完画布那张表之后，没被任何模型引用的工作流会被重新播种成默认模型，
+ * 用户又会看到"两边模型不一样"（实测：同步成 16 条，一刷新变 34 条）。
+ */
 export async function ensureRegistry(engine: Engine): Promise<EngineModelEntry[]> {
     const current = readRegistry(engine.settings);
+    if (current.length) return current;
+    if (engine.settings.get(SEEDED_KEY)) return current;
     const list = await engine.workflows.list();
-    const known = new Set(current.flatMap((model) => model.workflows));
-    const seeded = list.filter((item) => !known.has(item.name)).map((item) => seedModelFor(item.name));
-    if (!seeded.length) return current;
-    const next = [...current, ...seeded];
-    writeRegistry(engine.settings, next);
-    return next;
+    const seeded = list.map((item) => seedModelFor(item.name));
+    writeRegistry(engine.settings, seeded);
+    engine.settings.set(SEEDED_KEY, new Date().toISOString());
+    return seeded;
 }
 
 export function listModelEntries(engine: Engine): EngineModelEntry[] {
@@ -300,4 +309,120 @@ export function publicModel(view: ModelView) {
         tags: view.tags ?? [],
         ...(view.description ? { description: view.description } : {}),
     };
+}
+
+
+/** 画布 ai.config 里的模型（`kind=comfyui` 渠道带 workflows/workflowRouting）。 */
+export type SyncedModelInput = {
+    name: string;
+    capability?: ModelCapability;
+    workflows?: string[];
+    workflowRouting?: Partial<Record<InputScenario, string>>;
+    workflowParams?: Partial<Record<InputScenario, Record<string, unknown>>>;
+    alias?: string;
+    exposed?: boolean;
+    description?: string;
+};
+
+export type SyncResult = {
+    created: string[];
+    updated: string[];
+    removed: string[];
+    unchanged: string[];
+    /** 绑定了但引擎库里没有的工作流（不阻断同步，UI 会标红）。 */
+    missingWorkflows: string[];
+};
+
+/**
+ * 用画布侧模型表整表覆盖引擎的模型表。
+ *
+ * 为什么要"对等"：画布 `ai.config` 才是用户维护的那份真表（别名、多工作流、场景路由、
+ * `__unsupported__` 哨兵），引擎自己按工作流播种出来的 38 条只是占位。两边不一致时
+ * 用户看到的模型列表就对不上，所以同步方向上以画布为准。
+ *
+ * `prune` 为 true 时删掉画布里已经不存在的引擎侧模型（只删 `workflow-seed` / `canvas-sync`，
+ * 手建的 `manual` 保留）。没被任何模型引用的工作流仍然可以按文件名直调（resolveModel 的回落路径）。
+ */
+export async function syncModels(
+    engine: Engine,
+    input: { channel?: string; models: SyncedModelInput[]; prune?: boolean },
+): Promise<SyncResult> {
+    const channel = input.channel ?? "local-comfyui";
+    const existing = readRegistry(engine.settings);
+    const byName = new Map(existing.map((model) => [model.name, model]));
+    const workflowNames = new Set((await engine.workflows.list()).map((item) => item.name));
+    const result: SyncResult = { created: [], updated: [], removed: [], unchanged: [], missingWorkflows: [] };
+    const missing = new Set<string>();
+    const now = new Date().toISOString();
+    const incoming = new Map<string, EngineModelEntry>();
+
+    for (const item of input.models) {
+        const name = String(item.name ?? "").trim();
+        if (!name) continue;
+        const workflows = (item.workflows ?? []).map(String).filter(Boolean);
+        if (!workflows.length) continue;
+        for (const workflow of workflows) if (!workflowNames.has(workflow)) missing.add(workflow);
+        for (const workflow of Object.values(item.workflowRouting ?? {})) {
+            if (workflow && workflow !== ROUTE_UNSUPPORTED && !workflowNames.has(workflow)) missing.add(workflow);
+        }
+        const routing: Partial<Record<InputScenario, string>> = {};
+        for (const scenario of ["text", "single", "multi"] as InputScenario[]) {
+            const value = item.workflowRouting?.[scenario];
+            if (value) routing[scenario] = String(value);
+        }
+        const next: EngineModelEntry = {
+            id: byName.get(name)?.id ?? `sync:${channel}:${name}`,
+            name,
+            workflows,
+            routing,
+            ...(item.capability ? { capability: item.capability } : {}),
+            ...(item.workflowParams ? { params: item.workflowParams } : {}),
+            ...(item.alias ? { alias: item.alias } : {}),
+            ...(item.description ? { description: item.description } : {}),
+            ...(item.exposed === false ? { exposed: false } : {}),
+            origin: "canvas-sync",
+            createdAt: byName.get(name)?.createdAt ?? now,
+            updatedAt: now,
+        };
+        incoming.set(name, next);
+    }
+
+    const kept: EngineModelEntry[] = [];
+    for (const model of existing) {
+        const replacement = incoming.get(model.name);
+        if (replacement) {
+            const same =
+                JSON.stringify(model.workflows) === JSON.stringify(replacement.workflows) &&
+                JSON.stringify(model.routing) === JSON.stringify(replacement.routing) &&
+                JSON.stringify(model.params ?? {}) === JSON.stringify(replacement.params ?? {}) &&
+                model.capability === replacement.capability &&
+                model.alias === replacement.alias &&
+                (model.exposed !== false) === (replacement.exposed !== false);
+            if (same) {
+                result.unchanged.push(model.name);
+                kept.push(model);
+                continue;
+            }
+            result.updated.push(model.name);
+            kept.push(replacement);
+            continue;
+        }
+        // 画布里没有这条：只清掉播种/同步来的，手建的保留
+        if (input.prune !== false && (model.origin === "workflow-seed" || model.origin === "canvas-sync")) {
+            result.removed.push(model.name);
+            continue;
+        }
+        kept.push(model);
+    }
+    for (const [name, model] of incoming) {
+        if (!byName.has(name)) {
+            result.created.push(name);
+            kept.push(model);
+        }
+    }
+
+    writeRegistry(engine.settings, kept);
+    engine.settings.set(SEEDED_KEY, engine.settings.get(SEEDED_KEY) ?? new Date().toISOString());
+    result.missingWorkflows = [...missing].sort();
+    return result;
 }

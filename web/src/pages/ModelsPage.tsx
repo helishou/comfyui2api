@@ -34,6 +34,11 @@ const CAP_META: Record<ModelCapability, { color: string; label: string }> = {
     audio: { color: "gold", label: "音频" },
     workflow: { color: "default", label: "其他" },
 };
+const ORIGIN_META: Record<string, { label: string; color?: string }> = {
+    "canvas-sync": { label: "画布", color: "cyan" },
+    "workflow-seed": { label: "默认" },
+    manual: { label: "自建", color: "geekblue" },
+};
 const SCENARIOS: InputScenario[] = ["text", "single", "multi"];
 const SCENARIO_META: Record<InputScenario, { short: string; label: string }> = {
     text: { short: "文", label: "纯文本" },
@@ -268,8 +273,8 @@ export function ModelsPage() {
                                             {row.alias}
                                         </Tag>
                                     ) : null}
-                                    <Tag className="mini-tag" color={row.origin === "workflow-seed" ? undefined : "geekblue"}>
-                                        {row.origin === "workflow-seed" ? "默认" : "自建"}
+                                    <Tag className="mini-tag" color={ORIGIN_META[row.origin ?? "manual"].color}>
+                                        {ORIGIN_META[row.origin ?? "manual"].label}
                                     </Tag>
                                 </div>
                             ),
@@ -316,7 +321,11 @@ export function ModelsPage() {
                             width: 92,
                             render: (_, row) => {
                                 const routing = row.routing_resolved;
-                                const values = SCENARIOS.map((scenario) => routing?.[scenario] ?? null);
+                                // "__unsupported__" 是画布沿用的哨兵值，不能当成"有值"点亮
+                                const values = SCENARIOS.map((scenario) => {
+                                    const value = routing?.[scenario] ?? null;
+                                    return value && value !== "__unsupported__" ? value : null;
+                                });
                                 const unified = values[0] && values.every((value) => value === values[0]);
                                 if (unified) {
                                     return (
