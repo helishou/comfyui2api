@@ -4,6 +4,8 @@ import type { RuntimeTask } from "../contracts.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
 import { absoluteMediaUrl, fieldValuesFor, type UploadedMedia } from "./openai-mapping.js";
+import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
+import { workflowImageInputs } from "../workflows/image-input-capability.js";
 
 export type EngineServerOptions = {
     /** 非空时要求 `Authorization: Bearer <token>`（/health 除外）。 */
@@ -132,6 +134,26 @@ function mediaOf(task: RuntimeTask, baseUrl: string) {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * 模型详情：客户端（画布）不再需要自己转换工作流图或推断图片槽位，
+ * 直接读这里的能力描述即可——这是「只走协议」的关键一步。
+ */
+export function modelDetailOf(detail: WorkflowDetail) {
+    const raw = detail.workflow as Record<string, unknown>;
+    const workflow = Array.isArray(raw.nodes) ? convertComfyWorkflowToApi(raw) : raw;
+    const fields = detail.config?.fields ?? [];
+    const image = workflowImageInputs(workflow, fields, detail.config?.outputNodes);
+    return {
+        id: detail.name,
+        title: detail.config?.title ?? detail.name,
+        builtin: detail.builtin,
+        fields,
+        output_nodes: detail.config?.outputNodes ?? [],
+        run_target: detail.config?.runTarget ?? "local",
+        image_input: { counts: image.counts, field_ids: image.fields.map((field) => field.id) },
+    };
+}
+
 /** 提交并把任务跑到终态：超时不取消任务，返回 504 + task_id 让调用方继续轮询。 */
 export async function runAndWait(engine: Engine, detail: WorkflowDetail, values: Record<string, unknown>, timeoutMs: number) {
     const clientId = `media-engine-${crypto.randomUUID()}`;
@@ -180,6 +202,12 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     field_count: item.fieldCount,
                 })),
             });
+        }
+
+        const modelMatch = /^\/v1\/models\/(.+)$/.exec(path);
+        if (modelMatch && method === "GET") {
+            const detail = await resolveWorkflow(engine, decodeURIComponent(modelMatch[1]));
+            return send(res, 200, { object: "model", ...modelDetailOf(detail) });
         }
 
         if ((path === "/v1/images/generations" || path === "/v1/images/edits") && method === "POST") {

@@ -78,6 +78,14 @@ test("服务：健康检查、鉴权、模型列表", async () => {
         const body = await models.json() as { data: Array<{ id: string; object: string }> };
         assert.ok(body.data.some((model) => model.id === "pipe.json"), "工作流应作为模型暴露");
         assert.equal(body.data.find((model) => model.id === "pipe.json")?.object, "model");
+
+        const detail = await api(base, "secret")("/v1/models/pipe.json");
+        assert.equal(detail.status, 200);
+        const detailBody = await detail.json() as { id: string; fields: unknown[]; image_input: { counts: number[]; field_ids: string[] }; run_target: string };
+        assert.equal(detailBody.id, "pipe.json");
+        assert.deepEqual(detailBody.fields, []);
+        assert.deepEqual(detailBody.image_input.counts, [0], "无图片槽的工作流应报 0 张可用");
+        assert.equal(detailBody.run_target, "local");
     } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
         engine.close();
