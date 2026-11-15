@@ -32,7 +32,9 @@ function main() {
     const comfyUrl = flag("comfy") ?? process.env.MEDIA_ENGINE_COMFY_URL;
     const syncTimeoutMs = Number(flag("sync-timeout") ?? 600) * 1000;
 
-    const engine = createEngine({ dirs: { dataDir, mediaDir }, comfyUrl });
+    // 执行器遇到 /media/<storageKey> 会回来拉，所以要把自己的回环地址告诉它
+    const loopback = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+    const engine = createEngine({ dirs: { dataDir, mediaDir }, comfyUrl, mediaBaseUrl: `http://${loopback}:${port}` });
     const server = createEngineServer(engine, { token: token || undefined, syncTimeoutMs });
     server.listen(port, host, () => {
         console.log(`media-engine 已启动：http://${host}:${port}`);

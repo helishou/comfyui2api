@@ -188,6 +188,21 @@ export const api = {
     removeRunningHubProfile: (id: string) => call<{ ok: boolean }>(`/api/runninghub/profiles/${encodeURIComponent(id)}`, { method: "DELETE" }),
     publishRunningHub: (workflow: string, site?: string) => call<Record<string, unknown>>("/api/runninghub/publish", { method: "POST", body: JSON.stringify({ workflow, site }) }),
     applyRunningHubFields: (id: string, workflow: string) => call<RunningHubProfile>(`/api/runninghub/profiles/${encodeURIComponent(id)}/apply-fields`, { method: "POST", body: JSON.stringify({ workflow }) }),
+    uploadMedia: async (file: File) => {
+        const token = getToken();
+        const response = await fetch("/api/media", {
+            method: "POST",
+            body: file,
+            headers: { "x-filename": encodeURIComponent(file.name), ...(file.type ? { "content-type": file.type } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        });
+        const text = await response.text();
+        const parsed = text ? JSON.parse(text) : {};
+        if (!response.ok) throw new ApiError(parsed?.error?.message ?? `HTTP ${response.status}`, response.status);
+        return parsed as { storageKey: string; url: string; filename: string; mimeType: string; bytes: number };
+    },
+    localComfyWorkflows: () => call<{ data: Array<{ instance: string; relativePath: string; name: string; bytes: number; modifiedAt: number; ui: boolean }> }>("/api/comfyui/local-workflows"),
+    importComfyui: (instance: string, relativePath: string) => call<{ name: string }>("/api/workflows/import-comfyui", { method: "POST", body: JSON.stringify({ instance, relativePath }) }),
+    importPackage: (name: string, workflowPackage: unknown) => call<{ name: string }>("/api/workflows/import", { method: "POST", body: JSON.stringify({ name, package: workflowPackage }) }),
     refreshRunningHubGraph: (id: string) => call<RunningHubProfile>(`/api/runninghub/profiles/${encodeURIComponent(id)}/graph`),
     inspectRunningHub: (workflowId: string, site?: string) => call<Record<string, unknown>>("/api/runninghub/inspect", { method: "POST", body: JSON.stringify({ workflowId, site }) }),
 };

@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+
 import { loadInstances, saveInstances, validateInstance } from "../comfyui/instances.js";
 import { buildModels, setModelOverride, type ModelOverride } from "../models/registry.js";
 import type { Engine } from "./engine.js";
@@ -134,6 +137,84 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
     return null;
 }
 
+type LocalWorkflowFile = { instance: string; relativePath: string; name: string; bytes: number; modifiedAt: number; ui: boolean };
+
+/** 已登记实例里，本机可直读的那部分（只有回环 + 配了根目录的实例才能扫盘）。 */
+function readableRoots(instances: { instances: string[]; roots?: Record<string, string> }) {
+    const out: Array<{ instance: string; root: string }> = [];
+    for (const address of instances.instances ?? []) {
+        const instance = address.trim().replace(/^https?:\/\//, "").replace(/\/$/, "");
+        if (!/^(?:localhost|127\.0\.0\.1|\[::1\]):\d+$/.test(instance)) continue;
+        const root = instances.roots?.[instance];
+        if (root) out.push({ instance, root });
+    }
+    return out;
+}
+
+async function scanLocalWorkflows(instances: Awaited<ReturnType<typeof loadInstances>>): Promise<LocalWorkflowFile[]> {
+    const files: LocalWorkflowFile[] = [];
+    for (const { instance, root } of readableRoots(instances)) {
+        const workflowsDir = path.join(root, "user", "default", "workflows");
+        try { await fs.access(path.join(root, "main.py")); } catch { continue; }
+        const walk = async (dir: string): Promise<void> => {
+            let entries;
+            try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
+            for (const entry of entries) {
+                if (entry.isSymbolicLink()) continue;
+                const absolute = path.join(dir, entry.name);
+                if (entry.isDirectory()) { await walk(absolute); continue; }
+                if (!entry.isFile()) continue;
+                const lower = entry.name.toLowerCase();
+                if (!lower.endsWith(".json") || lower.endsWith(".config.json")) continue;
+                const stat = await fs.stat(absolute).catch(() => undefined);
+                if (!stat) continue;
+                let ui = false;
+                try {
+                    const parsed = JSON.parse(await fs.readFile(absolute, "utf8")) as { nodes?: unknown };
+                    ui = Array.isArray(parsed.nodes);
+                } catch { /* 坏文件照样列出来，前端提示即可 */ }
+                files.push({
+                    instance,
+                    relativePath: path.relative(workflowsDir, absolute).split(path.sep).join("/"),
+                    name: entry.name.replace(/\.json$/i, ""),
+                    bytes: stat.size,
+                    modifiedAt: stat.mtimeMs,
+                    ui,
+                });
+            }
+        };
+        await walk(workflowsDir);
+    }
+    return files.sort((a, b) => b.modifiedAt - a.modifiedAt);
+}
+
+async function handleComfyImport(engine: Engine, method: string, pathname: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
+    if (pathname === "/api/comfyui/local-workflows" && method === "GET") {
+        const files = await scanLocalWorkflows(await loadInstances());
+        return { status: 200, body: { data: files } };
+    }
+    if (pathname === "/api/workflows/import-comfyui" && method === "POST") {
+        const payload = await body();
+        const instance = String(payload.instance ?? "").trim();
+        const relativePath = String(payload.relativePath ?? "").split("\\").join("/");
+        if (!instance || !relativePath) return err(400, "缺少 instance 或 relativePath");
+        const root = readableRoots(await loadInstances()).find((item) => item.instance === instance)?.root;
+        if (!root) return err(400, `实例 ${instance} 没有配置本机根目录，无法直读`);
+        const workflowsDir = path.resolve(root, "user", "default", "workflows");
+        const absolute = path.resolve(workflowsDir, ...relativePath.split("/"));
+        const relative = path.relative(workflowsDir, absolute);
+        if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return err(400, "路径必须位于 ComfyUI 工作流目录内");
+        let raw: string;
+        try { raw = await fs.readFile(absolute, "utf8"); } catch (error) { return err(400, `读取失败：${error instanceof Error ? error.message : String(error)}`); }
+        let workflow: unknown;
+        try { workflow = JSON.parse(raw); } catch { return err(400, "不是合法 JSON"); }
+        const name = `${path.basename(absolute).replace(/\.json$/i, "")}.json`;
+        const stored = await engine.workflows.upload(name, workflow as Record<string, unknown>);
+        return { status: 201, body: stored };
+    }
+    return null;
+}
+
 async function handleLogs(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
     if (path === "/api/logs" && method === "GET") {
         const get = (key: string) => url.searchParams.get(key) || undefined;
@@ -261,7 +342,7 @@ async function handleRunningHub(engine: Engine, method: string, path: string, ur
 }
 
 export async function handleControlApi(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
-    for (const handler of [handleInstances, handleLogs, handleRunningHub, handleModels]) {
+    for (const handler of [handleInstances, handleComfyImport, handleLogs, handleRunningHub, handleModels]) {
         const result = await handler(engine, method, path, url, body);
         if (result) return result;
     }

@@ -1,31 +1,98 @@
-import { useEffect, useMemo, useState } from "react";
-import { App as AntApp, Button, Input, Popconfirm, Space, Table, Tag, Tooltip, Typography, Upload } from "antd";
-import { CloudUploadOutlined, DownloadOutlined, EyeOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { App as AntApp, Button, Checkbox, Input, Modal, Popconfirm, Segmented, Space, Table, Tabs, Tag, Tooltip, Typography, Upload } from "antd";
+import { CloudUploadOutlined, DownloadOutlined, ImportOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
 import { Link } from "react-router-dom";
 
 import { api, type WorkflowSummary } from "../api";
+
+type LocalFile = { instance: string; relativePath: string; name: string; bytes: number; modifiedAt: number; ui: boolean };
 
 export function LibraryPage() {
     const { message } = AntApp.useApp();
     const [rows, setRows] = useState<WorkflowSummary[]>([]);
     const [loading, setLoading] = useState(false);
     const [keyword, setKeyword] = useState("");
+    const [scope, setScope] = useState<"all" | "builtin" | "custom">("all");
+    const [selected, setSelected] = useState<string[]>([]);
+    const [importOpen, setImportOpen] = useState(false);
     const [uploadName, setUploadName] = useState("");
 
-    const load = () => {
+    const [localFiles, setLocalFiles] = useState<LocalFile[]>([]);
+    const [localLoading, setLocalLoading] = useState(false);
+    const [busy, setBusy] = useState(false);
+
+    const load = useCallback(() => {
         setLoading(true);
         api.workflows()
-            .then((value) => setRows(value.data))
+            .then((value) => {
+                setRows(value.data);
+                setSelected([]);
+            })
             .catch((error: Error) => message.error(error.message))
             .finally(() => setLoading(false));
-    };
-    useEffect(load, []);
+    }, [message]);
+
+    useEffect(load, [load]);
 
     const filtered = useMemo(() => {
         const text = keyword.trim().toLowerCase();
-        if (!text) return rows;
-        return rows.filter((row) => row.name.toLowerCase().includes(text) || (row.title ?? "").toLowerCase().includes(text));
-    }, [rows, keyword]);
+        return rows.filter((row) => {
+            if (scope === "builtin" && !row.builtin) return false;
+            if (scope === "custom" && row.builtin) return false;
+            if (!text) return true;
+            return row.name.toLowerCase().includes(text) || (row.title ?? "").toLowerCase().includes(text);
+        });
+    }, [rows, keyword, scope]);
+
+    const loadLocal = () => {
+        setLocalLoading(true);
+        api.localComfyWorkflows()
+            .then((value) => setLocalFiles(value.data))
+            .catch((error: Error) => message.error(error.message))
+            .finally(() => setLocalLoading(false));
+    };
+
+    const uploadJson = (file: File) => {
+        file.text()
+            .then((text) => api.upload(uploadName.trim() || file.name, JSON.parse(text) as unknown))
+            .then((result) => {
+                message.success(`已上传 ${result.name}`);
+                setImportOpen(false);
+                load();
+            })
+            .catch((error: Error) => message.error(`上传失败：${error.message}`));
+    };
+
+    const uploadPackage = (file: File) => {
+        file.text()
+            .then((text) => {
+                const parsed = JSON.parse(text) as { name?: string; config?: unknown };
+                return api.importPackage(parsed.name || file.name.replace(/\.package\.json$/i, ".json"), parsed);
+            })
+            .then((result) => {
+                message.success(`已导入 ${result.name}`);
+                setImportOpen(false);
+                load();
+            })
+            .catch((error: Error) => message.error(`导入失败：${error.message}`));
+    };
+
+    const exportOne = (name: string) =>
+        api.exportPackage(name).then((pkg) => {
+            const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: "application/json" });
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            link.download = `${name.replace(/\.json$/, "").replace(/\//g, "_")}.package.json`;
+            link.click();
+            URL.revokeObjectURL(link.href);
+        }).catch((error: Error) => message.error(error.message));
+
+    const removeMany = () =>
+        Promise.all(selected.map((name) => api.remove(name).catch((error: Error) => error.message)))
+            .then(() => {
+                message.success(`已删除 ${selected.length} 个`);
+                load();
+            });
 
     return (
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
@@ -33,34 +100,30 @@ export function LibraryPage() {
                 <Typography.Title level={5} style={{ margin: 0 }}>
                     工作流库（{rows.length}）
                 </Typography.Title>
+                <Segmented
+                    value={scope}
+                    onChange={(value) => setScope(value as typeof scope)}
+                    options={[
+                        { value: "all", label: "全部" },
+                        { value: "builtin", label: "内置" },
+                        { value: "custom", label: "自定义" },
+                    ]}
+                />
+                <Input.Search allowClear placeholder="按名称/标题过滤" style={{ width: 220 }} value={keyword} onChange={(event) => setKeyword(event.target.value)} />
                 <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
                     刷新
                 </Button>
-                <Input.Search allowClear placeholder="按名称/标题过滤" style={{ width: 260 }} value={keyword} onChange={(event) => setKeyword(event.target.value)} />
-            </Space>
-
-            <Space wrap>
-                <Input style={{ width: 260 }} placeholder="上传后的文件名，如 my-workflow.json" value={uploadName} onChange={(event) => setUploadName(event.target.value)} />
-                <Upload
-                    accept=".json"
-                    showUploadList={false}
-                    beforeUpload={(file) => {
-                        file.text()
-                            .then((text) => {
-                                const workflow = JSON.parse(text) as unknown;
-                                return api.upload(uploadName.trim() || file.name, workflow);
-                            })
-                            .then((result) => {
-                                message.success(`已上传 ${result.name}`);
-                                load();
-                            })
-                            .catch((error: Error) => message.error(`上传失败：${error.message}`));
-                        return false;
-                    }}
-                >
-                    <Button icon={<UploadOutlined />}>上传工作流 JSON</Button>
-                </Upload>
-                <Typography.Text type="secondary">内置工作流随包发布，删不掉；自定义的上传到 custom/ 下。</Typography.Text>
+                <Button type="primary" icon={<ImportOutlined />} onClick={() => { setImportOpen(true); loadLocal(); }}>
+                    导入
+                </Button>
+                <Button icon={<DownloadOutlined />} disabled={!selected.length} onClick={() => Promise.all(selected.map((name) => exportOne(name)))}>
+                    导出选中（{selected.length}）
+                </Button>
+                <Popconfirm title={`删除选中的 ${selected.length} 个工作流？内置项会被跳过。`} disabled={!selected.length} onConfirm={removeMany}>
+                    <Button danger disabled={!selected.length}>
+                        删除选中
+                    </Button>
+                </Popconfirm>
             </Space>
 
             <Table<WorkflowSummary>
@@ -69,6 +132,11 @@ export function LibraryPage() {
                 loading={loading}
                 dataSource={filtered}
                 pagination={{ pageSize: 20, hideOnSinglePage: true }}
+                rowSelection={{
+                    selectedRowKeys: selected,
+                    onChange: (keys) => setSelected(keys.map(String)),
+                    getCheckboxProps: (row) => ({ disabled: Boolean(row.builtin) }),
+                }}
                 columns={[
                     {
                         title: "标题",
@@ -80,70 +148,24 @@ export function LibraryPage() {
                             </Space>
                         ),
                     },
-                    {
-                        title: "文件名",
-                        dataIndex: "name",
-                        render: (name: string) => <Typography.Text type="secondary" copyable={{ text: name }}>{name}</Typography.Text>,
-                    },
-                    {
-                        title: "字段",
-                        dataIndex: "fieldCount",
-                        width: 90,
-                        render: (count: number | undefined) => (count === undefined ? "—" : `${count} 个`),
-                    },
-                    {
-                        title: "运行位置",
-                        width: 110,
-                        render: (_, row) => row.config?.runTarget ?? "local",
-                    },
-                    {
-                        title: "输出节点",
-                        width: 130,
-                        render: (_, row) => (row.config?.outputNodes?.length ? row.config.outputNodes.join(", ") : <Typography.Text type="secondary">全部</Typography.Text>),
-                    },
+                    { title: "文件名", dataIndex: "name", render: (name: string) => <Typography.Text type="secondary" copyable={{ text: name }}>{name}</Typography.Text> },
+                    { title: "字段", dataIndex: "fieldCount", width: 80, render: (count: number | undefined) => (count === undefined ? "—" : `${count} 个`) },
+                    { title: "运行位置", width: 100, render: (_, row) => row.config?.runTarget ?? "local" },
+                    { title: "输出节点", width: 120, render: (_, row) => (row.config?.outputNodes?.length ? row.config.outputNodes.join(", ") : <Typography.Text type="secondary">叶子</Typography.Text>) },
                     {
                         title: "操作",
-                        width: 220,
+                        width: 200,
                         render: (_, row) => (
-                            <Space size={4}>
-                                <Button size="small" type="link" icon={<EyeOutlined />} href={`/w/${encodeURIComponent(row.name)}`}>
+                            <Space size={2}>
+                                <Button size="small" type="link" href={`/w/${encodeURIComponent(row.name)}`}>
                                     打开
                                 </Button>
                                 <Tooltip title="下载可再导入的包（含字段配置）">
-                                    <Button
-                                        size="small"
-                                        type="link"
-                                        icon={<DownloadOutlined />}
-                                        onClick={() =>
-                                            api
-                                                .exportPackage(row.name)
-                                                .then((pkg) => {
-                                                    const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: "application/json" });
-                                                    const link = document.createElement("a");
-                                                    link.href = URL.createObjectURL(blob);
-                                                    link.download = `${row.name.replace(/\.json$/, "")}.package.json`;
-                                                    link.click();
-                                                    URL.revokeObjectURL(link.href);
-                                                })
-                                                .catch((error: Error) => message.error(error.message))
-                                        }
-                                    >
+                                    <Button size="small" type="link" icon={<DownloadOutlined />} onClick={() => exportOne(row.name)}>
                                         导出
                                     </Button>
                                 </Tooltip>
-                                <Popconfirm
-                                    title={`删除 ${row.name}？`}
-                                    disabled={row.builtin}
-                                    onConfirm={() =>
-                                        api
-                                            .remove(row.name)
-                                            .then(() => {
-                                                message.success("已删除");
-                                                load();
-                                            })
-                                            .catch((error: Error) => message.error(error.message))
-                                    }
-                                >
+                                <Popconfirm title={`删除 ${row.name}？`} disabled={row.builtin} onConfirm={() => api.remove(row.name).then(() => { message.success("已删除"); load(); }).catch((error: Error) => message.error(error.message))}>
                                     <Button size="small" type="link" danger disabled={row.builtin} icon={<CloudUploadOutlined />}>
                                         删除
                                     </Button>
@@ -153,6 +175,95 @@ export function LibraryPage() {
                     },
                 ]}
             />
+
+            <Modal open={importOpen} onCancel={() => setImportOpen(false)} footer={null} width={760} title="导入工作流">
+                <Tabs
+                    items={[
+                        {
+                            key: "json",
+                            label: "上传 JSON",
+                            children: (
+                                <Space direction="vertical" size={8} style={{ width: "100%" }}>
+                                    <Input style={{ width: 320 }} placeholder="保存成什么名字（留空用文件名）" value={uploadName} onChange={(event) => setUploadName(event.target.value)} />
+                                    <Upload accept=".json" showUploadList={false} beforeUpload={(file) => { uploadJson(file as File); return false; }}>
+                                        <Button type="primary" icon={<UploadOutlined />}>
+                                            选择工作流 JSON
+                                        </Button>
+                                    </Upload>
+                                    <Typography.Text type="secondary">支持 UI 格式（带 nodes/links）与 API 格式。</Typography.Text>
+                                </Space>
+                            ),
+                        },
+                        {
+                            key: "package",
+                            label: "导入包",
+                            children: (
+                                <Space direction="vertical" size={8} style={{ width: "100%" }}>
+                                    <Upload accept=".json" showUploadList={false} beforeUpload={(file) => { uploadPackage(file as File); return false; }}>
+                                        <Button type="primary" icon={<ImportOutlined />}>
+                                            选择 .package.json
+                                        </Button>
+                                    </Upload>
+                                    <Typography.Text type="secondary">包里有字段配置与输出节点，导入后直接可用。</Typography.Text>
+                                </Space>
+                            ),
+                        },
+                        {
+                            key: "local",
+                            label: "本机 ComfyUI",
+                            children: (
+                                <Space direction="vertical" size={8} style={{ width: "100%" }}>
+                                    <Space>
+                                        <Button size="small" icon={<ReloadOutlined />} loading={localLoading} onClick={loadLocal}>
+                                            刷新列表
+                                        </Button>
+                                        <Typography.Text type="secondary">读的是实例根目录下 user/default/workflows</Typography.Text>
+                                    </Space>
+                                    <Table<LocalFile>
+                                        size="small"
+                                        rowKey={(file) => `${file.instance}::${file.relativePath}`}
+                                        loading={localLoading}
+                                        dataSource={localFiles}
+                                        pagination={{ pageSize: 8, hideOnSinglePage: true }}
+                                        columns={[
+                                            { title: "文件", dataIndex: "relativePath", render: (value: string, file) => <Space size={6}>{file.ui ? <Tag color="green">UI</Tag> : <Tag>API</Tag>}<Typography.Text>{value}</Typography.Text></Space> },
+                                            { title: "大小", dataIndex: "bytes", width: 90, render: (bytes: number) => `${Math.round(bytes / 1024)} KB` },
+                                            {
+                                                title: "",
+                                                width: 90,
+                                                render: (_, file) => (
+                                                    <Button
+                                                        size="small"
+                                                        type="link"
+                                                        loading={busy}
+                                                        onClick={() => {
+                                                            setBusy(true);
+                                                            api.importComfyui(file.instance, file.relativePath)
+                                                                .then((result) => {
+                                                                    message.success(`已导入 ${result.name}`);
+                                                                    setImportOpen(false);
+                                                                    load();
+                                                                })
+                                                                .catch((error: Error) => message.error(error.message))
+                                                                .finally(() => setBusy(false));
+                                                        }}
+                                                    >
+                                                        导入
+                                                    </Button>
+                                                ),
+                                            },
+                                        ]}
+                                    />
+                                </Space>
+                            ),
+                        },
+                    ]}
+                />
+                <Space style={{ marginTop: 8 }}>
+                    <Checkbox checked disabled />
+                    <Typography.Text type="secondary">RunningHub 工作流请到「RunningHub」页发布（那边有站点与会话）。</Typography.Text>
+                </Space>
+            </Modal>
         </Space>
     );
 }

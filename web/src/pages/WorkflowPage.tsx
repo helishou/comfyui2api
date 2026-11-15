@@ -22,11 +22,42 @@ import {
 import { ArrowLeftOutlined, PlayCircleOutlined, ReloadOutlined, SaveOutlined, StopOutlined } from "@ant-design/icons";
 
 import { api, mediaUrl, type FlatNode, type GenerationLog, type RunningHubProfile, type TaskSummary, type WorkflowDetail, type WorkflowFieldCfg } from "../api";
+import { Upload } from "antd";
 import { GraphView } from "../components/GraphView";
 import { NodeFieldsPanel } from "../components/NodeFieldsPanel";
 
 const FIELD_TYPES: WorkflowFieldCfg["type"][] = ["text", "number", "boolean", "image", "video", "audio", "dropdown"];
 const PROMPT_HINT = /prompt|text|description|instruction|台词|提示/i;
+const MEDIA_TYPES: Array<WorkflowFieldCfg["type"]> = ["image", "video", "audio"];
+
+/** 媒体字段：选本地文件 → 上传进引擎媒体库 → 用 /media/<key> 作为字段值。 */
+function MediaPicker({ kind, value, onChange }: { kind: "image" | "video" | "audio"; value?: string; onChange: (url?: string) => void }) {
+    const accept = kind === "image" ? "image/*" : kind === "video" ? "video/*" : "audio/*";
+    return (
+        <Space size={4}>
+            <Upload
+                accept={accept}
+                showUploadList={false}
+                beforeUpload={(file) => {
+                    api.uploadMedia(file as File)
+                        .then((stored) => onChange(stored.url))
+                        .catch((error: Error) => console.error(error));
+                    return false;
+                }}
+            >
+                <Button size="small">{value ? "换一个" : `选择${kind === "image" ? "图片" : kind === "video" ? "视频" : "音频"}`}</Button>
+            </Upload>
+            {value ? (
+                <Space size={4}>
+                    <Tag color="green">已选</Tag>
+                    <Button size="small" type="link" onClick={() => onChange("")}>
+                        清除
+                    </Button>
+                </Space>
+            ) : null}
+        </Space>
+    );
+}
 
 function guessType(node: FlatNode, input: FlatNode["inputs"][number]): WorkflowFieldCfg["type"] {
     if (/^LoadImage$/i.test(node.classType)) return "image";
@@ -250,6 +281,12 @@ export function WorkflowPage() {
                         <Typography.Text type="secondary">{field.name || field.id}</Typography.Text>
                         {field.type === "boolean" ? (
                             <Switch size="small" checked={values[field.id] === "true"} onChange={(checked) => setValues((current) => ({ ...current, [field.id]: String(checked) }))} />
+                        ) : MEDIA_TYPES.includes(field.type) ? (
+                            <MediaPicker
+                                kind={field.type as "image" | "video" | "audio"}
+                                value={values[field.id]}
+                                onChange={(url) => setValues((current) => ({ ...current, [field.id]: url ?? "" }))}
+                            />
                         ) : field.type === "number" ? (
                             <InputNumber
                                 size="small"
@@ -279,19 +316,27 @@ export function WorkflowPage() {
                     </Space>
                     <Progress percent={Math.round((task.progress ?? 0) * 100)} size="small" />
                     {task.error ? <Alert type="error" message={task.error} /> : null}
-                    <Space wrap className="media-preview">
-                        {(task.media ?? []).map((media) => (
-                            <a key={media.url} href={mediaUrl(media.url)} target="_blank" rel="noreferrer">
-                                {/\.(png|jpe?g|webp|gif)/i.test(media.filename ?? media.url) ? (
-                                    <img src={mediaUrl(media.url)} alt={media.filename ?? ""} />
-                                ) : /\.(mp4|webm)/i.test(media.filename ?? media.url) ? (
-                                    <video src={mediaUrl(media.url)} controls />
-                                ) : (
-                                    media.filename ?? "下载"
-                                )}
-                            </a>
-                        ))}
-                    </Space>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                        {(task.media ?? []).map((media) => {
+                            const url = mediaUrl(media.url);
+                            const isImage = /\.(png|jpe?g|webp|gif)$/i.test(media.filename ?? media.url) || (media.mime_type ?? "").startsWith("image/");
+                            const isVideo = /\.(mp4|webm|mov)$/i.test(media.filename ?? media.url) || (media.mime_type ?? "").startsWith("video/");
+                            const isAudio = /\.(wav|mp3|flac|ogg)$/i.test(media.filename ?? media.url) || (media.mime_type ?? "").startsWith("audio/");
+                            return (
+                                <div key={media.url} style={{ border: "1px solid #2a2f3a", borderRadius: 8, padding: 6, background: "#0d0f13" }}>
+                                    {isImage ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={media.filename ?? ""} style={{ maxWidth: 220, maxHeight: 160, display: "block" }} /></a> : null}
+                                    {isVideo ? <video src={url} controls style={{ maxWidth: 240, display: "block" }} /> : null}
+                                    {isAudio ? <audio src={url} controls style={{ width: 240, display: "block" }} /> : null}
+                                    <Space size={6} style={{ marginTop: 4 }}>
+                                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>{media.filename ?? "产物"}</Typography.Text>
+                                        <a href={url} download={media.filename ?? undefined} target="_blank" rel="noreferrer">
+                                            <Typography.Text style={{ fontSize: 12 }}>下载</Typography.Text>
+                                        </a>
+                                    </Space>
+                                </div>
+                            );
+                        })}
+                    </div>
                 </Space>
             ) : null}
         </Space>

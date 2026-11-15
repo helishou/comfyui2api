@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { Readable } from "node:stream";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -241,6 +242,18 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const header = String(req.headers.authorization ?? "");
             const token = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : String(url.searchParams.get("token") ?? "");
             if (token !== options.token) throw new HttpError(401, "鉴权失败");
+        }
+
+        // 控制台上传媒体（运行面板的图/视频/音频选择器）：原始字节 + x-filename
+        if (path === "/api/media" && method === "POST") {
+            const filename = decodeURIComponent(String(req.headers["x-filename"] ?? "upload.bin"));
+            const bytes = await readBody(req);
+            if (!bytes.length) throw new HttpError(400, "文件为空");
+            const stored = await engine.media.storeStream(Readable.from(bytes), {
+                category: "input",
+                ...(req.headers["content-type"] ? { mimeType: String(req.headers["content-type"]).split(";")[0] } : {}),
+            });
+            return send(res, 200, { storageKey: stored.storageKey, url: engine.media.url(stored), filename, mimeType: stored.mimeType, bytes: stored.bytes });
         }
 
         // 工作流管理面（人改库）：/api/*
