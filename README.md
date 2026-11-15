@@ -37,6 +37,29 @@
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
 
+## 与画布工作流页的能力对照
+
+引擎工作流页是把画布那份拆出来的，判定规则要与画布一致（不同会导致"跑一次"的产物不一样）：
+
+| 能力 | 端点 / 位置 | 说明 |
+|---|---|---|
+| 库增删改查 / 导出 / 导入 / 跑一次 / 任务 | `/api/workflows*`、`/api/tasks/:id` | 一致 |
+| 从 ComfyUI 导入 | `POST /api/workflows/import-comfyui` | 会记 `source{instance, relativePath, syncedSha256}`，同一来源重复导入复用条目 |
+| 来源状态 | `GET /api/workflows/{name}` 的 `source.syncState` | `current / changed / missing`，现场比 sha256 |
+| 从 ComfyUI 同步 | `POST /api/workflows/{name}/sync-comfyui` | 重新读原图，保留字段配置与模型绑定 |
+| UI ↔ API 转换 | `POST /api/workflows/convert-graph` | 外部工具可直接用，回带 `uiWorkflow` |
+| 在 ComfyUI 打开 | `POST /api/workflows/{name}/open-in-comfyui` | 先推送（伴生扩展），再按需写盘 |
+| 字段参数 | 字段表「更多」展开 | `min/max/step/options/randomEnabled`，与画布字段编辑器对齐 |
+| 自动识别媒体字段 | 字段页签按钮 | 扫 `LoadImage / LoadAudio / *LoadVideo`，UI 图先转 API 再扫 |
+| 输出节点 | 基本配置 | 从未配置 → 默认勾**链路末端**；用户清空后保持空；「全选/清空」按钮 |
+| 预览节点 | 基本配置 | 图里**恰好一个**逐帧预览桥时自动采用，并落库（后端运行时读持久化配置） |
+
+仍未对齐（有意留白或待排期）：
+
+- 画布 RunningHub 是工作流页内的页签，引擎是独立页面（功能等价，入口不同）。
+- 画布字段里的 `rhSource / rhIndex`（RunningHub 字段来源与素材序号）由引擎的「RunningHub」页做字段映射，不在字段表里。
+- 画布「最近产物」面板、运行页签的多图拖拽排序，引擎只做了简化版。
+
 ## 在 ComfyUI 里打开工作流
 
 详情页右上角「在 ComfyUI 打开」→ `POST /api/workflows/{name}/open-in-comfyui`。和画布同一套做法：
@@ -221,6 +244,29 @@ schtasks /create /tn "media-engine" /tr "\"E:\无限画布\media-engine\start-en
   调用方行为不变。
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
+
+## 与画布工作流页的能力对照
+
+引擎工作流页是把画布那份拆出来的，判定规则要与画布一致（不同会导致"跑一次"的产物不一样）：
+
+| 能力 | 端点 / 位置 | 说明 |
+|---|---|---|
+| 库增删改查 / 导出 / 导入 / 跑一次 / 任务 | `/api/workflows*`、`/api/tasks/:id` | 一致 |
+| 从 ComfyUI 导入 | `POST /api/workflows/import-comfyui` | 会记 `source{instance, relativePath, syncedSha256}`，同一来源重复导入复用条目 |
+| 来源状态 | `GET /api/workflows/{name}` 的 `source.syncState` | `current / changed / missing`，现场比 sha256 |
+| 从 ComfyUI 同步 | `POST /api/workflows/{name}/sync-comfyui` | 重新读原图，保留字段配置与模型绑定 |
+| UI ↔ API 转换 | `POST /api/workflows/convert-graph` | 外部工具可直接用，回带 `uiWorkflow` |
+| 在 ComfyUI 打开 | `POST /api/workflows/{name}/open-in-comfyui` | 先推送（伴生扩展），再按需写盘 |
+| 字段参数 | 字段表「更多」展开 | `min/max/step/options/randomEnabled`，与画布字段编辑器对齐 |
+| 自动识别媒体字段 | 字段页签按钮 | 扫 `LoadImage / LoadAudio / *LoadVideo`，UI 图先转 API 再扫 |
+| 输出节点 | 基本配置 | 从未配置 → 默认勾**链路末端**；用户清空后保持空；「全选/清空」按钮 |
+| 预览节点 | 基本配置 | 图里**恰好一个**逐帧预览桥时自动采用，并落库（后端运行时读持久化配置） |
+
+仍未对齐（有意留白或待排期）：
+
+- 画布 RunningHub 是工作流页内的页签，引擎是独立页面（功能等价，入口不同）。
+- 画布字段里的 `rhSource / rhIndex`（RunningHub 字段来源与素材序号）由引擎的「RunningHub」页做字段映射，不在字段表里。
+- 画布「最近产物」面板、运行页签的多图拖拽排序，引擎只做了简化版。
 
 ## 在 ComfyUI 里打开工作流
 
