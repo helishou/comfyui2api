@@ -13,6 +13,20 @@ export type ApiResult = { status: number; body: unknown } | { status: number; ra
 
 const NAME_PREFIX = "/api/workflows/";
 
+/**
+ * 与画布 `/api/workflows/:name` 同一规则：媒体字段的 default 不下发。
+ * 两边共用一套配置，返回体也必须逐字一致，否则前端 diff 出假差异。
+ */
+function normalizeWorkflowConfig<T extends { fields?: Array<Record<string, unknown>> }>(config: T): T {
+    if (!config || !Array.isArray(config.fields)) return config;
+    return {
+        ...config,
+        fields: config.fields.map((field) =>
+            field.type === "image" || field.type === "audio" || field.type === "video" ? { ...field, default: undefined } : field,
+        ),
+    } as T;
+}
+
 /** 名字可能已经是解码后的原文（中文文件名直接出现在 URL 里），只有 %XX 才需要解。 */
 function decode(name: string) {
     try {
@@ -98,7 +112,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             const raw = detail.workflow as Record<string, unknown>;
             const workflow = Array.isArray(raw.nodes) ? convertComfyWorkflowToApi(raw) : raw;
             const media = workflowMediaInputs(workflow, detail.config?.fields ?? [], detail.config?.outputNodes);
-            return { status: 200, body: { ...detail, imageInputCounts: media.imageCounts, imageInputFieldIds: media.images } };
+            return { status: 200, body: { ...detail, config: normalizeWorkflowConfig(detail.config), imageInputCounts: media.imageCounts, imageInputFieldIds: media.images } };
         }
         if (!suffix && method === "DELETE") {
             await engine.workflows.delete(name);
@@ -111,9 +125,13 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         }
         if (suffix?.[1] === "config" && method === "PUT") {
             const payload = await body();
-            const config = (payload.config ?? payload) as WorkflowConfig;
-            if (!config || typeof config !== "object" || !Array.isArray(config.fields)) return error(400, "config.fields 必须是数组");
-            return { status: 200, body: await engine.workflows.saveConfig(name, config) };
+            const incoming = (payload.config ?? payload) as Partial<WorkflowConfig>;
+            if (!incoming || typeof incoming !== "object" || !Array.isArray(incoming.fields)) return error(400, "config.fields 必须是数组");
+            // 与已存配置合并：客户端没带上的键（mediaInputs / miniCards / runningHubProfileId …）
+            // 一律保留。画布与引擎共用同一份配置，任何一侧漏字段都不能把另一侧的配置清空。
+            const existing = await engine.workflows.get(name);
+            const merged = { ...existing.config, ...incoming } as WorkflowConfig;
+            return { status: 200, body: await engine.workflows.saveConfig(name, merged) };
         }
         if (suffix?.[1] === "title" && method === "PUT") {
             const payload = await body();

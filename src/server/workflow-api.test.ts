@@ -132,3 +132,48 @@ test("控制台与工作流管理面：列表/详情/改配置/运行/任务/删
         fs.rmSync(root, { recursive: true, force: true });
     }
 });
+
+test("改配置是合并而不是覆盖：客户端没带的键必须原样保留", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "engine-merge-"));
+    const comfy = await startFakeComfy();
+    const engine = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: comfy.url });
+    const server = createEngineServer(engine, { token: "secret" });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const call = (pathname: string, init: RequestInit = {}) =>
+        fetch(`${base}${pathname}`, { ...init, headers: { ...(init.body ? { "content-type": "application/json" } : {}), authorization: "Bearer secret", ...(init.headers ?? {}) } });
+
+    try {
+        const uploaded = await call("/api/workflows", { method: "POST", body: JSON.stringify({ name: "merge.json", workflow: pipeWorkflow() }) });
+        const name = ((await uploaded.json()) as { name: string }).name;
+
+        // 画布写进来的完整配置（含引擎 UI 不编辑的键）
+        await call(`/api/workflows/${name}/config`, {
+            method: "PUT",
+            body: JSON.stringify({
+                title: "带全部键", operation: "t2i", backend: "comfyui", description: "d",
+                fields: [{ id: "p", node: "1", input: "text", name: "提示词", type: "text", isPrompt: true, randomEnabled: true }],
+                mediaInputs: { cover: "x" }, miniCards: { k: 1 }, runningHubProfileId: "p1", runTarget: "cloud", outputNodes: ["1"],
+            }),
+        });
+
+        // 引擎 UI 只发自己能编辑的部分
+        await call(`/api/workflows/${name}/config`, {
+            method: "PUT",
+            body: JSON.stringify({ title: "只改标题", fields: [{ id: "p", node: "1", input: "text", name: "提示词", type: "text", isPrompt: true, randomEnabled: true }] }),
+        });
+
+        const detail = (await (await call(`/api/workflows/${name}`)).json()) as { config: Record<string, unknown> };
+        assert.equal(detail.config.title, "只改标题");
+        assert.deepEqual(detail.config.mediaInputs, { cover: "x" }, "mediaInputs 不能被引擎 UI 清掉");
+        assert.deepEqual(detail.config.miniCards, { k: 1 }, "miniCards 不能被引擎 UI 清掉");
+        assert.equal(detail.config.runningHubProfileId, "p1", "云端档案绑定不能被清掉");
+        assert.equal(detail.config.runTarget, "cloud");
+        assert.equal((detail.config.fields as Array<{ randomEnabled?: boolean }>)[0].randomEnabled, true, "字段里的未知键也要保住");
+    } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        engine.close();
+        await comfy.close();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});

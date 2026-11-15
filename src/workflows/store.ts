@@ -397,7 +397,10 @@ export class WorkflowStore {
             runningHubProfileId: config.runningHubProfileId ?? "",
             runTarget: config.runTarget ?? "local",
             // 没带这个字段就沿用旧值；显式传 [] 要存成 '[]'，与「从未配置」的空串区分开。
-            outputNodesJson: Array.isArray(config.outputNodes) ? JSON.stringify(config.outputNodes) : undefined,
+            // 数组 = 明确选择；null/非数组 = 清空回「从未配置」（存空串），undefined = 沿用旧值。
+            outputNodesJson: config.outputNodes === undefined
+                ? undefined
+                : Array.isArray(config.outputNodes) ? JSON.stringify(config.outputNodes) : "",
             // 预览桥节点：没带沿用旧值，显式传 '' 表示清空选择。
             previewNodeId: config.previewNodeId === undefined ? undefined : config.previewNodeId,
             // 时长输入节点：没带沿用旧值；显式 null 表示清空（存空串）。

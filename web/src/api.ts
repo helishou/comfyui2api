@@ -74,7 +74,12 @@ export type WorkflowFieldCfg = {
     required?: boolean;
     default?: unknown;
     options?: string[];
+    randomEnabled?: boolean;
     isPrompt?: boolean;
+    min?: number;
+    max?: number;
+    step?: number;
+    optionalWhenEmpty?: boolean;
 };
 export type WorkflowDetail = { name: string; workflow: Record<string, unknown>; config: WorkflowConfig; builtin?: boolean; imageInputCounts?: number[] };
 export type FlatNode = { id: string; classType: string; title?: string; outputLike: boolean; inputs: Array<{ name: string; type: "text" | "number" | "boolean" | "link"; value?: string | number | boolean }> };

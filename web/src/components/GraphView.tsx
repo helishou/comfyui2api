@@ -9,7 +9,20 @@ type CanvasLink = { from: string; to: string };
  * 只读节点图：UI 格式用节点自带的 pos/size 还原布局；API 格式没有坐标，
  * 按依赖深度分列。字段命中的节点描蓝框，输出节点描绿框。
  */
-export function GraphView({ workflow, fieldNodes, outputNodes }: { workflow: unknown; fieldNodes: string[]; outputNodes: string[] }) {
+export function GraphView({
+    workflow,
+    fieldNodes,
+    outputNodes,
+    onSelect,
+    activeId,
+}: {
+    workflow: unknown;
+    fieldNodes: string[];
+    outputNodes: string[];
+    /** 点节点 → 上层开字段面板；不传就退化成只读。 */
+    onSelect?: (nodeId: string) => void;
+    activeId?: string | null;
+}) {
     const graph = useMemo(() => normalize(workflow, fieldNodes, outputNodes), [workflow, fieldNodes, outputNodes]);
 
     if (!graph.nodes.length) return <Empty description="这个工作流没有可画的节点" />;
@@ -32,7 +45,7 @@ export function GraphView({ workflow, fieldNodes, outputNodes }: { workflow: unk
                     return <path key={`${link.from}-${link.to}-${index}`} d={`M ${x1} ${y1} C ${x1 + mid} ${y1}, ${x2 - mid} ${y2}, ${x2} ${y2}`} fill="none" stroke="#3a4657" strokeWidth={1.5} />;
                 })}
                 {graph.nodes.map((node) => (
-                    <g key={node.id}>
+                    <g key={node.id} onClick={() => onSelect?.(node.id)} style={{ cursor: onSelect ? "pointer" : "default" }}>
                         <rect
                             x={node.x}
                             y={node.y}
@@ -40,8 +53,8 @@ export function GraphView({ workflow, fieldNodes, outputNodes }: { workflow: unk
                             height={node.h}
                             rx={6}
                             fill={node.output ? "#16241c" : "#181b22"}
-                            stroke={node.field ? "#5aa9ff" : node.output ? "#43c383" : "#2a2f3a"}
-                            strokeWidth={1.5}
+                            stroke={activeId === node.id ? "#ffffff" : node.field ? "#5aa9ff" : node.output ? "#43c383" : "#2a2f3a"}
+                            strokeWidth={activeId === node.id ? 2.5 : 1.5}
                         />
                         <text x={node.x + 8} y={node.y + 16} fill="#e6e9ef" fontSize={11}>
                             {truncate(node.title, 20)}
@@ -49,11 +62,13 @@ export function GraphView({ workflow, fieldNodes, outputNodes }: { workflow: unk
                         <text x={node.x + 8} y={node.y + 30} fill="#8d95a5" fontSize={9}>
                             #{node.id} · {truncate(node.type, 22)}
                         </text>
+                        {node.field ? <circle cx={node.x + node.w - 10} cy={node.y + 10} r={4} fill="#5aa9ff" /> : null}
                     </g>
                 ))}
             </svg>
             <div style={{ padding: "6px 10px" }}>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {onSelect ? "点节点可以配字段 · " : ""}
                     <span style={{ color: "#5aa9ff" }}>■</span> 配了字段 &nbsp; <span style={{ color: "#43c383" }}>■</span> 输出节点 &nbsp; 共 {graph.nodes.length} 节点 / {graph.links.length} 连线
                 </Typography.Text>
             </div>
