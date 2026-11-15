@@ -1,0 +1,120 @@
+import type { WorkflowConfig } from "../contracts.js";
+import type { Engine } from "./engine.js";
+
+/**
+ * 引擎自己的工作流管理面（`/api/*`）。
+ *
+ * 与 `/v1/*`（对模型调用的协议面）分开：这里是"人改库"的控制台接口——工作流 CRUD、
+ * 字段配置、导入导出、跑一次、看任务。画布要管库就走这里，不需要 import 引擎代码。
+ */
+export type ApiResult = { status: number; body: unknown } | { status: number; raw: Buffer; mimeType: string; filename?: string };
+
+const NAME_PREFIX = "/api/workflows/";
+
+function decode(name: string) {
+    return decodeURIComponent(name);
+}
+
+function error(status: number, message: string) {
+    return { status, body: { error: { message } } };
+}
+
+export function taskSummary(task: ReturnType<Engine["tasks"]["get"]> & object) {
+    const result = (task as { result?: { media?: Array<Record<string, unknown>> } }).result;
+    return {
+        id: (task as { id: string }).id,
+        kind: (task as { kind: string }).kind,
+        status: (task as { status: string }).status,
+        progress: (task as { progress: number }).progress,
+        model: (task as { model?: string }).model,
+        error: (task as { error?: string | null }).error,
+        createdAt: (task as { createdAt: string }).createdAt,
+        updatedAt: (task as { updatedAt: string }).updatedAt,
+        media: result?.media ?? [],
+    };
+}
+
+/** 返回 null 表示这个路径不归本模块管，交给 /v1 与静态页。 */
+export async function handleWorkflowApi(engine: Engine, method: string, path: string, url: URL, body: () => Promise<Record<string, unknown>>): Promise<ApiResult | null> {
+    if (path === "/api/tasks" && method === "GET") {
+        const limit = Number(url.searchParams.get("limit") ?? 50);
+        const status = url.searchParams.get("status") ?? undefined;
+        const tasks = engine.tasks.list({ ...(status ? { status: status as never } : {}), limit: Number.isFinite(limit) ? limit : 50 });
+        return { status: 200, body: { object: "list", data: tasks.map((task) => taskSummary(task)) } };
+    }
+
+    const taskMatch = /^\/api\/tasks\/([^/]+)(\/cancel)?$/.exec(path);
+    if (taskMatch) {
+        const id = decode(taskMatch[1]);
+        const task = engine.tasks.get(id);
+        if (!task) return error(404, `任务不存在：${id}`);
+        if (taskMatch[2] && method === "POST") {
+            const cancelled = engine.tasks.cancel(id);
+            engine.bridge.cancel(id);
+            return { status: 200, body: taskSummary(cancelled) };
+        }
+        if (method === "GET") return { status: 200, body: { ...taskSummary(task), events: engine.tasks.events(id) } };
+    }
+
+    if (path === "/api/workflows" && method === "GET") {
+        const list = await engine.workflows.list();
+        return { status: 200, body: { object: "list", data: list.map((item) => ({ ...item, config: engine.workflows.getConfig(item.name) })) } };
+    }
+
+    if (path === "/api/workflows" && method === "POST") {
+        const payload = await body();
+        const name = String(payload.name ?? "").trim();
+        if (!name) return error(400, "缺少 name");
+        const workflow = payload.workflow;
+        if (!workflow || typeof workflow !== "object") return error(400, "workflow 必须是对象");
+        const saved = await engine.workflows.upload(name, workflow as Record<string, unknown>);
+        return { status: 201, body: saved };
+    }
+
+    if (path === "/api/workflows/import" && method === "POST") {
+        const payload = await body();
+        const imported = await engine.workflows.importPackage(String(payload.fallbackName ?? "imported.json"), payload.package ?? payload);
+        return { status: 201, body: imported };
+    }
+
+    if (path.startsWith(NAME_PREFIX)) {
+        const rest = path.slice(NAME_PREFIX.length);
+        const suffix = /\/(config|export|run|workflow)$/.exec(rest);
+        const rawName = suffix ? rest.slice(0, -suffix[0].length) : rest;
+        const name = decode(rawName);
+        if (!name) return error(400, "缺少工作流名");
+
+        if (!suffix && method === "GET") {
+            return { status: 200, body: await engine.workflows.get(name) };
+        }
+        if (!suffix && method === "DELETE") {
+            await engine.workflows.delete(name);
+            return { status: 200, body: { ok: true } };
+        }
+        if (suffix?.[1] === "workflow" && method === "PUT") {
+            const payload = await body();
+            if (!payload.workflow || typeof payload.workflow !== "object") return error(400, "workflow 必须是对象");
+            return { status: 200, body: await engine.workflows.saveWorkflow(name, payload.workflow as Record<string, unknown>) };
+        }
+        if (suffix?.[1] === "config" && method === "PUT") {
+            const payload = await body();
+            const config = (payload.config ?? payload) as WorkflowConfig;
+            if (!config || typeof config !== "object" || !Array.isArray(config.fields)) return error(400, "config.fields 必须是数组");
+            return { status: 200, body: await engine.workflows.saveConfig(name, config) };
+        }
+        if (suffix?.[1] === "export" && method === "GET") {
+            const exported = await engine.workflows.exportPackage(name);
+            return { status: 200, body: exported };
+        }
+        if (suffix?.[1] === "run" && method === "POST") {
+            const payload = await body();
+            const detail = await engine.workflows.get(name);
+            const fields = (payload.fields && typeof payload.fields === "object" ? payload.fields : {}) as Record<string, unknown>;
+            const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config, fields, `console-${Date.now()}`, undefined, name,
+                typeof payload.clientTaskId === "string" ? payload.clientTaskId : undefined);
+            return { status: 200, body: { taskId } };
+        }
+    }
+
+    return null;
+}

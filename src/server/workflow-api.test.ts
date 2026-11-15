@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { createEngine } from "./engine.js";
+import { createEngineServer } from "./http.js";
+
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489", "hex");
+
+async function startFakeComfy() {
+    const server = http.createServer((req, res) => {
+        const url = new URL(req.url ?? "/", "http://127.0.0.1");
+        const json = (body: unknown) => {
+            const text = JSON.stringify(body);
+            res.writeHead(200, { "content-type": "application/json", "content-length": String(Buffer.byteLength(text)) });
+            res.end(text);
+        };
+        req.resume();
+        if (url.pathname === "/prompt") return json({ prompt_id: "p1" });
+        if (url.pathname.startsWith("/history")) return json({ p1: { outputs: { "1": { images: [{ filename: "o.png", subfolder: "", type: "output" }] } }, status: { status_str: "success", completed: true } } });
+        if (url.pathname === "/view") { res.writeHead(200, { "content-type": "image/png", "content-length": String(PNG.length) }); return res.end(PNG); }
+        return json({});
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+}
+
+function pipeWorkflow() {
+    return { "1": { class_type: "SaveImage", inputs: { filename_prefix: "out" } } };
+}
+
+test("控制台与工作流管理面：列表/详情/改配置/运行/任务/删除", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "engine-console-"));
+    const comfy = await startFakeComfy();
+    const engine = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: comfy.url });
+    const server = createEngineServer(engine, { token: "secret", syncTimeoutMs: 30_000 });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const originalWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
+    (globalThis as { WebSocket?: unknown }).WebSocket = undefined;
+    const call = (pathname: string, init: RequestInit = {}) =>
+        fetch(`${base}${pathname}`, { ...init, headers: { ...(init.body ? { "content-type": "application/json" } : {}), authorization: "Bearer secret", ...(init.headers ?? {}) } });
+
+    try {
+        // 控制台页面免鉴权
+        const page = await fetch(`${base}/`);
+        assert.equal(page.status, 200);
+        assert.match(page.headers.get("content-type") ?? "", /text\/html/);
+        assert.match(await page.text(), /media-engine 控制台/);
+
+        // 上传一个工作流
+        const uploaded = await call("/api/workflows", { method: "POST", body: JSON.stringify({ name: "pipe.json", workflow: pipeWorkflow() }) });
+        assert.equal(uploaded.status, 201);
+        const uploadedBody = await uploaded.json() as { name: string };
+        assert.equal(uploadedBody.name, "custom/pipe.json", "上传的工作流按约定落在 custom/ 下");
+        const name = uploadedBody.name;
+
+        const list = await call("/api/workflows");
+        const listBody = await list.json() as { data: Array<{ name: string; config: unknown }> };
+        assert.ok(listBody.data.some((item) => item.name === name));
+
+        const detail = await call(`/api/workflows/${name}`);
+        assert.equal(detail.status, 200);
+        const detailBody = await detail.json() as { workflow: Record<string, unknown>; config: { title: string; fields: unknown[] } };
+        assert.ok(detailBody.workflow["1"], "详情必须带工作流图");
+        assert.deepEqual(detailBody.config.fields, []);
+
+        // 改配置（标题 + 字段表 + 输出节点）
+        const saved = await call(`/api/workflows/${name}/config`, {
+            method: "PUT",
+            body: JSON.stringify({
+                title: "管线", operation: "t2i", outputNodes: ["1"],
+                fields: [{ id: "prompt", node: "1", input: "text", name: "提示词", type: "text", isPrompt: true }],
+            }),
+        });
+        assert.equal(saved.status, 200);
+        const afterSave = await (await call(`/api/workflows/${name}`)).json() as { config: { title: string; outputNodes: string[]; fields: Array<{ id: string }> } };
+        assert.equal(afterSave.config.title, "管线");
+        assert.deepEqual(afterSave.config.outputNodes, ["1"]);
+        assert.deepEqual(afterSave.config.fields.map((field) => field.id), ["prompt"]);
+
+        // 跑一次 → 任务 → 产物
+        const started = await call(`/api/workflows/${name}/run`, { method: "POST", body: JSON.stringify({ fields: { prompt: "一只猫" } }) });
+        assert.equal(started.status, 200);
+        const { taskId } = await started.json() as { taskId: string };
+
+        let task: { status: string; media: Array<{ url: string }> } | null = null;
+        for (let i = 0; i < 120; i++) {
+            const poll = await call(`/api/tasks/${taskId}`);
+            assert.equal(poll.status, 200);
+            const state = await poll.json() as { status: string; media: Array<{ url: string }> };
+            if (["succeeded", "failed"].includes(state.status)) { task = state; break; }
+            await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        assert.equal(task?.status, "succeeded", `任务应收尾：${JSON.stringify(task)}`);
+        assert.ok(task?.media.length, "任务详情必须带产物");
+
+        const tasks = await (await call("/api/tasks?limit=5")).json() as { data: Array<{ id: string }> };
+        assert.ok(tasks.data.some((item) => item.id === taskId));
+
+        // 删除
+        assert.equal((await call(`/api/workflows/${name}`, { method: "DELETE" })).status, 200);
+        const afterDelete = await (await call("/api/workflows")).json() as { data: Array<{ name: string }> };
+        assert.equal(afterDelete.data.some((item) => item.name === name), false);
+    } finally {
+        (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket;
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        engine.close();
+        await comfy.close();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});

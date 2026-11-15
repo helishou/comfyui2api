@@ -6,6 +6,8 @@ import type { Engine } from "./engine.js";
 import { absoluteMediaUrl, fieldValuesFor, type UploadedMedia } from "./openai-mapping.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
+import { handleWorkflowApi } from "./workflow-api.js";
+import { CONSOLE_HTML } from "./console.js";
 
 export type EngineServerOptions = {
     /** 非空时要求 `Authorization: Bearer <token>`（/health 除外）。 */
@@ -183,10 +185,43 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             return send(res, 200, { ok: true, service: "media-engine", comfyui: engine.bridge.getUrl(), data_dir: engine.dirs.dataDir });
         }
 
+        // 控制台页面本身免鉴权（浏览器导航带不了头），页面里再填令牌调 /api、/v1。
+        if (method === "GET" && (path === "/" || path === "/index.html" || path === "/console")) {
+            const html = Buffer.from(CONSOLE_HTML, "utf8");
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-length": String(html.length) });
+            return res.end(html);
+        }
+
         if (options.token) {
             const header = String(req.headers.authorization ?? "");
             const token = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : String(url.searchParams.get("token") ?? "");
             if (token !== options.token) throw new HttpError(401, "鉴权失败");
+        }
+
+        // 工作流管理面（人改库）：/api/*
+        let cachedBody: Record<string, unknown> | null = null;
+        const readJsonBody = async () => {
+            if (cachedBody) return cachedBody;
+            const raw = await readBody(req);
+            if (!raw.length) { cachedBody = {}; return cachedBody; }
+            try {
+                const parsed = JSON.parse(raw.toString("utf8"));
+                if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+                cachedBody = parsed as Record<string, unknown>;
+                return cachedBody;
+            } catch {
+                throw new HttpError(400, "请求体必须是 JSON 对象");
+            }
+        };
+        const apiResult = await handleWorkflowApi(engine, method, path, url, readJsonBody);
+        if (apiResult) {
+            if ("body" in apiResult) return send(res, apiResult.status, apiResult.body);
+            res.writeHead(apiResult.status, {
+                "content-type": apiResult.mimeType,
+                "content-length": String(apiResult.raw.length),
+                ...(apiResult.filename ? { "content-disposition": `attachment; filename="${apiResult.filename}"` } : {}),
+            });
+            return res.end(apiResult.raw);
         }
 
         if (path === "/v1/models" && method === "GET") {
