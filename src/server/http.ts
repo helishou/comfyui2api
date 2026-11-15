@@ -1,5 +1,8 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { RuntimeTask } from "../contracts.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
@@ -8,6 +11,42 @@ import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-convers
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { handleWorkflowApi } from "./workflow-api.js";
 import { CONSOLE_HTML } from "./console.js";
+
+/** 前端构建产物：`npm run build:web` 生成 `<包>/dist/web`，serve 直接托管。 */
+const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../web");
+const MIME: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+    ".map": "application/json; charset=utf-8",
+};
+
+/**
+ * 托管前端：命中真实文件就发文件，其余路径回落 index.html（前端路由）。
+ * 返回 false 表示没有构建产物，交给内置的单文件控制台兜底。
+ */
+function serveWeb(res: http.ServerResponse, pathname: string): boolean {
+    const indexFile = path.join(WEB_DIR, "index.html");
+    if (!fs.existsSync(indexFile)) return false;
+    const wanted = pathname === "/" ? "/index.html" : pathname;
+    const resolved = path.resolve(WEB_DIR, `.${wanted}`);
+    const inside = resolved.startsWith(WEB_DIR);
+    const file = inside && fs.existsSync(resolved) && fs.statSync(resolved).isFile() ? resolved : indexFile;
+    const body = fs.readFileSync(file);
+    res.writeHead(200, {
+        "content-type": MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream",
+        "content-length": String(body.length),
+        "cache-control": file === indexFile ? "no-cache" : "public, max-age=31536000, immutable",
+    });
+    res.end(body);
+    return true;
+}
 
 export type EngineServerOptions = {
     /** 非空时要求 `Authorization: Bearer <token>`（/health 除外）。 */
@@ -185,8 +224,10 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             return send(res, 200, { ok: true, service: "media-engine", comfyui: engine.bridge.getUrl(), data_dir: engine.dirs.dataDir });
         }
 
-        // 控制台页面本身免鉴权（浏览器导航带不了头），页面里再填令牌调 /api、/v1。
-        if (method === "GET" && (path === "/" || path === "/index.html" || path === "/console")) {
+        // 前端页面/静态资源免鉴权（浏览器导航带不了头），页面里再填令牌调 /api、/v1。
+        // 有 dist/web 就用它；没构建时退回内置单文件控制台。
+        if (method === "GET" && !path.startsWith("/api") && !path.startsWith("/v1") && !path.startsWith("/media") && !path.startsWith("/health")) {
+            if (serveWeb(res, path)) return;
             const html = Buffer.from(CONSOLE_HTML, "utf8");
             res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-length": String(html.length) });
             return res.end(html);

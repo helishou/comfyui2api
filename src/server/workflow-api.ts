@@ -1,4 +1,6 @@
 import type { WorkflowConfig } from "../contracts.js";
+import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
+import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import type { Engine } from "./engine.js";
 
 /**
@@ -80,7 +82,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
 
     if (path.startsWith(NAME_PREFIX)) {
         const rest = path.slice(NAME_PREFIX.length);
-        const suffix = /\/(config|export|run|workflow|title|combo-options)$/.exec(rest);
+        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes)$/.exec(rest);
         const rawName = suffix ? rest.slice(0, -suffix[0].length) : rest;
         const name = decode(rawName);
         if (!name) return error(400, "缺少工作流名");
@@ -89,8 +91,8 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             const detail = await engine.workflows.get(name);
             // 前端按 imageInputCounts 过滤参考图选择，能力跟 /v1/models/{id} 同源。
             const raw = detail.workflow as Record<string, unknown>;
-            const workflow = Array.isArray(raw.nodes) ? (await import("../workflows/comfyui-workflow-conversion.js")).convertComfyWorkflowToApi(raw) : raw;
-            const media = (await import("../workflows/media-input-capability.js")).workflowMediaInputs(workflow, detail.config?.fields ?? [], detail.config?.outputNodes);
+            const workflow = Array.isArray(raw.nodes) ? convertComfyWorkflowToApi(raw) : raw;
+            const media = workflowMediaInputs(workflow, detail.config?.fields ?? [], detail.config?.outputNodes);
             return { status: 200, body: { ...detail, imageInputCounts: media.imageCounts, imageInputFieldIds: media.images } };
         }
         if (!suffix && method === "DELETE") {
@@ -112,6 +114,10 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             const payload = await body();
             return { status: 200, body: await engine.workflows.renameTitle(name, String(payload.title ?? "")) };
         }
+        if (suffix?.[1] === "nodes" && method === "GET") {
+            const detail = await engine.workflows.get(name);
+            return { status: 200, body: { nodes: flattenWorkflowNodes(detail.workflow) } };
+        }
         if (suffix?.[1] === "combo-options" && method === "GET") {
             const options = await engine.workflows.getComboOptions(name, engine.bridge);
             return { status: 200, body: { options } };
@@ -131,4 +137,38 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
     }
 
     return null;
+}
+
+/**
+ * 把工作流摊平成"节点 + 输入"清单，给字段编辑器选 `node.input`、给输出节点选择器列候选。
+ * 只读图结构，不猜语义：连线的输入标 link（不能当字段覆写），字面量按值的类型给 text/number/boolean。
+ */
+export type FlatNode = {
+    id: string;
+    classType: string;
+    title?: string;
+    outputLike: boolean;
+    inputs: Array<{ name: string; type: "text" | "number" | "boolean" | "link"; value?: string | number | boolean }>;
+};
+
+type ApiNode = { class_type?: string; _meta?: { title?: string }; inputs?: Record<string, unknown> };
+
+export function flattenWorkflowNodes(workflow: unknown): FlatNode[] {
+    const raw = workflow as (Record<string, unknown> & { nodes?: unknown }) | null;
+    const graph = (Array.isArray(raw?.nodes) ? convertComfyWorkflowToApi(raw as Record<string, unknown>) : raw ?? {}) as Record<string, ApiNode>;
+    const outputPattern = /^(Save|Preview|VHS_|.*Save.*|.*Preview.*)/i;
+    return Object.entries(graph)
+        .filter(([, node]) => Boolean(node) && typeof node === "object" && typeof (node as ApiNode).class_type === "string")
+        .map(([id, node]) => {
+            const typed = node as ApiNode;
+            const inputs: FlatNode["inputs"] = Object.entries(typed.inputs ?? {}).map(([name, value]) => {
+                if (Array.isArray(value) && value.length === 2 && typeof value[1] === "number") return { name, type: "link" as const };
+                if (typeof value === "number") return { name, type: "number" as const, value };
+                if (typeof value === "boolean") return { name, type: "boolean" as const, value };
+                if (typeof value === "string") return { name, type: "text" as const, value };
+                return { name, type: "link" as const };
+            });
+            const classType = String(typed.class_type);
+            return { id, classType, title: typed._meta?.title, outputLike: outputPattern.test(classType), inputs };
+        });
 }

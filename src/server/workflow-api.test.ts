@@ -76,6 +76,13 @@ test("控制台与工作流管理面：列表/详情/改配置/运行/任务/删
         const renamedDetail = await (await call(`/api/workflows/${name}`)).json() as { config: { title: string } };
         assert.equal(renamedDetail.config.title, "改名·中文");
 
+        // 节点清单：字段编辑器和输出节点选择器靠它
+        const nodes = await (await call(`/api/workflows/${name}/nodes`)).json() as { nodes: Array<{ id: string; classType: string; outputLike: boolean; inputs: Array<{ name: string; type: string }> }> };
+        assert.equal(nodes.nodes.length, 1);
+        assert.equal(nodes.nodes[0].classType, "SaveImage");
+        assert.equal(nodes.nodes[0].outputLike, true, "Save* 类要标成输出节点");
+        assert.deepEqual(nodes.nodes[0].inputs.map((input) => input.name), ["filename_prefix"]);
+
         // combo 选项：假 ComfyUI 的 /object_info 为空，接口仍须回 {options:{}}
         const combos = await (await call(`/api/workflows/${name}/combo-options`)).json() as { options: Record<string, unknown> };
         assert.deepEqual(combos.options, {});

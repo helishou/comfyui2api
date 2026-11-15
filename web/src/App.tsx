@@ -1,0 +1,97 @@
+import { useEffect, useState } from "react";
+import { Layout, Menu, Input, Button, Space, Tag, Typography, App as AntApp } from "antd";
+import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { DatabaseOutlined, ThunderboltOutlined, ReloadOutlined } from "@ant-design/icons";
+
+import { api, getToken, setToken } from "./api";
+import { LibraryPage } from "./pages/LibraryPage";
+import { WorkflowPage } from "./pages/WorkflowPage";
+import { TasksPage } from "./pages/TasksPage";
+
+export function App() {
+    const { message } = AntApp.useApp();
+    const location = useLocation();
+    const navigate = useNavigate();
+    const [tokenDraft, setTokenDraft] = useState(getToken());
+    const [health, setHealth] = useState<{ comfyui: string; data_dir: string } | null>(null);
+    const [healthError, setHealthError] = useState("");
+    const [nonce, setNonce] = useState(0);
+
+    const probe = () => {
+        api.health()
+            .then((value) => {
+                setHealth({ comfyui: value.comfyui, data_dir: value.data_dir });
+                setHealthError("");
+            })
+            .catch((error: Error) => {
+                setHealth(null);
+                setHealthError(error.message);
+            });
+    };
+
+    useEffect(probe, [nonce, tokenDraft]);
+
+    const selected = location.pathname.startsWith("/tasks") ? ["tasks"] : ["library"];
+
+    return (
+        <Layout style={{ minHeight: "100vh" }}>
+            <Layout.Header className="engine-header" style={{ background: "#181b22", borderBottom: "1px solid #2a2f3a" }}>
+                <Typography.Text strong style={{ fontSize: 15, whiteSpace: "nowrap" }}>
+                    media-engine 控制台
+                </Typography.Text>
+                <Typography.Text type={health ? "success" : "danger"} style={{ whiteSpace: "nowrap" }}>
+                    {health ? `ComfyUI ${health.comfyui}` : healthError ? `连接失败：${healthError}` : "连接中…"}
+                </Typography.Text>
+                <span className="grow" />
+                <Space>
+                    {health?.data_dir ? <Tag>{health.data_dir}</Tag> : null}
+                    <Input.Password
+                        style={{ width: 220 }}
+                        placeholder="MEDIA_ENGINE_TOKEN（可留空）"
+                        value={tokenDraft}
+                        onChange={(event) => setTokenDraft(event.target.value)}
+                        onBlur={() => {
+                            setToken(tokenDraft);
+                            setNonce((value) => value + 1);
+                        }}
+                        onPressEnter={() => {
+                            setToken(tokenDraft);
+                            setNonce((value) => value + 1);
+                        }}
+                    />
+                    <Button
+                        icon={<ReloadOutlined />}
+                        onClick={() => {
+                            setToken(tokenDraft);
+                            setNonce((value) => value + 1);
+                            message.success("已刷新");
+                        }}
+                    >
+                        刷新
+                    </Button>
+                </Space>
+            </Layout.Header>
+            <Layout>
+                <Layout.Sider width={188} theme="dark" style={{ borderRight: "1px solid #2a2f3a" }}>
+                    <Menu
+                        mode="inline"
+                        selectedKeys={selected}
+                        style={{ background: "transparent", borderInlineEnd: "none" }}
+                        items={[
+                            { key: "library", icon: <DatabaseOutlined />, label: <Link to="/">工作流库</Link> },
+                            { key: "tasks", icon: <ThunderboltOutlined />, label: <Link to="/tasks">任务</Link> },
+                        ]}
+                        onClick={({ key }) => navigate(key === "tasks" ? "/tasks" : "/")}
+                    />
+                </Layout.Sider>
+                <Layout.Content style={{ padding: 16 }}>
+                    <Routes>
+                        <Route path="/" element={<LibraryPage key={nonce} />} />
+                        <Route path="/w/:name" element={<WorkflowPage key={nonce} />} />
+                        <Route path="/tasks" element={<TasksPage key={nonce} />} />
+                    </Routes>
+                </Layout.Content>
+            </Layout>
+        </Layout>
+    );
+}
