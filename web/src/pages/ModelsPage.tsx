@@ -1,6 +1,23 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { App as AntApp, Button, Drawer, Form, Input, Modal, Popconfirm, Segmented, Select, Space, Switch, Table, Tag, Typography } from "antd";
-import { CopyOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
+import {
+    App as AntApp,
+    Button,
+    Drawer,
+    Dropdown,
+    Empty,
+    Form,
+    Input,
+    Modal,
+    Segmented,
+    Select,
+    Space,
+    Switch,
+    Table,
+    Tag,
+    Tooltip,
+    Typography,
+} from "antd";
+import { CopyOutlined, DeleteOutlined, EditOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 
 import { api, type EngineModel, type InputScenario, type ModelCapability } from "../api";
 
@@ -9,15 +26,29 @@ const CAPS: Array<{ value: "all" | ModelCapability; label: string }> = [
     { value: "image", label: "图像" },
     { value: "video", label: "视频" },
     { value: "audio", label: "音频" },
-    { value: "workflow", label: "图" },
+    { value: "workflow", label: "其他" },
 ];
-const CAP_COLOR: Record<ModelCapability, string> = { image: "blue", video: "purple", audio: "gold", workflow: "default" };
+const CAP_META: Record<ModelCapability, { color: string; label: string }> = {
+    image: { color: "blue", label: "图像" },
+    video: { color: "purple", label: "视频" },
+    audio: { color: "gold", label: "音频" },
+    workflow: { color: "default", label: "其他" },
+};
 const SCENARIOS: InputScenario[] = ["text", "single", "multi"];
-const SCENARIO_LABEL: Record<InputScenario, string> = { text: "纯文本", single: "单图", multi: "多图" };
+const SCENARIO_META: Record<InputScenario, { short: string; label: string }> = {
+    text: { short: "文", label: "纯文本" },
+    single: { short: "单", label: "单图" },
+    multi: { short: "多", label: "多图" },
+};
+
+/** 展示用短名：去掉 custom/ 前缀和 .json 后缀，完整名放 tooltip。 */
+function shortName(name: string): string {
+    return name.replace(/^custom\//, "").replace(/\.json$/i, "");
+}
 
 /**
- * 模型视图：模型是独立记录 —— 多个模型可以共用同一工作流，一个模型也可以按输入场景
- * （纯文本 / 单图 / 多图）分派到不同工作流。能力与输入槽从"主工作流"（text 路由）派生，只做展示。
+ * 模型视图：模型是独立记录 —— 多个模型可共用同一工作流，一个模型也可按输入场景
+ * （纯文本 / 单图 / 多图）分派到不同工作流。
  */
 export function ModelsPage() {
     const { message } = AntApp.useApp();
@@ -25,8 +56,10 @@ export function ModelsPage() {
     const [workflows, setWorkflows] = useState<Array<{ name: string; title?: string }>>([]);
     const [loading, setLoading] = useState(false);
     const [cap, setCap] = useState<"all" | ModelCapability>("all");
+    const [keyword, setKeyword] = useState("");
     const [opened, setOpened] = useState<EngineModel | null>(null);
     const [creating, setCreating] = useState(false);
+    const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
     const [form] = Form.useForm();
 
     const load = useCallback(() => {
@@ -42,12 +75,20 @@ export function ModelsPage() {
 
     useEffect(load, [load]);
 
-    const workflowOptions = useMemo(() => workflows.map((item) => ({ value: item.name, label: item.title || item.name })), [workflows]);
+    const workflowOptions = useMemo(
+        () =>
+            workflows.map((item) => ({
+                value: item.name,
+                label: item.title && item.title !== item.name ? `${item.title} · ${shortName(item.name)}` : shortName(item.name),
+            })),
+        [workflows],
+    );
+
     const patch = (id: string, change: Parameters<typeof api.saveModel>[1]) =>
         api.saveModel(id, change)
             .then((model) => {
                 message.success("已保存");
-                load();
+                setRows((current) => current.map((row) => (row.id === id ? { ...row, ...model } : row)));
                 setOpened((current) => (current && current.id === id ? { ...current, ...model } : current));
             })
             .catch((error: Error) => message.error(error.message));
@@ -72,245 +113,451 @@ export function ModelsPage() {
             .catch((error: Error) => message.error(error.message));
     };
 
-    const visible = cap === "all" ? rows : rows.filter((row) => row.capability_resolved === cap);
+    const remove = (row: EngineModel) =>
+        api
+            .deleteModel(row.id)
+            .then(() => {
+                message.success("已删除");
+                setRows((current) => current.filter((item) => item.id !== row.id));
+            })
+            .catch((error: Error) => message.error(error.message));
+
+    const duplicate = (row: EngineModel) =>
+        api
+            .duplicateModel(row.id)
+            .then(() => {
+                message.success("已复制");
+                load();
+            })
+            .catch((error: Error) => message.error(error.message));
+
+    const bulkExpose = (exposed: boolean) =>
+        Promise.all(selectedKeys.map((id) => api.saveModel(id, { exposed })))
+            .then(() => {
+                message.success(exposed ? `已暴露 ${selectedKeys.length} 个` : `已隐藏 ${selectedKeys.length} 个`);
+                setRows((current) => current.map((row) => (selectedKeys.includes(row.id) ? { ...row, exposed } : row)));
+                setSelectedKeys([]);
+            })
+            .catch((error: Error) => message.error(error.message));
+
+    const bulkDelete = () =>
+        Promise.all(selectedKeys.map((id) => api.deleteModel(id)))
+            .then(() => {
+                message.success(`已删除 ${selectedKeys.length} 个`);
+                setRows((current) => current.filter((row) => !selectedKeys.includes(row.id)));
+                setSelectedKeys([]);
+            })
+            .catch((error: Error) => message.error(error.message));
+
+    const visible = useMemo(() => {
+        const text = keyword.trim().toLowerCase();
+        return rows.filter((row) => {
+            if (cap !== "all" && (row.capability_resolved ?? row.capability) !== cap) return false;
+            if (!text) return true;
+            return [row.name, row.alias ?? "", ...(row.workflows ?? []), row.description ?? ""].join(" ").toLowerCase().includes(text);
+        });
+    }, [rows, cap, keyword]);
+
+    const counts = useMemo(() => {
+        const result: Record<string, number> = { all: rows.length };
+        for (const row of rows) {
+            const key = row.capability_resolved ?? row.capability ?? "workflow";
+            result[key] = (result[key] ?? 0) + 1;
+        }
+        return result;
+    }, [rows]);
 
     return (
-        <Space direction="vertical" size={12} style={{ width: "100%" }}>
-            <Space wrap>
-                <Typography.Title level={5} style={{ margin: 0 }}>
-                    模型（{rows.length}）
-                </Typography.Title>
-                <Segmented value={cap} onChange={(value) => setCap(value as typeof cap)} options={CAPS} />
-                <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
-                    刷新
-                </Button>
-                <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreating(true)}>
-                    新建模型
-                </Button>
-                <Typography.Text type="secondary">多个模型可共用同一工作流；一个模型可按场景分派到不同工作流。</Typography.Text>
-            </Space>
+        <div className="page">
+            <div className="page-head">
+                <div className="page-title">
+                    <Typography.Title level={4} style={{ margin: 0 }}>
+                        模型
+                    </Typography.Title>
+                    <span className="page-hint">多个模型可共用同一工作流；一个模型可按场景分派到不同工作流</span>
+                </div>
+                <Space size={8} wrap>
+                    <Input
+                        allowClear
+                        prefix={<SearchOutlined style={{ color: "#5b6472" }} />}
+                        placeholder="搜模型名 / 工作流"
+                        value={keyword}
+                        onChange={(event) => setKeyword(event.target.value)}
+                        style={{ width: 220 }}
+                    />
+                    <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
+                        刷新
+                    </Button>
+                    <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreating(true)}>
+                        新建模型
+                    </Button>
+                </Space>
+            </div>
 
-            <Table<EngineModel>
-                size="small"
-                rowKey="id"
-                loading={loading}
-                dataSource={visible}
-                pagination={{ pageSize: 20, hideOnSinglePage: true }}
-                columns={[
-                    {
-                        title: "模型",
-                        render: (_, row) => (
-                            <Space size={6} wrap>
-                                <Button type="link" size="small" style={{ padding: 0 }} onClick={() => setOpened(row)}>
-                                    {row.name}
-                                </Button>
-                                {row.alias ? <Tag color="cyan">别名 {row.alias}</Tag> : null}
-                                {row.origin === "workflow-seed" ? <Tag>默认</Tag> : <Tag color="geekblue">自建</Tag>}
-                            </Space>
-                        ),
-                    },
-                    { title: "能力", width: 90, render: (_, row) => <Tag color={CAP_COLOR[row.capability_resolved ?? row.capability ?? "workflow"]}>{row.capability_resolved ?? row.capability ?? "—"}</Tag> },
-                    {
-                        title: "绑定工作流",
-                        render: (_, row) => (
-                            <Space size={4} wrap>
-                                {(row.workflows ?? []).map((name) => (
-                                    <Tag key={name} color={(row.missing ?? []).includes(name) ? "red" : undefined}>
-                                        {name}
+            <div className="card">
+                <div className="card-toolbar">
+                    <Segmented
+                        value={cap}
+                        onChange={(value) => setCap(value as typeof cap)}
+                        options={CAPS.map((item) => ({
+                            value: item.value,
+                            label: (
+                                <span>
+                                    {item.label}
+                                    <span className="seg-count">{counts[item.value] ?? 0}</span>
+                                </span>
+                            ),
+                        }))}
+                    />
+                    <span className="grow" />
+                    {selectedKeys.length ? (
+                        <span className="bulk-bar">
+                            <span className="sel-count">已选 {selectedKeys.length}</span>
+                            <Button size="small" onClick={() => bulkExpose(true)}>
+                                批量暴露
+                            </Button>
+                            <Button size="small" onClick={() => bulkExpose(false)}>
+                                批量隐藏
+                            </Button>
+                            <Button size="small" danger onClick={bulkDelete}>
+                                删除
+                            </Button>
+                            <Button size="small" type="text" onClick={() => setSelectedKeys([])}>
+                                取消
+                            </Button>
+                        </span>
+                    ) : (
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            {visible.length === rows.length ? `共 ${rows.length} 条` : `筛选出 ${visible.length} 条 / 共 ${rows.length}`}
+                        </Typography.Text>
+                    )}
+                </div>
+
+                <Table<EngineModel>
+                    size="small"
+                    rowKey="id"
+                    rowSelection={{
+                        selectedRowKeys: selectedKeys,
+                        preserveSelectedRowKeys: true,
+                        onChange: (keys) => setSelectedKeys(keys as string[]),
+                    }}
+                    loading={loading}
+                    dataSource={visible}
+                    tableLayout="fixed"
+                    scroll={{ x: 1120 }}
+                    pagination={{ pageSize: 20, hideOnSinglePage: true, showSizeChanger: false }}
+                    locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的模型" /> }}
+                    onRow={(row) => ({
+                        onClick: () => setOpened(row),
+                        className: opened?.id === row.id ? "row-active" : undefined,
+                        style: { cursor: "pointer" },
+                    })}
+                    columns={[
+                        {
+                            title: "模型",
+                            dataIndex: "name",
+                            width: 380,
+                            ellipsis: true,
+                            render: (_, row) => (
+                                <div className="model-cell">
+                                    <Tooltip title={row.name} mouseEnterDelay={0.4}>
+                                        <span className="model-name">{shortName(row.name)}</span>
+                                    </Tooltip>
+                                    {row.alias ? (
+                                        <Tag className="mini-tag" color="cyan">
+                                            {row.alias}
+                                        </Tag>
+                                    ) : null}
+                                    <Tag className="mini-tag" color={row.origin === "workflow-seed" ? undefined : "geekblue"}>
+                                        {row.origin === "workflow-seed" ? "默认" : "自建"}
                                     </Tag>
-                                ))}
-                            </Space>
-                        ),
-                    },
-                    {
-                        title: "场景路由",
-                        width: 250,
-                        render: (_, row) => (
-                            <Space direction="vertical" size={0}>
-                                {SCENARIOS.map((scenario) => (
-                                    <Typography.Text key={scenario} type="secondary" style={{ fontSize: 12 }}>
-                                        {SCENARIO_LABEL[scenario]} → {row.routing_resolved?.[scenario] ?? "—"}
-                                    </Typography.Text>
-                                ))}
-                            </Space>
-                        ),
-                    },
-                    {
-                        title: "输入槽",
-                        width: 150,
-                        render: (_, row) => (
-                            <Space size={4} wrap>
-                                {row.inputs?.images ? <Tag color="blue">图 ×{row.inputs.images}</Tag> : null}
-                                {row.inputs?.videos ? <Tag color="purple">视频 ×{row.inputs.videos}</Tag> : null}
-                                {row.inputs?.audios ? <Tag color="gold">音频 ×{row.inputs.audios}</Tag> : null}
-                                {!row.inputs?.images && !row.inputs?.videos && !row.inputs?.audios ? <Typography.Text type="secondary">纯文本</Typography.Text> : null}
-                            </Space>
-                        ),
-                    },
-                    { title: "暴露", width: 70, render: (_, row) => <Switch size="small" checked={row.exposed} onChange={(exposed) => patch(row.id, { exposed })} /> },
-                    {
-                        title: "",
-                        width: 150,
-                        render: (_, row) => (
-                            <Space size={2}>
-                                <Button size="small" type="link" onClick={() => setOpened(row)}>
-                                    编辑
-                                </Button>
-                                <Button
-                                    size="small"
-                                    type="link"
-                                    icon={<CopyOutlined />}
-                                    onClick={() =>
-                                        api
-                                            .duplicateModel(row.id)
-                                            .then(() => {
-                                                message.success("已复制");
-                                                load();
-                                            })
-                                            .catch((error: Error) => message.error(error.message))
-                                    }
-                                >
-                                    复制
-                                </Button>
-                                <Popconfirm
-                                    title={`删除模型 ${row.name}？`}
-                                    onConfirm={() =>
-                                        api
-                                            .deleteModel(row.id)
-                                            .then(() => {
-                                                message.success("已删除");
-                                                load();
-                                            })
-                                            .catch((error: Error) => message.error(error.message))
-                                    }
-                                >
-                                    <Button size="small" type="link" danger>
-                                        删除
-                                    </Button>
-                                </Popconfirm>
-                            </Space>
-                        ),
-                    },
-                ]}
-            />
+                                </div>
+                            ),
+                        },
+                        {
+                            title: "能力",
+                            width: 88,
+                            render: (_, row) => {
+                                const key = (row.capability_resolved ?? row.capability ?? "workflow") as ModelCapability;
+                                return <span className={`cap-chip cap-${key}`}>{CAP_META[key].label}</span>;
+                            },
+                        },
+                        {
+                            title: "工作流",
+                            width: 320,
+                            ellipsis: true,
+                            render: (_, row) => {
+                                const list = row.workflows ?? [];
+                                const first = list[0];
+                                if (first && shortName(first) === shortName(row.name) && list.length === 1) {
+                                    return (
+                                        <Tooltip title={first} mouseEnterDelay={0.3}>
+                                            <span className="io-none">同上</span>
+                                        </Tooltip>
+                                    );
+                                }
+                                return (
+                                    <Tooltip title={list.join("、")} mouseEnterDelay={0.3}>
+                                        <Space size={4}>
+                                            <span className="wf-name">{first ? shortName(first) : "—"}</span>
+                                            {list.length > 1 ? <Tag className="mini-tag">{`+${list.length - 1}`}</Tag> : null}
+                                            {(row.missing ?? []).length ? (
+                                                <Tag className="mini-tag" color="red">
+                                                    缺失
+                                                </Tag>
+                                            ) : null}
+                                        </Space>
+                                    </Tooltip>
+                                );
+                            },
+                        },
+                        {
+                            title: "场景路由",
+                            width: 92,
+                            render: (_, row) => {
+                                const routing = row.routing_resolved;
+                                const values = SCENARIOS.map((scenario) => routing?.[scenario] ?? null);
+                                const unified = values[0] && values.every((value) => value === values[0]);
+                                if (unified) {
+                                    return (
+                                        <Tooltip title={`纯文本 / 单图 / 多图 都走 ${values[0]}`} mouseEnterDelay={0.3}>
+                                            <span className="route-unified">统一</span>
+                                        </Tooltip>
+                                    );
+                                }
+                                return (
+                                    <Space size={4}>
+                                        {SCENARIOS.map((scenario, index) => (
+                                            <Tooltip
+                                                key={scenario}
+                                                title={`${SCENARIO_META[scenario].label} → ${values[index] ?? "不支持"}`}
+                                                mouseEnterDelay={0.2}
+                                            >
+                                                <span className={`route-chip ${values[index] ? "" : "route-chip-off"}`}>{SCENARIO_META[scenario].short}</span>
+                                            </Tooltip>
+                                        ))}
+                                    </Space>
+                                );
+                            },
+                        },
+                        {
+                            title: "输入",
+                            width: 148,
+                            render: (_, row) => {
+                                const inputs = row.inputs;
+                                const parts = [
+                                    inputs?.images ? `图×${inputs.images}` : null,
+                                    inputs?.videos ? `视×${inputs.videos}` : null,
+                                    inputs?.audios ? `音×${inputs.audios}` : null,
+                                ].filter(Boolean) as string[];
+                                if (!parts.length) return <span className="io-none">纯文本</span>;
+                                return (
+                                    <Tooltip title={`图片输入槽 ${inputs?.images ?? 0} 个 · 视频 ${inputs?.videos ?? 0} 个 · 音频 ${inputs?.audios ?? 0} 个`} mouseEnterDelay={0.3}>
+                                        <span className="io-text">{parts.join(" · ")}</span>
+                                    </Tooltip>
+                                );
+                            },
+                        },
+                        {
+                            title: "暴露",
+                            width: 74,
+                            render: (_, row) => (
+                                <span onClick={(event) => event.stopPropagation()}>
+                                    <Tooltip title={row.exposed ? "出现在 /v1/models，调用方能用" : "已隐藏，调用方看不到"} mouseEnterDelay={0.3}>
+                                        <Switch size="small" checked={row.exposed} onChange={(exposed) => patch(row.id, { exposed })} />
+                                    </Tooltip>
+                                </span>
+                            ),
+                        },
+                        {
+                            title: "",
+                            width: 44,
+                            render: (_, row) => (
+                                <span onClick={(event) => event.stopPropagation()}>
+                                    <Dropdown
+                                        trigger={["click"]}
+                                        menu={{
+                                            items: [
+                                                { key: "edit", icon: <EditOutlined />, label: "编辑" },
+                                                { key: "copy", icon: <CopyOutlined />, label: "复制一个" },
+                                                { type: "divider" },
+                                                { key: "delete", icon: <DeleteOutlined />, label: "删除", danger: true },
+                                            ],
+                                            onClick: ({ key }) => {
+                                                if (key === "edit") setOpened(row);
+                                                if (key === "copy") duplicate(row);
+                                                if (key === "delete") remove(row);
+                                            },
+                                        }}
+                                    >
+                                        <Button type="text" size="small" icon={<MoreOutlined />} />
+                                    </Dropdown>
+                                </span>
+                            ),
+                        },
+                    ]}
+                />
+            </div>
 
-            <Modal open={creating} title="新建模型" onCancel={() => setCreating(false)} onOk={create} okText="创建" destroyOnHidden>
+            <Modal open={creating} title="新建模型" onCancel={() => setCreating(false)} onOk={create} okText="创建" destroyOnHidden width={520}>
                 <Form form={form} layout="vertical" initialValues={{ exposed: true }}>
-                    <Form.Item name="name" label="模型名（调用时用的 id）" rules={[{ required: true, message: "填个名字" }]}>
-                        <Input placeholder="例如 h3-fast" />
+                    <Form.Item name="name" label="模型名（调用时用的 model）" rules={[{ required: true, message: "填个名字" }]}>
+                        <Input placeholder="例如 t2i-fast" />
                     </Form.Item>
                     <Form.Item name="workflows" label="绑定工作流（可多选）" rules={[{ required: true, message: "至少选一个工作流" }]}>
                         <Select mode="multiple" options={workflowOptions} showSearch optionFilterProp="label" placeholder="选工作流" />
                     </Form.Item>
-                    <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
-                        场景路由默认全部指向第一个工作流；建完后在「编辑」里可以按纯文本/单图/多图分别指定，并给场景加参数覆盖。
-                    </Typography.Paragraph>
                     <Form.Item name="description" label="描述">
-                        <Input.TextArea rows={2} />
+                        <Input.TextArea rows={2} placeholder="给调用方看的说明，可留空" />
                     </Form.Item>
-                    <Form.Item name="exposed" label="对外暴露（出现在 /v1/models）" valuePropName="checked">
+                    <Form.Item name="exposed" label="出现在 /v1/models" valuePropName="checked" style={{ marginBottom: 0 }}>
                         <Switch />
                     </Form.Item>
                 </Form>
             </Modal>
 
-            <Drawer width={680} open={Boolean(opened)} title={opened ? `模型：${opened.name}` : ""} onClose={() => setOpened(null)}>
+            <Drawer
+                width={620}
+                open={Boolean(opened)}
+                onClose={() => setOpened(null)}
+                title={
+                    opened ? (
+                        <Space size={8}>
+                            <span>{shortName(opened.name)}</span>
+                            <Tag color={CAP_META[(opened.capability_resolved ?? "workflow") as ModelCapability].color}>
+                                {CAP_META[(opened.capability_resolved ?? "workflow") as ModelCapability].label}
+                            </Tag>
+                        </Space>
+                    ) : (
+                        ""
+                    )
+                }
+            >
                 {opened ? (
-                    <Space direction="vertical" size={12} style={{ width: "100%" }}>
-                        <Space wrap>
-                            <Tag color={CAP_COLOR[opened.capability_resolved]}>{opened.capability_resolved}</Tag>
-                            <Typography.Text type="secondary" copyable={{ text: opened.id }}>
-                                {opened.id}
-                            </Typography.Text>
-                            {opened.origin === "workflow-seed" ? <Tag>由工作流自动生成</Tag> : <Tag color="geekblue">自建</Tag>}
-                        </Space>
-                        <Space size={4} wrap>
-                            <Typography.Text type="secondary">改名</Typography.Text>
-                            <Input
-                                style={{ width: 220 }}
-                                defaultValue={opened.name}
-                                onBlur={(event) => {
-                                    const name = event.target.value.trim();
-                                    if (name && name !== opened.name) patch(opened.id, { name });
-                                }}
-                            />
-                            <Typography.Text type="secondary">别名</Typography.Text>
-                            <Input
-                                style={{ width: 180 }}
-                                defaultValue={opened.alias ?? ""}
-                                placeholder="调用时也可用"
-                                onBlur={(event) => patch(opened.id, { alias: event.target.value.trim() })}
-                            />
-                        </Space>
-                        <Space size={4} wrap>
-                            <Typography.Text type="secondary">能力覆盖</Typography.Text>
-                            <Select
-                                size="small"
-                                style={{ width: 130 }}
-                                value={opened.capability_resolved}
-                                onChange={(capability) => patch(opened.id, { capability })}
-                                options={CAPS.filter((item) => item.value !== "all").map((item) => ({ value: item.value, label: item.label }))}
-                            />
-                            <Typography.Text type="secondary">（默认按输出节点判定）</Typography.Text>
-                        </Space>
-
-                        <Typography.Text strong>场景路由</Typography.Text>
-                        {SCENARIOS.map((scenario) => (
-                            <Space key={scenario} size={6} style={{ width: "100%" }}>
-                                <Tag style={{ width: 64, textAlign: "center" }}>{SCENARIO_LABEL[scenario]}</Tag>
-                                <Select
-                                    style={{ width: 340 }}
-                                    value={opened.routing_resolved?.[scenario] ?? undefined}
-                                    onChange={(workflow) => patch(opened.id, { routing: { ...opened.routing, [scenario]: workflow } })}
-                                    options={workflowOptions}
-                                    showSearch
-                                    optionFilterProp="label"
-                                    allowClear
-                                />
-                            </Space>
-                        ))}
-
-                        <Typography.Text strong>参数覆盖（按场景，JSON）</Typography.Text>
-                        {SCENARIOS.map((scenario) => (
-                            <Space key={`p-${scenario}`} size={6} style={{ width: "100%", alignItems: "flex-start" }}>
-                                <Tag style={{ width: 64, textAlign: "center" }}>{SCENARIO_LABEL[scenario]}</Tag>
-                                <Input.TextArea
-                                    style={{ width: 480, fontFamily: "monospace" }}
-                                    rows={2}
-                                    placeholder='{"seed": 999}'
-                                    defaultValue={opened.params?.[scenario] ? JSON.stringify(opened.params[scenario]) : ""}
+                    <div className="drawer-sections">
+                        <section className="panel">
+                            <div className="panel-title">基本</div>
+                            <div className="kv">
+                                <span className="kv-label">模型名</span>
+                                <Input
+                                    defaultValue={opened.name}
                                     onBlur={(event) => {
-                                        const text = event.target.value.trim();
-                                        let parsed: Record<string, unknown> | undefined;
-                                        if (text) {
-                                            try {
-                                                parsed = JSON.parse(text) as Record<string, unknown>;
-                                            } catch {
-                                                message.error("参数覆盖不是合法 JSON");
-                                                return;
-                                            }
-                                        }
-                                        patch(opened.id, { params: { ...opened.params, [scenario]: parsed } });
+                                        const name = event.target.value.trim();
+                                        if (name && name !== opened.name) patch(opened.id, { name });
                                     }}
                                 />
-                            </Space>
-                        ))}
+                            </div>
+                            <div className="kv">
+                                <span className="kv-label">别名</span>
+                                <Input
+                                    defaultValue={opened.alias ?? ""}
+                                    placeholder="可选，调用时也能用"
+                                    onBlur={(event) => patch(opened.id, { alias: event.target.value.trim() })}
+                                />
+                            </div>
+                            <div className="kv">
+                                <span className="kv-label">能力</span>
+                                <Select
+                                    value={(opened.capability_resolved ?? "workflow") as ModelCapability}
+                                    onChange={(capability) => patch(opened.id, { capability })}
+                                    options={CAPS.filter((item) => item.value !== "all").map((item) => ({ value: item.value, label: item.label }))}
+                                    style={{ width: 160 }}
+                                />
+                                <span className="kv-hint">默认按输出节点判定</span>
+                            </div>
+                            <div className="kv">
+                                <span className="kv-label">暴露</span>
+                                <Switch checked={opened.exposed} onChange={(exposed) => patch(opened.id, { exposed })} />
+                                <span className="kv-hint">{opened.exposed ? "出现在 /v1/models" : "调用方看不到它"}</span>
+                            </div>
+                            <div className="kv">
+                                <span className="kv-label">ID</span>
+                                <Typography.Text type="secondary" copyable={{ text: opened.id }} style={{ fontSize: 12 }}>
+                                    {opened.id}
+                                </Typography.Text>
+                            </div>
+                        </section>
 
-                        <Typography.Text strong>输出节点（主工作流）</Typography.Text>
-                        <Space wrap>
+                        <section className="panel">
+                            <div className="panel-title">场景路由</div>
+                            <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 10 }}>
+                                参考图 0 张走「纯文本」，1 张走「单图」，2 张及以上走「多图」；留空表示不支持该场景。
+                            </Typography.Paragraph>
+                            {SCENARIOS.map((scenario) => (
+                                <div className="kv" key={scenario}>
+                                    <span className="kv-label">{SCENARIO_META[scenario].label}</span>
+                                    <Select
+                                        style={{ flex: 1 }}
+                                        value={opened.routing_resolved?.[scenario] ?? undefined}
+                                        onChange={(workflow) => patch(opened.id, { routing: { ...opened.routing, [scenario]: workflow } })}
+                                        options={workflowOptions}
+                                        showSearch
+                                        optionFilterProp="label"
+                                        allowClear
+                                        placeholder="不支持"
+                                    />
+                                </div>
+                            ))}
+                        </section>
+
+                        <section className="panel">
+                            <div className="panel-title">参数覆盖</div>
+                            <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 10 }}>
+                                按场景给字段默认值（JSON，键是字段 id）；调用方显式传的同名字段优先。
+                            </Typography.Paragraph>
+                            {SCENARIOS.map((scenario) => (
+                                <div className="kv" key={`p-${scenario}`}>
+                                    <span className="kv-label">{SCENARIO_META[scenario].label}</span>
+                                    <Input.TextArea
+                                        className="mono"
+                                        autoSize={{ minRows: 2, maxRows: 6 }}
+                                        placeholder='{"seed": 999}'
+                                        defaultValue={opened.params?.[scenario] ? JSON.stringify(opened.params[scenario]) : ""}
+                                        onBlur={(event) => {
+                                            const text = event.target.value.trim();
+                                            let parsed: Record<string, unknown> | undefined;
+                                            if (text) {
+                                                try {
+                                                    parsed = JSON.parse(text) as Record<string, unknown>;
+                                                } catch {
+                                                    message.error("参数覆盖不是合法 JSON");
+                                                    return;
+                                                }
+                                            }
+                                            patch(opened.id, { params: { ...opened.params, [scenario]: parsed } });
+                                        }}
+                                    />
+                                </div>
+                            ))}
+                        </section>
+
+                        <section className="panel">
+                            <div className="panel-title">输出节点（主工作流）</div>
                             {(opened.output_nodes ?? []).length ? (
-                                opened.output_nodes.map((node) => (
-                                    <Tag key={node.id}>
-                                        {node.id} · {node.classType}
-                                    </Tag>
-                                ))
+                                <Space size={6} wrap>
+                                    {(opened.output_nodes ?? []).map((node) => (
+                                        <Tag key={node.id} className="mono-tag">
+                                            节点 {node.id} · {node.classType}
+                                        </Tag>
+                                    ))}
+                                </Space>
                             ) : (
-                                <Typography.Text type="secondary">主工作流缺失或没有输出节点</Typography.Text>
+                                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                    主工作流缺失或没有输出节点
+                                </Typography.Text>
                             )}
-                        </Space>
-                    </Space>
+                        </section>
+                    </div>
+                ) : null}
+                {opened ? (
+                    <div className="drawer-footer">
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            改动即时保存（失焦即生效）
+                        </Typography.Text>
+                        <Button onClick={() => setOpened(null)}>完成</Button>
+                    </div>
                 ) : null}
             </Drawer>
-        </Space>
+        </div>
     );
 }

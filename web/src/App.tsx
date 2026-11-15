@@ -1,7 +1,16 @@
 import { useEffect, useState } from "react";
-import { Layout, Menu, Input, Button, Space, Tag, Typography, Alert, App as AntApp } from "antd";
+import { Alert, App as AntApp, Button, Input, Layout, Menu, Popover, Space, Typography } from "antd";
 import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { DatabaseOutlined, ThunderboltOutlined, ReloadOutlined, CloudServerOutlined, HistoryOutlined, ClusterOutlined } from "@ant-design/icons";
+import {
+    ApiOutlined,
+    CloudServerOutlined,
+    ClusterOutlined,
+    DatabaseOutlined,
+    HistoryOutlined,
+    ReloadOutlined,
+    SettingOutlined,
+    ThunderboltOutlined,
+} from "@ant-design/icons";
 
 import { api, getToken, setToken } from "./api";
 import { LibraryPage } from "./pages/LibraryPage";
@@ -12,6 +21,15 @@ import { InstancesPage } from "./pages/InstancesPage";
 import { LogsPage } from "./pages/LogsPage";
 import { ModelsPage } from "./pages/ModelsPage";
 
+const NAV = [
+    { key: "library", path: "/", icon: <DatabaseOutlined />, label: "工作流库" },
+    { key: "models", path: "/models", icon: <ClusterOutlined />, label: "模型" },
+    { key: "tasks", path: "/tasks", icon: <ThunderboltOutlined />, label: "任务" },
+    { key: "runninghub", path: "/runninghub", icon: <CloudServerOutlined />, label: "RunningHub" },
+    { key: "instances", path: "/instances", icon: <ApiOutlined />, label: "实例" },
+    { key: "logs", path: "/logs", icon: <HistoryOutlined />, label: "生成日志" },
+];
+
 export function App() {
     const { message } = AntApp.useApp();
     const location = useLocation();
@@ -20,6 +38,7 @@ export function App() {
     const [health, setHealth] = useState<{ comfyui: string; data_dir: string; stale?: boolean } | null>(null);
     const [healthError, setHealthError] = useState("");
     const [nonce, setNonce] = useState(0);
+    const [settingsOpen, setSettingsOpen] = useState(false);
 
     const probe = () => {
         api.health()
@@ -35,71 +54,88 @@ export function App() {
 
     useEffect(probe, [nonce, tokenDraft]);
 
-    const selected = [location.pathname.startsWith("/tasks") ? "tasks" : location.pathname.startsWith("/runninghub") ? "runninghub" : location.pathname.startsWith("/instances") ? "instances" : location.pathname.startsWith("/logs") ? "logs" : location.pathname.startsWith("/models") ? "models" : "library"];
+    const active = NAV.find((item) => (item.path === "/" ? location.pathname === "/" : location.pathname.startsWith(item.path)))?.key ?? "library";
+    const applyToken = () => {
+        setToken(tokenDraft);
+        setNonce((value) => value + 1);
+    };
 
     return (
-        <Layout style={{ minHeight: "100vh" }}>
-            <Layout.Header className="engine-header" style={{ background: "#181b22", borderBottom: "1px solid #2a2f3a" }}>
-                <Typography.Text strong style={{ fontSize: 15, whiteSpace: "nowrap" }}>
-                    media-engine 控制台
-                </Typography.Text>
-                <Typography.Text type={health ? "success" : "danger"} style={{ whiteSpace: "nowrap" }}>
-                    {health ? `ComfyUI ${health.comfyui}` : healthError ? `连接失败：${healthError}` : "连接中…"}
-                </Typography.Text>
+        <Layout className="engine-shell">
+            <Layout.Header className="engine-header">
+                <div className="brand">
+                    <span className="brand-dot" />
+                    media-engine
+                </div>
+                <span className={`status-pill ${health ? "" : "off"}`} title={healthError || undefined}>
+                    <span className="dot" />
+                    {health ? `ComfyUI ${health.comfyui.replace(/^https?:\/\//, "")}` : healthError ? `连接失败` : "连接中…"}
+                </span>
                 <span className="grow" />
-                <Space>
-                    {health?.data_dir ? <Tag>{health.data_dir}</Tag> : null}
-                    <Input.Password
-                        style={{ width: 220 }}
-                        placeholder="MEDIA_ENGINE_TOKEN（可留空）"
-                        value={tokenDraft}
-                        onChange={(event) => setTokenDraft(event.target.value)}
-                        onBlur={() => {
-                            setToken(tokenDraft);
-                            setNonce((value) => value + 1);
-                        }}
-                        onPressEnter={() => {
-                            setToken(tokenDraft);
-                            setNonce((value) => value + 1);
-                        }}
-                    />
+                <Space size={6}>
+                    <Popover
+                        trigger="click"
+                        open={settingsOpen}
+                        onOpenChange={setSettingsOpen}
+                        placement="bottomRight"
+                        title="接 口 设 置"
+                        content={
+                            <div style={{ width: 340, display: "flex", flexDirection: "column", gap: 10 }}>
+                                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                    令牌只存在这台机器的浏览器里；数据目录由服务端决定。
+                                </Typography.Text>
+                                <Input.Password
+                                    placeholder="MEDIA_ENGINE_TOKEN（可留空）"
+                                    value={tokenDraft}
+                                    onChange={(event) => setTokenDraft(event.target.value)}
+                                    onPressEnter={() => {
+                                        applyToken();
+                                        setSettingsOpen(false);
+                                    }}
+                                />
+                                <Space size={8} wrap>
+                                    <Button size="small" type="primary" onClick={() => { applyToken(); setSettingsOpen(false); }}>
+                                        保存并重连
+                                    </Button>
+                                    {health?.data_dir ? (
+                                        <Typography.Text type="secondary" style={{ fontSize: 11 }} copyable={{ text: health.data_dir }}>
+                                            {health.data_dir}
+                                        </Typography.Text>
+                                    ) : null}
+                                </Space>
+                            </div>
+                        }
+                    >
+                        <Button type="text" icon={<SettingOutlined />} />
+                    </Popover>
                     <Button
+                        type="text"
                         icon={<ReloadOutlined />}
+                        title="刷新"
                         onClick={() => {
-                            setToken(tokenDraft);
-                            setNonce((value) => value + 1);
+                            applyToken();
                             message.success("已刷新");
                         }}
-                    >
-                        刷新
-                    </Button>
+                    />
                 </Space>
             </Layout.Header>
             <Layout>
-                <Layout.Sider width={188} theme="dark" style={{ borderRight: "1px solid #2a2f3a" }}>
+                <Layout.Sider className="engine-sider" width={196} theme="dark">
                     <Menu
                         mode="inline"
-                        selectedKeys={selected}
-                        style={{ background: "transparent", borderInlineEnd: "none" }}
-                        items={[
-                            { key: "library", icon: <DatabaseOutlined />, label: <Link to="/">工作流库</Link> },
-                            { key: "models", icon: <ClusterOutlined />, label: <Link to="/models">模型</Link> },
-                            { key: "tasks", icon: <ThunderboltOutlined />, label: <Link to="/tasks">任务</Link> },
-                            { key: "runninghub", icon: <CloudServerOutlined />, label: <Link to="/runninghub">RunningHub</Link> },
-                            { key: "instances", icon: <CloudServerOutlined />, label: <Link to="/instances">实例</Link> },
-                            { key: "logs", icon: <HistoryOutlined />, label: <Link to="/logs">生成日志</Link> },
-                        ]}
-                        onClick={({ key }) => navigate(`/${key === "library" ? "" : key}`)}
+                        selectedKeys={[active]}
+                        items={NAV.map((item) => ({ key: item.key, icon: item.icon, label: <Link to={item.path}>{item.label}</Link> }))}
+                        onClick={({ key }) => navigate(NAV.find((item) => item.key === key)?.path ?? "/")}
                     />
                 </Layout.Sider>
-                <Layout.Content style={{ padding: 16 }}>
+                <Layout.Content className="engine-content">
                     {health?.stale ? (
                         <Alert
                             type="error"
                             showIcon
-                            style={{ marginBottom: 12 }}
-                            message="服务端在跑旧构建，页面可能出现空白或报错"
-                            description="磁盘上的 dist 比这个进程新（前端已更新、服务端还是旧的）。重启引擎进程即可：停止 8300 端口上的 node，再执行 start-engine.bat。"
+                            style={{ marginBottom: 14 }}
+                            message="服务端在跑旧构建，页面可能空白或报错"
+                            description="磁盘上的 dist 比这个进程新（前端已更新、服务端还是旧的）。重启引擎进程即可：停掉 8300 端口上的 node，再执行 start-engine.bat。"
                         />
                     ) : null}
                     <Routes>
