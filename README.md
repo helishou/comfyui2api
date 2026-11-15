@@ -78,3 +78,50 @@ MEDIA_ENGINE_TOKEN=secret node dist/cli/serve.js serve --port 8189 --comfy http:
 - 多 Clip 状态机（H3 分段编排、确认占位、画布回写）按解耦边界留在客户端侧；引擎只接受一次 `/v1/videos` 请求
 - RunningHub 云端档案的 HTTP 面（现在是设置表注入，还没有 `/v1/...` 入口）
 - HTTP 层尚未实现限流、并发上限与任务清理策略（画布侧的那套配额逻辑没有搬进来）
+
+## 平时怎么跑
+
+### 1) 跟随 ComfyUI 启停（推荐）
+
+`integrations/comfyui-node/` 是一个**服务型自定义节点**（不提供节点类，只在 import 时
+拉起引擎、ComfyUI 退出时停掉它）。装一次即可：
+
+```bash
+# 把整个目录复制进 ComfyUI 的 custom_nodes
+xcopy /E /I integrations\comfyui-node "D:\ComfyUIV16\ComfyUI\custom_nodes\comfyui-media-engine"
+```
+
+然后重启 ComfyUI。行为：
+- 引擎已在监听（比如手动起过）→ 只做健康检查，不重复拉起；
+- 只有它自己拉起的进程才会被停掉，不误杀别人的；
+- 引擎崩溃会自动重启（10 秒内发现，最多 5 次）；
+- 日志：`<ComfyUI user dir>/media-engine.log` 与 `media-engine-stdout.log`。
+
+环境变量（可不设）：
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `MEDIA_ENGINE_HOME` | `E:\无限画布\media-engine` | 引擎目录 |
+| `MEDIA_ENGINE_PORT` | `8300` | 引擎端口 |
+| `MEDIA_ENGINE_TOKEN` | 空 | 令牌（留空只建议本机用） |
+
+### 2) 手动起停
+
+```bash
+start-engine.bat      # 隐藏窗口起服务，默认 8300
+stop-engine.bat       # 按端口停，不碰其他 node 进程
+```
+
+### 3) 开机自启（不用 ComfyUI 时）
+
+```powershell
+schtasks /create /tn "media-engine" /tr "\"E:\无限画布\media-engine\start-engine.bat\"" /sc onlogon /rl highest
+```
+
+删除：`schtasks /delete /tn "media-engine" /f`
+
+### 开发/改前端
+
+```bash
+npm run dev:web      # Vite 5273，/api 反代到 8300
+npm run build        # tsc + vite → dist/web，serve 自动托管
+```
