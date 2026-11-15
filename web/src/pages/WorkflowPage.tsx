@@ -20,7 +20,7 @@ import {
     Tag,
     Typography,
 } from "antd";
-import { ArrowLeftOutlined, PlayCircleOutlined, ReloadOutlined, SaveOutlined, StopOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, ExportOutlined, PlayCircleOutlined, ReloadOutlined, SaveOutlined, StopOutlined } from "@ant-design/icons";
 
 import { api, mediaUrl, type FlatNode, type GenerationLog, type RunningHubProfile, type TaskSummary, type WorkflowDetail, type WorkflowFieldCfg } from "../api";
 import { Upload } from "antd";
@@ -405,6 +405,22 @@ export function WorkflowPage() {
         </Space>
     );
 
+    const openInComfy = () =>
+        api
+            .openInComfy(name)
+            .then((result) => {
+                if (!result.ok) {
+                    message.warning(result.error ?? "打不开");
+                    if (result.url) window.open(result.url, "_blank");
+                    return;
+                }
+                if (result.url) window.open(result.url, "_blank");
+                if (result.pushed) message.success(`已在 ComfyUI 打开：${result.file}`);
+                else if (result.written) message.info(`已写入 ${result.file}（${result.pushError ?? "无自动推送"}），在 ComfyUI 里 File → Load 载入`);
+                else message.warning(result.pushError ?? "已推送，但 ComfyUI 页面没开");
+            })
+            .catch((error: Error) => message.error(error.message));
+
     return (
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
             <Space wrap>
@@ -420,6 +436,9 @@ export function WorkflowPage() {
                 {detail.builtin ? <Tag color="blue">内置</Tag> : null}
                 {dirty ? <Tag color="orange">未保存</Tag> : null}
                 <Space size={6} style={{ marginLeft: "auto" }}>
+                    <Button icon={<ExportOutlined />} onClick={openInComfy} title="把这份节点图写进 ComfyUI 并在浏览器里打开">
+                        在 ComfyUI 打开
+                    </Button>
                     <Button icon={<ReloadOutlined />} onClick={load}>
                         重新读取
                     </Button>

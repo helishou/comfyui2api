@@ -37,6 +37,23 @@
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
 
+## 在 ComfyUI 里打开工作流
+
+详情页右上角「在 ComfyUI 打开」→ `POST /api/workflows/{name}/open-in-comfyui`，两步：
+
+1. **写盘**：UI 原图（`nodes`/`links`）写进 `<comfy_root>/user/default/workflows/<file>`，
+   重启 ComfyUI 后 `File → Load` 里仍在；
+2. **推送**：把 **API 格式**图 POST 给伴生扩展 `POST /infinite-canvas/open-workflow`
+   （`custom_nodes/infinite-canvas-open-workflow`），已连接的浏览器直接载入，不用手动 Load。
+
+要点：
+
+- 只有 **UI 原图** 能写盘。库里如果是 API 图（`id → {class_type}`），写进工作流目录只会得到一个打不开的
+  文件，所以接口返回 `reason: "api-only"` 而不是制造垃圾文件；这种情况只能靠伴生扩展推送。
+- 推送失败不影响写盘（ComfyUI 没开 → `pushed:false` + `pushError`），前端提示 File → Load。
+- 远程实例写不了别人的磁盘 → `reason: "remote"`，前端走导出下载。
+- 实例根目录在「实例」页登记（`~/.media-engine/comfyui-instances.json` 的 `roots`），没登记报 `no-root`。
+
 ## 接入 OpenAI 兼容的上游模型
 
 模型有两种驱动，同在一张模型表里（`driver` 字段）：
@@ -205,6 +222,23 @@ schtasks /create /tn "media-engine" /tr "\"E:\无限画布\media-engine\start-en
   调用方行为不变。
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
+
+## 在 ComfyUI 里打开工作流
+
+详情页右上角「在 ComfyUI 打开」→ `POST /api/workflows/{name}/open-in-comfyui`，两步：
+
+1. **写盘**：UI 原图（`nodes`/`links`）写进 `<comfy_root>/user/default/workflows/<file>`，
+   重启 ComfyUI 后 `File → Load` 里仍在；
+2. **推送**：把 **API 格式**图 POST 给伴生扩展 `POST /infinite-canvas/open-workflow`
+   （`custom_nodes/infinite-canvas-open-workflow`），已连接的浏览器直接载入，不用手动 Load。
+
+要点：
+
+- 只有 **UI 原图** 能写盘。库里如果是 API 图（`id → {class_type}`），写进工作流目录只会得到一个打不开的
+  文件，所以接口返回 `reason: "api-only"` 而不是制造垃圾文件；这种情况只能靠伴生扩展推送。
+- 推送失败不影响写盘（ComfyUI 没开 → `pushed:false` + `pushError`），前端提示 File → Load。
+- 远程实例写不了别人的磁盘 → `reason: "remote"`，前端走导出下载。
+- 实例根目录在「实例」页登记（`~/.media-engine/comfyui-instances.json` 的 `roots`），没登记报 `no-root`。
 
 ## 接入 OpenAI 兼容的上游模型
 

@@ -1,5 +1,6 @@
 import type { WorkflowConfig } from "../contracts.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
+import { openInComfy } from "../comfyui/open-in-comfy.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import type { Engine } from "./engine.js";
 
@@ -101,7 +102,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
 
     if (path.startsWith(NAME_PREFIX)) {
         const rest = path.slice(NAME_PREFIX.length);
-        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes)$/.exec(rest);
+        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|open-in-comfyui)$/.exec(rest);
         const rawName = suffix ? rest.slice(0, -suffix[0].length) : rest;
         const name = decode(rawName);
         if (!name) return error(400, "缺少工作流名");
@@ -144,6 +145,11 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         if (suffix?.[1] === "combo-options" && method === "GET") {
             const options = await engine.workflows.getComboOptions(name, engine.bridge);
             return { status: 200, body: { options } };
+        }
+        if (suffix?.[1] === "open-in-comfyui" && method === "POST") {
+            const result = await openInComfy(engine, name);
+            if (!result.ok) return { status: result.reason === "no-workflow" ? 404 : 503, body: result };
+            return { status: 200, body: result };
         }
         if (suffix?.[1] === "export" && method === "GET") {
             const exported = await engine.workflows.exportPackage(name);

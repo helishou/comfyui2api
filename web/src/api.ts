@@ -166,6 +166,11 @@ export const api = {
     rename: (name: string, title: string) => call<{ name: string; title: string }>(`/api/workflows/${encodeURIComponent(name)}/title`, { method: "PUT", body: JSON.stringify({ title }) }),
     remove: (name: string) => call<{ ok: boolean }>(`/api/workflows/${encodeURIComponent(name)}`, { method: "DELETE" }),
     exportPackage: (name: string) => call<Record<string, unknown>>(`/api/workflows/${encodeURIComponent(name)}/export`),
+    openInComfy: (name: string) =>
+        call<{ ok: boolean; url?: string; file?: string; path?: string; written?: boolean; pushed?: boolean; pushError?: string; reason?: string; error?: string }>(
+            `/api/workflows/${encodeURIComponent(name)}/open-in-comfyui`,
+            { method: "POST", body: JSON.stringify({}) },
+        ),
     run: (name: string, fields: Record<string, unknown>) => call<{ taskId: string }>(`/api/workflows/${encodeURIComponent(name)}/run`, { method: "POST", body: JSON.stringify({ fields }) }),
     tasks: (limit = 30) => call<{ data: TaskSummary[] }>(`/api/tasks?limit=${limit}`),
     task: (id: string) => call<TaskSummary & { events?: Array<{ at: number; type: string; data?: unknown }> }>(`/api/tasks/${encodeURIComponent(id)}`),
