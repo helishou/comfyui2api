@@ -67,6 +67,18 @@ test("控制台与工作流管理面：列表/详情/改配置/运行/任务/删
         const detailBody = await detail.json() as { workflow: Record<string, unknown>; config: { title: string; fields: unknown[] } };
         assert.ok(detailBody.workflow["1"], "详情必须带工作流图");
         assert.deepEqual(detailBody.config.fields, []);
+        assert.ok(Array.isArray((detailBody as unknown as { imageInputCounts: unknown }).imageInputCounts), "详情带 imageInputCounts，前端据此过滤参考图选择");
+
+        // 改标题（画布"双击重命名"走这条）
+        const renamed = await call(`/api/workflows/${name}/title`, { method: "PUT", body: JSON.stringify({ title: "改名·中文" }) });
+        assert.equal(renamed.status, 200);
+        assert.equal((await renamed.json() as { title: string }).title, "改名·中文");
+        const renamedDetail = await (await call(`/api/workflows/${name}`)).json() as { config: { title: string } };
+        assert.equal(renamedDetail.config.title, "改名·中文");
+
+        // combo 选项：假 ComfyUI 的 /object_info 为空，接口仍须回 {options:{}}
+        const combos = await (await call(`/api/workflows/${name}/combo-options`)).json() as { options: Record<string, unknown> };
+        assert.deepEqual(combos.options, {});
 
         // 改配置（标题 + 字段表 + 输出节点）
         const saved = await call(`/api/workflows/${name}/config`, {

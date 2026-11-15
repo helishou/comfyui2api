@@ -73,19 +73,25 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
 
     if (path === "/api/workflows/import" && method === "POST") {
         const payload = await body();
-        const imported = await engine.workflows.importPackage(String(payload.fallbackName ?? "imported.json"), payload.package ?? payload);
+        const fallbackName = String(payload.fallbackName ?? payload.name ?? "imported.json");
+        const imported = await engine.workflows.importPackage(fallbackName, payload.package ?? payload);
         return { status: 201, body: imported };
     }
 
     if (path.startsWith(NAME_PREFIX)) {
         const rest = path.slice(NAME_PREFIX.length);
-        const suffix = /\/(config|export|run|workflow)$/.exec(rest);
+        const suffix = /\/(config|export|run|workflow|title|combo-options)$/.exec(rest);
         const rawName = suffix ? rest.slice(0, -suffix[0].length) : rest;
         const name = decode(rawName);
         if (!name) return error(400, "缺少工作流名");
 
         if (!suffix && method === "GET") {
-            return { status: 200, body: await engine.workflows.get(name) };
+            const detail = await engine.workflows.get(name);
+            // 前端按 imageInputCounts 过滤参考图选择，能力跟 /v1/models/{id} 同源。
+            const raw = detail.workflow as Record<string, unknown>;
+            const workflow = Array.isArray(raw.nodes) ? (await import("../workflows/comfyui-workflow-conversion.js")).convertComfyWorkflowToApi(raw) : raw;
+            const media = (await import("../workflows/media-input-capability.js")).workflowMediaInputs(workflow, detail.config?.fields ?? [], detail.config?.outputNodes);
+            return { status: 200, body: { ...detail, imageInputCounts: media.imageCounts, imageInputFieldIds: media.images } };
         }
         if (!suffix && method === "DELETE") {
             await engine.workflows.delete(name);
@@ -101,6 +107,14 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             const config = (payload.config ?? payload) as WorkflowConfig;
             if (!config || typeof config !== "object" || !Array.isArray(config.fields)) return error(400, "config.fields 必须是数组");
             return { status: 200, body: await engine.workflows.saveConfig(name, config) };
+        }
+        if (suffix?.[1] === "title" && method === "PUT") {
+            const payload = await body();
+            return { status: 200, body: await engine.workflows.renameTitle(name, String(payload.title ?? "")) };
+        }
+        if (suffix?.[1] === "combo-options" && method === "GET") {
+            const options = await engine.workflows.getComboOptions(name, engine.bridge);
+            return { status: 200, body: { options } };
         }
         if (suffix?.[1] === "export" && method === "GET") {
             const exported = await engine.workflows.exportPackage(name);
