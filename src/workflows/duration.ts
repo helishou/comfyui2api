@@ -80,3 +80,28 @@ export function readDurationSeconds(
     }
     return null;
 }
+
+/**
+ * 一次运行里应用时长注入：把字段值里的秒数换算后写进工作流的时长输入，
+ * 并把手填的时长字段从本次运行字段表里摘掉（避免 buildParams 的 Math.round 抹掉小数秒）。
+ *
+ * 画布与独立服务共用这一个判定，避免两边各算一套导致同一个工作流出不同时长。
+ */
+export function applyWorkflowDuration(
+    workflow: Record<string, unknown>,
+    fields: Array<{ id: string; node: string; input: string }>,
+    rawTarget: unknown,
+    values: Record<string, unknown>,
+): { workflow: Record<string, unknown>; fields: Array<{ id: string; node: string; input: string }>; injected: boolean } {
+    const target = parseWorkflowDurationTarget(rawTarget);
+    if (!target) return { workflow, fields, injected: false };
+    const seconds = readDurationSeconds(values, {});
+    if (seconds === null) return { workflow, fields, injected: false };
+    const resolved = injectDurationTarget(workflow, target, resolveDurationValue(seconds, target.unit));
+    if (!resolved.injected) return { workflow, fields, injected: false };
+    return {
+        workflow: resolved.workflow,
+        fields: fields.filter((field) => !(String(field.node) === target.nodeId && field.input === target.input)),
+        injected: true,
+    };
+}

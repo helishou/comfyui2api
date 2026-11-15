@@ -5,7 +5,7 @@ import type { WorkflowDetail } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
 import { absoluteMediaUrl, fieldValuesFor, type UploadedMedia } from "./openai-mapping.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
-import { workflowImageInputs } from "../workflows/image-input-capability.js";
+import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 
 export type EngineServerOptions = {
     /** 非空时要求 `Authorization: Bearer <token>`（/health 除外）。 */
@@ -142,7 +142,7 @@ export function modelDetailOf(detail: WorkflowDetail) {
     const raw = detail.workflow as Record<string, unknown>;
     const workflow = Array.isArray(raw.nodes) ? convertComfyWorkflowToApi(raw) : raw;
     const fields = detail.config?.fields ?? [];
-    const image = workflowImageInputs(workflow, fields, detail.config?.outputNodes);
+    const media = workflowMediaInputs(workflow, fields, detail.config?.outputNodes);
     return {
         id: detail.name,
         title: detail.config?.title ?? detail.name,
@@ -150,7 +150,8 @@ export function modelDetailOf(detail: WorkflowDetail) {
         fields,
         output_nodes: detail.config?.outputNodes ?? [],
         run_target: detail.config?.runTarget ?? "local",
-        image_input: { counts: image.counts, field_ids: image.fields.map((field) => field.id) },
+        image_input: { counts: media.imageCounts, field_ids: media.images },
+        media_inputs: { images: media.images, videos: media.videos, audios: media.audios },
     };
 }
 

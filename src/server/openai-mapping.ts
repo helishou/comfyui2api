@@ -70,7 +70,9 @@ export function fieldValuesFor(
     }
 
     const seconds = request.seconds ?? request.duration;
-    if (seconds !== undefined && seconds !== null) {
+    if (seconds !== undefined && seconds !== null && seconds !== "") {
+        // 引擎按 `values.seconds` 读取时长（duration 注入契约）；字段映射只是附带便利。
+        if (values.seconds === undefined) values.seconds = Number(seconds);
         const field = numericField(fields, DURATION);
         if (field && !has(field.id)) values[field.id] = Number(seconds);
     }

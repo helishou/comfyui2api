@@ -8,6 +8,7 @@ import type { EngineEventBus } from "../events.js";
 import { redactInlineMedia } from "../runtime/redact-inline-media.js";
 import { workflowGenerationSettingsSnapshot } from "../canvas/generation-settings.js";
 import { convertComfyWorkflowToApi, removeUiNotes } from "./comfyui-workflow-conversion.js";
+import { applyWorkflowDuration } from "./duration.js";
 import { applyVideoContinuation, type VideoContinuationSummary } from "./video-continuation.js";
 import { findH3ContinuationLatent, h3ContinuationFolder, normalizeH3ContinuationSlot, type H3ContinuationIdentity } from "../comfyui/continuation-seed.js";
 import {
@@ -738,6 +739,14 @@ export class WorkflowExecutor {
         // 之后再迁就会因为「目标 ID 已有值」而被跳过。
         const resolvedFieldValues = migrateStaleFieldValues(config.fields || [], fieldValues);
         const effectiveFieldValues = applyWorkflowFieldDefaults(config.fields || [], resolvedFieldValues);
+        // 时长输入节点（与 isPrompt 同构）：声明过就以请求里的秒数为准，换算后直接写图，
+        // 并把手填的时长字段从本次运行的配置副本里摘掉——否则 buildParams 的 Math.round
+        // 会把 6.5s 抹成 7s。独立服务没有画布可以先算好再传图，所以注入必须发生在这里。
+        const duration = applyWorkflowDuration(workflowJson, config.fields || [], config.durationTarget, effectiveFieldValues);
+        if (duration.injected) {
+            workflowJson = duration.workflow;
+            config = { ...config, fields: duration.fields as typeof config.fields };
+        }
         for (const field of config.fields || []) {
             const value = effectiveFieldValues[field.id];
             if (field.required === true && !isMediaField(field, workflowJson) && (value === undefined || value === null || value === "")) {
