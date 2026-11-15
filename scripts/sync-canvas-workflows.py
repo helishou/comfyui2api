@@ -27,7 +27,7 @@ def call(method: str, path: str, body=None):
     if TOKEN:
         headers["authorization"] = f"Bearer {TOKEN}"
     req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=30) as response:
+    with urllib.request.urlopen(req, timeout=60) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
@@ -91,7 +91,7 @@ def verify() -> dict:
     canvas_token = json.load(open(os.path.join(CANVAS_DATA, "backend.json"), encoding="utf-8")).get("token", "")
 
     def canvas_get(path):
-        return json.loads(urllib.request.urlopen(f"http://127.0.0.1:17370{path}?token={canvas_token}", timeout=20).read())
+        return json.loads(urllib.request.urlopen(f"http://127.0.0.1:17370{path}?token={canvas_token}", timeout=60).read())
 
     canvas_list = [item["name"] for item in canvas_get("/api/workflows")["workflows"]]
     engine_list = [item["name"] for item in call("GET", "/api/workflows")["data"]]

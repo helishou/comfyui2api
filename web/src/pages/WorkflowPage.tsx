@@ -11,6 +11,7 @@ import {
     Input,
     InputNumber,
     Progress,
+    Segmented,
     Select,
     Space,
     Switch,
@@ -77,6 +78,7 @@ export function WorkflowPage() {
     const [dirty, setDirty] = useState(false);
     const [saving, setSaving] = useState(false);
     const [tab, setTab] = useState("fields");
+    const [grouped, setGrouped] = useState(false);
     const [selectedNode, setSelectedNode] = useState<string | null>(null);
     const [profiles, setProfiles] = useState<RunningHubProfile[]>([]);
     const [values, setValues] = useState<Record<string, string>>({});
@@ -123,6 +125,28 @@ export function WorkflowPage() {
         update({ fields: config.fields.map((field, at) => (at === index ? { ...field, ...change } : field)) });
     };
 
+    const moveField = (index: number, delta: number) => {
+        if (!config) return;
+        const target = index + delta;
+        if (target < 0 || target >= config.fields.length) return;
+        const next = [...config.fields];
+        [next[index], next[target]] = [next[target], next[index]];
+        update({ fields: next });
+    };
+
+    /** 类型建议：字段声明的类型和它指向的节点输入明显不符时给个提醒（不改数据，只提示）。 */
+    const suggestOf = (field: WorkflowFieldCfg): string | null => {
+        const node = nodes.find((item) => item.id === field.node);
+        const input = node?.inputs.find((entry) => entry.name === field.input);
+        const guess = node && input ? guessType(node, input) : null;
+        if (!guess) return null;
+        const media = ["image", "video", "audio"];
+        if (media.includes(field.type) && !media.includes(guess)) return `建议 ${guess}`;
+        if (!media.includes(field.type) && media.includes(guess)) return `建议 ${guess}`;
+        if (field.type === "number" && guess !== "number") return `建议 ${guess}`;
+        return null;
+    };
+
     const nodeOptions = useMemo(() => nodes.map((node) => ({ value: node.id, label: `${node.id} · ${node.classType}${node.title ? ` (${node.title})` : ""}` })), [nodes]);
     const mappedInputs = useMemo(() => {
         const map: Record<string, string> = {};
@@ -132,6 +156,23 @@ export function WorkflowPage() {
             }
         }
         return map;
+    }, [config]);
+
+    const groupedFields = useMemo(() => {
+        if (!config) return [];
+        const order: string[] = [];
+        const map = new Map<string, WorkflowFieldCfg[]>();
+        for (const field of config.fields) {
+            for (const nodeId of String(field.node).split(",").map((id) => id.trim())) {
+                if (!map.has(nodeId)) {
+                    map.set(nodeId, []);
+                    order.push(nodeId);
+                }
+                const bucket = map.get(nodeId) as WorkflowFieldCfg[];
+                if (!bucket.includes(field)) bucket.push(field);
+            }
+        }
+        return order.map((nodeId) => ({ nodeId, fields: map.get(nodeId) as WorkflowFieldCfg[] }));
     }, [config]);
 
     const addField = (node: FlatNode, input: FlatNode["inputs"][number]) => {
@@ -256,9 +297,31 @@ export function WorkflowPage() {
                             />
                         ),
                 },
+                {
+                    title: "建议",
+                    width: 78,
+                    render: (_, field) => {
+                        const hint = suggestOf(field);
+                        return hint ? <Tag color="orange">{hint}</Tag> : <Typography.Text type="secondary">—</Typography.Text>;
+                    },
+                },
                 { title: "提示词", width: 70, render: (_, field, index) => <Checkbox checked={field.isPrompt === true} onChange={(event) => updateField(index, { isPrompt: event.target.checked })} /> },
                 { title: "必填", width: 60, render: (_, field, index) => <Checkbox checked={field.required === true} onChange={(event) => updateField(index, { required: event.target.checked })} /> },
                 { title: "空则剪枝", width: 84, render: (_, field, index) => <Checkbox checked={field.optionalWhenEmpty === true} onChange={(event) => updateField(index, { optionalWhenEmpty: event.target.checked })} /> },
+                {
+                    title: "顺序",
+                    width: 96,
+                    render: (_, __, index) => (
+                        <Space size={0}>
+                            <Button size="small" type="text" disabled={index === 0} onClick={() => moveField(index, -1)}>
+                                ↑
+                            </Button>
+                            <Button size="small" type="text" disabled={index === config.fields.length - 1} onClick={() => moveField(index, 1)}>
+                                ↓
+                            </Button>
+                        </Space>
+                    ),
+                },
                 {
                     title: "",
                     width: 60,
@@ -460,7 +523,47 @@ export function WorkflowPage() {
                     activeKey={tab}
                     onChange={setTab}
                     items={[
-                        { key: "fields", label: `字段（${config.fields.length}）`, children: fieldsTable },
+                        {
+                            key: "fields",
+                            label: `字段（${config.fields.length}）`,
+                            children: (
+                                <Space direction="vertical" size={8} style={{ width: "100%" }}>
+                                    <Segmented
+                                        size="small"
+                                        value={grouped ? "group" : "list"}
+                                        onChange={(value: string | number) => setGrouped(value === "group")}
+                                        options={[
+                                            { value: "list", label: "列表" },
+                                            { value: "group", label: "按节点分组" },
+                                        ]}
+                                    />
+                                    {grouped
+                                        ? groupedFields.map((group) => (
+                                              <Card
+                                                  key={group.nodeId}
+                                                  size="small"
+                                                  title={
+                                                      <Space size={6}>
+                                                          <Tag>{group.nodeId}</Tag>
+                                                          <Typography.Text>{nodes.find((node) => node.id === group.nodeId)?.classType ?? ""}</Typography.Text>
+                                                          <Typography.Text type="secondary">{group.fields.length} 个字段</Typography.Text>
+                                                      </Space>
+                                                  }
+                                              >
+                                                  <Space wrap size={6}>
+                                                      {group.fields.map((field) => (
+                                                          <Tag key={field.id} color={field.isPrompt ? "blue" : "default"}>
+                                                              {field.name || field.id} · {field.type}
+                                                              {field.isPrompt ? " · 提示词" : ""}
+                                                          </Tag>
+                                                      ))}
+                                                  </Space>
+                                              </Card>
+                                          ))
+                                        : fieldsTable}
+                                </Space>
+                            ),
+                        },
                         {
                             key: "graph",
                             label: `节点图（${nodes.length}）`,
