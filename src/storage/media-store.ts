@@ -1,0 +1,171 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { MediaCategory, MediaFile, MediaStats, MediaStore, NamedMedia } from "../contracts.js";
+import { engineDirs } from "../dirs.js";
+import { needsProbe, probeMedia } from "../runtime/media-tools.js";
+import { nowIso, type EngineDatabase } from "./database.js";
+
+const EXT_BY_MIME: Record<string, string> = {
+    "image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/webp": ".webp", "image/gif": ".gif",
+    "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov",
+    "audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/flac": ".flac", "audio/ogg": ".ogg",
+};
+
+/** 只用前 64 字节判型：服务端拿不到 Content-Type 时的兜底。 */
+export function sniffMimeType(prefix: Buffer): string | null {
+    if (prefix.length >= 8 && prefix.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+    if (prefix.length >= 3 && prefix[0] === 0xff && prefix[1] === 0xd8 && prefix[2] === 0xff) return "image/jpeg";
+    if (prefix.length >= 12 && prefix.subarray(0, 4).toString("latin1") === "RIFF" && prefix.subarray(8, 12).toString("latin1") === "WEBP") return "image/webp";
+    if (prefix.length >= 4 && prefix.subarray(0, 4).toString("latin1") === "GIF8") return "image/gif";
+    if (prefix.length >= 12 && prefix.subarray(4, 8).toString("latin1") === "ftyp") return "video/mp4";
+    if (prefix.length >= 12 && prefix.subarray(0, 4).toString("latin1") === "RIFF" && prefix.subarray(8, 12).toString("latin1") === "WAVE") return "audio/wav";
+    if (prefix.length >= 3 && prefix.subarray(0, 3).toString("latin1") === "ID3") return "audio/mpeg";
+    return null;
+}
+
+type MediaRow = {
+    storage_key: string; file_path: string; mime_type: string; bytes: number;
+    width: number | null; height: number | null; duration_ms: number | null;
+    sha256: string | null; created_at: string;
+};
+
+function toMedia(row: MediaRow): MediaFile {
+    return {
+        storageKey: row.storage_key, filePath: row.file_path, mimeType: row.mime_type,
+        bytes: row.bytes, width: row.width, height: row.height, durationMs: row.duration_ms,
+        createdAt: row.created_at, sha256: row.sha256,
+    };
+}
+
+/** 独立服务的媒体库：内容落在 mediaDir/<category>/，元数据落在 media_files 表。 */
+export function createEngineMediaStore(db: EngineDatabase): MediaStore {
+    const mediaRoot = () => engineDirs().mediaDir;
+
+    function rowFor(storageKey: string) {
+        return db.prepare("SELECT * FROM media_files WHERE storage_key = ?").get(storageKey) as MediaRow | undefined;
+    }
+
+    function record(file: MediaFile) {
+        db.prepare(`INSERT INTO media_files (storage_key, file_path, mime_type, bytes, width, height, duration_ms, sha256, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(storage_key) DO UPDATE SET file_path = excluded.file_path, bytes = excluded.bytes,
+                        mime_type = excluded.mime_type, width = excluded.width, height = excluded.height,
+                        duration_ms = excluded.duration_ms, sha256 = excluded.sha256`)
+            .run(file.storageKey, file.filePath, file.mimeType, file.bytes, file.width, file.height, file.durationMs, file.sha256 ?? null, file.createdAt);
+    }
+
+    function targetPath(storageKey: string, category: MediaCategory, mimeType: string) {
+        const dir = path.join(mediaRoot(), category);
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const name = storageKey.split(":").slice(1).join(":") || crypto.randomUUID();
+        return path.join(dir, `${name}${EXT_BY_MIME[mimeType] ?? ""}`);
+    }
+
+    async function statsFor(filePath: string, mimeType: string, given?: MediaStats) {
+        const stats: MediaStats = { width: given?.width ?? null, height: given?.height ?? null, durationMs: given?.durationMs ?? null };
+        if ((stats.width == null || stats.height == null || stats.durationMs == null) && needsProbe(mimeType)) {
+            const probe = await probeMedia(filePath).catch(() => null);
+            if (probe) {
+                stats.width = stats.width ?? probe.width ?? null;
+                stats.height = stats.height ?? probe.height ?? null;
+                stats.durationMs = stats.durationMs ?? (probe.durationMs == null ? null : Math.round(probe.durationMs));
+            }
+        }
+        return stats;
+    }
+
+    return {
+        store(data: Buffer, options) {
+            const mimeType = options.mimeType || sniffMimeType(data.subarray(0, 64)) || "application/octet-stream";
+            const category = options.category ?? "output";
+            const storageKey = options.storageKey ?? `${category}:${crypto.randomUUID()}`;
+            const filePath = targetPath(storageKey, category, mimeType);
+            fs.writeFileSync(filePath, data, { mode: 0o600 });
+            const file: MediaFile = {
+                storageKey, filePath, mimeType, bytes: data.length,
+                width: options.width ?? null, height: options.height ?? null, durationMs: options.durationMs ?? null,
+                createdAt: nowIso(), sha256: crypto.createHash("sha256").update(data).digest("hex"),
+            };
+            record(file);
+            return file;
+        },
+
+        async storeStream(source: Readable, options) {
+            const category = options.category ?? "output";
+            const declared = options.mimeType ?? "application/octet-stream";
+            const storageKey = options.storageKey ?? `${category}:${crypto.randomUUID()}`;
+            const provisional = targetPath(storageKey, category, declared.endsWith("octet-stream") ? "" : declared);
+            const temp = `${provisional}.part`;
+            const hash = crypto.createHash("sha256");
+            const prefixChunks: Buffer[] = [];
+            let prefixLength = 0;
+            let bytes = 0;
+            await pipeline(source, async function* (chunks: AsyncIterable<Buffer>) {
+                for await (const chunk of chunks) {
+                    const buffer = Buffer.from(chunk);
+                    bytes += buffer.length;
+                    hash.update(buffer);
+                    if (prefixLength < 64) {
+                        prefixChunks.push(buffer.subarray(0, 64 - prefixLength));
+                        prefixLength += Math.min(buffer.length, 64 - prefixLength);
+                    }
+                    yield buffer;
+                }
+            }, fs.createWriteStream(temp, { mode: 0o600 }));
+            const prefix = Buffer.concat(prefixChunks);
+            const mimeType = options.resolveMimeType?.(prefix, bytes) || (declared === "application/octet-stream" ? sniffMimeType(prefix) ?? declared : declared);
+            const finalPath = targetPath(storageKey, category, mimeType);
+            await fsp.rename(temp, finalPath);
+            const stats = await statsFor(finalPath, mimeType, options);
+            const file: MediaFile & { sha256: string; prefix: Buffer } = {
+                storageKey, filePath: finalPath, mimeType, bytes,
+                width: stats.width ?? null, height: stats.height ?? null, durationMs: stats.durationMs ?? null,
+                createdAt: nowIso(), sha256: hash.digest("hex"), prefix,
+            };
+            record(file);
+            return file;
+        },
+
+        storeDataUrl(dataUrl, name, extra) {
+            const match = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(String(dataUrl ?? ""));
+            if (!match) throw new Error("dataUrl 格式不合法");
+            const mimeType = match[1] || "application/octet-stream";
+            const payload = match[2] ? Buffer.from(match[3], "base64") : Buffer.from(decodeURIComponent(match[3]), "utf8");
+            const storageKey = extra?.storageKey ?? `${extra?.category ?? "input"}:${crypto.randomUUID()}`;
+            const file = this.store(payload, { ...extra, mimeType, storageKey, name });
+            return { ...file, path: file.filePath, url: this.url(file) };
+        },
+
+        storeNamed(name: string, data: Buffer, mimeType?: string) {
+            const dir = path.join(mediaRoot(), "named");
+            fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+            const safe = path.basename(name);
+            const filePath = path.join(dir, safe);
+            fs.writeFileSync(filePath, data, { mode: 0o600 });
+            const mime = mimeType || sniffMimeType(data.subarray(0, 64)) || "application/octet-stream";
+            const storageKey = `named:${safe}`;
+            record({ storageKey, filePath, mimeType: mime, bytes: data.length, width: null, height: null, durationMs: null, createdAt: nowIso(), sha256: crypto.createHash("sha256").update(data).digest("hex") });
+            return { name: safe, path: filePath, size: data.length, bytes: data.length, id: storageKey, mimeType: mime, url: `/media/${encodeURIComponent(storageKey)}` } satisfies NamedMedia;
+        },
+
+        meta(storageKey: string) { const row = rowFor(storageKey); return row ? toMedia(row) : null; },
+        list() { return (db.prepare("SELECT * FROM media_files ORDER BY created_at DESC").all() as MediaRow[]).map(toMedia); },
+        async read(storageKey: string) { const file = this.meta(storageKey); if (!file) throw new Error(`媒体不存在：${storageKey}`); return fsp.readFile(file.filePath); },
+        readNamed(name: string) {
+            const file = path.join(mediaRoot(), "named", path.basename(name));
+            return fs.readFileSync(file);
+        },
+        url(file: MediaFile) { return `/media/${encodeURIComponent(file.storageKey)}`; },
+        delete(storageKey: string) {
+            const file = this.meta(storageKey);
+            if (!file) return 0;
+            try { fs.unlinkSync(file.filePath); } catch { /* 文件已不在：仍删记录 */ }
+            db.prepare("DELETE FROM media_files WHERE storage_key = ?").run(storageKey);
+            return 1;
+        },
+    };
+}

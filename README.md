@@ -31,11 +31,41 @@
 npm install
 npm run build     # tsc → dist
 npm run check     # 只做类型检查（增量）
-npm test          # node:test（157 个用例）
+npm test          # node:test（163 个用例，含一个对着假 ComfyUI 的服务端集成测试）
 ```
+
+## 独立服务（`media-engine serve`）
+
+引擎自带存储与对外协议面，可以直接当一个服务跑，不需要画布在场：
+
+```bash
+MEDIA_ENGINE_TOKEN=secret node dist/cli/serve.js serve --port 8189 --comfy http://127.0.0.1:8188
+```
+
+- **存储**：`<data-dir>/media-engine.sqlite`（WAL）里六张表——`tasks` / `task_events` / `task_tombstones` / `media_files` / `runtime_settings` / `workflow_configs` / `generation_logs`；媒体落在 `<media-dir>/<category>/`。不迁移任何画布数据，两边库互不相干。
+- **工作流库**：`<data-dir>/workflows/` 扫描，首启把包内 `workflows/` 的内置流复制进去；`GET /v1/models` 直接以工作流名当模型 id。
+- **鉴权**：设置 `MEDIA_ENGINE_TOKEN` 后除 `/health` 外都要求 `Authorization: Bearer <token>`。
+
+| 接口 | 语义 |
+|---|---|
+| `GET /health` | 存活/版本/ComfyUI 地址 |
+| `GET /v1/models` | 工作流库 = 模型列表（含 title / field_count / builtin） |
+| `POST /v1/images/generations` | 同步：提交并等到终态，回 `data[].url`（绝对地址）+ `task_id` |
+| `POST /v1/images/edits` | 同上，支持 `multipart/form-data` 上传参考图 |
+| `POST /v1/videos` | 异步：202 + `{id, status:"queued"}` |
+| `GET /v1/videos/{id}` | 任务态 + `urls[]`（进度、错误一并返回） |
+| `POST /v1/audio/speech` | 同步：直接回音频字节（`content-type` 取自产物） |
+| `GET /v1/tasks/{id}` · `POST /v1/tasks/{id}/cancel` | 通用任务查询与取消 |
+| `GET /v1/events` | SSE：任务事件流（`after=` 续传） |
+| `GET /media/{storageKey}` | 产物取回 |
+
+- 请求字段映射：`prompt` → `isPrompt` 字段、`size` → 宽/高字段、`seed` / `steps` / `seconds` 按字段名匹配；**权威入口是 `fields`**（`field.id → value`），映射不到就忽略，不猜节点输入名。
+- 同步接口超时（默认 600s，`--sync-timeout` / `MEDIA_ENGINE_SYNC_TIMEOUT_MS`）返回 504 并带 `task_id`，任务继续跑、可继续轮询。
+- 环境变量：`MEDIA_ENGINE_PORT` / `MEDIA_ENGINE_HOST` / `MEDIA_ENGINE_TOKEN` / `MEDIA_ENGINE_DATA_DIR` / `MEDIA_ENGINE_MEDIA_DIR` / `MEDIA_ENGINE_COMFY_URL`。
 
 ## 还没做
 
-- 独立存储（tasks / task_events / media_files / settings / workflow_configs 五表 SQLite）与 `serve` 命令
-- 对外 OpenAI 兼容层：`GET /v1/models`、`POST /v1/images/generations|edits`、`POST /v1/videos`、`POST /v1/audio/speech` —— 现在只有出站客户端，没有服务端
 - 画布侧迁移：`infinite-canvas-mcp` 目前仍以 `workspace:^` 内嵌一份同名副本（32 个测试文件 + 运行时装配直接 import）。按解耦目标，那批 import 要换成协议客户端，届时本仓库是唯一源码
+- 多 Clip 状态机（H3 分段编排、确认占位、画布回写）按解耦边界留在客户端侧；引擎只接受一次 `/v1/videos` 请求
+- RunningHub 云端档案的 HTTP 面（现在是设置表注入，还没有 `/v1/...` 入口）
+- HTTP 层尚未实现限流、并发上限与任务清理策略（画布侧的那套配额逻辑没有搬进来）

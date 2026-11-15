@@ -1,0 +1,128 @@
+import type { RuntimeTask, RuntimeTaskEvent, RuntimeTaskStatus, TaskPatch, TaskStore } from "../contracts.js";
+import { nowIso, parseJson, type EngineDatabase } from "./database.js";
+
+type TaskRow = {
+    id: string; kind: string; status: RuntimeTaskStatus; progress: number;
+    input_json: string; params_json: string; result_json: string | null; error: string | null;
+    outputs_json: string; parent_task_id: string | null; project_id: string | null;
+    node_id: string | null; segment_id: string | null; executor: string | null; model: string | null;
+    created_at: string; updated_at: string;
+};
+
+const TERMINAL: RuntimeTaskStatus[] = ["succeeded", "failed", "cancelled"];
+
+function toTask(row: TaskRow): RuntimeTask {
+    const task: RuntimeTask = {
+        id: row.id, kind: row.kind, status: row.status, progress: row.progress,
+        input: parseJson(row.input_json, {}), params: parseJson(row.params_json, {}),
+        result: row.result_json ? parseJson(row.result_json, null) : null,
+        error: row.error, createdAt: row.created_at, updatedAt: row.updated_at,
+        outputs: parseJson(row.outputs_json, []),
+    };
+    if (row.parent_task_id) task.parentTaskId = row.parent_task_id;
+    if (row.project_id) task.projectId = row.project_id;
+    if (row.node_id) task.nodeId = row.node_id;
+    if (row.segment_id) task.segmentId = row.segment_id;
+    if (row.executor) task.executor = row.executor;
+    if (row.model) task.model = row.model;
+    return task;
+}
+
+/** 独立服务的任务台账：tasks + task_events 两张表，语义对齐宿主实现（status 变更自动追事件）。 */
+export function createEngineTaskStore(db: EngineDatabase): TaskStore {
+    const read = (id: string) => db.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as TaskRow | undefined;
+    const mustRead = (id: string) => {
+        const row = read(id);
+        if (!row) throw new Error(`任务不存在：${id}`);
+        return row;
+    };
+
+    function insert(id: string, kind: string, input: Record<string, unknown>, params: Record<string, unknown>): RuntimeTask {
+        const at = nowIso();
+        db.prepare(`INSERT INTO tasks (id, kind, status, progress, input_json, params_json, outputs_json, created_at, updated_at)
+                    VALUES (?, ?, 'queued', 0, ?, ?, '[]', ?, ?)`)
+            .run(id, kind, JSON.stringify(input ?? {}), JSON.stringify(params ?? {}), at, at);
+        return toTask(mustRead(id));
+    }
+
+    function patch(id: string, value: TaskPatch): RuntimeTask {
+        const row = mustRead(id);
+        const columns: string[] = ["updated_at = ?"];
+        const args: unknown[] = [nowIso()];
+        if (value.status !== undefined) { columns.push("status = ?"); args.push(value.status); }
+        if (value.progress !== undefined) { columns.push("progress = ?"); args.push(value.progress); }
+        if (value.result !== undefined) { columns.push("result_json = ?"); args.push(value.result === null ? null : JSON.stringify(value.result)); }
+        if (value.error !== undefined) { columns.push("error = ?"); args.push(value.error); }
+        if (value.executor !== undefined) { columns.push("executor = ?"); args.push(value.executor); }
+        args.push(id);
+        db.prepare(`UPDATE tasks SET ${columns.join(", ")} WHERE id = ?`).run(...(args as never[]));
+        if (value.status !== undefined && value.status !== row.status) {
+            addEvent(id, "status", { status: value.status });
+        }
+        return toTask(mustRead(id));
+    }
+
+    function addEvent(taskId: string, type: string, payload: Record<string, unknown>): RuntimeTaskEvent {
+        const at = nowIso();
+        const result = db.prepare("INSERT INTO task_events (task_id, type, payload_json, created_at) VALUES (?, ?, ?, ?)")
+            .run(taskId, type, JSON.stringify(payload ?? {}), at);
+        return { id: Number(result.lastInsertRowid), taskId, type, payload: payload ?? {}, createdAt: at };
+    }
+
+    return {
+        create(kindOrId: string, inputOrKind: string | Record<string, unknown>, paramsOrInput: Record<string, unknown>, maybeParams?: Record<string, unknown>) {
+            if (typeof inputOrKind === "string") {
+                return insert(kindOrId, inputOrKind, paramsOrInput ?? {}, maybeParams ?? {});
+            }
+            return insert(crypto.randomUUID(), kindOrId, inputOrKind ?? {}, paramsOrInput ?? {});
+        },
+        get(id: string) { const row = read(id); return row ? toTask(row) : null; },
+        getTombstone(id: string) {
+            const row = db.prepare("SELECT task_id, terminal_status, pruned_at FROM task_tombstones WHERE task_id = ?").get(id) as
+                { task_id: string; terminal_status: string; pruned_at: string } | undefined;
+            return row ? { taskId: row.task_id, terminalStatus: row.terminal_status, prunedAt: row.pruned_at } : null;
+        },
+        list(filter = {}) {
+            const where: string[] = [];
+            const args: unknown[] = [];
+            if (filter.status) { where.push("status = ?"); args.push(filter.status); }
+            if (filter.kind) { where.push("kind = ?"); args.push(filter.kind); }
+            if (filter.model) { where.push("model = ?"); args.push(filter.model); }
+            if (filter.projectId) { where.push("project_id = ?"); args.push(filter.projectId); }
+            const sql = `SELECT * FROM tasks ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+            args.push(filter.limit ?? 100, filter.offset ?? 0);
+            return (db.prepare(sql).all(...(args as never[])) as TaskRow[]).map(toTask);
+        },
+        modelUsage() {
+            const rows = db.prepare(`SELECT model, COUNT(*) AS count FROM tasks WHERE model IS NOT NULL AND model != '' GROUP BY model`).all() as Array<{ model: string; count: number }>;
+            return rows.map((row) => ({ model: row.model, channelId: "", count: row.count }));
+        },
+        listSummaries(filter = {}) {
+            return this.list(filter);
+        },
+        update(id: string, value: TaskPatch) { return patch(id, value); },
+        transitionH3(id: string, expectedStatus: RuntimeTaskStatus, expectedRevision: number, value: TaskPatch & { status: RuntimeTaskStatus; result: Record<string, unknown> }, event: { type: string; payload: Record<string, unknown> }) {
+            const result = db.prepare(`UPDATE tasks SET status = ?, result_json = ?, error = ?, updated_at = ?, revision = revision + 1
+                                        WHERE id = ? AND status = ? AND revision = ?`)
+                .run(value.status, JSON.stringify(value.result), value.error ?? null, nowIso(), id, expectedStatus, expectedRevision);
+            if (Number(result.changes) === 0) return null;
+            addEvent(id, event.type, event.payload);
+            return toTask(mustRead(id));
+        },
+        cancel(id: string) {
+            const row = mustRead(id);
+            if (!["queued", "running"].includes(row.status)) return toTask(row);
+            return patch(id, { status: "cancelled" });
+        },
+        events(id: string, after = 0) {
+            return (db.prepare("SELECT id, task_id, type, payload_json, created_at FROM task_events WHERE task_id = ? AND id > ? ORDER BY id")
+                .all(id, after) as Array<{ id: number; task_id: string; type: string; payload_json: string; created_at: string }>)
+                .map((row) => ({ id: row.id, taskId: row.task_id, type: row.type, payload: parseJson(row.payload_json, {}), createdAt: row.created_at }));
+        },
+        addEvent,
+    };
+}
+
+export function isTerminalStatus(status: RuntimeTaskStatus) {
+    return TERMINAL.includes(status);
+}

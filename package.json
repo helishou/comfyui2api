@@ -54,7 +54,16 @@
     "./workflows/video-fallback": "./dist/workflows/video-fallback.js",
     "./workflows/workflow-field-inherit": "./dist/workflows/workflow-field-inherit.js",
     "./canvas/h3-execution-contract": "./dist/canvas/h3-execution-contract.js",
-    "./canvas/generation-settings": "./dist/canvas/generation-settings.js"
+    "./canvas/generation-settings": "./dist/canvas/generation-settings.js",
+    "./server/engine": "./dist/server/engine.js",
+    "./server/http": "./dist/server/http.js",
+    "./server/openai-mapping": "./dist/server/openai-mapping.js",
+    "./server/event-bus": "./dist/server/event-bus.js",
+    "./storage/database": "./dist/storage/database.js",
+    "./storage/task-store": "./dist/storage/task-store.js",
+    "./storage/media-store": "./dist/storage/media-store.js",
+    "./storage/settings-store": "./dist/storage/settings-store.js",
+    "./storage/persistence": "./dist/storage/persistence.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -82,5 +91,8 @@
   "repository": {
     "type": "git",
     "url": "git+ssh://git@github.com/helishou/media-engine.git"
+  },
+  "bin": {
+    "media-engine": "./dist/cli/serve.js"
   }
 }

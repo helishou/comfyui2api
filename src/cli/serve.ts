@@ -1,0 +1,53 @@
+#!/usr/bin/env node
+import { createEngine } from "../server/engine.js";
+import { createEngineServer } from "../server/http.js";
+
+const USAGE = `用法：
+  media-engine serve [选项]
+
+选项：
+  --port <n>            监听端口（默认 8189，环境变量 MEDIA_ENGINE_PORT）
+  --host <addr>         监听地址（默认 127.0.0.1，环境变量 MEDIA_ENGINE_HOST）
+  --comfy <url>         ComfyUI 地址（默认取设置或 http://127.0.0.1:8188）
+  --data-dir <path>     数据目录（默认 ~/.media-engine，环境变量 MEDIA_ENGINE_DATA_DIR）
+  --media-dir <path>    媒体目录（默认 <data-dir>/runtime-media）
+  --token <value>       Bearer 鉴权令牌（环境变量 MEDIA_ENGINE_TOKEN）
+  --sync-timeout <sec>  同步接口等待上限（默认 600）`;
+
+function flag(name: string) {
+    const index = process.argv.indexOf(`--${name}`);
+    return index >= 0 ? process.argv[index + 1] : undefined;
+}
+
+function main() {
+    const command = process.argv[2] ?? "serve";
+    if (command === "--help" || command === "-h" || command === "help") { console.log(USAGE); return; }
+    if (command !== "serve") { console.error(`未知命令：${command}\n\n${USAGE}`); process.exitCode = 1; return; }
+
+    const port = Number(flag("port") ?? process.env.MEDIA_ENGINE_PORT ?? 8189);
+    const host = flag("host") ?? process.env.MEDIA_ENGINE_HOST ?? "127.0.0.1";
+    const token = flag("token") ?? process.env.MEDIA_ENGINE_TOKEN ?? "";
+    const dataDir = flag("data-dir") ?? process.env.MEDIA_ENGINE_DATA_DIR;
+    const mediaDir = flag("media-dir") ?? process.env.MEDIA_ENGINE_MEDIA_DIR;
+    const comfyUrl = flag("comfy") ?? process.env.MEDIA_ENGINE_COMFY_URL;
+    const syncTimeoutMs = Number(flag("sync-timeout") ?? 600) * 1000;
+
+    const engine = createEngine({ dirs: { dataDir, mediaDir }, comfyUrl });
+    const server = createEngineServer(engine, { token: token || undefined, syncTimeoutMs });
+    server.listen(port, host, () => {
+        console.log(`media-engine 已启动：http://${host}:${port}`);
+        console.log(`  数据目录 ${engine.dirs.dataDir}`);
+        console.log(`  媒体目录 ${engine.dirs.mediaDir}`);
+        console.log(`  ComfyUI  ${engine.bridge.getUrl()}`);
+        if (!token) console.log("  ⚠ 未设置 MEDIA_ENGINE_TOKEN：本机回环以外的地址请勿直接暴露");
+    });
+
+    const shutdown = () => {
+        server.close(() => { engine.close(); process.exit(0); });
+        setTimeout(() => process.exit(0), 3000).unref?.();
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+}
+
+main();

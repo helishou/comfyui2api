@@ -1,0 +1,303 @@
+import crypto from "node:crypto";
+import http from "node:http";
+import type { RuntimeTask } from "../contracts.js";
+import type { WorkflowDetail } from "../workflows/store.js";
+import type { Engine } from "./engine.js";
+import { absoluteMediaUrl, fieldValuesFor, type UploadedMedia } from "./openai-mapping.js";
+
+export type EngineServerOptions = {
+    /** 非空时要求 `Authorization: Bearer <token>`（/health 除外）。 */
+    token?: string;
+    host?: string;
+    port?: number;
+    /** 同步接口等待执行完成的上限；超时返回 504 + task_id，任务继续跑。 */
+    syncTimeoutMs?: number;
+};
+
+class HttpError extends Error {
+    constructor(readonly status: number, message: string, readonly extra: Record<string, unknown> = {}) {
+        super(message);
+    }
+}
+
+const MAX_BODY = 256 * 1024 * 1024;
+
+function readBody(req: http.IncomingMessage): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        req.on("data", (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > MAX_BODY) { reject(new HttpError(413, "请求体过大")); req.destroy(); return; }
+            chunks.push(chunk);
+        });
+        req.on("end", () => resolve(Buffer.concat(chunks)));
+        req.on("error", reject);
+    });
+}
+
+type MultipartPart = { name: string; filename?: string; mimeType: string; data: Buffer };
+
+/** 极简 multipart/form-data 解析：OpenAI SDK 的 edits 走这个格式。 */
+export function parseMultipart(body: Buffer, contentType: string): MultipartPart[] {
+    const match = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
+    if (!match) throw new HttpError(400, "multipart 缺少 boundary");
+    const boundary = Buffer.from(`--${(match[1] ?? match[2]).trim()}`);
+    const parts: MultipartPart[] = [];
+    let cursor = body.indexOf(boundary);
+    while (cursor >= 0) {
+        const start = cursor + boundary.length;
+        if (body.subarray(start, start + 2).toString() === "--") break;
+        const next = body.indexOf(boundary, start);
+        if (next < 0) break;
+        const chunk = body.subarray(start + 2, next - 2); // 去掉前导 \r\n 与本段结尾 \r\n
+        const headerEnd = chunk.indexOf("\r\n\r\n");
+        if (headerEnd >= 0) {
+            const headerText = chunk.subarray(0, headerEnd).toString("utf8");
+            const data = chunk.subarray(headerEnd + 4);
+            const disposition = /name="([^"]*)"/i.exec(headerText)?.[1] ?? "";
+            const filename = /filename="([^"]*)"/i.exec(headerText)?.[1];
+            const mimeType = /content-type:\s*([^\r\n]+)/i.exec(headerText)?.[1]?.trim() || "application/octet-stream";
+            parts.push({ name: disposition, filename, mimeType, data });
+        }
+        cursor = next;
+    }
+    return parts;
+}
+
+function mediaKindOf(name: string, mimeType: string, filename?: string): UploadedMedia["field"] | null {
+    const probe = `${name} ${filename ?? ""} ${mimeType}`.toLowerCase();
+    if (/image|\.png|\.jpe?g|\.webp/.test(probe)) return "images";
+    if (/audio|\.mp3|\.wav|\.flac|\.ogg/.test(probe)) return "audios";
+    if (/video|\.mp4|\.webm|\.mov/.test(probe)) return "videos";
+    return null;
+}
+
+async function parseRequest(req: http.IncomingMessage): Promise<{ json: Record<string, unknown>; uploads: UploadedMedia[] }> {
+    const body = await readBody(req);
+    const contentType = String(req.headers["content-type"] ?? "");
+    if (contentType.includes("multipart/form-data")) {
+        const parts = parseMultipart(body, contentType);
+        const json: Record<string, unknown> = {};
+        const uploads: UploadedMedia[] = [];
+        for (const part of parts) {
+            const text = part.data.toString("utf8");
+            if (part.filename) {
+                const kind = mediaKindOf(part.name, part.mimeType, part.filename);
+                if (kind) uploads.push({ field: kind, name: part.filename, mimeType: part.mimeType, data: part.data });
+                continue;
+            }
+            if (part.name === "fields" || part.name === "params") {
+                try { json[part.name] = JSON.parse(text); } catch { json[part.name] = text; }
+            } else json[part.name] = text;
+        }
+        return { json, uploads };
+    }
+    if (!body.length) return { json: {}, uploads: [] };
+    try {
+        const parsed = JSON.parse(body.toString("utf8"));
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+        return { json: parsed as Record<string, unknown>, uploads: [] };
+    } catch {
+        throw new HttpError(400, "请求体必须是 JSON 对象或 multipart/form-data");
+    }
+}
+
+function baseUrlOf(req: http.IncomingMessage) {
+    const host = req.headers.host || "127.0.0.1";
+    const proto = (req.headers["x-forwarded-proto"] as string) || "http";
+    return `${proto}://${host}`;
+}
+
+async function resolveWorkflow(engine: Engine, model: unknown): Promise<WorkflowDetail> {
+    const raw = String(model ?? "").trim();
+    if (!raw) throw new HttpError(400, "缺少 model");
+    // 允许 `<channel>::<workflow>` 形式：服务端只取工作流名部分。
+    const name = raw.includes("::") ? raw.split("::").slice(1).join("::") : raw;
+    for (const candidate of [name, `${name}.json`]) {
+        try { return await engine.workflows.get(candidate); } catch { /* 继续尝试下一个候选 */ }
+    }
+    throw new HttpError(404, `工作流不存在：${name}`, { code: "model_not_found" });
+}
+
+function mediaOf(task: RuntimeTask, baseUrl: string) {
+    const result = task.result as { media?: Array<{ url?: string; storageKey?: string; mimeType?: string; filename?: string }> } | null;
+    return (result?.media ?? []).map((item) => ({
+        url: item.url ? absoluteMediaUrl(baseUrl, item.url) : "",
+        storage_key: item.storageKey,
+        mime_type: item.mimeType,
+        filename: item.filename,
+    }));
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 提交并把任务跑到终态：超时不取消任务，返回 504 + task_id 让调用方继续轮询。 */
+export async function runAndWait(engine: Engine, detail: WorkflowDetail, values: Record<string, unknown>, timeoutMs: number) {
+    const clientId = `media-engine-${crypto.randomUUID()}`;
+    const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config, values, clientId, undefined, detail.name);
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        const task = engine.tasks.get(taskId);
+        if (!task) throw new HttpError(500, `任务丢失：${taskId}`);
+        if (task.status === "succeeded") return task;
+        if (task.status === "failed") throw new HttpError(502, task.error || "执行失败", { task_id: taskId });
+        if (task.status === "cancelled") throw new HttpError(499, "任务已取消", { task_id: taskId });
+        await sleep(250);
+    }
+    throw new HttpError(504, "等待执行结果超时；任务仍在运行，可用 task_id 轮询", { task_id: taskId });
+}
+
+export function createEngineServer(engine: Engine, options: EngineServerOptions = {}) {
+    const syncTimeoutMs = options.syncTimeoutMs ?? Number(process.env.MEDIA_ENGINE_SYNC_TIMEOUT_MS ?? 600_000);
+
+    async function route(req: http.IncomingMessage, res: http.ServerResponse) {
+        const url = new URL(req.url ?? "/", baseUrlOf(req));
+        const path = url.pathname.replace(/\/+$/, "") || "/";
+        const method = (req.method ?? "GET").toUpperCase();
+
+        if (path === "/health") {
+            return send(res, 200, { ok: true, service: "media-engine", comfyui: engine.bridge.getUrl(), data_dir: engine.dirs.dataDir });
+        }
+
+        if (options.token) {
+            const header = String(req.headers.authorization ?? "");
+            const token = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : String(url.searchParams.get("token") ?? "");
+            if (token !== options.token) throw new HttpError(401, "鉴权失败");
+        }
+
+        if (path === "/v1/models" && method === "GET") {
+            const list = await engine.workflows.list();
+            return send(res, 200, {
+                object: "list",
+                data: list.map((item) => ({
+                    id: item.name,
+                    object: "model",
+                    created: Math.floor(item.addedAt / 1000),
+                    owned_by: "media-engine",
+                    title: item.title,
+                    builtin: item.builtin,
+                    field_count: item.fieldCount,
+                })),
+            });
+        }
+
+        if ((path === "/v1/images/generations" || path === "/v1/images/edits") && method === "POST") {
+            const { json, uploads } = await parseRequest(req);
+            const detail = await resolveWorkflow(engine, json.model);
+            const task = await runAndWait(engine, detail, fieldValuesFor(detail.config, json, uploads), syncTimeoutMs);
+            const media = mediaOf(task, baseUrlOf(req));
+            return send(res, 200, {
+                created: Math.floor(Date.now() / 1000),
+                data: media.map((item) => ({ url: item.url, revised_prompt: json.prompt ?? null })),
+                task_id: task.id,
+            });
+        }
+
+        if (path === "/v1/videos" && method === "POST") {
+            const { json, uploads } = await parseRequest(req);
+            const detail = await resolveWorkflow(engine, json.model);
+            const clientId = `media-engine-${crypto.randomUUID()}`;
+            const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
+                fieldValuesFor(detail.config, json, uploads), clientId, undefined, detail.name);
+            return send(res, 202, {
+                id: taskId, object: "video", status: "queued", model: detail.name,
+                created_at: Math.floor(Date.now() / 1000),
+            });
+        }
+
+        const videoMatch = /^\/v1\/videos\/([^/]+)$/.exec(path);
+        if (videoMatch && method === "GET") {
+            const task = engine.tasks.get(decodeURIComponent(videoMatch[1]));
+            if (!task) throw new HttpError(404, "任务不存在");
+            const media = mediaOf(task, baseUrlOf(req));
+            return send(res, 200, {
+                id: task.id, object: "video", status: task.status, progress: task.progress,
+                model: task.model, error: task.error, urls: media.map((item) => item.url), media,
+                created_at: Math.floor(new Date(task.createdAt).getTime() / 1000),
+            });
+        }
+
+        if (path === "/v1/audio/speech" && method === "POST") {
+            const { json, uploads } = await parseRequest(req);
+            const detail = await resolveWorkflow(engine, json.model);
+            const task = await runAndWait(engine, detail, fieldValuesFor(detail.config, json, uploads), syncTimeoutMs);
+            const first = mediaOf(task, baseUrlOf(req))[0];
+            if (!first?.url) throw new HttpError(502, "执行完成但没有音频产物");
+            const storageKey = String(first.storage_key ?? "");
+            const file = storageKey ? engine.media.meta(storageKey) : null;
+            if (!file) throw new HttpError(502, "音频产物不在媒体库");
+            const bytes = await engine.media.read(storageKey);
+            res.writeHead(200, { "content-type": file.mimeType, "content-length": String(bytes.length), "x-task-id": task.id });
+            return res.end(bytes);
+        }
+
+        if (path === "/v1/events" && method === "GET") {
+            res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+            const bus = engine.bus as unknown as { replay?: (after?: string) => unknown[]; subscribe: (fn: (event: unknown) => void) => () => void };
+            for (const event of bus.replay?.(url.searchParams.get("after") ?? undefined) ?? []) {
+                res.write(`data: ${JSON.stringify(event)}\n\n`);
+            }
+            const unsubscribe = bus.subscribe((event) => res.write(`data: ${JSON.stringify(event)}\n\n`));
+            const timer = setInterval(() => res.write(": keep-alive\n\n"), 15_000);
+            timer.unref?.();
+            req.on("close", () => { clearInterval(timer); unsubscribe(); });
+            return;
+        }
+
+        const taskMatch = /^\/v1\/tasks\/([^/]+)(\/cancel)?$/.exec(path);
+        if (taskMatch) {
+            const id = decodeURIComponent(taskMatch[1]);
+            if (taskMatch[2] && method === "POST") {
+                const task = engine.tasks.get(id);
+                if (!task) throw new HttpError(404, "任务不存在");
+                const cancelled = engine.tasks.cancel(id);
+                engine.bridge.cancel(id);
+                return send(res, 200, { id: cancelled.id, status: cancelled.status });
+            }
+            if (method === "GET") {
+                const task = engine.tasks.get(id);
+                if (!task) throw new HttpError(404, "任务不存在");
+                return send(res, 200, {
+                    id: task.id, object: "task", status: task.status, progress: task.progress,
+                    model: task.model, error: task.error, media: mediaOf(task, baseUrlOf(req)),
+                    created_at: task.createdAt, updated_at: task.updatedAt,
+                });
+            }
+        }
+
+        const mediaMatch = /^\/media\/(.+)$/.exec(path);
+        if (mediaMatch && method === "GET") {
+            const storageKey = decodeURIComponent(mediaMatch[1]);
+            const file = engine.media.meta(storageKey);
+            if (!file) throw new HttpError(404, "媒体不存在");
+            const bytes = await engine.media.read(storageKey);
+            res.writeHead(200, { "content-type": file.mimeType, "content-length": String(bytes.length), "cache-control": "private, max-age=31536000, immutable" });
+            return res.end(bytes);
+        }
+
+        throw new HttpError(404, `没有这个接口：${method} ${path}`);
+    }
+
+    const server = http.createServer((req, res) => {
+        route(req, res).catch((error) => {
+            const status = error instanceof HttpError ? error.status : 500;
+            const payload = {
+                error: {
+                    message: error instanceof Error ? error.message : String(error),
+                    type: error instanceof HttpError ? "invalid_request_error" : "server_error",
+                    ...(error instanceof HttpError ? error.extra : {}),
+                },
+            };
+            if (!res.headersSent) send(res, status, payload);
+            else res.end();
+        });
+    });
+    return server;
+}
+
+function send(res: http.ServerResponse, status: number, body: unknown) {
+    const text = JSON.stringify(body);
+    res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": String(Buffer.byteLength(text)) });
+    res.end(text);
+}
