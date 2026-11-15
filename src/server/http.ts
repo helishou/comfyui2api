@@ -9,7 +9,7 @@ import type { Engine } from "./engine.js";
 import { absoluteMediaUrl, fieldValuesFor, type UploadedMedia } from "./openai-mapping.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
-import { handleWorkflowApi } from "./workflow-api.js";
+import { handleControlApi } from "./control-api.js";
 import { CONSOLE_HTML } from "./console.js";
 
 /** 前端构建产物：`npm run build:web` 生成 `<包>/dist/web`，serve 直接托管。 */
@@ -254,7 +254,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 throw new HttpError(400, "请求体必须是 JSON 对象");
             }
         };
-        const apiResult = await handleWorkflowApi(engine, method, path, url, readJsonBody);
+        const apiResult = await handleControlApi(engine, method, path, url, readJsonBody);
         if (apiResult) {
             if ("body" in apiResult) return send(res, apiResult.status, apiResult.body);
             res.writeHead(apiResult.status, {

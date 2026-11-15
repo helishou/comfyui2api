@@ -149,6 +149,16 @@ export function createEnginePersistence(db: EngineDatabase): EnginePersistence {
             return toLog(db.prepare("SELECT * FROM generation_logs WHERE id = ?").get(id) as LogRow);
         },
 
+        /** 批量删除生成日志（画布侧的历史清理也走这里）。 */
+        deleteGenerationLogs(ids: string[]) {
+            const wanted = ids.map(String).filter(Boolean);
+            if (!wanted.length) return 0;
+            const statement = db.prepare("DELETE FROM generation_logs WHERE id = ?");
+            let removed = 0;
+            for (const id of wanted) removed += Number(statement.run(id).changes ?? 0);
+            return removed;
+        },
+
         listGenerationLogs(filter: GenerationLogFilter = {}) {
             const where: string[] = [];
             const args: unknown[] = [];

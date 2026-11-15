@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
 import { Layout, Menu, Input, Button, Space, Tag, Typography, App as AntApp } from "antd";
 import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { DatabaseOutlined, ThunderboltOutlined, ReloadOutlined } from "@ant-design/icons";
+import { DatabaseOutlined, ThunderboltOutlined, ReloadOutlined, CloudServerOutlined, HistoryOutlined } from "@ant-design/icons";
 
 import { api, getToken, setToken } from "./api";
 import { LibraryPage } from "./pages/LibraryPage";
 import { WorkflowPage } from "./pages/WorkflowPage";
 import { TasksPage } from "./pages/TasksPage";
+import { RunningHubPage } from "./pages/RunningHubPage";
+import { InstancesPage } from "./pages/InstancesPage";
+import { LogsPage } from "./pages/LogsPage";
 
 export function App() {
     const { message } = AntApp.useApp();
@@ -31,7 +34,7 @@ export function App() {
 
     useEffect(probe, [nonce, tokenDraft]);
 
-    const selected = location.pathname.startsWith("/tasks") ? ["tasks"] : ["library"];
+    const selected = [location.pathname.startsWith("/tasks") ? "tasks" : location.pathname.startsWith("/runninghub") ? "runninghub" : location.pathname.startsWith("/instances") ? "instances" : location.pathname.startsWith("/logs") ? "logs" : "library"];
 
     return (
         <Layout style={{ minHeight: "100vh" }}>
@@ -80,8 +83,11 @@ export function App() {
                         items={[
                             { key: "library", icon: <DatabaseOutlined />, label: <Link to="/">工作流库</Link> },
                             { key: "tasks", icon: <ThunderboltOutlined />, label: <Link to="/tasks">任务</Link> },
+                            { key: "runninghub", icon: <CloudServerOutlined />, label: <Link to="/runninghub">RunningHub</Link> },
+                            { key: "instances", icon: <CloudServerOutlined />, label: <Link to="/instances">实例</Link> },
+                            { key: "logs", icon: <HistoryOutlined />, label: <Link to="/logs">生成日志</Link> },
                         ]}
-                        onClick={({ key }) => navigate(key === "tasks" ? "/tasks" : "/")}
+                        onClick={({ key }) => navigate(`/${key === "library" ? "" : key}`)}
                     />
                 </Layout.Sider>
                 <Layout.Content style={{ padding: 16 }}>
@@ -89,6 +95,9 @@ export function App() {
                         <Route path="/" element={<LibraryPage key={nonce} />} />
                         <Route path="/w/:name" element={<WorkflowPage key={nonce} />} />
                         <Route path="/tasks" element={<TasksPage key={nonce} />} />
+                        <Route path="/runninghub" element={<RunningHubPage key={nonce} />} />
+                        <Route path="/instances" element={<InstancesPage key={nonce} />} />
+                        <Route path="/logs" element={<LogsPage key={nonce} />} />
                     </Routes>
                 </Layout.Content>
             </Layout>

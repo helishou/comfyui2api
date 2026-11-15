@@ -205,6 +205,7 @@ export type EnginePersistence = {
     createGenerationLog(input: GenerationLogInput): GenerationLog;
     updateGenerationLog(id: string, patch: Partial<Omit<GenerationLog, "id" | "projectId" | "createdAt">>): GenerationLog;
     listGenerationLogs(options?: GenerationLogFilter): GenerationLog[];
+    deleteGenerationLogs(ids: string[]): number;
 };
 
 // ── 设置契约 ──────────────────────────────────────────────────────────────────

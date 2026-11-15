@@ -48,6 +48,15 @@ MEDIA_ENGINE_TOKEN=secret node dist/cli/serve.js serve --port 8189 --comfy http:
 
 | 接口 | 语义 |
 |---|---|
+控制台（`GET /` 托管 `dist/web`，没构建时回退单文件控制台）：
+
+| 端点 | 作用 |
+|---|---|
+| `GET/POST/DELETE /api/instances` | ComfyUI 实例地址列表（`?probe=1` 顺带探活） |
+| `PUT /api/instances/root` | 给实例设本机根目录（填了走直连落盘，否则 HTTP 上传） |
+| `GET/DELETE /api/logs` | 生成日志查询（status/platform/model/from/to）与批量删除 |
+| `GET/PUT /api/runninghub*` | RunningHub 配置（密钥掩码回显）、会话、档案、发布、字段对齐 |
+
 | `GET /health` | 存活/版本/ComfyUI 地址 |
 | `GET /v1/models` | 工作流库 = 模型列表（含 title / field_count / builtin） |
 | `POST /v1/images/generations` | 同步：提交并等到终态，回 `data[].url`（绝对地址）+ `task_id` |

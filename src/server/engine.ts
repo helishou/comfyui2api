@@ -10,6 +10,7 @@ import { createEngineTaskStore } from "../storage/task-store.js";
 import { openEngineDatabase, type EngineDatabase } from "../storage/database.js";
 import { WorkflowExecutor } from "../workflows/executor.js";
 import { WorkflowStore } from "../workflows/store.js";
+import { RunningHubBackend } from "../runtime/runninghub.js";
 import { createEngineEventBus } from "./event-bus.js";
 
 export type EngineBuildOptions = {
@@ -39,9 +40,11 @@ export function createEngine(options: EngineBuildOptions = {}) {
     const bridge = new ComfyUiBackend({ tasks, settings, media, events: bus });
     const workflows = new WorkflowStore(persistence);
     const executor = new WorkflowExecutor(bridge, tasks, media, bus, persistence, options.mediaBaseUrl);
+    // 云端一路：RunningHub 客户端（配置与档案存 settings，任务落同一个 TaskStore）。
+    const runningHub = new RunningHubBackend(tasks, settings, bus, media);
 
     return {
-        dirs, db, tasks, media, settings, persistence, workflows, bridge, executor, bus,
+        dirs, db, tasks, media, settings, persistence, workflows, bridge, executor, runningHub, bus,
         workflowsDir: path.join(dirs.dataDir, "workflows"),
         close() {
             try { db.close(); } catch { /* 已关闭 */ }

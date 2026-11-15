@@ -90,6 +90,36 @@ export type TaskSummary = {
     media?: TaskMedia[];
 };
 
+export type ComfyInstance = { url: string; root: string | null; ready?: boolean; device?: string; error?: string };
+export type RunningHubConfigView = {
+    baseUrl: string;
+    mode: "workflow" | "app";
+    workflowId: string;
+    appId: string;
+    apiKey: string;
+    walletApiKey: string;
+    siteApiKeys: { ai: string; cn: string };
+    useWallet: boolean;
+    instanceType: "default" | "plus" | "ultra";
+    concurrency: number;
+    uploadSite: string;
+};
+export type RunningHubProfile = { id: string; name?: string; workflowId?: string; site?: string; fields?: Array<Record<string, unknown>>; workflowJson?: unknown; updatedAt?: string };
+export type RunningHubSession = { connected: boolean; source?: string; expiresAt?: string | null; site?: string };
+export type GenerationLog = {
+    id: string;
+    status: string;
+    platform: string;
+    model: string | null;
+    workflow: string | null;
+    prompt: string | null;
+    error: string | null;
+    createdAt: string;
+    durationMs?: number;
+    outputs?: Array<{ url: string }>;
+    params?: Record<string, unknown>;
+};
+
 export const api = {
     health: () => call<{ ok: boolean; comfyui: string; data_dir: string; media_dir: string }>("/health"),
     workflows: () => call<{ data: WorkflowSummary[] }>("/api/workflows"),
@@ -104,4 +134,28 @@ export const api = {
     tasks: (limit = 30) => call<{ data: TaskSummary[] }>(`/api/tasks?limit=${limit}`),
     task: (id: string) => call<TaskSummary & { events?: Array<{ at: number; type: string; data?: unknown }> }>(`/api/tasks/${encodeURIComponent(id)}`),
     cancelTask: (id: string) => call<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+
+    instances: (probe = false) => call<{ data: ComfyInstance[]; comfyUrl: string }>(`/api/instances?probe=${probe ? "1" : "0"}`),
+    addInstance: (url: string, root: string) => call<{ url: string }>("/api/instances", { method: "POST", body: JSON.stringify({ url, root }) }),
+    setInstanceRoot: (url: string, root: string) => call<{ url: string; root: string | null }>("/api/instances/root", { method: "PUT", body: JSON.stringify({ url, root }) }),
+    removeInstance: (url: string) => call<{ ok: boolean }>(`/api/instances?url=${encodeURIComponent(url)}`, { method: "DELETE" }),
+
+    logs: (filter: Record<string, string | number | undefined> = {}) => {
+        const query = new URLSearchParams(Object.entries(filter).filter(([, value]) => value !== undefined && value !== "") as Array<[string, string]>).toString();
+        return call<{ data: GenerationLog[] }>(`/api/logs${query ? `?${query}` : ""}`);
+    },
+    removeLogs: (ids: string[]) => call<{ removed: number }>("/api/logs", { method: "DELETE", body: JSON.stringify({ ids }) }),
+
+    runninghub: () => call<{ config: RunningHubConfigView; status: Record<string, unknown>; session: RunningHubSession }>("/api/runninghub"),
+    saveRunningHub: (config: Partial<RunningHubConfigView>) => call<{ config: RunningHubConfigView; status: Record<string, unknown> }>("/api/runninghub/config", { method: "PUT", body: JSON.stringify(config) }),
+    runningHubSession: (action: "import" | { token: string } | "disconnect", site?: string) =>
+        action === "disconnect"
+            ? call<RunningHubSession>(`/api/runninghub/session${site ? `?site=${site}` : ""}`, { method: "DELETE" })
+            : call<RunningHubSession>("/api/runninghub/session", { method: "POST", body: JSON.stringify(action === "import" ? { import: true, site } : { token: action.token, site }) }),
+    runningHubProfiles: () => call<{ data: RunningHubProfile[] }>("/api/runninghub/profiles"),
+    saveRunningHubProfile: (profile: RunningHubProfile) => call<RunningHubProfile>("/api/runninghub/profiles", { method: "PUT", body: JSON.stringify(profile) }),
+    removeRunningHubProfile: (id: string) => call<{ ok: boolean }>(`/api/runninghub/profiles/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    publishRunningHub: (workflow: string, site?: string) => call<Record<string, unknown>>("/api/runninghub/publish", { method: "POST", body: JSON.stringify({ workflow, site }) }),
+    applyRunningHubFields: (id: string, workflow: string) => call<RunningHubProfile>(`/api/runninghub/profiles/${encodeURIComponent(id)}/apply-fields`, { method: "POST", body: JSON.stringify({ workflow }) }),
+    inspectRunningHub: (workflowId: string, site?: string) => call<Record<string, unknown>>("/api/runninghub/inspect", { method: "POST", body: JSON.stringify({ workflowId, site }) }),
 };

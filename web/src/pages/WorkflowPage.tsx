@@ -4,6 +4,7 @@ import { App as AntApp, Alert, Button, Card, Checkbox, Descriptions, Input, Inpu
 import { ArrowLeftOutlined, PlayCircleOutlined, SaveOutlined, StopOutlined } from "@ant-design/icons";
 
 import { api, mediaUrl, type FlatNode, type TaskSummary, type WorkflowDetail, type WorkflowFieldCfg } from "../api";
+import { GraphView } from "../components/GraphView";
 
 const FIELD_TYPES: WorkflowFieldCfg["type"][] = ["text", "number", "boolean", "image", "video", "audio", "dropdown"];
 
@@ -370,6 +371,10 @@ export function WorkflowPage() {
                         </Space>
                     ) : null}
                 </Space>
+            </Card>
+
+            <Card size="small" title="节点图">
+                <GraphView workflow={detail.workflow} fieldNodes={config.fields.map((field) => field.node)} outputNodes={config.outputNodes ?? []} />
             </Card>
 
             <Card size="small" title={`图结构（${nodes.length} 个节点）`}>

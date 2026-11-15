@@ -1,0 +1,216 @@
+import { loadInstances, saveInstances, validateInstance } from "../comfyui/instances.js";
+import type { Engine } from "./engine.js";
+
+/** RunningHub 站点；不合法的值交给后端 normalizeSite 兜底成 default。 */
+type RunningHubSiteValue = "default" | "ai" | "cn";
+const siteOf = (value: unknown): RunningHubSiteValue | undefined =>
+    value === "ai" || value === "cn" || value === "default" ? value : undefined;
+import { handleWorkflowApi, type ApiResult } from "./workflow-api.js";
+
+/**
+ * 控制面里"非工作流"的三组接口：ComfyUI 实例、生成日志、RunningHub。
+ *
+ * 分工与 workflow-api 一致：这里只做 HTTP ↔ 已有能力的映射，业务判断都在
+ * `comfyui/instances.ts`、`storage/persistence.ts`、`runtime/runninghub.ts` 里。
+ */
+export type ControlBody = () => Promise<Record<string, unknown>>;
+
+const err = (status: number, message: string): ApiResult => ({ status, body: { error: { message } } });
+
+const MASK = "********";
+
+/**
+ * 密钥按掩码回给前端：真值只留在服务端。
+ * setConfig 认这个掩码为"没改"，所以表单原样提交不会把密钥清掉。
+ */
+function maskRunningHubConfig<T extends Record<string, unknown>>(config: T): T {
+    const mask = (value: unknown) => (value ? MASK : "");
+    const siteApiKeys = (config.siteApiKeys ?? {}) as Record<string, unknown>;
+    return {
+        ...config,
+        apiKey: mask(config.apiKey),
+        walletApiKey: mask(config.walletApiKey),
+        siteApiKeys: { ai: mask(siteApiKeys.ai), cn: mask(siteApiKeys.cn) },
+    };
+}
+
+async function probeInstance(url: string, timeoutMs = 3000): Promise<{ ready: boolean; device?: string; error?: string }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const response = await fetch(`${url.replace(/\/$/, "")}/system_stats`, { signal: controller.signal });
+        if (!response.ok) return { ready: false, error: `HTTP ${response.status}` };
+        const stats = (await response.json()) as { devices?: Array<{ name?: string }> };
+        return { ready: true, device: stats.devices?.[0]?.name };
+    } catch (error) {
+        return { ready: false, error: error instanceof Error ? error.message : String(error) };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+async function handleInstances(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
+    // 实例在引擎里就是"地址列表 + 地址→本机根目录"（comfyui-instances.json），不另造一套 id/name。
+    if (path === "/api/instances" && method === "GET") {
+        const data = await loadInstances();
+        const probe = url.searchParams.get("probe") === "1";
+        const items = await Promise.all(
+            (data.instances ?? []).map(async (address) => ({
+                url: address,
+                root: data.roots?.[address.replace(/^https?:\/\//, "")] ?? null,
+                ...(probe ? await probeInstance(address) : {}),
+            })),
+        );
+        return { status: 200, body: { data: items, comfyUrl: engine.bridge.getUrl(), roots: Object.keys(data.roots ?? {}).length } };
+    }
+    if (path === "/api/instances" && method === "POST") {
+        const payload = await body();
+        const address = String(payload.url ?? "").trim().replace(/\/+$/, "");
+        const invalid = validateInstance(address);
+        if (invalid) return err(400, invalid);
+        const data = await loadInstances();
+        const instances = data.instances.includes(address) ? data.instances : [...data.instances, address];
+        const root = String(payload.root ?? "").trim().replace(/\/+$/, "");
+        const roots = { ...(data.roots ?? {}) };
+        if (root) roots[address.replace(/^https?:\/\//, "")] = root;
+        await saveInstances({ instances, roots });
+        return { status: 200, body: { url: address, root: root || null } };
+    }
+    if (path === "/api/instances" && method === "DELETE") {
+        const address = (url.searchParams.get("url") ?? "").trim();
+        if (!address) return err(400, "缺少要删除的实例地址");
+        const data = await loadInstances();
+        const key = address.replace(/^https?:\/\//, "");
+        const roots = { ...(data.roots ?? {}) };
+        delete roots[key];
+        await saveInstances({ instances: data.instances.filter((item) => item !== address), roots });
+        return { status: 200, body: { ok: true } };
+    }
+    if (path === "/api/instances/root" && method === "PUT") {
+        const payload = await body();
+        const address = String(payload.url ?? "").trim();
+        const root = String(payload.root ?? "").trim().replace(/\/+$/, "");
+        const data = await loadInstances();
+        if (!data.instances.includes(address)) return err(404, "实例不存在");
+        const roots = { ...(data.roots ?? {}) };
+        const key = address.replace(/^https?:\/\//, "");
+        if (root) roots[key] = root;
+        else delete roots[key];
+        await saveInstances({ instances: data.instances, roots });
+        return { status: 200, body: { url: address, root: root || null } };
+    }
+    return null;
+}
+
+async function handleLogs(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
+    if (path === "/api/logs" && method === "GET") {
+        const get = (key: string) => url.searchParams.get(key) || undefined;
+        const limit = Number(url.searchParams.get("limit") ?? 50);
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        const data = engine.persistence.listGenerationLogs({
+            platform: get("platform"),
+            model: get("model"),
+            status: get("status") as never,
+            from: get("from"),
+            to: get("to"),
+            limit: Number.isFinite(limit) ? limit : 50,
+            offset: Number.isFinite(offset) ? offset : 0,
+        });
+        return { status: 200, body: { object: "list", data } };
+    }
+    if (path === "/api/logs" && method === "DELETE") {
+        const payload = await body();
+        const ids = Array.isArray(payload.ids) ? payload.ids.map(String) : payload.id ? [String(payload.id)] : [];
+        if (!ids.length) return err(400, "缺少要删除的日志 id");
+        return { status: 200, body: { removed: engine.persistence.deleteGenerationLogs(ids) } };
+    }
+    return null;
+}
+
+async function handleRunningHub(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
+    if (!path.startsWith("/api/runninghub")) return null;
+    const runningHub = engine.runningHub;
+
+    if (path === "/api/runninghub" && method === "GET") {
+        return { status: 200, body: { config: maskRunningHubConfig(runningHub.getConfig()), status: runningHub.status(), session: runningHub.sessionStatus() } };
+    }
+    if (path === "/api/runninghub/config" && method === "PUT") {
+        runningHub.setConfig(await body());
+        // 回给前端的一律是掩码版：setConfig 的返回值带明文密钥，不能直接透出去。
+        return { status: 200, body: { config: maskRunningHubConfig(runningHub.getConfig()), status: runningHub.status() } };
+    }
+    if (path === "/api/runninghub/session" && method === "GET") {
+        return { status: 200, body: runningHub.sessionStatus(siteOf(url.searchParams.get("site"))) };
+    }
+    if (path === "/api/runninghub/session" && method === "POST") {
+        const payload = await body();
+        const site = siteOf(payload.site);
+        const session = payload.import === true ? await runningHub.importBrowserSession(site) : await runningHub.setSessionToken(String(payload.token ?? ""), site);
+        return { status: 200, body: session };
+    }
+    if (path === "/api/runninghub/session" && method === "DELETE") {
+        return { status: 200, body: runningHub.disconnectSession(siteOf(url.searchParams.get("site"))) };
+    }
+    if (path === "/api/runninghub/profiles" && method === "GET") {
+        return { status: 200, body: { data: runningHub.listWorkflowProfiles() } };
+    }
+    if (path === "/api/runninghub/profiles" && method === "PUT") {
+        return { status: 200, body: runningHub.saveWorkflowProfile(await body()) };
+    }
+    if (path === "/api/runninghub/inspect" && method === "POST") {
+        const payload = await body();
+        return { status: 200, body: await runningHub.inspectWorkflow(payload.workflowId ? String(payload.workflowId) : undefined, siteOf(payload.site)) };
+    }
+    if (path === "/api/runninghub/publish" && method === "POST") {
+        const payload = await body();
+        const workflowName = payload.workflow ? String(payload.workflow) : undefined;
+        const detail = workflowName ? await engine.workflows.get(workflowName) : undefined;
+        const localFields = detail?.config?.fields?.map((field) => ({ node: field.node, input: field.input, name: field.name, type: field.type, default: field.default, isPrompt: field.isPrompt, required: field.required })) ?? [];
+        return {
+            status: 200,
+            body: await runningHub.publishLocalWorkflow({
+                name: workflowName,
+                graph: detail?.workflow,
+                uiWorkflow: detail?.workflow,
+                site: siteOf(payload.site),
+                localFields,
+            }),
+        };
+    }
+    if (path === "/api/runninghub/tasks" && method === "GET") {
+        const profileId = url.searchParams.get("profileId");
+        if (!profileId) return err(400, "缺少 profileId");
+        return { status: 200, body: { data: runningHub.listWorkflowTasks(profileId) } };
+    }
+
+    const profileMatch = /^\/api\/runninghub\/profiles\/([^/]+)(\/(graph|apply-fields))?$/.exec(path);
+    if (profileMatch) {
+        const id = (() => {
+            try { return decodeURIComponent(profileMatch[1]); } catch { return profileMatch[1]; }
+        })();
+        const action = profileMatch[3];
+        if (!action && method === "DELETE") {
+            runningHub.removeWorkflowProfile(id);
+            return { status: 200, body: { ok: true } };
+        }
+        if (action === "graph" && method === "GET") {
+            return { status: 200, body: await runningHub.refreshProfileGraph(id) };
+        }
+        if (action === "apply-fields" && method === "POST") {
+            const payload = await body();
+            const workflowName = payload.workflow ? String(payload.workflow) : undefined;
+            const detail = workflowName ? await engine.workflows.get(workflowName) : undefined;
+            const localFields = detail?.config?.fields?.map((field) => ({ node: field.node, input: field.input, name: field.name, type: field.type, default: field.default, isPrompt: field.isPrompt, required: field.required })) ?? [];
+            return { status: 200, body: runningHub.applyLocalFieldsToProfile(id, localFields, detail?.workflow) };
+        }
+    }
+    return err(404, `未实现的 RunningHub 接口：${method} ${path}`);
+}
+
+export async function handleControlApi(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
+    for (const handler of [handleInstances, handleLogs, handleRunningHub]) {
+        const result = await handler(engine, method, path, url, body);
+        if (result) return result;
+    }
+    return handleWorkflowApi(engine, method, path, url, body);
+}

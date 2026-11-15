@@ -13,8 +13,13 @@ export type ApiResult = { status: number; body: unknown } | { status: number; ra
 
 const NAME_PREFIX = "/api/workflows/";
 
+/** 名字可能已经是解码后的原文（中文文件名直接出现在 URL 里），只有 %XX 才需要解。 */
 function decode(name: string) {
-    return decodeURIComponent(name);
+    try {
+        return decodeURIComponent(name);
+    } catch {
+        return name;
+    }
 }
 
 function error(status: number, message: string) {
