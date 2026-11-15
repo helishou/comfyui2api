@@ -10,6 +10,7 @@ import { absoluteMediaUrl, fieldValuesFor, type UploadedMedia } from "./openai-m
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { handleControlApi } from "./control-api.js";
+import { buildModels, publicModel } from "../models/registry.js";
 import { CONSOLE_HTML } from "./console.js";
 
 /** 前端构建产物：`npm run build:web` 生成 `<包>/dist/web`，serve 直接托管。 */
@@ -160,6 +161,9 @@ async function resolveWorkflow(engine: Engine, model: unknown): Promise<Workflow
     for (const candidate of [name, `${name}.json`]) {
         try { return await engine.workflows.get(candidate); } catch { /* 继续尝试下一个候选 */ }
     }
+    // 别名：模型层允许给工作流起 alias，调用方拿 alias 也要能用
+    const aliased = (await buildModels(engine)).find((model) => model.alias && model.alias === name);
+    if (aliased) return engine.workflows.get(aliased.id);
     throw new HttpError(404, `工作流不存在：${name}`, { code: "model_not_found" });
 }
 
@@ -266,19 +270,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         }
 
         if (path === "/v1/models" && method === "GET") {
-            const list = await engine.workflows.list();
-            return send(res, 200, {
-                object: "list",
-                data: list.map((item) => ({
-                    id: item.name,
-                    object: "model",
-                    created: Math.floor(item.addedAt / 1000),
-                    owned_by: "media-engine",
-                    title: item.title,
-                    builtin: item.builtin,
-                    field_count: item.fieldCount,
-                })),
-            });
+            // 只列对外暴露的模型（模型层可以在控制台里关掉某一个）
+            const models = (await buildModels(engine)).filter((model) => model.exposed);
+            return send(res, 200, { object: "list", data: models.map((model) => publicModel(model)) });
         }
 
         const modelMatch = /^\/v1\/models\/(.+)$/.exec(path);

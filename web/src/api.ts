@@ -105,6 +105,25 @@ export type RunningHubConfigView = {
     concurrency: number;
     uploadSite: string;
 };
+export type ModelCapability = "image" | "video" | "audio" | "workflow";
+export type EngineModel = {
+    id: string;
+    source: "workflow" | "runninghub";
+    name: string;
+    title: string;
+    capability: ModelCapability;
+    run_target: string;
+    builtin: boolean;
+    exposed: boolean;
+    alias?: string;
+    tags: string[];
+    description?: string;
+    field_count: number;
+    inputs: { images: number; videos: number; audios: number; image_field_ids: string[] };
+    duration: { node_id: string; input: string; unit: string } | null;
+    outputs: string[];
+    output_nodes: Array<{ id: string; class_type: string }>;
+};
 export type LogSummary = { workflow: string; total: number; succeeded: number; failed: number; running: number; lastAt: string; lastStatus: string };
 export type RunningHubField = { id?: string; nodeId: string; fieldName: string; fieldValue?: unknown; fieldType?: string; label?: string; enabled?: boolean; required?: boolean; source?: "constant" | "prompt" | "image" | "video" | "audio" | "param"; paramKey?: string; index?: number };
 export type RunningHubProfile = { id: string; name?: string; workflowId?: string; site?: string; fields?: RunningHubField[]; workflowJson?: unknown; updatedAt?: string };
@@ -149,6 +168,9 @@ export const api = {
     },
     removeLogs: (ids: string[]) => call<{ removed: number }>("/api/logs", { method: "DELETE", body: JSON.stringify({ ids }) }),
     logsSummary: () => call<{ data: LogSummary[] }>("/api/logs/summary"),
+    models: (capability?: string) => call<{ data: EngineModel[] }>(`/api/models${capability ? `?capability=${capability}` : ""}`),
+    saveModel: (id: string, patch: { exposed?: boolean; alias?: string; description?: string; tags?: string[]; capability?: ModelCapability }) =>
+        call<EngineModel>(`/api/models/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(patch) }),
 
     runninghub: () => call<{ config: RunningHubConfigView; status: Record<string, unknown>; session: RunningHubSession }>("/api/runninghub"),
     saveRunningHub: (config: Partial<RunningHubConfigView>) => call<{ config: RunningHubConfigView; status: Record<string, unknown> }>("/api/runninghub/config", { method: "PUT", body: JSON.stringify(config) }),

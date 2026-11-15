@@ -1,4 +1,5 @@
 import { loadInstances, saveInstances, validateInstance } from "../comfyui/instances.js";
+import { buildModels, setModelOverride, type ModelOverride } from "../models/registry.js";
 import type { Engine } from "./engine.js";
 
 /** RunningHub 站点；不合法的值交给后端 normalizeSite 兜底成 default。 */
@@ -98,6 +99,37 @@ async function handleInstances(engine: Engine, method: string, path: string, url
         else delete roots[key];
         await saveInstances({ instances: data.instances, roots });
         return { status: 200, body: { url: address, root: root || null } };
+    }
+    return null;
+}
+
+async function handleModels(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
+    if (path === "/api/models" && method === "GET") {
+        const capability = url.searchParams.get("capability");
+        const models = await buildModels(engine);
+        return { status: 200, body: { object: "list", data: capability ? models.filter((model) => model.capability === capability) : models } };
+    }
+    const match = /^\/api\/models\/(.+)$/.exec(path);
+    if (match) {
+        const id = (() => {
+            try { return decodeURIComponent(match[1]); } catch { return match[1]; }
+        })();
+        if (method === "GET") {
+            const model = (await buildModels(engine)).find((item) => item.id === id);
+            return model ? { status: 200, body: model } : err(404, `模型不存在：${id}`);
+        }
+        if (method === "PUT") {
+            const payload = await body();
+            const patch: ModelOverride = {};
+            if (typeof payload.exposed === "boolean") patch.exposed = payload.exposed;
+            if (typeof payload.alias === "string") patch.alias = payload.alias.trim() || undefined;
+            if (typeof payload.description === "string") patch.description = payload.description;
+            if (Array.isArray(payload.tags)) patch.tags = payload.tags.map(String);
+            if (typeof payload.capability === "string" && ["image", "video", "audio", "workflow"].includes(payload.capability)) patch.capability = payload.capability as ModelOverride["capability"];
+            setModelOverride(engine.settings, id, patch);
+            const model = (await buildModels(engine)).find((item) => item.id === id);
+            return { status: 200, body: model ?? { id } };
+        }
     }
     return null;
 }
@@ -229,7 +261,7 @@ async function handleRunningHub(engine: Engine, method: string, path: string, ur
 }
 
 export async function handleControlApi(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
-    for (const handler of [handleInstances, handleLogs, handleRunningHub]) {
+    for (const handler of [handleInstances, handleLogs, handleRunningHub, handleModels]) {
         const result = await handler(engine, method, path, url, body);
         if (result) return result;
     }
