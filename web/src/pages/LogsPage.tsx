@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { App as AntApp, Button, Drawer, Input, Popconfirm, Select, Space, Table, Tag, Typography } from "antd";
+import { App as AntApp, Button, Drawer, Input, Popconfirm, Segmented, Select, Space, Table, Tag, Typography } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
 
-import { api, mediaUrl, type GenerationLog } from "../api";
+import { api, mediaUrl, type GenerationLog, type LogSummary } from "../api";
 
-const STATUS = ["succeeded", "failed", "cancelled", "running"];
+const STATUS = ["success", "failed", "cancelled", "running", "queued"];
 
 export function LogsPage() {
     const { message } = AntApp.useApp();
@@ -13,6 +13,8 @@ export function LogsPage() {
     const [filter, setFilter] = useState<{ status?: string; model?: string; platform?: string }>({});
     const [selected, setSelected] = useState<string[]>([]);
     const [opened, setOpened] = useState<GenerationLog | null>(null);
+    const [view, setView] = useState<"detail" | "workflow">("detail");
+    const [summary, setSummary] = useState<LogSummary[]>([]);
 
     const load = useCallback(() => {
         setLoading(true);
@@ -26,13 +28,26 @@ export function LogsPage() {
     }, [filter, message]);
 
     useEffect(load, [load]);
+    useEffect(() => {
+        api.logsSummary()
+            .then((value) => setSummary(value.data))
+            .catch((error: Error) => message.error(error.message));
+    }, [message, rows.length]);
 
     return (
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
             <Space wrap>
                 <Typography.Title level={5} style={{ margin: 0 }}>
-                    生成日志（最近 100 条）
+                    生成日志
                 </Typography.Title>
+                <Segmented
+                    value={view}
+                    onChange={(value) => setView(value as "detail" | "workflow")}
+                    options={[
+                        { value: "detail", label: "明细" },
+                        { value: "workflow", label: "按工作流" },
+                    ]}
+                />
                 <Select allowClear style={{ width: 130 }} placeholder="状态" value={filter.status} onChange={(status) => setFilter((current) => ({ ...current, status }))} options={STATUS.map((value) => ({ value, label: value }))} />
                 <Input style={{ width: 200 }} placeholder="平台，如 workflow" value={filter.platform ?? ""} onChange={(event) => setFilter((current) => ({ ...current, platform: event.target.value }))} />
                 <Input style={{ width: 220 }} placeholder="模型/工作流名" value={filter.model ?? ""} onChange={(event) => setFilter((current) => ({ ...current, model: event.target.value }))} />
@@ -58,6 +73,7 @@ export function LogsPage() {
                 </Popconfirm>
             </Space>
 
+            {view === "detail" ? (
             <Table<GenerationLog>
                 size="small"
                 rowKey="id"
@@ -71,7 +87,7 @@ export function LogsPage() {
                         title: "状态",
                         dataIndex: "status",
                         width: 100,
-                        render: (status: string) => <Tag color={status === "succeeded" ? "green" : status === "failed" ? "red" : "blue"}>{status}</Tag>,
+                        render: (status: string) => <Tag color={status === "success" ? "green" : status === "failed" ? "red" : "blue"}>{status}</Tag>,
                     },
                     { title: "平台", dataIndex: "platform", width: 110 },
                     { title: "工作流/模型", dataIndex: "model", render: (value: string | null, row) => value ?? row.workflow ?? "—" },
@@ -104,12 +120,46 @@ export function LogsPage() {
                 ]}
             />
 
+            ) : (
+            <Table<LogSummary>
+                size="small"
+                rowKey="workflow"
+                dataSource={summary}
+                pagination={{ pageSize: 20, hideOnSinglePage: true }}
+                onRow={(row) => ({
+                    style: { cursor: "pointer" },
+                    onClick: () => {
+                        setFilter((current) => ({ ...current, model: row.workflow }));
+                        setView("detail");
+                    },
+                })}
+                columns={[
+                    { title: "工作流", dataIndex: "workflow", render: (value: string) => (value === "(未命名)" ? <Typography.Text type="secondary">未命名</Typography.Text> : value) },
+                    { title: "运行次数", dataIndex: "total", width: 100 },
+                    { title: "成功", dataIndex: "succeeded", width: 80, render: (value: number) => <Typography.Text type="success">{value}</Typography.Text> },
+                    { title: "失败", dataIndex: "failed", width: 80, render: (value: number) => (value ? <Typography.Text type="danger">{value}</Typography.Text> : 0) },
+                    { title: "进行中", dataIndex: "running", width: 90 },
+                    {
+                        title: "最近一次",
+                        dataIndex: "lastAt",
+                        width: 220,
+                        render: (value: string, row) => (
+                            <Space size={6}>
+                                <Typography.Text type="secondary">{value?.replace("T", " ").slice(0, 19)}</Typography.Text>
+                                <Tag color={row.lastStatus === "success" ? "green" : row.lastStatus === "failed" ? "red" : "blue"}>{row.lastStatus}</Tag>
+                            </Space>
+                        ),
+                    },
+                ]}
+            />
+            )}
+
             <Drawer width={560} open={Boolean(opened)} title={opened ? `日志 ${opened.id.slice(0, 8)}` : ""} onClose={() => setOpened(null)}>
                 {opened ? (
                     <Space direction="vertical" size={10} style={{ width: "100%" }}>
                         <Typography.Text type="secondary">{opened.createdAt}</Typography.Text>
                         <Space wrap>
-                            <Tag color={opened.status === "succeeded" ? "green" : "red"}>{opened.status}</Tag>
+                            <Tag color={opened.status === "success" ? "green" : "red"}>{opened.status}</Tag>
                             <Tag>{opened.platform}</Tag>
                             {opened.model ? <Tag>{opened.model}</Tag> : null}
                         </Space>

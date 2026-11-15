@@ -118,6 +118,27 @@ async function handleLogs(engine: Engine, method: string, path: string, url: URL
         });
         return { status: 200, body: { object: "list", data } };
     }
+    if (path === "/api/logs/summary" && method === "GET") {
+        // 运行历史按工作流聚合：一次生成留一条日志，和工作流页的"历史"同源。
+        const limit = Number(url.searchParams.get("limit") ?? 500);
+        const logs = engine.persistence.listGenerationLogs({ limit: Number.isFinite(limit) ? limit : 500 });
+        const groups = new Map<string, { workflow: string; total: number; succeeded: number; failed: number; running: number; lastAt: string; lastStatus: string }>();
+        for (const log of logs) {
+            const workflow = log.workflow || log.model || "(未命名)";
+            const group = groups.get(workflow) ?? { workflow, total: 0, succeeded: 0, failed: 0, running: 0, lastAt: log.createdAt, lastStatus: log.status };
+            group.total += 1;
+            if (log.status === "success") group.succeeded += 1;
+            else if (log.status === "failed") group.failed += 1;
+            else group.running += 1;
+            if (log.createdAt > group.lastAt) {
+                group.lastAt = log.createdAt;
+                group.lastStatus = log.status;
+            }
+            groups.set(workflow, group);
+        }
+        return { status: 200, body: { data: [...groups.values()].sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1)) } };
+    }
+
     if (path === "/api/logs" && method === "DELETE") {
         const payload = await body();
         const ids = Array.isArray(payload.ids) ? payload.ids.map(String) : payload.id ? [String(payload.id)] : [];

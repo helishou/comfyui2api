@@ -3,6 +3,7 @@ import { App as AntApp, Alert, Button, Card, Input, InputNumber, Popconfirm, Sel
 import { CloudUploadOutlined, ReloadOutlined, SyncOutlined } from "@ant-design/icons";
 
 import { api, type RunningHubConfigView, type RunningHubProfile, type RunningHubSession, type WorkflowSummary } from "../api";
+import { RunningHubFields } from "../components/RunningHubFields";
 
 const MASK = "********";
 
@@ -234,6 +235,10 @@ export function RunningHubPage() {
                     rowKey="id"
                     dataSource={profiles}
                     pagination={false}
+                    expandable={{
+                        expandedRowRender: (row) => <RunningHubFields profile={row} onSaved={load} />,
+                        rowExpandable: () => true,
+                    }}
                     columns={[
                         { title: "名称", dataIndex: "name", render: (name: string | undefined, row) => name || row.id },
                         { title: "云端 ID", dataIndex: "workflowId", width: 220, render: (value: string | undefined) => <Typography.Text code>{value ?? "—"}</Typography.Text> },

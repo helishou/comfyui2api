@@ -137,6 +137,8 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             const fields = (payload.fields && typeof payload.fields === "object" ? payload.fields : {}) as Record<string, unknown>;
             const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config, fields, `console-${Date.now()}`, undefined, name,
                 typeof payload.clientTaskId === "string" ? payload.clientTaskId : undefined);
+            // 任务表记下工作流名：任务列表与"按工作流"历史都要靠它分组。
+            engine.tasks.update(taskId, { model: name });
             return { status: 200, body: { taskId } };
         }
     }

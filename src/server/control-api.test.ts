@@ -54,18 +54,36 @@ test("实例：地址列表 + 本机根目录，增删与校验", async () => {
 test("运行日志：落库、按条件查、批量删", async () => {
     const app = await boot();
     try {
-        app.engine.persistence.createGenerationLog({ status: "succeeded", platform: "workflow", model: "MiniMax_H3.json", prompt: "一只猫" } as never);
+        app.engine.persistence.createGenerationLog({ status: "success", platform: "workflow", workflow: "MiniMax_H3.json", prompt: "一只猫" } as never);
         app.engine.persistence.createGenerationLog({ status: "failed", platform: "canvas", model: "Drama3-TTS.json" } as never);
 
         const all = (await (await app.call("/api/logs")).json() as { data: Array<{ id: string; model: string }> }).data;
         assert.equal(all.length, 2);
 
-        const succeeded = (await (await app.call("/api/logs?status=succeeded")).json() as { data: Array<{ id: string }> }).data;
+        const succeeded = (await (await app.call("/api/logs?status=success")).json() as { data: Array<{ id: string }> }).data;
         assert.equal(succeeded.length, 1);
 
         const removed = await app.call("/api/logs", { method: "DELETE", body: JSON.stringify({ ids: all.map((log) => log.id) }) });
         assert.equal((await removed.json() as { removed: number }).removed, 2);
         assert.equal((await (await app.call("/api/logs")).json() as { data: unknown[] }).data.length, 0);
+    } finally {
+        await app.close();
+    }
+});
+
+test("运行历史按工作流聚合", async () => {
+    const app = await boot();
+    try {
+        app.engine.persistence.createGenerationLog({ status: "success", platform: "workflow", workflow: "MiniMax_H3.json" } as never);
+        app.engine.persistence.createGenerationLog({ status: "failed", platform: "workflow", workflow: "MiniMax_H3.json" } as never);
+        app.engine.persistence.createGenerationLog({ status: "running", platform: "workflow", workflow: "Drama3-TTS.json" } as never);
+
+        const summary = (await (await app.call("/api/logs/summary")).json() as { data: Array<{ workflow: string; total: number; succeeded: number; failed: number; running: number }> }).data;
+        const h3 = summary.find((row) => row.workflow === "MiniMax_H3.json");
+        assert.equal(h3?.total, 2, "同一工作流两次运行聚合成一行");
+        assert.equal(h3?.succeeded, 1);
+        assert.equal(h3?.failed, 1);
+        assert.equal(summary.find((row) => row.workflow === "Drama3-TTS.json")?.running, 1);
     } finally {
         await app.close();
     }

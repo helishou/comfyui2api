@@ -24,7 +24,7 @@ export type RuntimeTaskEvent = {
     payload: Record<string, unknown>; createdAt: string;
 };
 
-export type TaskPatch = { status?: RuntimeTaskStatus; progress?: number; result?: Record<string, unknown> | null; error?: string | null; executor?: string };
+export type TaskPatch = { status?: RuntimeTaskStatus; progress?: number; result?: Record<string, unknown> | null; error?: string | null; executor?: string; model?: string };
 
 /** 任务 store：tasks + task_events。引擎只依赖该接口，权威实现由宿主注入。 */
 export type TaskStore = {

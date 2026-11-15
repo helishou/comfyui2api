@@ -54,6 +54,7 @@ export function createEngineTaskStore(db: EngineDatabase): TaskStore {
         if (value.result !== undefined) { columns.push("result_json = ?"); args.push(value.result === null ? null : JSON.stringify(value.result)); }
         if (value.error !== undefined) { columns.push("error = ?"); args.push(value.error); }
         if (value.executor !== undefined) { columns.push("executor = ?"); args.push(value.executor); }
+        if (value.model !== undefined) { columns.push("model = ?"); args.push(value.model); }
         args.push(id);
         db.prepare(`UPDATE tasks SET ${columns.join(", ")} WHERE id = ?`).run(...(args as never[]));
         if (value.status !== undefined && value.status !== row.status) {

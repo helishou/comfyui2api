@@ -63,6 +63,7 @@ export type WorkflowConfig = {
     outputNodes?: string[];
     previewNodeId?: string;
     durationTarget?: { nodeId: string; input: string; unit: "seconds" | "frames" } | null;
+    runningHubProfileId?: string | null;
 };
 export type WorkflowFieldCfg = {
     id: string;
@@ -104,7 +105,9 @@ export type RunningHubConfigView = {
     concurrency: number;
     uploadSite: string;
 };
-export type RunningHubProfile = { id: string; name?: string; workflowId?: string; site?: string; fields?: Array<Record<string, unknown>>; workflowJson?: unknown; updatedAt?: string };
+export type LogSummary = { workflow: string; total: number; succeeded: number; failed: number; running: number; lastAt: string; lastStatus: string };
+export type RunningHubField = { id?: string; nodeId: string; fieldName: string; fieldValue?: unknown; fieldType?: string; label?: string; enabled?: boolean; required?: boolean; source?: "constant" | "prompt" | "image" | "video" | "audio" | "param"; paramKey?: string; index?: number };
+export type RunningHubProfile = { id: string; name?: string; workflowId?: string; site?: string; fields?: RunningHubField[]; workflowJson?: unknown; updatedAt?: string };
 export type RunningHubSession = { connected: boolean; source?: string; expiresAt?: string | null; site?: string };
 export type GenerationLog = {
     id: string;
@@ -145,6 +148,7 @@ export const api = {
         return call<{ data: GenerationLog[] }>(`/api/logs${query ? `?${query}` : ""}`);
     },
     removeLogs: (ids: string[]) => call<{ removed: number }>("/api/logs", { method: "DELETE", body: JSON.stringify({ ids }) }),
+    logsSummary: () => call<{ data: LogSummary[] }>("/api/logs/summary"),
 
     runninghub: () => call<{ config: RunningHubConfigView; status: Record<string, unknown>; session: RunningHubSession }>("/api/runninghub"),
     saveRunningHub: (config: Partial<RunningHubConfigView>) => call<{ config: RunningHubConfigView; status: Record<string, unknown> }>("/api/runninghub/config", { method: "PUT", body: JSON.stringify(config) }),
@@ -157,5 +161,6 @@ export const api = {
     removeRunningHubProfile: (id: string) => call<{ ok: boolean }>(`/api/runninghub/profiles/${encodeURIComponent(id)}`, { method: "DELETE" }),
     publishRunningHub: (workflow: string, site?: string) => call<Record<string, unknown>>("/api/runninghub/publish", { method: "POST", body: JSON.stringify({ workflow, site }) }),
     applyRunningHubFields: (id: string, workflow: string) => call<RunningHubProfile>(`/api/runninghub/profiles/${encodeURIComponent(id)}/apply-fields`, { method: "POST", body: JSON.stringify({ workflow }) }),
+    refreshRunningHubGraph: (id: string) => call<RunningHubProfile>(`/api/runninghub/profiles/${encodeURIComponent(id)}/graph`),
     inspectRunningHub: (workflowId: string, site?: string) => call<Record<string, unknown>>("/api/runninghub/inspect", { method: "POST", body: JSON.stringify({ workflowId, site }) }),
 };

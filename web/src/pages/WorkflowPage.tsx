@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { App as AntApp, Alert, Button, Card, Checkbox, Descriptions, Input, InputNumber, Progress, Select, Space, Switch, Table, Tag, Typography } from "antd";
 import { ArrowLeftOutlined, PlayCircleOutlined, SaveOutlined, StopOutlined } from "@ant-design/icons";
 
-import { api, mediaUrl, type FlatNode, type TaskSummary, type WorkflowDetail, type WorkflowFieldCfg } from "../api";
+import { api, mediaUrl, type FlatNode, type RunningHubProfile, type TaskSummary, type WorkflowDetail, type WorkflowFieldCfg } from "../api";
 import { GraphView } from "../components/GraphView";
 
 const FIELD_TYPES: WorkflowFieldCfg["type"][] = ["text", "number", "boolean", "image", "video", "audio", "dropdown"];
@@ -29,6 +29,7 @@ export function WorkflowPage() {
     const [values, setValues] = useState<Record<string, string>>({});
     const [task, setTask] = useState<TaskSummary | null>(null);
     const [running, setRunning] = useState(false);
+    const [profiles, setProfiles] = useState<RunningHubProfile[]>([]);
 
     const load = useCallback(() => {
         Promise.all([api.workflow(name), api.nodes(name)])
@@ -42,6 +43,11 @@ export function WorkflowPage() {
     }, [name, message]);
 
     useEffect(load, [load]);
+    useEffect(() => {
+        api.runningHubProfiles()
+            .then((value) => setProfiles(value.data))
+            .catch(() => setProfiles([]));
+    }, []);
 
     const update = (change: Partial<WorkflowDetail["config"]>) => {
         setConfig((current) => (current ? { ...current, ...change } : current));
@@ -236,6 +242,18 @@ export function WorkflowPage() {
                                 { value: "frames", label: "frames" },
                             ]}
                         />
+                        <Space size={4}>
+                            <Typography.Text type="secondary">RunningHub 档案</Typography.Text>
+                            <Select
+                                id="cfg-rh-profile"
+                                allowClear
+                                style={{ width: 220 }}
+                                placeholder="云端跑时用哪个档案"
+                                value={config.runningHubProfileId ?? undefined}
+                                onChange={(runningHubProfileId) => update({ runningHubProfileId })}
+                                options={profiles.map((profile) => ({ value: profile.id, label: profile.name || profile.id }))}
+                            />
+                        </Space>
                         <Button disabled={!dirty} type="primary" icon={<SaveOutlined />} loading={saving} onClick={save}>
                             保存配置
                         </Button>
