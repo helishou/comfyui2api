@@ -37,6 +37,30 @@
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
 
+## OpenAI 协议符合度
+
+用官方 `openai` Python SDK（2.24.0）对着引擎逐项跑过（脚本：`scripts/openai-compliance.py`，起假 ComfyUI，全程只走 HTTP）：
+
+| 调用 | 结果 | 说明 |
+| --- | --- | --- |
+| `models.list()` | ✅ | `object=model`、`owned_by=media-engine` |
+| `models.retrieve(id)` | ✅ | Model 必备三字段齐全，同时保留 `fields` 等业务扩展 |
+| `images.generate(...)` | ✅ | 返回 `created` + `data[].url`，另带 `task_id` |
+| `images.generate(response_format="b64_json")` | ✅ | 直接从媒体库读字节转 base64，不再只给 URL |
+| `images.generate(n=2)` | ✅ | 真的再跑一次图（不是静默少给）；`n>4` → `400 n_too_large` |
+| `images.edit(...)` | ✅ | multipart `image` / `mask` 全收 |
+| `audio.speech.create(...)` | ✅ | 返回二进制音频 |
+| `videos.create / retrieve` | ✅ | 状态按 OpenAI 词表映射：`queued / in_progress / completed / failed` |
+| `videos.download_content(id)` | ✅ | `GET /v1/videos/{id}/content` 返回字节 + `content-disposition` |
+| `chat.completions.create(...)` | ✅ | `driver=openai` 的模型原样转发（含 `stream:true` SSE） |
+| 错误体 | ✅ | `{error:{message,type:"invalid_request_error",code}}` |
+
+刻意不做的部分（不是漏）：
+
+- **不用 `n` 复跑工作流之外的东西**：引擎按「一次执行 = 一次出图」，所以 `n` 是串行多跑几次；ComfyUI 的 batch 语义不另外翻译。
+- **`/v1/embeddings`、`/v1/audio/transcriptions`、`/v1/files`、`/v1/responses` 不实现**：引擎是生成侧，不是通用网关；需要这些能力请直接接上游。
+- **`user`、`style`、`quality` 等不影响图图的字段**：能透传给上游渠道就透传；走本地工作流时忽略（工作流没有对应入口）。
+
 ## 运行页签：分组 + 参考图排序
 
 - 字段按用途分成 **内容 / 媒体 / 参数** 三段，媒体行可拖动排序（本地链按媒体字段的相对顺序注入参考图）。
@@ -257,6 +281,30 @@ schtasks /create /tn "media-engine" /tr "\"E:\无限画布\media-engine\start-en
   调用方行为不变。
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
+
+## OpenAI 协议符合度
+
+用官方 `openai` Python SDK（2.24.0）对着引擎逐项跑过（脚本：`scripts/openai-compliance.py`，起假 ComfyUI，全程只走 HTTP）：
+
+| 调用 | 结果 | 说明 |
+| --- | --- | --- |
+| `models.list()` | ✅ | `object=model`、`owned_by=media-engine` |
+| `models.retrieve(id)` | ✅ | Model 必备三字段齐全，同时保留 `fields` 等业务扩展 |
+| `images.generate(...)` | ✅ | 返回 `created` + `data[].url`，另带 `task_id` |
+| `images.generate(response_format="b64_json")` | ✅ | 直接从媒体库读字节转 base64，不再只给 URL |
+| `images.generate(n=2)` | ✅ | 真的再跑一次图（不是静默少给）；`n>4` → `400 n_too_large` |
+| `images.edit(...)` | ✅ | multipart `image` / `mask` 全收 |
+| `audio.speech.create(...)` | ✅ | 返回二进制音频 |
+| `videos.create / retrieve` | ✅ | 状态按 OpenAI 词表映射：`queued / in_progress / completed / failed` |
+| `videos.download_content(id)` | ✅ | `GET /v1/videos/{id}/content` 返回字节 + `content-disposition` |
+| `chat.completions.create(...)` | ✅ | `driver=openai` 的模型原样转发（含 `stream:true` SSE） |
+| 错误体 | ✅ | `{error:{message,type:"invalid_request_error",code}}` |
+
+刻意不做的部分（不是漏）：
+
+- **不用 `n` 复跑工作流之外的东西**：引擎按「一次执行 = 一次出图」，所以 `n` 是串行多跑几次；ComfyUI 的 batch 语义不另外翻译。
+- **`/v1/embeddings`、`/v1/audio/transcriptions`、`/v1/files`、`/v1/responses` 不实现**：引擎是生成侧，不是通用网关；需要这些能力请直接接上游。
+- **`user`、`style`、`quality` 等不影响图图的字段**：能透传给上游渠道就透传；走本地工作流时忽略（工作流没有对应入口）。
 
 ## 运行页签：分组 + 参考图排序
 

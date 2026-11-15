@@ -204,6 +204,26 @@ function mergeModelParams(params: Record<string, unknown>, values: Record<string
     return { ...params, ...values };
 }
 
+/** 引擎任务状态 → OpenAI 视频状态。 */
+function openAIvideoStatus(status: string): string {
+    switch (status) {
+        case "succeeded":
+            return "completed";
+        case "running":
+            return "in_progress";
+        case "cancelled":
+            return "failed";
+        default:
+            return status; // queued / failed 一致
+    }
+}
+
+function videoFileName(filename: string | undefined, mimeType: string | undefined): string {
+    if (filename) return filename;
+    const ext = mimeType?.includes("webm") ? "webm" : mimeType?.includes("quicktime") ? "mov" : "mp4";
+    return `video.${ext}`;
+}
+
 function mediaOf(task: RuntimeTask, baseUrl: string) {
     const result = task.result as { media?: Array<{ url?: string; storageKey?: string; mimeType?: string; filename?: string }> } | null;
     return (result?.media ?? []).map((item) => ({
@@ -226,6 +246,10 @@ export function modelDetailOf(detail: WorkflowDetail) {
     const fields = detail.config?.fields ?? [];
     const media = workflowMediaInputs(workflow, fields, detail.config?.outputNodes);
     return {
+        // OpenAI 的 Model 对象必备字段（SDK 会校验）：object / created / owned_by
+        object: "model" as const,
+        created: 0,
+        owned_by: "media-engine",
         id: detail.name,
         title: detail.config?.title ?? detail.name,
         builtin: detail.builtin,
@@ -365,6 +389,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (upstream) {
                 return send(res, 200, {
                     object: "model",
+                    created: 0,
+                    owned_by: "media-engine",
                     id: upstream.model.alias || upstream.model.name,
                     capability: upstream.model.capability ?? "workflow",
                     driver: "openai",
@@ -374,7 +400,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 });
             }
             const { detail } = await resolveWorkflow(engine, id);
-            return send(res, 200, { object: "model", ...modelDetailOf(detail) });
+            return send(res, 200, modelDetailOf(detail));
         }
 
         if ((path === "/v1/images/generations" || path === "/v1/images/edits") && method === "POST") {
@@ -395,11 +421,38 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             }
             const resolved = await resolveWorkflow(engine, json.model, uploads.length);
             const detail = resolved.detail;
-            const task = await runAndWait(engine, detail, mergeModelParams(resolved.params, fieldValuesFor(detail.config, json, uploads)), syncTimeoutMs);
-            const media = mediaOf(task, baseUrlOf(req));
+            const values = mergeModelParams(resolved.params, fieldValuesFor(detail.config, json, uploads));
+            // OpenAI 的 n = 要几张图：一张图不够就再跑一次（同参数），上限 4 次避免一次请求打满显卡。
+            const requested = Number(json.n ?? 1);
+            const repeat = Number.isFinite(requested) && requested > 1 ? Math.min(Math.floor(requested), 4) : 1;
+            if (Number.isFinite(requested) && requested > 4) {
+                throw new HttpError(400, `n 最多 4（这个引擎按次跑图，请求 ${requested} 张会跑 ${requested} 次）`, { code: "n_too_large" });
+            }
+            const task = await runAndWait(engine, detail, values, syncTimeoutMs);
+            const media: ReturnType<typeof mediaOf> = mediaOf(task, baseUrlOf(req));
+            for (let round = 1; round < repeat && media.length < repeat; round += 1) {
+                const extra = await runAndWait(engine, detail, values, syncTimeoutMs);
+                media.push(...mediaOf(extra, baseUrlOf(req)));
+            }
+            // OpenAI 的 n 是"要几张"：引擎一次执行产出多少就给多少（多出来的截断，不重复跑图）。
+            const wanted = Number(json.n ?? media.length);
+            const picked = Number.isFinite(wanted) && wanted > 0 ? media.slice(0, wanted) : media;
+            const asBase64 = json.response_format === "b64_json";
+            const data = [];
+            for (const item of picked) {
+                if (!asBase64) {
+                    data.push({ url: item.url, revised_prompt: json.prompt ?? null });
+                    continue;
+                }
+                const key = String(item.storage_key ?? "");
+                const file = key ? engine.media.meta(key) : null;
+                const bytes = key && file ? await engine.media.read(key) : null;
+                if (!bytes) throw new HttpError(502, "产物不在媒体库，无法返回 b64_json");
+                data.push({ b64_json: bytes.toString("base64"), revised_prompt: json.prompt ?? null });
+            }
             return send(res, 200, {
                 created: Math.floor(Date.now() / 1000),
-                data: media.map((item) => ({ url: item.url, revised_prompt: json.prompt ?? null })),
+                data,
                 task_id: task.id,
             });
         }
@@ -420,15 +473,43 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             });
         }
 
-        const videoMatch = /^\/v1\/videos\/([^/]+)$/.exec(path);
+        const videoMatch = /^\/v1\/videos\/([^/]+)(\/content)?$/.exec(path);
         if (videoMatch && method === "GET") {
             const task = engine.tasks.get(decodeURIComponent(videoMatch[1]));
-            if (!task) throw new HttpError(404, "任务不存在");
+            if (!task) throw new HttpError(404, "任务不存在", { code: "video_not_found" });
             const media = mediaOf(task, baseUrlOf(req));
+
+            // 下载字节：OpenAI 的 GET /v1/videos/{id}/content
+            if (videoMatch[2]) {
+                if (task.status !== "succeeded") throw new HttpError(409, `视频还没完成（${task.status}）`, { code: "video_not_ready" });
+                const first = media[0];
+                const key = String(first?.storage_key ?? "");
+                const file = key ? engine.media.meta(key) : null;
+                const bytes = key && file ? await engine.media.read(key) : null;
+                if (!bytes) throw new HttpError(404, "视频产物不存在", { code: "video_not_found" });
+                res.writeHead(200, {
+                    "content-type": file?.mimeType ?? "video/mp4",
+                    "content-length": String(bytes.length),
+                    "content-disposition": `attachment; filename="${videoFileName(first?.filename, file?.mimeType)}"`,
+                });
+                return res.end(bytes);
+            }
+
             return send(res, 200, {
-                id: task.id, object: "video", status: task.status, progress: task.progress,
-                model: task.model, error: task.error, urls: media.map((item) => item.url), media,
+                id: task.id,
+                object: "video",
+                // OpenAI 视频 API 的词表是 queued / in_progress / completed / failed，
+                // 引擎内部是 succeeded/running/cancelled，必须映射，否则客户端永远等不到完成
+                status: openAIvideoStatus(task.status),
+                progress: task.progress,
+                model: task.model,
+                error: task.error ? { code: "generation_failed", message: task.error } : null,
+                seconds: typeof task.params?.seconds === "string" ? task.params.seconds : null,
+                size: typeof task.params?.size === "string" ? task.params.size : null,
                 created_at: Math.floor(new Date(task.createdAt).getTime() / 1000),
+                completed_at: task.status === "succeeded" ? Math.floor(new Date(task.updatedAt ?? task.createdAt).getTime() / 1000) : null,
+                urls: media.map((item) => item.url),
+                media,
             });
         }
 

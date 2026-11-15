@@ -134,10 +134,10 @@ test("服务：图片同步生成 → /media 取回；视频异步 → 轮询到
             const poll = await api(base)(`/v1/videos/${created.id}`);
             assert.equal(poll.status, 200);
             const state = await poll.json() as { status: string; urls: string[] };
-            if (["succeeded", "failed"].includes(state.status)) { final = state; break; }
+            if (["completed", "failed"].includes(state.status)) { final = state; break; } // OpenAI 词表
             await new Promise((resolve) => setTimeout(resolve, 250));
         }
-        assert.equal(final?.status, "succeeded", `视频任务应收尾：${JSON.stringify(final)}`);
+        assert.equal(final?.status, "completed", `视频任务应收尾：${JSON.stringify(final)}`);
         assert.ok((final?.urls.length ?? 0) > 0, "成功任务必须带产物地址");
 
         const task = await api(base)(`/v1/tasks/${created.id}`);
