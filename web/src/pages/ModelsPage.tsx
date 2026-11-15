@@ -19,7 +19,8 @@ import {
 } from "antd";
 import { CopyOutlined, DeleteOutlined, EditOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 
-import { api, type EngineModel, type InputScenario, type ModelCapability } from "../api";
+import { api, mediaUrl, type EngineModel, type GenerationLog, type InputScenario, type ModelCapability } from "../api";
+import { findModelCover } from "../lib/model-cover";
 
 const CAPS: Array<{ value: "all" | ModelCapability; label: string }> = [
     { value: "all", label: "全部" },
@@ -67,14 +68,16 @@ export function ModelsPage() {
     const [opened, setOpened] = useState<EngineModel | null>(null);
     const [creating, setCreating] = useState(false);
     const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+    const [logs, setLogs] = useState<GenerationLog[]>([]);
     const [form] = Form.useForm();
 
     const load = useCallback(() => {
         setLoading(true);
-        Promise.all([api.models(), api.workflows()])
-            .then(([models, library]) => {
+        Promise.all([api.models(), api.workflows(), api.logs({ limit: 200 }).catch(() => ({ data: [] as GenerationLog[] }))])
+            .then(([models, library, history]) => {
                 setRows(models.data);
                 setWorkflows(library.data.map((item) => ({ name: item.name, title: item.title })));
+                setLogs(history.data as GenerationLog[]);
             })
             .catch((error: Error) => message.error(error.message))
             .finally(() => setLoading(false));
@@ -294,6 +297,24 @@ export function ModelsPage() {
                             render: (_, row) => {
                                 const key = (row.capability_resolved ?? row.capability ?? "workflow") as ModelCapability;
                                 return <span className={`cap-chip cap-${key}`}>{CAP_META[key].label}</span>;
+                            },
+                        },
+                        {
+                            title: "最近产物",
+                            width: 78,
+                            render: (_, row) => {
+                                const cover = findModelCover(logs as never, row as never);
+                                if (!cover) return <span className="cover-empty">—</span>;
+                                const url = mediaUrl(cover.url);
+                                return (
+                                    <a href={url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} title="最近一次产物">
+                                        {cover.kind === "video" ? (
+                                            <video src={url} className="cover-thumb" muted playsInline preload="metadata" />
+                                        ) : (
+                                            <img src={url} className="cover-thumb" loading="lazy" alt="" />
+                                        )}
+                                    </a>
+                                );
                             },
                         },
                         {

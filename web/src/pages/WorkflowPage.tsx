@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
     App as AntApp,
@@ -28,6 +28,8 @@ import { Upload } from "antd";
 import { GraphView } from "../components/GraphView";
 import { NodeFieldsPanel } from "../components/NodeFieldsPanel";
 import { derivedConfigDefaults } from "../lib/output-nodes";
+import { moveMediaId, reorderMediaFields } from "../lib/run-fields";
+import { groupRunFields } from "../lib/run-fields";
 
 const FIELD_TYPES: WorkflowFieldCfg["type"][] = ["text", "number", "boolean", "image", "video", "audio", "dropdown"];
 const PROMPT_HINT = /prompt|text|description|instruction|台词|提示/i;
@@ -88,6 +90,8 @@ export function WorkflowPage() {
     const [running, setRunning] = useState(false);
     const [history, setHistory] = useState<GenerationLog[]>([]);
     const [historyLoading, setHistoryLoading] = useState(false);
+    const [dragOverId, setDragOverId] = useState<string | null>(null);
+    const dragIdRef = useRef<string | null>(null);
 
     const load = useCallback(() => {
         Promise.all([api.workflow(name), api.nodes(name)])
@@ -431,34 +435,101 @@ export function WorkflowPage() {
 
     const runPanel = (
         <Space direction="vertical" size={10} style={{ width: "100%" }}>
-            {config.fields.length === 0 ? <Alert type="warning" message="这个工作流还没配字段，先去「字段」页签加。" /> : null}
-            <Space wrap>
-                {config.fields.map((field) => (
-                    <Space key={field.id} size={4}>
-                        <Typography.Text type="secondary">{field.name || field.id}</Typography.Text>
-                        {field.type === "boolean" ? (
-                            <Switch size="small" checked={values[field.id] === "true"} onChange={(checked) => setValues((current) => ({ ...current, [field.id]: String(checked) }))} />
-                        ) : MEDIA_TYPES.includes(field.type) ? (
-                            <MediaPicker
-                                kind={field.type as "image" | "video" | "audio"}
-                                value={values[field.id]}
-                                onChange={(url) => setValues((current) => ({ ...current, [field.id]: url ?? "" }))}
-                            />
-                        ) : field.type === "number" ? (
-                            <InputNumber
-                                size="small"
-                                style={{ width: 120 }}
-                                value={values[field.id] === undefined ? undefined : Number(values[field.id])}
-                                onChange={(value) => setValues((current) => ({ ...current, [field.id]: value === null || value === undefined ? "" : String(value) }))}
-                            />
-                        ) : (
-                            <Input size="small" style={{ width: 200 }} placeholder={field.default === undefined ? "" : String(field.default)} value={values[field.id] ?? ""} onChange={(event) => setValues((current) => ({ ...current, [field.id]: event.target.value }))} />
+            {config.fields.length === 0 ? (
+                <Alert
+                    type="warning"
+                    message="这个工作流还没配字段"
+                    description={
+                        <Space>
+                            <span>先去「字段」页签加，或者让引擎扫一遍图里的媒体加载节点。</span>
+                            <Button size="small" onClick={autoDetectMediaFields}>
+                                自动识别媒体字段
+                            </Button>
+                        </Space>
+                    }
+                />
+            ) : null}
+            {groupRunFields(config.fields).map((group) => (
+                <div key={group.key} className="run-group">
+                    <div className="run-group-title">{group.label}</div>
+                    <Space direction="vertical" size={6} style={{ width: "100%" }}>
+                        {(group.key === "media" ? group.fields : group.fields).map((field) =>
+                            group.key === "media" ? (
+                                <div
+                                    key={field.id}
+                                    className={`run-media-row ${dragOverId === field.id ? "drag-over" : ""}`}
+                                    draggable
+                                    title="拖动可以调整参考图顺序（本地链按媒体字段顺序注入）"
+                                    onDragStart={(event) => {
+                                        dragIdRef.current = field.id;
+                                        event.dataTransfer.effectAllowed = "move";
+                                    }}
+                                    onDragOver={(event) => {
+                                        event.preventDefault();
+                                        event.dataTransfer.dropEffect = "move";
+                                        if (dragIdRef.current && dragIdRef.current !== field.id) setDragOverId(field.id);
+                                    }}
+                                    onDragLeave={() => setDragOverId((current) => (current === field.id ? null : current))}
+                                    onDrop={(event) => {
+                                        event.preventDefault();
+                                        const fromId = dragIdRef.current;
+                                        dragIdRef.current = null;
+                                        setDragOverId(null);
+                                        if (!fromId || fromId === field.id) return;
+                                        const ids = config.fields.filter((item) => MEDIA_TYPES.includes(item.type)).map((item) => item.id);
+                                        update({ fields: reorderMediaFields(config.fields, moveMediaId(ids, fromId, field.id)) });
+                                    }}
+                                    onDragEnd={() => {
+                                        dragIdRef.current = null;
+                                        setDragOverId(null);
+                                    }}
+                                >
+                                    <span className="run-media-grip">⋮⋮</span>
+                                    <Space size={6} wrap>
+                                        <Typography.Text type="secondary">{field.name || field.id}</Typography.Text>
+                                        <MediaPicker
+                                            kind={field.type as "image" | "video" | "audio"}
+                                            value={values[field.id]}
+                                            onChange={(url) => setValues((current) => ({ ...current, [field.id]: url ?? "" }))}
+                                        />
+                                    </Space>
+                                </div>
+                            ) : (
+                                <Space key={field.id} size={6} wrap>
+                                    <Typography.Text type="secondary" style={{ minWidth: 96, display: "inline-block" }}>
+                                        {field.name || field.id}
+                                    </Typography.Text>
+                                    {field.type === "boolean" ? (
+                                        <Switch size="small" checked={values[field.id] === "true"} onChange={(checked) => setValues((current) => ({ ...current, [field.id]: String(checked) }))} />
+                                    ) : field.type === "number" ? (
+                                        <InputNumber
+                                            size="small"
+                                            style={{ width: 120 }}
+                                            value={values[field.id] === undefined ? undefined : Number(values[field.id])}
+                                            onChange={(value) => setValues((current) => ({ ...current, [field.id]: value === null || value === undefined ? "" : String(value) }))}
+                                        />
+                                    ) : field.type === "text" ? (
+                                        <Input.TextArea
+                                            autoSize={{ minRows: 2, maxRows: 6 }}
+                                            style={{ width: 560 }}
+                                            placeholder={field.default === undefined ? "" : String(field.default)}
+                                            value={values[field.id] ?? ""}
+                                            onChange={(event) => setValues((current) => ({ ...current, [field.id]: event.target.value }))}
+                                        />
+                                    ) : (
+                                        <Input size="small" style={{ width: 220 }} placeholder={field.default === undefined ? "" : String(field.default)} value={values[field.id] ?? ""} onChange={(event) => setValues((current) => ({ ...current, [field.id]: event.target.value }))} />
+                                    )}
+                                </Space>
+                            ),
                         )}
                     </Space>
-                ))}
+                </div>
+            ))}
+            <Space>
                 <Button type="primary" icon={<PlayCircleOutlined />} loading={running} onClick={run}>
                     执行
                 </Button>
+                <Typography.Text type="secondary">媒体字段可以拖动排序；顺序即注入模型的参考图顺序。</Typography.Text>
             </Space>
             {task ? (
                 <Space direction="vertical" size={6} style={{ width: "100%" }}>
@@ -782,18 +853,28 @@ export function WorkflowPage() {
                                             {
                                                 title: "产物",
                                                 width: 140,
-                                                render: (_, row) =>
-                                                    (row.outputs ?? []).length ? (
-                                                        <Space size={4} wrap>
-                                                            {(row.outputs ?? []).slice(0, 3).map((output, index) => (
-                                                                <a key={`${row.id}-${index}`} href={mediaUrl(output.url)} target="_blank" rel="noreferrer">
-                                                                    #{index + 1}
-                                                                </a>
-                                                            ))}
+                                                render: (_, row) => {
+                                                    const outputs = (row.outputs ?? []).filter((output) => output.url);
+                                                    if (!outputs.length) return "—";
+                                                    return (
+                                                        <Space size={6} wrap>
+                                                            {outputs.slice(0, 4).map((output, index) => {
+                                                                const url = mediaUrl(output.url);
+                                                                const video = /\.(mp4|webm|mov|m4v|mkv)$/i.test(output.url);
+                                                                return (
+                                                                    <a key={`${row.id}-${index}`} href={url} target="_blank" rel="noreferrer" title={output.url}>
+                                                                        {video ? (
+                                                                            <video src={url} className="cover-thumb" muted playsInline preload="metadata" />
+                                                                        ) : (
+                                                                            <img src={url} className="cover-thumb" loading="lazy" alt="" />
+                                                                        )}
+                                                                    </a>
+                                                                );
+                                                            })}
+                                                            {outputs.length > 4 ? <Typography.Text type="secondary">+{outputs.length - 4}</Typography.Text> : null}
                                                         </Space>
-                                                    ) : (
-                                                        "—"
-                                                    ),
+                                                    );
+                                                },
                                             },
                                         ]}
                                     />

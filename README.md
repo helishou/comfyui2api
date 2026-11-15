@@ -37,6 +37,19 @@
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
 
+## 运行页签：分组 + 参考图排序
+
+- 字段按用途分成 **内容 / 媒体 / 参数** 三段，媒体行可拖动排序（本地链按媒体字段的相对顺序注入参考图）。
+- 排序只重排媒体字段，文本/参数保持原位；改完是「未保存」，点「保存配置」落库。
+- 字段为空时给「自动识别媒体字段」，扫 `LoadImage / LoadAudio / *LoadVideo` 一次补齐。
+
+## 最近产物
+
+- 模型表新增「最近产物」列：按 模型名/别名/绑定工作流 匹配 `generation_logs`，视频模型优先取视频，
+  其它优先取图；没有产物显示 `—`。
+- 历史页签的「产物」列也改成了缩略图（最多 4 个，多了显示 `+N`），可直接点开原文件。
+- 数据来源：成功/失败任务都会写 `outputs[{url, storageKey, mimeType, name}]` 进 `generation_logs`。
+
 ## 与画布工作流页的能力对照
 
 引擎工作流页是把画布那份拆出来的，判定规则要与画布一致（不同会导致"跑一次"的产物不一样）：
@@ -244,6 +257,19 @@ schtasks /create /tn "media-engine" /tr "\"E:\无限画布\media-engine\start-en
   调用方行为不变。
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
+
+## 运行页签：分组 + 参考图排序
+
+- 字段按用途分成 **内容 / 媒体 / 参数** 三段，媒体行可拖动排序（本地链按媒体字段的相对顺序注入参考图）。
+- 排序只重排媒体字段，文本/参数保持原位；改完是「未保存」，点「保存配置」落库。
+- 字段为空时给「自动识别媒体字段」，扫 `LoadImage / LoadAudio / *LoadVideo` 一次补齐。
+
+## 最近产物
+
+- 模型表新增「最近产物」列：按 模型名/别名/绑定工作流 匹配 `generation_logs`，视频模型优先取视频，
+  其它优先取图；没有产物显示 `—`。
+- 历史页签的「产物」列也改成了缩略图（最多 4 个，多了显示 `+N`），可直接点开原文件。
+- 数据来源：成功/失败任务都会写 `outputs[{url, storageKey, mimeType, name}]` 进 `generation_logs`。
 
 ## 与画布工作流页的能力对照
 
