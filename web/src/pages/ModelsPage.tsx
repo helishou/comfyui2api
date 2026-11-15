@@ -109,13 +109,13 @@ export function ModelsPage() {
                             </Space>
                         ),
                     },
-                    { title: "能力", width: 90, render: (_, row) => <Tag color={CAP_COLOR[row.capability_resolved]}>{row.capability_resolved}</Tag> },
+                    { title: "能力", width: 90, render: (_, row) => <Tag color={CAP_COLOR[row.capability_resolved ?? row.capability ?? "workflow"]}>{row.capability_resolved ?? row.capability ?? "—"}</Tag> },
                     {
                         title: "绑定工作流",
                         render: (_, row) => (
                             <Space size={4} wrap>
-                                {row.workflows.map((name) => (
-                                    <Tag key={name} color={row.missing.includes(name) ? "red" : undefined}>
+                                {(row.workflows ?? []).map((name) => (
+                                    <Tag key={name} color={(row.missing ?? []).includes(name) ? "red" : undefined}>
                                         {name}
                                     </Tag>
                                 ))}
@@ -129,7 +129,7 @@ export function ModelsPage() {
                             <Space direction="vertical" size={0}>
                                 {SCENARIOS.map((scenario) => (
                                     <Typography.Text key={scenario} type="secondary" style={{ fontSize: 12 }}>
-                                        {SCENARIO_LABEL[scenario]} → {row.routing_resolved[scenario] ?? "—"}
+                                        {SCENARIO_LABEL[scenario]} → {row.routing_resolved?.[scenario] ?? "—"}
                                     </Typography.Text>
                                 ))}
                             </Space>
@@ -140,10 +140,10 @@ export function ModelsPage() {
                         width: 150,
                         render: (_, row) => (
                             <Space size={4} wrap>
-                                {row.inputs.images ? <Tag color="blue">图 ×{row.inputs.images}</Tag> : null}
-                                {row.inputs.videos ? <Tag color="purple">视频 ×{row.inputs.videos}</Tag> : null}
-                                {row.inputs.audios ? <Tag color="gold">音频 ×{row.inputs.audios}</Tag> : null}
-                                {!row.inputs.images && !row.inputs.videos && !row.inputs.audios ? <Typography.Text type="secondary">纯文本</Typography.Text> : null}
+                                {row.inputs?.images ? <Tag color="blue">图 ×{row.inputs.images}</Tag> : null}
+                                {row.inputs?.videos ? <Tag color="purple">视频 ×{row.inputs.videos}</Tag> : null}
+                                {row.inputs?.audios ? <Tag color="gold">音频 ×{row.inputs.audios}</Tag> : null}
+                                {!row.inputs?.images && !row.inputs?.videos && !row.inputs?.audios ? <Typography.Text type="secondary">纯文本</Typography.Text> : null}
                             </Space>
                         ),
                     },
@@ -260,7 +260,7 @@ export function ModelsPage() {
                                 <Tag style={{ width: 64, textAlign: "center" }}>{SCENARIO_LABEL[scenario]}</Tag>
                                 <Select
                                     style={{ width: 340 }}
-                                    value={opened.routing_resolved[scenario] ?? undefined}
+                                    value={opened.routing_resolved?.[scenario] ?? undefined}
                                     onChange={(workflow) => patch(opened.id, { routing: { ...opened.routing, [scenario]: workflow } })}
                                     options={workflowOptions}
                                     showSearch
@@ -298,7 +298,7 @@ export function ModelsPage() {
 
                         <Typography.Text strong>输出节点（主工作流）</Typography.Text>
                         <Space wrap>
-                            {opened.output_nodes.length ? (
+                            {(opened.output_nodes ?? []).length ? (
                                 opened.output_nodes.map((node) => (
                                     <Tag key={node.id}>
                                         {node.id} · {node.classType}

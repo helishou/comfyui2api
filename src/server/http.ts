@@ -16,6 +16,26 @@ import { CONSOLE_HTML } from "./console.js";
 
 /** 前端构建产物：`npm run build:web` 生成 `<包>/dist/web`，serve 直接托管。 */
 const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../web");
+
+/** 进程启动时刻：早于磁盘上 dist 的 mtime 就说明跑的是旧构建（前端新、服务端旧会白屏）。 */
+const STARTED_AT = Date.now();
+
+/** dist 目录里最新的构建产物时间（server 代码 + 前端入口）。 */
+function distStamp(): number {
+    const distDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    let newest = 0;
+    const touch = (file: string) => {
+        try {
+            newest = Math.max(newest, fs.statSync(file).mtimeMs);
+        } catch {
+            /* 没那个文件就不参与比较 */
+        }
+    };
+    touch(path.join(distDir, "server", "http.js"));
+    touch(path.join(WEB_DIR, "index.html"));
+    for (const name of ["cli", "models", "workflows", "storage", "runtime", "comfyui"]) touch(path.join(distDir, name));
+    return newest;
+}
 const MIME: Record<string, string> = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -241,7 +261,17 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         const method = (req.method ?? "GET").toUpperCase();
 
         if (path === "/health") {
-            return send(res, 200, { ok: true, service: "media-engine", comfyui: engine.bridge.getUrl(), data_dir: engine.dirs.dataDir });
+            const dist_mtime = distStamp();
+            return send(res, 200, {
+                ok: true,
+                service: "media-engine",
+                comfyui: engine.bridge.getUrl(),
+                data_dir: engine.dirs.dataDir,
+                started_at: new Date(STARTED_AT).toISOString(),
+                dist_mtime: dist_mtime ? new Date(dist_mtime).toISOString() : null,
+                // true = 磁盘上的 dist 比本进程新，说明这个进程还在跑旧代码，重启后前后端才对得上
+                stale: dist_mtime > STARTED_AT + 1000,
+            });
         }
 
         // 前端页面/静态资源免鉴权（浏览器导航带不了头），页面里再填令牌调 /api、/v1。

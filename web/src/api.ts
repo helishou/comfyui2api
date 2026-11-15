@@ -153,7 +153,8 @@ export type GenerationLog = {
 };
 
 export const api = {
-    health: () => call<{ ok: boolean; comfyui: string; data_dir: string; media_dir: string }>("/health"),
+    health: () =>
+        call<{ ok: boolean; service?: string; comfyui: string; data_dir: string; media_dir?: string; started_at?: string; dist_mtime?: string | null; stale?: boolean }>("/health"),
     workflows: () => call<{ data: WorkflowSummary[] }>("/api/workflows"),
     workflow: (name: string) => call<WorkflowDetail>(`/api/workflows/${encodeURIComponent(name)}`),
     nodes: (name: string) => call<{ nodes: FlatNode[] }>(`/api/workflows/${encodeURIComponent(name)}/nodes`),

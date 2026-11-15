@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Layout, Menu, Input, Button, Space, Tag, Typography, App as AntApp } from "antd";
+import { Layout, Menu, Input, Button, Space, Tag, Typography, Alert, App as AntApp } from "antd";
 import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { DatabaseOutlined, ThunderboltOutlined, ReloadOutlined, CloudServerOutlined, HistoryOutlined, ClusterOutlined } from "@ant-design/icons";
 
@@ -17,14 +17,14 @@ export function App() {
     const location = useLocation();
     const navigate = useNavigate();
     const [tokenDraft, setTokenDraft] = useState(getToken());
-    const [health, setHealth] = useState<{ comfyui: string; data_dir: string } | null>(null);
+    const [health, setHealth] = useState<{ comfyui: string; data_dir: string; stale?: boolean } | null>(null);
     const [healthError, setHealthError] = useState("");
     const [nonce, setNonce] = useState(0);
 
     const probe = () => {
         api.health()
             .then((value) => {
-                setHealth({ comfyui: value.comfyui, data_dir: value.data_dir });
+                setHealth({ comfyui: value.comfyui, data_dir: value.data_dir, stale: value.stale === true });
                 setHealthError("");
             })
             .catch((error: Error) => {
@@ -93,6 +93,15 @@ export function App() {
                     />
                 </Layout.Sider>
                 <Layout.Content style={{ padding: 16 }}>
+                    {health?.stale ? (
+                        <Alert
+                            type="error"
+                            showIcon
+                            style={{ marginBottom: 12 }}
+                            message="服务端在跑旧构建，页面可能出现空白或报错"
+                            description="磁盘上的 dist 比这个进程新（前端已更新、服务端还是旧的）。重启引擎进程即可：停止 8300 端口上的 node，再执行 start-engine.bat。"
+                        />
+                    ) : null}
                     <Routes>
                         <Route path="/" element={<LibraryPage key={nonce} />} />
                         <Route path="/w/:name" element={<WorkflowPage key={nonce} />} />
