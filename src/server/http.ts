@@ -11,7 +11,8 @@ import { absoluteMediaUrl, fieldValuesFor, type UploadedMedia } from "./openai-m
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { handleControlApi } from "./control-api.js";
-import { buildModelViews, publicModel, resolveModel } from "../models/registry.js";
+import { buildModelViews, listModelEntries, publicModel, resolveModel } from "../models/registry.js";
+import { UpstreamError, formDataOf, proxyBinary, proxyJson, proxyStream, resolveUpstreamModel } from "../runtime/openai-upstream.js";
 import { CONSOLE_HTML } from "./console.js";
 
 /** 前端构建产物：`npm run build:web` 生成 `<包>/dist/web`，serve 直接托管。 */
@@ -327,6 +328,30 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             return res.end(apiResult.raw);
         }
 
+        // OpenAI 兼容上游模型（画布 ai.config 里 kind=api/local/hermes 那些）：原样转发，不二次翻译
+        if (path === "/v1/chat/completions" && method === "POST") {
+            const { json } = await parseRequest(req);
+            const upstream = resolveUpstreamModel(engine, json.model);
+            if (!upstream) {
+                const known = listModelEntries(engine).find((model) => model.name === String(json.model ?? "") || model.alias === String(json.model ?? ""));
+                throw known
+                    ? new HttpError(400, `模型「${known.name}」是工作流模型，不支持 /v1/chat/completions（图片走 /v1/images/generations，视频走 /v1/videos，音频走 /v1/audio/speech）`, {
+                          code: "not_a_chat_model",
+                      })
+                    : new HttpError(404, `没有这个模型：${String(json.model ?? "")}`, { code: "model_not_found" });
+            }
+            if (json.stream === true) {
+                res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+                const result = await proxyStream(upstream, "/chat/completions", json, (chunk) => res.write(chunk));
+                if (result.errorText) res.write(`data: ${JSON.stringify({ error: { message: result.errorText } })}
+
+`);
+                return res.end();
+            }
+            const proxied = await proxyJson(upstream, "/chat/completions", json);
+            return send(res, proxied.status, proxied.body);
+        }
+
         if (path === "/v1/models" && method === "GET") {
             // 只列对外暴露的模型（模型层可以在控制台里关掉某一个）
             const models = (await buildModelViews(engine)).filter((model) => model.exposed);
@@ -335,12 +360,39 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
         const modelMatch = /^\/v1\/models\/(.+)$/.exec(path);
         if (modelMatch && method === "GET") {
-            const { detail } = await resolveWorkflow(engine, decodeURIComponent(modelMatch[1]));
+            const id = decodeURIComponent(modelMatch[1]);
+            const upstream = resolveUpstreamModel(engine, id);
+            if (upstream) {
+                return send(res, 200, {
+                    object: "model",
+                    id: upstream.model.alias || upstream.model.name,
+                    capability: upstream.model.capability ?? "workflow",
+                    driver: "openai",
+                    upstream: { base_url: upstream.endpoint.baseUrl, model: upstream.upstreamModel, api_format: upstream.endpoint.apiFormat ?? "openai" },
+                    fields: [],
+                    image_input: { counts: [0], field_ids: [] },
+                });
+            }
+            const { detail } = await resolveWorkflow(engine, id);
             return send(res, 200, { object: "model", ...modelDetailOf(detail) });
         }
 
         if ((path === "/v1/images/generations" || path === "/v1/images/edits") && method === "POST") {
             const { json, uploads } = await parseRequest(req);
+            const upstream = resolveUpstreamModel(engine, json.model);
+            if (upstream) {
+                if (path.endsWith("/edits")) {
+                    const form = formDataOf(
+                        { ...json, model: upstream.upstreamModel },
+                        uploads.map((upload) => ({ blob: new Blob([upload.data as unknown as BlobPart], { type: upload.mimeType }), name: upload.name })),
+                    );
+                    const proxied = await proxyBinary(upstream, "/images/edits", { body: form });
+                    res.writeHead(proxied.status, { "content-type": proxied.contentType, "content-length": String(proxied.bytes.length) });
+                    return res.end(proxied.bytes);
+                }
+                const proxied = await proxyJson(upstream, "/images/generations", json);
+                return send(res, proxied.status, proxied.body);
+            }
             const resolved = await resolveWorkflow(engine, json.model, uploads.length);
             const detail = resolved.detail;
             const task = await runAndWait(engine, detail, mergeModelParams(resolved.params, fieldValuesFor(detail.config, json, uploads)), syncTimeoutMs);
@@ -354,6 +406,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
         if (path === "/v1/videos" && method === "POST") {
             const { json, uploads } = await parseRequest(req);
+            if (resolveUpstreamModel(engine, json.model)) {
+                throw new HttpError(501, "上游 OpenAI 兼容模型暂不支持 /v1/videos（各家异步格式不一致，需要逐家适配）", { code: "upstream_video_unsupported" });
+            }
             const resolved = await resolveWorkflow(engine, json.model, uploads.length);
             const detail = resolved.detail;
             const clientId = `media-engine-${crypto.randomUUID()}`;
@@ -379,6 +434,17 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
         if (path === "/v1/audio/speech" && method === "POST") {
             const { json, uploads } = await parseRequest(req);
+            const upstream = resolveUpstreamModel(engine, json.model);
+            if (upstream) {
+                const payload = Buffer.from(JSON.stringify({ ...json, model: upstream.upstreamModel }), "utf8");
+                const proxied = await proxyBinary(upstream, "/audio/speech", { body: payload, contentType: "application/json" });
+                res.writeHead(proxied.status, {
+                    "content-type": proxied.contentType,
+                    "content-length": String(proxied.bytes.length),
+                    ...(proxied.status >= 400 ? {} : { "x-upstream-model": upstream.upstreamModel }),
+                });
+                return res.end(proxied.bytes);
+            }
             const resolved = await resolveWorkflow(engine, json.model, uploads.length);
             const detail = resolved.detail;
             const task = await runAndWait(engine, detail, mergeModelParams(resolved.params, fieldValuesFor(detail.config, json, uploads)), syncTimeoutMs);
@@ -441,12 +507,12 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
     const server = http.createServer((req, res) => {
         route(req, res).catch((error) => {
-            const status = error instanceof HttpError ? error.status : 500;
+            const status = error instanceof HttpError ? error.status : error instanceof UpstreamError ? error.status : 500;
             const payload = {
                 error: {
                     message: error instanceof Error ? error.message : String(error),
                     type: error instanceof HttpError ? "invalid_request_error" : "server_error",
-                    ...(error instanceof HttpError ? error.extra : {}),
+                    ...(error instanceof HttpError ? error.extra : error instanceof UpstreamError ? { code: error.code } : {}),
                 },
             };
             if (!res.headersSent) send(res, status, payload);

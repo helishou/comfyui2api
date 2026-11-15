@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """把画布 ai.config 里的模型表同步进引擎（画布为准）。
 
+- `kind=comfyui` 渠道 → 工作流模型（driver=comfyui，带 workflows / routing / params）
+- 其它带 baseUrl 的渠道（api / local / hermes，都是 OpenAI 兼容）→ driver=openai，
+  把 baseUrl / apiKey / apiFormat 记进模型，调用时由引擎原样转发。
+
 用法：
-    python scripts/sync-canvas-models.py                 # 同步所有 kind=comfyui 渠道的模型
+    python scripts/sync-canvas-models.py                 # 全部渠道（工作流 + OpenAI 上游）
     python scripts/sync-canvas-models.py --channel local-comfyui
     python scripts/sync-canvas-models.py --dry-run       # 只打印会做什么，不发请求
     python scripts/sync-canvas-models.py --keep-manual   # 不删画布里已不存在的同步/播种模型
@@ -64,38 +68,82 @@ def main() -> int:
     config = config.get("config", config)
     channels = config.get("channels", [])
 
-    picked = [
+    targets = [channel for channel in channels if args.channel is None or channel.get("id") in args.channel]
+    workflow_channels = [channel for channel in targets if channel.get("kind") == "comfyui"]
+    # kind=hermes 是画布导演 agent 的通道（baseUrl 常指向 api.openai.com 但模型 id 是网关虚拟名），
+    # 不是媒体模型来源，转发过去只会 404，跳过。
+    upstream_channels = [
         channel
-        for channel in channels
-        if (channel.get("kind") == "comfyui" or channel.get("id") in (args.channel or []))
-        and (args.channel is None or channel.get("id") in args.channel)
+        for channel in targets
+        if channel.get("kind") not in ("comfyui", "hermes") and channel.get("baseUrl") and (channel.get("models") or [])
     ]
-    if not picked:
-        raise SystemExit("画布里没有 kind=comfyui 的渠道，或 --channel 指定的 id 不存在")
+    if not workflow_channels and not upstream_channels:
+        raise SystemExit("没有可同步的渠道（既没有 kind=comfyui，也没有带 baseUrl 的 api/local/hermes 渠道）")
 
     models = []
-    for channel in picked:
+    seen: dict[str, str] = {}
+    used_names: set[str] = set()
+
+    def unique_name(raw: str, channel_id: str) -> str:
+        name = raw
+        if name in used_names:
+            name = f"{raw}@{channel_id}"
+        used_names.add(name)
+        return name
+
+    # 1) 工作流模型
+    for channel in workflow_channels:
         for model in channel.get("models") or []:
             workflows = [str(item) for item in (model.get("workflows") or []) if item]
             if not workflows:
-                continue  # 纯 API 模型（无工作流）引擎跑不了，跳过
+                continue
+            name = unique_name(model["name"], channel["id"])
+            seen[name] = channel["id"]
             models.append(
                 {
-                    "name": model["name"],
+                    "name": name,
                     "capability": model.get("capability"),
+                    "driver": "comfyui",
                     "workflows": workflows,
                     "workflowRouting": model.get("workflowRouting") or {},
                     "workflowParams": model.get("workflowParams") or {},
                 }
             )
 
+    # 2) OpenAI 兼容上游模型（text / image / audio）
+    for channel in upstream_channels:
+        base_url = str(channel["baseUrl"]).rstrip("/")
+        for model in channel.get("models") or []:
+            if not model.get("name"):
+                continue
+            name = unique_name(model["name"], channel["id"])
+            seen[name] = channel["id"]
+            models.append(
+                {
+                    "name": name,
+                    "capability": model.get("capability") or "text",
+                    "driver": "openai",
+                    "workflows": [],
+                    "endpoint": {
+                        "baseUrl": base_url,
+                        "apiKey": channel.get("apiKey") or "",
+                        "apiFormat": channel.get("apiFormat") or "openai",
+                        "upstreamModel": model["name"],
+                    },
+                }
+            )
+
     names = [model["name"] for model in models]
-    print(f"画布渠道: {', '.join(channel['id'] for channel in picked)}")
-    print(f"待同步模型: {len(models)} 条")
+    print(f"画布渠道: 工作流 {', '.join(c['id'] for c in workflow_channels) or '-'}")
+    print(f"         上游 {', '.join(c['id'] for c in upstream_channels) or '-'}")
+    print(f"待同步模型: {len(models)} 条（工作流 {sum(1 for m in models if m['driver'] == 'comfyui')} / 上游 {sum(1 for m in models if m['driver'] == 'openai')}）")
     for model in models:
+        if model["driver"] == "openai":
+            print(f"  - {model['name']:<40} {model.get('capability') or '?':<6} OpenAI → {model['endpoint']['baseUrl']}")
+            continue
         routing = model["workflowRouting"]
         marks = "".join("·" if routing.get(scenario) == "__unsupported__" else "✓" for scenario in SCENARIOS)
-        print(f"  - {model['name']:<28} {model.get('capability') or '?':<7} 场景[{marks}] 工作流×{len(model['workflows'])}")
+        print(f"  - {model['name']:<40} {model.get('capability') or '?':<6} 工作流×{len(model['workflows'])} 场景[{marks}]")
 
     if args.dry_run:
         print("\n--dry-run：没有写引擎")
@@ -105,7 +153,7 @@ def main() -> int:
         f"{args.engine.rstrip('/')}/api/models/sync",
         args.engine_token or None,
         {
-            "channel": picked[0]["id"],
+            "channel": (workflow_channels[0]["id"] if workflow_channels else upstream_channels[0]["id"]),
             "models": models,
             "prune": not args.keep_manual,
         },
@@ -129,6 +177,13 @@ def main() -> int:
             continue
         if live.get("capability_resolved") != (model.get("capability") or live.get("capability_resolved")):
             problems.append(f"{model['name']}: 能力 {live.get('capability_resolved')} != 画布 {model.get('capability')}")
+        if model["driver"] == "openai":
+            got_base = (live.get("endpoint") or {}).get("baseUrl")
+            if got_base != model["endpoint"]["baseUrl"]:
+                problems.append(f"{model['name']}: 上游 {got_base} != 画布 {model['endpoint']['baseUrl']}")
+            if live.get("driver") != "openai":
+                problems.append(f"{model['name']}: 驱动 {live.get('driver')} != openai")
+            continue
         routing = live.get("routing_resolved") or {}
         for scenario in SCENARIOS:
             want = (model["workflowRouting"] or {}).get(scenario)

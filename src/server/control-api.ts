@@ -184,11 +184,19 @@ async function handleComfyImport(engine: Engine, method: string, pathname: strin
     return null;
 }
 
+/** 上游 apiKey 只留在服务端，列表/详情一律掩码（画布那边也是这么做的）。 */
+function maskModel<T extends { endpoint?: { apiKey?: string } }>(model: T): T & { hasApiKey?: boolean } {
+    if (!model.endpoint) return model;
+    const { apiKey, ...rest } = model.endpoint;
+    return { ...model, endpoint: rest as T["endpoint"], ...(apiKey ? { hasApiKey: true } : {}) };
+}
+
 async function handleModels(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
     if (path === "/api/models" && method === "GET") {
         const capability = url.searchParams.get("capability");
         const models = await buildModelViews(engine);
-        return { status: 200, body: { object: "list", data: capability ? models.filter((model) => model.capability_resolved === capability) : models } };
+        const listed = capability ? models.filter((model) => model.capability_resolved === capability) : models;
+        return { status: 200, body: { object: "list", data: listed.map(maskModel) } };
     }
     if (path === "/api/models/sync" && method === "POST") {
         const payload = (await body()) as { channel?: string; models?: SyncedModelInput[]; prune?: boolean };
@@ -223,7 +231,7 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
         }
         if (method === "GET") {
             const model = (await buildModelViews(engine)).find((item) => item.id === id || item.name === id);
-            return model ? { status: 200, body: model } : err(404, `模型不存在：${id}`);
+            return model ? { status: 200, body: maskModel(model) } : err(404, `模型不存在：${id}`);
         }
         if (method === "PUT") {
             try {

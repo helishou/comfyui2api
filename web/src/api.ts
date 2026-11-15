@@ -110,7 +110,7 @@ export type RunningHubConfigView = {
     concurrency: number;
     uploadSite: string;
 };
-export type ModelCapability = "image" | "video" | "audio" | "workflow";
+export type ModelCapability = "image" | "video" | "audio" | "text" | "workflow";
 export type InputScenario = "text" | "single" | "multi";
 export type EngineModel = {
     id: string;
@@ -124,6 +124,9 @@ export type EngineModel = {
     tags?: string[];
     description?: string;
     origin?: "workflow-seed" | "manual" | "canvas-sync";
+    driver?: "comfyui" | "openai";
+    endpoint?: { baseUrl: string; apiFormat?: "openai" | "openai-chat"; upstreamModel?: string };
+    hasApiKey?: boolean;
     createdAt: string;
     updatedAt: string;
     capability_resolved: ModelCapability;

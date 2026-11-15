@@ -37,6 +37,38 @@
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
 
+## 接入 OpenAI 兼容的上游模型
+
+模型有两种驱动，同在一张模型表里（`driver` 字段）：
+
+| driver | 含义 | 谁执行 |
+|---|---|---|
+| `comfyui`（默认） | 绑定工作流 | 引擎在本机 ComfyUI 上跑图 |
+| `openai` | 上游是任意 OpenAI 兼容服务 | 引擎原样转发，不二次翻译 |
+
+上游模型记录 `endpoint = { baseUrl, apiKey, apiFormat, upstreamModel }`；`baseUrl` 带不带 `/v1` 都行，引擎会补。
+**apiKey 只存服务端**：`/api/models`、`/v1/models` 一律掩码，只回 `hasApiKey: true`。
+
+支持转发的端点：
+
+| 引擎端点 | 转发到上游 | 说明 |
+|---|---|---|
+| `POST /v1/chat/completions` | `/chat/completions` | 支持 `stream:true`，SSE 原样透传 |
+| `POST /v1/images/generations` | `/images/generations` | JSON 透传 |
+| `POST /v1/images/edits` | `/images/edits` | 重组 multipart（mask 也按 image 字段带过去） |
+| `POST /v1/audio/speech` | `/audio/speech` | 二进制透传，回 `content-type` |
+| `POST /v1/videos` | —— | 上游各家异步格式不一致，暂返回 501 |
+
+同步画布那批上游模型（`kind=api/local`，`hermes` 渠道跳过——那是画布 agent 通道）：
+
+```bash
+python scripts/sync-canvas-models.py            # 工作流 16 + 上游 40 = 56 条
+python scripts/sync-canvas-models.py --dry-run
+```
+
+上游不可达时返回 `502 {"code":"upstream_unreachable"}` 并带出 baseUrl；把工作流模型拿去调 chat 会返回
+`400 {"code":"not_a_chat_model"}` 并提示该走哪个端点。
+
 ## 与画布的模型表对等
 
 引擎的模型表以画布的 `ai.config`（`kind=comfyui` 渠道）为准，同步是一条命令：
@@ -173,6 +205,38 @@ schtasks /create /tn "media-engine" /tr "\"E:\无限画布\media-engine\start-en
   调用方行为不变。
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
+
+## 接入 OpenAI 兼容的上游模型
+
+模型有两种驱动，同在一张模型表里（`driver` 字段）：
+
+| driver | 含义 | 谁执行 |
+|---|---|---|
+| `comfyui`（默认） | 绑定工作流 | 引擎在本机 ComfyUI 上跑图 |
+| `openai` | 上游是任意 OpenAI 兼容服务 | 引擎原样转发，不二次翻译 |
+
+上游模型记录 `endpoint = { baseUrl, apiKey, apiFormat, upstreamModel }`；`baseUrl` 带不带 `/v1` 都行，引擎会补。
+**apiKey 只存服务端**：`/api/models`、`/v1/models` 一律掩码，只回 `hasApiKey: true`。
+
+支持转发的端点：
+
+| 引擎端点 | 转发到上游 | 说明 |
+|---|---|---|
+| `POST /v1/chat/completions` | `/chat/completions` | 支持 `stream:true`，SSE 原样透传 |
+| `POST /v1/images/generations` | `/images/generations` | JSON 透传 |
+| `POST /v1/images/edits` | `/images/edits` | 重组 multipart（mask 也按 image 字段带过去） |
+| `POST /v1/audio/speech` | `/audio/speech` | 二进制透传，回 `content-type` |
+| `POST /v1/videos` | —— | 上游各家异步格式不一致，暂返回 501 |
+
+同步画布那批上游模型（`kind=api/local`，`hermes` 渠道跳过——那是画布 agent 通道）：
+
+```bash
+python scripts/sync-canvas-models.py            # 工作流 16 + 上游 40 = 56 条
+python scripts/sync-canvas-models.py --dry-run
+```
+
+上游不可达时返回 `502 {"code":"upstream_unreachable"}` 并带出 baseUrl；把工作流模型拿去调 chat 会返回
+`400 {"code":"not_a_chat_model"}` 并提示该走哪个端点。
 
 ## 与画布的模型表对等
 

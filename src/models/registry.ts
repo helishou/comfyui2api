@@ -13,7 +13,7 @@ import type { Engine } from "../server/engine.js";
  * 因此模型是独立记录（带路由与参数覆盖），不是"工作流名的派生"；
  * 只有能力（图/视频/音频）和输入槽是从它绑定的工作流图里算出来的。
  */
-export type ModelCapability = "image" | "video" | "audio" | "workflow";
+export type ModelCapability = "image" | "video" | "audio" | "text" | "workflow";
 export type InputScenario = "text" | "single" | "multi";
 
 /** 场景路由里"这个场景不支持"的哨兵值，与画布 `WORKFLOW_ROUTE_UNSUPPORTED` 同义。 */
@@ -24,12 +24,16 @@ export type EngineModelEntry = {
     name: string;
     alias?: string;
     capability?: ModelCapability;
-    /** 绑定的工作流（可多个；同一工作流可被多个模型共用）。 */
+    /** 绑定的工作流（可多个；同一工作流可被多个模型共用）。driver=openai 时为空。 */
     workflows: string[];
     /** 场景 → 工作流名；缺省回落到 workflows[0]。 */
     routing: Partial<Record<InputScenario, string>>;
     /** 场景 → 字段覆盖（在该工作流字段值之上再盖一层）。 */
     params?: Partial<Record<InputScenario, Record<string, unknown>>>;
+    /** 执行驱动：`comfyui` 跑工作流；`openai` 直接把请求转发给兼容 OpenAI 的上游。 */
+    driver?: "comfyui" | "openai";
+    /** driver=openai 时的上游（baseUrl 应已带 /v1；apiKey 只在服务端使用，对外一律掩码）。 */
+    endpoint?: { baseUrl: string; apiKey?: string; apiFormat?: "openai" | "openai-chat"; upstreamModel?: string };
     exposed?: boolean;
     tags?: string[];
     description?: string;
@@ -56,7 +60,11 @@ function asEntry(value: unknown): EngineModelEntry | null {
     const record = value as Record<string, unknown>;
     if (typeof record.id !== "string" || typeof record.name !== "string") return null;
     const workflows = Array.isArray(record.workflows) ? record.workflows.map(String).filter(Boolean) : [];
-    if (!workflows.length) return null;
+    const driver = record.driver === "openai" ? "openai" : "comfyui";
+    const endpointRaw = record.endpoint as Record<string, unknown> | undefined;
+    // 上游模型可以没有 workflows（纯 API 模型），但必须有 endpoint
+    if (!workflows.length && driver !== "openai") return null;
+    if (driver === "openai" && !(endpointRaw && typeof endpointRaw.baseUrl === "string" && endpointRaw.baseUrl)) return null;
     return {
         id: record.id,
         name: record.name,
@@ -70,6 +78,25 @@ function asEntry(value: unknown): EngineModelEntry | null {
         ...(typeof record.description === "string" ? { description: record.description } : {}),
         ...(record.origin === "workflow-seed" || record.origin === "manual" || record.origin === "canvas-sync"
             ? { origin: record.origin }
+            : {}),
+        ...(driver === "openai"
+            ? {
+                  driver: "openai" as const,
+                  endpoint: {
+                      baseUrl: String((record.endpoint as Record<string, unknown>).baseUrl),
+                      ...(typeof (record.endpoint as Record<string, unknown>).apiKey === "string" && (record.endpoint as Record<string, unknown>).apiKey
+                          ? { apiKey: String((record.endpoint as Record<string, unknown>).apiKey) }
+                          : {}),
+                      ...(((record.endpoint as Record<string, unknown>).apiFormat === "openai-chat" ||
+                          (record.endpoint as Record<string, unknown>).apiFormat === "openai")
+                          ? { apiFormat: (record.endpoint as Record<string, unknown>).apiFormat as "openai" | "openai-chat" }
+                          : {}),
+                      ...(typeof (record.endpoint as Record<string, unknown>).upstreamModel === "string" &&
+                      (record.endpoint as Record<string, unknown>).upstreamModel
+                          ? { upstreamModel: String((record.endpoint as Record<string, unknown>).upstreamModel) }
+                          : {}),
+                  },
+              }
             : {}),
         createdAt: typeof record.createdAt === "string" ? record.createdAt : new Date().toISOString(),
         updatedAt: typeof record.updatedAt === "string" ? record.updatedAt : new Date().toISOString(),
@@ -129,8 +156,10 @@ export function listModelEntries(engine: Engine): EngineModelEntry[] {
 export function createModel(engine: Engine, payload: ModelPatch & { name?: string; workflows?: string[] }): EngineModelEntry {
     const name = String(payload.name ?? "").trim();
     const workflows = (payload.workflows ?? []).map(String).filter(Boolean);
+    const driver = payload.driver === "openai" ? "openai" : "comfyui";
     if (!name) throw new Error("模型名不能为空");
-    if (!workflows.length) throw new Error("至少要绑定一个工作流");
+    if (driver === "comfyui" && !workflows.length) throw new Error("至少要绑定一个工作流");
+    if (driver === "openai" && !payload.endpoint?.baseUrl) throw new Error("OpenAI 上游模型必须给 endpoint.baseUrl");
     const existing = readRegistry(engine.settings);
     if (existing.some((model) => model.name === name)) throw new Error(`模型名已存在：${name}`);
     const now = new Date().toISOString();
@@ -138,12 +167,13 @@ export function createModel(engine: Engine, payload: ModelPatch & { name?: strin
         id: `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         name,
         workflows,
-        routing: payload.routing ?? { text: workflows[0], single: workflows[0], multi: workflows[0] },
+        routing: payload.routing ?? (workflows[0] ? { text: workflows[0], single: workflows[0], multi: workflows[0] } : {}),
         origin: "manual",
         createdAt: now,
         updatedAt: now,
         ...(payload.alias ? { alias: payload.alias } : {}),
         ...(payload.capability ? { capability: payload.capability } : {}),
+        ...(driver === "openai" && payload.endpoint ? { driver: "openai" as const, endpoint: payload.endpoint } : {}),
         ...(payload.params ? { params: payload.params } : {}),
         ...(payload.tags ? { tags: payload.tags } : {}),
         ...(payload.description ? { description: payload.description } : {}),
@@ -294,7 +324,12 @@ export async function buildModelViews(engine: Engine): Promise<ModelView[]> {
 }
 
 export function publicModel(view: ModelView) {
+    const driver = view.driver ?? "comfyui";
     return {
+        driver,
+        ...(driver === "openai" && view.endpoint
+            ? { upstream: { baseUrl: view.endpoint.baseUrl, model: view.endpoint.upstreamModel ?? view.name, apiFormat: view.endpoint.apiFormat ?? "openai" } }
+            : {}),
         id: view.alias || view.name,
         object: "model" as const,
         created: 0,
@@ -316,6 +351,8 @@ export function publicModel(view: ModelView) {
 export type SyncedModelInput = {
     name: string;
     capability?: ModelCapability;
+    driver?: "comfyui" | "openai";
+    endpoint?: { baseUrl: string; apiKey?: string; apiFormat?: "openai" | "openai-chat"; upstreamModel?: string };
     workflows?: string[];
     workflowRouting?: Partial<Record<InputScenario, string>>;
     workflowParams?: Partial<Record<InputScenario, Record<string, unknown>>>;
@@ -360,7 +397,9 @@ export async function syncModels(
         const name = String(item.name ?? "").trim();
         if (!name) continue;
         const workflows = (item.workflows ?? []).map(String).filter(Boolean);
-        if (!workflows.length) continue;
+        const driver = item.driver === "openai" ? "openai" : "comfyui";
+        if (driver === "comfyui" && !workflows.length) continue;
+        if (driver === "openai" && !item.endpoint?.baseUrl) continue;
         for (const workflow of workflows) if (!workflowNames.has(workflow)) missing.add(workflow);
         for (const workflow of Object.values(item.workflowRouting ?? {})) {
             if (workflow && workflow !== ROUTE_UNSUPPORTED && !workflowNames.has(workflow)) missing.add(workflow);
@@ -376,6 +415,7 @@ export async function syncModels(
             workflows,
             routing,
             ...(item.capability ? { capability: item.capability } : {}),
+            ...(driver === "openai" && item.endpoint ? { driver: "openai" as const, endpoint: item.endpoint } : {}),
             ...(item.workflowParams ? { params: item.workflowParams } : {}),
             ...(item.alias ? { alias: item.alias } : {}),
             ...(item.description ? { description: item.description } : {}),
@@ -395,6 +435,8 @@ export async function syncModels(
                 JSON.stringify(model.workflows) === JSON.stringify(replacement.workflows) &&
                 JSON.stringify(model.routing) === JSON.stringify(replacement.routing) &&
                 JSON.stringify(model.params ?? {}) === JSON.stringify(replacement.params ?? {}) &&
+                JSON.stringify(model.endpoint ?? null) === JSON.stringify(replacement.endpoint ?? null) &&
+                (model.driver ?? "comfyui") === (replacement.driver ?? "comfyui") &&
                 model.capability === replacement.capability &&
                 model.alias === replacement.alias &&
                 (model.exposed !== false) === (replacement.exposed !== false);

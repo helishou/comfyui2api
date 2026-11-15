@@ -26,12 +26,14 @@ const CAPS: Array<{ value: "all" | ModelCapability; label: string }> = [
     { value: "image", label: "图像" },
     { value: "video", label: "视频" },
     { value: "audio", label: "音频" },
+    { value: "text", label: "文本" },
     { value: "workflow", label: "其他" },
 ];
 const CAP_META: Record<ModelCapability, { color: string; label: string }> = {
     image: { color: "blue", label: "图像" },
     video: { color: "purple", label: "视频" },
     audio: { color: "gold", label: "音频" },
+    text: { color: "green", label: "文本" },
     workflow: { color: "default", label: "其他" },
 };
 const ORIGIN_META: Record<string, { label: string; color?: string }> = {
@@ -276,6 +278,13 @@ export function ModelsPage() {
                                     <Tag className="mini-tag" color={ORIGIN_META[row.origin ?? "manual"].color}>
                                         {ORIGIN_META[row.origin ?? "manual"].label}
                                     </Tag>
+                                    {row.driver === "openai" ? (
+                                        <Tooltip title={row.endpoint ? `${row.endpoint.baseUrl} · ${row.endpoint.upstreamModel ?? row.name}` : "OpenAI 兼容上游"}>
+                                            <Tag className="mini-tag" color="orange">
+                                                OpenAI
+                                            </Tag>
+                                        </Tooltip>
+                                    ) : null}
                                 </div>
                             ),
                         },
@@ -292,6 +301,18 @@ export function ModelsPage() {
                             width: 320,
                             ellipsis: true,
                             render: (_, row) => {
+                                if (row.driver === "openai") {
+                                    const endpoint = row.endpoint;
+                                    const host = endpoint ? endpoint.baseUrl.replace(/^https?:\/\//, "") : "—";
+                                    return (
+                                        <Tooltip
+                                            title={endpoint ? `${endpoint.baseUrl} · 上游模型 ${endpoint.upstreamModel ?? row.name}` : "上游未配置"}
+                                            mouseEnterDelay={0.3}
+                                        >
+                                            <span className="wf-name">{host}</span>
+                                        </Tooltip>
+                                    );
+                                }
                                 const list = row.workflows ?? [];
                                 const first = list[0];
                                 if (first && shortName(first) === shortName(row.name) && list.length === 1) {
@@ -320,6 +341,7 @@ export function ModelsPage() {
                             title: "场景路由",
                             width: 92,
                             render: (_, row) => {
+                                if (row.driver === "openai") return <span className="io-none">—</span>;
                                 const routing = row.routing_resolved;
                                 // "__unsupported__" 是画布沿用的哨兵值，不能当成"有值"点亮
                                 const values = SCENARIOS.map((scenario) => {
@@ -353,6 +375,10 @@ export function ModelsPage() {
                             title: "输入",
                             width: 148,
                             render: (_, row) => {
+                                if (row.driver === "openai") {
+                                    const cap = row.capability_resolved ?? row.capability ?? "text";
+                                    return <span className="io-text">{cap === "image" ? "提示词 / 参考图" : cap === "audio" ? "文本 → 音频" : "提示词 → 文本"}</span>;
+                                }
                                 const inputs = row.inputs;
                                 const parts = [
                                     inputs?.images ? `图×${inputs.images}` : null,
