@@ -1,0 +1,162 @@
+{
+  "images/generations 纯文本": [
+    {
+      "prompt": {
+        "1": {
+          "class_type": "PrimitiveString",
+          "inputs": {
+            "value": "一只猫"
+          }
+        },
+        "2": {
+          "class_type": "PrimitiveInt",
+          "inputs": {
+            "value": 1024
+          }
+        },
+        "3": {
+          "class_type": "KSampler",
+          "inputs": {
+            "seed": 42,
+            "steps": 20,
+            "positive": [
+              "1",
+              0
+            ]
+          }
+        },
+        "9": {
+          "class_type": "SaveImage",
+          "inputs": {
+            "filename_prefix": "out",
+            "images": [
+              "3",
+              0
+            ],
+            "width": [
+              "2",
+              0
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "images/edits 单图": [
+    {
+      "prompt": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "in.png"
+          }
+        },
+        "2": {
+          "class_type": "PrimitiveString",
+          "inputs": {
+            "value": "让它动起来"
+          }
+        },
+        "3": {
+          "class_type": "KSampler",
+          "inputs": {
+            "seed": 7,
+            "steps": 12,
+            "latent": [
+              "1",
+              0
+            ]
+          }
+        },
+        "9": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "filename_prefix": "out",
+            "frames": [
+              "3",
+              0
+            ],
+            "prompt": [
+              "2",
+              0
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "videos 单图": [
+    {
+      "prompt": {
+        "1": {
+          "class_type": "LoadImage",
+          "inputs": {
+            "image": "in.png"
+          }
+        },
+        "2": {
+          "class_type": "PrimitiveString",
+          "inputs": {
+            "value": "镜头推进"
+          }
+        },
+        "3": {
+          "class_type": "KSampler",
+          "inputs": {
+            "seed": 7,
+            "steps": 3,
+            "latent": [
+              "1",
+              0
+            ]
+          }
+        },
+        "9": {
+          "class_type": "SaveVideo",
+          "inputs": {
+            "filename_prefix": "out",
+            "frames": [
+              "3",
+              0
+            ],
+            "prompt": [
+              "2",
+              0
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "audio/speech 文本": [
+    {
+      "prompt": {
+        "1": {
+          "class_type": "PrimitiveString",
+          "inputs": {
+            "value": "你好世界"
+          }
+        },
+        "2": {
+          "class_type": "PrimitiveString",
+          "inputs": {
+            "value": "zh"
+          }
+        },
+        "9": {
+          "class_type": "SaveAudio",
+          "inputs": {
+            "text": [
+              "1",
+              0
+            ],
+            "language": [
+              "2",
+              0
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

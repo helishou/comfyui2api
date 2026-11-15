@@ -25,6 +25,34 @@
 - `setEngineDirs({ dataDir, mediaDir, mediaToolsDir })`（`src/dirs.ts`），或走 `MEDIA_ENGINE_*` 环境变量（兼容 `INFINITE_CANVAS_*`），默认 `~/.media-engine`
 - 可选 `onTaskTerminal` 回写钩子；不传即无宿主回写
 
+## 模型目录（多对多）
+
+模型不是"工作流名的派生"，而是独立记录：`workflows[]` 可以绑多个工作流，`routing` 按输入场景
+（`text` 纯文本 / `single` 单图 / `multi` 多图）分派，`params` 按场景给字段覆盖。
+
+- **多个模型 → 同一工作流**：同一张图做不同预设（换 seed / 尺寸 / 提示词模板），各自是独立模型 id。
+- **一个模型 → 多个工作流**：纯文本走 T2I，带图走 I2V，调用方只用一个模型名。
+- 首次启动会按工作流补默认模型（`name` = 工作流名、全场景指向它），所以迁移前"拿工作流名当模型名"的
+  调用方行为不变。
+- 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
+- 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
+
+## 回归测试：迁移前后 ComfyUI 入参必须一致
+
+`src/models/param-harness.ts` 会起一个**假 ComfyUI**，把每次 `/prompt` 收到的图录下来；只走对外
+HTTP 协议（`/v1/images/generations`、`/v1/images/edits`、`/v1/videos`、`/v1/audio/speech`），
+所以拍到的就是"真正送进 ComfyUI 的东西"。
+
+```bash
+npm test                                        # 含回归门
+node --import tsx scripts/param-snapshot.mts out.json   # 手动拍一份快照
+```
+
+- 金标文件 `src/models/testdata/model-param-snapshot.json` 是**迁移前**（模型 id == 工作流名）跑出来的，
+  测试断言当前代码逐字复现它。**不要为了让它变绿去重生成金标** —— 那等于把回归门拆了。
+- 另外两个用例覆盖新语义：多对一（两个模型共用一张图，参数覆盖只改自己被覆盖的字段）、
+  场景路由（纯文本走 T2I、带图走 I2V，模型名不变）。
+
 ## 开发
 
 ```bash
@@ -119,7 +147,35 @@ schtasks /create /tn "media-engine" /tr "\"E:\无限画布\media-engine\start-en
 
 删除：`schtasks /delete /tn "media-engine" /f`
 
-### 开发/改前端
+### 模型目录（多对多）
+
+模型不是"工作流名的派生"，而是独立记录：`workflows[]` 可以绑多个工作流，`routing` 按输入场景
+（`text` 纯文本 / `single` 单图 / `multi` 多图）分派，`params` 按场景给字段覆盖。
+
+- **多个模型 → 同一工作流**：同一张图做不同预设（换 seed / 尺寸 / 提示词模板），各自是独立模型 id。
+- **一个模型 → 多个工作流**：纯文本走 T2I，带图走 I2V，调用方只用一个模型名。
+- 首次启动会按工作流补默认模型（`name` = 工作流名、全场景指向它），所以迁移前"拿工作流名当模型名"的
+  调用方行为不变。
+- 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
+- 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
+
+## 回归测试：迁移前后 ComfyUI 入参必须一致
+
+`src/models/param-harness.ts` 会起一个**假 ComfyUI**，把每次 `/prompt` 收到的图录下来；只走对外
+HTTP 协议（`/v1/images/generations`、`/v1/images/edits`、`/v1/videos`、`/v1/audio/speech`），
+所以拍到的就是"真正送进 ComfyUI 的东西"。
+
+```bash
+npm test                                        # 含回归门
+node --import tsx scripts/param-snapshot.mts out.json   # 手动拍一份快照
+```
+
+- 金标文件 `src/models/testdata/model-param-snapshot.json` 是**迁移前**（模型 id == 工作流名）跑出来的，
+  测试断言当前代码逐字复现它。**不要为了让它变绿去重生成金标** —— 那等于把回归门拆了。
+- 另外两个用例覆盖新语义：多对一（两个模型共用一张图，参数覆盖只改自己被覆盖的字段）、
+  场景路由（纯文本走 T2I、带图走 I2V，模型名不变）。
+
+## 开发/改前端
 
 ```bash
 npm run dev:web      # Vite 5273，/api 反代到 8300

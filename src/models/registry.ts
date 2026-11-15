@@ -4,59 +4,199 @@ import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import type { Engine } from "../server/engine.js";
 
 /**
- * 模型能力层：把"工作流"提升成"可调用的模型"。
+ * 模型能力层。
  *
- * 为什么要有这一层：工作流是图，模型是"输入槽 + 能力 + 参数"的契约。画布的
- * ai.config 渠道当年干的就是这件事；引擎独立后必须自带，否则对外只剩一张文件列表，
- * 谁也判断不出某个工作流能不能吃图、出的是视频还是音频。
+ * 与画布 ai.config 的 ChannelModel 对齐，核心是**多对多**：
+ *  - 多个模型可以共用同一个工作流（同一张图、不同预设/参数）；
+ *  - 一个模型可以按输入场景路由到不同工作流（纯文本 / 单图 / 多图）。
  *
- * 能力全部**从图与字段派生**，不手填：输出节点的 class_type 决定产物类型，字段的
- * node/input + 目标节点类型决定输入槽。只有"是否对外暴露 / 别名 / 标签 / 描述"
- * 这类人的判断才落库（settings: models.overrides）。
+ * 因此模型是独立记录（带路由与参数覆盖），不是"工作流名的派生"；
+ * 只有能力（图/视频/音频）和输入槽是从它绑定的工作流图里算出来的。
  */
 export type ModelCapability = "image" | "video" | "audio" | "workflow";
+export type InputScenario = "text" | "single" | "multi";
 
-export type EngineModel = {
-    /** 模型 id = 工作流名（RunningHub 档案是 `rh:<profileId>`）。 */
+/** 场景路由里"这个场景不支持"的哨兵值，与画布 `WORKFLOW_ROUTE_UNSUPPORTED` 同义。 */
+export const ROUTE_UNSUPPORTED = "__unsupported__";
+
+export type EngineModelEntry = {
     id: string;
-    source: "workflow" | "runninghub";
     name: string;
-    title: string;
-    capability: ModelCapability;
-    run_target: string;
-    builtin: boolean;
-    exposed: boolean;
     alias?: string;
-    tags: string[];
+    capability?: ModelCapability;
+    /** 绑定的工作流（可多个；同一工作流可被多个模型共用）。 */
+    workflows: string[];
+    /** 场景 → 工作流名；缺省回落到 workflows[0]。 */
+    routing: Partial<Record<InputScenario, string>>;
+    /** 场景 → 字段覆盖（在该工作流字段值之上再盖一层）。 */
+    params?: Partial<Record<InputScenario, Record<string, unknown>>>;
+    exposed?: boolean;
+    tags?: string[];
     description?: string;
-    field_count: number;
-    inputs: { images: number; videos: number; audios: number; image_field_ids: string[] };
-    duration: { node_id: string; input: string; unit: string } | null;
-    outputs: string[];
-    output_nodes: Array<{ id: string; class_type: string }>;
+    /** 迁移来源：`workflow-seed` 表示从工作流自动建出来的默认模型。 */
+    origin?: "workflow-seed" | "manual";
+    createdAt: string;
+    updatedAt: string;
 };
 
-export type ModelOverride = { exposed?: boolean; capability?: ModelCapability; alias?: string; tags?: string[]; description?: string };
-export type ModelOverrides = Record<string, ModelOverride>;
+export type ModelPatch = Partial<Omit<EngineModelEntry, "id" | "createdAt" | "updatedAt">>;
+export type ResolvedModel =
+    | { ok: true; model: EngineModelEntry; workflow: string; scenario: InputScenario; params: Record<string, unknown> }
+    | { ok: false; reason: "not_found" | "unsupported" | "no_workflow"; scenario: InputScenario };
 
-const OVERRIDES_KEY = "models.overrides";
+const REGISTRY_KEY = "models.registry";
 
-function readOverrides(settings: SettingStore): ModelOverrides {
-    const stored = settings.get(OVERRIDES_KEY);
-    return stored && typeof stored === "object" && !Array.isArray(stored) ? (stored as ModelOverrides) : {};
+export function scenarioFromReferenceCount(count: number): InputScenario {
+    return count <= 0 ? "text" : count === 1 ? "single" : "multi";
 }
 
-export function setModelOverride(settings: SettingStore, id: string, patch: ModelOverride): ModelOverrides {
-    const current = readOverrides(settings);
-    const next = { ...current, [id]: { ...(current[id] ?? {}), ...patch } };
-    settings.set(OVERRIDES_KEY, next);
-    return next;
+function asEntry(value: unknown): EngineModelEntry | null {
+    if (!value || typeof value !== "object") return null;
+    const record = value as Record<string, unknown>;
+    if (typeof record.id !== "string" || typeof record.name !== "string") return null;
+    const workflows = Array.isArray(record.workflows) ? record.workflows.map(String).filter(Boolean) : [];
+    if (!workflows.length) return null;
+    return {
+        id: record.id,
+        name: record.name,
+        ...(typeof record.alias === "string" && record.alias ? { alias: record.alias } : {}),
+        ...(typeof record.capability === "string" ? { capability: record.capability as ModelCapability } : {}),
+        workflows,
+        routing: (record.routing && typeof record.routing === "object" ? record.routing : {}) as EngineModelEntry["routing"],
+        ...(record.params && typeof record.params === "object" ? { params: record.params as EngineModelEntry["params"] } : {}),
+        ...(record.exposed === false ? { exposed: false } : {}),
+        ...(Array.isArray(record.tags) ? { tags: record.tags.map(String) } : {}),
+        ...(typeof record.description === "string" ? { description: record.description } : {}),
+        ...(record.origin === "workflow-seed" || record.origin === "manual" ? { origin: record.origin } : {}),
+        createdAt: typeof record.createdAt === "string" ? record.createdAt : new Date().toISOString(),
+        updatedAt: typeof record.updatedAt === "string" ? record.updatedAt : new Date().toISOString(),
+    };
+}
+
+function readRegistry(settings: SettingStore): EngineModelEntry[] {
+    const stored = settings.get(REGISTRY_KEY);
+    if (!Array.isArray(stored)) return [];
+    return stored.map(asEntry).filter((entry): entry is EngineModelEntry => Boolean(entry));
+}
+
+function writeRegistry(settings: SettingStore, models: EngineModelEntry[]): void {
+    settings.set(REGISTRY_KEY, models);
 }
 
 /**
- * 产物类型由输出节点决定，按"视频 > 图像 > 音频 > 图"的优先级取一个主能力。
- * 只看输出节点，不看工作流名——名字是用户随便起的。
+ * 从工作流建一个跑全场景的默认模型。
+ * `name` 用工作流名（不是标题）：迁移前调用方就是拿工作流名当模型名，
+ * 默认模型必须能被同一个名字解析到，行为才不变。
  */
+export function seedModelFor(workflowName: string): EngineModelEntry {
+    const now = new Date().toISOString();
+    return {
+        id: `seed:${workflowName}`,
+        name: workflowName,
+        workflows: [workflowName],
+        routing: { text: workflowName, single: workflowName, multi: workflowName },
+        origin: "workflow-seed",
+        createdAt: now,
+        updatedAt: now,
+    };
+}
+
+/** 库里没模型时按工作流补默认模型（迁移的第一步），已有记录不动。 */
+export async function ensureRegistry(engine: Engine): Promise<EngineModelEntry[]> {
+    const current = readRegistry(engine.settings);
+    const list = await engine.workflows.list();
+    const known = new Set(current.flatMap((model) => model.workflows));
+    const seeded = list.filter((item) => !known.has(item.name)).map((item) => seedModelFor(item.name));
+    if (!seeded.length) return current;
+    const next = [...current, ...seeded];
+    writeRegistry(engine.settings, next);
+    return next;
+}
+
+export function listModelEntries(engine: Engine): EngineModelEntry[] {
+    return readRegistry(engine.settings);
+}
+
+export function createModel(engine: Engine, payload: ModelPatch & { name?: string; workflows?: string[] }): EngineModelEntry {
+    const name = String(payload.name ?? "").trim();
+    const workflows = (payload.workflows ?? []).map(String).filter(Boolean);
+    if (!name) throw new Error("模型名不能为空");
+    if (!workflows.length) throw new Error("至少要绑定一个工作流");
+    const existing = readRegistry(engine.settings);
+    if (existing.some((model) => model.name === name)) throw new Error(`模型名已存在：${name}`);
+    const now = new Date().toISOString();
+    const entry: EngineModelEntry = {
+        id: `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        workflows,
+        routing: payload.routing ?? { text: workflows[0], single: workflows[0], multi: workflows[0] },
+        origin: "manual",
+        createdAt: now,
+        updatedAt: now,
+        ...(payload.alias ? { alias: payload.alias } : {}),
+        ...(payload.capability ? { capability: payload.capability } : {}),
+        ...(payload.params ? { params: payload.params } : {}),
+        ...(payload.tags ? { tags: payload.tags } : {}),
+        ...(payload.description ? { description: payload.description } : {}),
+        ...(payload.exposed === false ? { exposed: false } : {}),
+    };
+    writeRegistry(engine.settings, [...existing, entry]);
+    return entry;
+}
+
+export function updateModel(engine: Engine, id: string, patch: ModelPatch): EngineModelEntry {
+    const models = readRegistry(engine.settings);
+    const index = models.findIndex((model) => model.id === id || model.name === id);
+    if (index < 0) throw new Error(`模型不存在：${id}`);
+    const current = models[index];
+    if (patch.name && patch.name !== current.name && models.some((model) => model.name === patch.name)) {
+        throw new Error(`模型名已存在：${patch.name}`);
+    }
+    const next: EngineModelEntry = {
+        ...current,
+        ...patch,
+        workflows: patch.workflows?.length ? patch.workflows.map(String) : current.workflows,
+        updatedAt: new Date().toISOString(),
+    };
+    models[index] = next;
+    writeRegistry(engine.settings, models);
+    return next;
+}
+
+export function deleteModel(engine: Engine, id: string): boolean {
+    const models = readRegistry(engine.settings);
+    const next = models.filter((model) => model.id !== id && model.name !== id);
+    writeRegistry(engine.settings, next);
+    return next.length !== models.length;
+}
+
+export function duplicateModel(engine: Engine, id: string, name?: string): EngineModelEntry {
+    const source = readRegistry(engine.settings).find((model) => model.id === id || model.name === id);
+    if (!source) throw new Error(`模型不存在：${id}`);
+    const base = name?.trim() || `${source.name} 副本`;
+    const existing = readRegistry(engine.settings);
+    let candidate = base;
+    let index = 2;
+    while (existing.some((model) => model.name === candidate)) candidate = `${base} ${index++}`;
+    return createModel(engine, { ...source, name: candidate });
+}
+
+/**
+ * 按模型名（或 alias）+ 参考图数量决定这次跑哪个工作流、带哪些参数覆盖。
+ * 名字既可以是模型 name 也可以是 alias。
+ */
+export function resolveModel(engine: Engine, value: unknown, referenceCount = 0): ResolvedModel {
+    const scenario = scenarioFromReferenceCount(referenceCount);
+    const raw = String(value ?? "").trim();
+    if (!raw) return { ok: false, reason: "not_found", scenario };
+    const model = readRegistry(engine.settings).find((entry) => entry.name === raw || entry.alias === raw);
+    if (!model) return { ok: false, reason: "not_found", scenario };
+    const workflow = model.routing?.[scenario] ?? model.workflows[0];
+    if (!workflow) return { ok: false, reason: "no_workflow", scenario };
+    if (workflow === ROUTE_UNSUPPORTED) return { ok: false, reason: "unsupported", scenario };
+    return { ok: true, model, workflow, scenario, params: model.params?.[scenario] ?? {} };
+}
+
 export function capabilityOf(outputs: Array<{ id: string; classType: string }>): ModelCapability {
     const types = outputs.map((node) => node.classType);
     if (types.some((name) => /video|VHS|SaveVideo|VHS_VideoCombine|CreateVideo/i.test(name))) return "video";
@@ -65,8 +205,8 @@ export function capabilityOf(outputs: Array<{ id: string; classType: string }>):
     return "workflow";
 }
 
-function flatten(graph: Record<string, unknown>): Record<string, { class_type?: string }> {
-    return (Array.isArray((graph as { nodes?: unknown }).nodes) ? convertComfyWorkflowToApi(graph) : graph) as Record<string, { class_type?: string }>;
+function flatten(graph: Record<string, unknown>): Record<string, { class_type?: string; inputs?: Record<string, unknown> }> {
+    return (Array.isArray((graph as { nodes?: unknown }).nodes) ? convertComfyWorkflowToApi(graph) : graph) as Record<string, { class_type?: string; inputs?: Record<string, unknown> }>;
 }
 
 function outputNodesOf(graph: Record<string, unknown>, declared: string[] = []) {
@@ -77,10 +217,9 @@ function outputNodesOf(graph: Record<string, unknown>, declared: string[] = []) 
         .map(([id, node]) => ({ id, classType: String(node?.class_type ?? "") }))
         .filter((node) => node.classType);
     if (wanted.size && picked.length) return picked;
-    // 没声明输出节点时，按"这个节点没有任何下游"兜底（图里真实的叶子节点）
     const hasDownstream = new Set<string>();
     for (const node of Object.values(api)) {
-        for (const value of Object.values((node as { inputs?: Record<string, unknown> }).inputs ?? {})) {
+        for (const value of Object.values(node?.inputs ?? {})) {
             if (Array.isArray(value) && typeof value[0] === "string") hasDownstream.add(value[0]);
         }
     }
@@ -90,82 +229,75 @@ function outputNodesOf(graph: Record<string, unknown>, declared: string[] = []) 
         .filter((node) => node.classType);
 }
 
-export async function buildModels(engine: Engine): Promise<EngineModel[]> {
-    const overrides = readOverrides(engine.settings);
-    const list = await engine.workflows.list();
-    const models: EngineModel[] = [];
+export type ModelView = EngineModelEntry & {
+    capability_resolved: ModelCapability;
+    routing_resolved: Record<InputScenario, string | null>;
+    missing: string[];
+    inputs: { images: number; videos: number; audios: number; image_field_ids: string[] };
+    duration: { node_id: string; input: string; unit: string } | null;
+    output_nodes: Array<{ id: string; classType: string }>;
+    field_count: number;
+    exposed: boolean;
+};
 
-    for (const item of list) {
-        const detail = await engine.workflows.get(item.name);
-        const outputs = outputNodesOf(detail.workflow, detail.config.outputNodes);
-        const media = workflowMediaInputs(flatten(detail.workflow), detail.config.fields ?? [], detail.config.outputNodes);
-        const override = overrides[item.name] ?? {};
-        models.push({
-            id: item.name,
-            source: "workflow",
-            name: item.name,
-            title: item.title || item.name,
-            capability: override.capability ?? capabilityOf(outputs),
-            run_target: detail.config.runTarget ?? "local",
-            builtin: Boolean(item.builtin),
-            exposed: override.exposed !== false,
-            ...(override.alias ? { alias: override.alias } : {}),
-            tags: override.tags ?? [],
-            ...(override.description ? { description: override.description } : {}),
-            field_count: detail.config.fields?.length ?? 0,
-            inputs: { images: media.images.length, videos: media.videos.length, audios: media.audios.length, image_field_ids: media.images },
-            duration: detail.config.durationTarget ? { node_id: detail.config.durationTarget.nodeId, input: detail.config.durationTarget.input, unit: detail.config.durationTarget.unit } : null,
-            outputs: detail.config.outputNodes ?? outputs.map((node) => node.id),
-            output_nodes: outputs.map((node) => ({ id: node.id, class_type: node.classType })),
-        });
-    }
+/** 给 UI 用：模型记录 + 从它主工作流派生的能力/输入槽。 */
+export async function buildModelViews(engine: Engine): Promise<ModelView[]> {
+    await ensureRegistry(engine);
+    const models = readRegistry(engine.settings);
+    const workflowNames = new Set((await engine.workflows.list()).map((item) => item.name));
+    const views: ModelView[] = [];
 
-    // 云端：RunningHub 档案也是可调用模型（它有自己的字段映射与站点）
-    for (const profile of engine.runningHub.listWorkflowProfiles()) {
-        const id = `rh:${profile.id}`;
-        const override = overrides[id] ?? {};
-        const enabledFields = (profile.fields ?? []).filter((field) => field.enabled !== false);
-        models.push({
-            id,
-            source: "runninghub",
-            name: profile.name || profile.id,
-            title: profile.name || profile.id,
-            capability: override.capability ?? "workflow",
-            run_target: "cloud",
-            builtin: false,
-            exposed: override.exposed === true,
-            ...(override.alias ? { alias: override.alias } : {}),
-            tags: override.tags ?? [],
-            ...(override.description ? { description: override.description } : {}),
-            field_count: enabledFields.length,
-            inputs: {
-                images: enabledFields.filter((field) => field.source === "image").length,
-                videos: enabledFields.filter((field) => field.source === "video").length,
-                audios: enabledFields.filter((field) => field.source === "audio").length,
-                image_field_ids: [],
+    for (const model of models) {
+        const primary = model.routing?.text ?? model.workflows[0];
+        let capability: ModelCapability = model.capability ?? "workflow";
+        let inputs: ModelView["inputs"] = { images: 0, videos: 0, audios: 0, image_field_ids: [] };
+        let duration: ModelView["duration"] = null;
+        let outputNodes: ModelView["output_nodes"] = [];
+        let fieldCount = 0;
+        if (primary && workflowNames.has(primary)) {
+            const detail = await engine.workflows.get(primary);
+            outputNodes = outputNodesOf(detail.workflow, detail.config.outputNodes);
+            const media = workflowMediaInputs(flatten(detail.workflow), detail.config.fields ?? [], detail.config.outputNodes);
+            inputs = { images: media.images.length, videos: media.videos.length, audios: media.audios.length, image_field_ids: media.images };
+            if (!model.capability) capability = capabilityOf(outputNodes);
+            duration = detail.config.durationTarget
+                ? { node_id: detail.config.durationTarget.nodeId, input: detail.config.durationTarget.input, unit: detail.config.durationTarget.unit }
+                : null;
+            fieldCount = detail.config.fields?.length ?? 0;
+        }
+        views.push({
+            ...model,
+            capability_resolved: capability,
+            routing_resolved: {
+                text: model.routing?.text ?? model.workflows[0] ?? null,
+                single: model.routing?.single ?? model.workflows[0] ?? null,
+                multi: model.routing?.multi ?? model.workflows[0] ?? null,
             },
-            duration: null,
-            outputs: [],
-            output_nodes: [],
+            missing: model.workflows.filter((name) => !workflowNames.has(name)),
+            inputs,
+            duration,
+            output_nodes: outputNodes,
+            field_count: fieldCount,
+            exposed: model.exposed !== false,
         });
     }
-
-    return models;
+    return views;
 }
 
-export function publicModel(model: EngineModel) {
+export function publicModel(view: ModelView) {
     return {
-        id: model.alias || model.id,
+        id: view.alias || view.name,
         object: "model" as const,
         created: 0,
-        owned_by: `media-engine:${model.source}`,
-        title: model.title,
-        capability: model.capability,
-        media_inputs: model.inputs,
-        duration: model.duration,
-        field_count: model.field_count,
-        run_target: model.run_target,
-        tags: model.tags,
-        ...(model.description ? { description: model.description } : {}),
+        owned_by: "media-engine",
+        title: view.name,
+        capability: view.capability_resolved,
+        media_inputs: view.inputs,
+        duration: view.duration,
+        field_count: view.field_count,
+        routing: view.routing_resolved,
+        workflows: view.workflows,
+        tags: view.tags ?? [],
+        ...(view.description ? { description: view.description } : {}),
     };
 }

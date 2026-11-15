@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { loadInstances, saveInstances, validateInstance } from "../comfyui/instances.js";
-import { buildModels, setModelOverride, type ModelOverride } from "../models/registry.js";
+import { buildModelViews, createModel, deleteModel, duplicateModel, updateModel, type ModelPatch } from "../models/registry.js";
 import type { Engine } from "./engine.js";
 
 /** RunningHub 站点；不合法的值交给后端 normalizeSite 兜底成 default。 */
@@ -106,40 +106,9 @@ async function handleInstances(engine: Engine, method: string, path: string, url
     return null;
 }
 
-async function handleModels(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
-    if (path === "/api/models" && method === "GET") {
-        const capability = url.searchParams.get("capability");
-        const models = await buildModels(engine);
-        return { status: 200, body: { object: "list", data: capability ? models.filter((model) => model.capability === capability) : models } };
-    }
-    const match = /^\/api\/models\/(.+)$/.exec(path);
-    if (match) {
-        const id = (() => {
-            try { return decodeURIComponent(match[1]); } catch { return match[1]; }
-        })();
-        if (method === "GET") {
-            const model = (await buildModels(engine)).find((item) => item.id === id);
-            return model ? { status: 200, body: model } : err(404, `模型不存在：${id}`);
-        }
-        if (method === "PUT") {
-            const payload = await body();
-            const patch: ModelOverride = {};
-            if (typeof payload.exposed === "boolean") patch.exposed = payload.exposed;
-            if (typeof payload.alias === "string") patch.alias = payload.alias.trim() || undefined;
-            if (typeof payload.description === "string") patch.description = payload.description;
-            if (Array.isArray(payload.tags)) patch.tags = payload.tags.map(String);
-            if (typeof payload.capability === "string" && ["image", "video", "audio", "workflow"].includes(payload.capability)) patch.capability = payload.capability as ModelOverride["capability"];
-            setModelOverride(engine.settings, id, patch);
-            const model = (await buildModels(engine)).find((item) => item.id === id);
-            return { status: 200, body: model ?? { id } };
-        }
-    }
-    return null;
-}
-
 type LocalWorkflowFile = { instance: string; relativePath: string; name: string; bytes: number; modifiedAt: number; ui: boolean };
 
-/** 已登记实例里，本机可直读的那部分（只有回环 + 配了根目录的实例才能扫盘）。 */
+/** 已登记实例里本机可直读的那部分（只有回环 + 配了根目录的实例才能扫盘）。 */
 function readableRoots(instances: { instances: string[]; roots?: Record<string, string> }) {
     const out: Array<{ instance: string; root: string }> = [];
     for (const address of instances.instances ?? []) {
@@ -211,6 +180,51 @@ async function handleComfyImport(engine: Engine, method: string, pathname: strin
         const name = `${path.basename(absolute).replace(/\.json$/i, "")}.json`;
         const stored = await engine.workflows.upload(name, workflow as Record<string, unknown>);
         return { status: 201, body: stored };
+    }
+    return null;
+}
+
+async function handleModels(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
+    if (path === "/api/models" && method === "GET") {
+        const capability = url.searchParams.get("capability");
+        const models = await buildModelViews(engine);
+        return { status: 200, body: { object: "list", data: capability ? models.filter((model) => model.capability_resolved === capability) : models } };
+    }
+    if (path === "/api/models" && method === "POST") {
+        const payload = await body();
+        try {
+            return { status: 201, body: createModel(engine, payload as ModelPatch & { name?: string; workflows?: string[] }) };
+        } catch (error) {
+            return err(400, error instanceof Error ? error.message : String(error));
+        }
+    }
+    const match = /^\/api\/models\/([^/]+)(\/duplicate)?$/.exec(path);
+    if (match) {
+        const id = (() => {
+            try { return decodeURIComponent(match[1]); } catch { return match[1]; }
+        })();
+        if (match[2] && method === "POST") {
+            const payload = await body();
+            try {
+                return { status: 201, body: duplicateModel(engine, id, payload.name ? String(payload.name) : undefined) };
+            } catch (error) {
+                return err(400, error instanceof Error ? error.message : String(error));
+            }
+        }
+        if (method === "GET") {
+            const model = (await buildModelViews(engine)).find((item) => item.id === id || item.name === id);
+            return model ? { status: 200, body: model } : err(404, `模型不存在：${id}`);
+        }
+        if (method === "PUT") {
+            try {
+                return { status: 200, body: updateModel(engine, id, await body()) };
+            } catch (error) {
+                return err(400, error instanceof Error ? error.message : String(error));
+            }
+        }
+        if (method === "DELETE") {
+            return deleteModel(engine, id) ? { status: 200, body: { ok: true } } : err(404, `模型不存在：${id}`);
+        }
     }
     return null;
 }

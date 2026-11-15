@@ -111,23 +111,28 @@ export type RunningHubConfigView = {
     uploadSite: string;
 };
 export type ModelCapability = "image" | "video" | "audio" | "workflow";
+export type InputScenario = "text" | "single" | "multi";
 export type EngineModel = {
     id: string;
-    source: "workflow" | "runninghub";
     name: string;
-    title: string;
-    capability: ModelCapability;
-    run_target: string;
-    builtin: boolean;
-    exposed: boolean;
     alias?: string;
-    tags: string[];
+    capability?: ModelCapability;
+    workflows: string[];
+    routing: Partial<Record<InputScenario, string>>;
+    params?: Partial<Record<InputScenario, Record<string, unknown>>>;
+    exposed?: boolean;
+    tags?: string[];
     description?: string;
-    field_count: number;
+    origin?: "workflow-seed" | "manual";
+    createdAt: string;
+    updatedAt: string;
+    capability_resolved: ModelCapability;
+    routing_resolved: Record<InputScenario, string | null>;
+    missing: string[];
     inputs: { images: number; videos: number; audios: number; image_field_ids: string[] };
     duration: { node_id: string; input: string; unit: string } | null;
-    outputs: string[];
-    output_nodes: Array<{ id: string; class_type: string }>;
+    output_nodes: Array<{ id: string; classType: string }>;
+    field_count: number;
 };
 export type LogSummary = { workflow: string; total: number; succeeded: number; failed: number; running: number; lastAt: string; lastStatus: string };
 export type RunningHubField = { id?: string; nodeId: string; fieldName: string; fieldValue?: unknown; fieldType?: string; label?: string; enabled?: boolean; required?: boolean; source?: "constant" | "prompt" | "image" | "video" | "audio" | "param"; paramKey?: string; index?: number };
@@ -174,8 +179,12 @@ export const api = {
     removeLogs: (ids: string[]) => call<{ removed: number }>("/api/logs", { method: "DELETE", body: JSON.stringify({ ids }) }),
     logsSummary: () => call<{ data: LogSummary[] }>("/api/logs/summary"),
     models: (capability?: string) => call<{ data: EngineModel[] }>(`/api/models${capability ? `?capability=${capability}` : ""}`),
-    saveModel: (id: string, patch: { exposed?: boolean; alias?: string; description?: string; tags?: string[]; capability?: ModelCapability }) =>
+    saveModel: (id: string, patch: Partial<Pick<EngineModel, "name" | "alias" | "exposed" | "description" | "tags" | "capability" | "workflows" | "routing" | "params">>) =>
         call<EngineModel>(`/api/models/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(patch) }),
+    createModel: (payload: { name: string; workflows: string[]; routing?: Partial<Record<InputScenario, string>>; params?: Partial<Record<InputScenario, Record<string, unknown>>>; exposed?: boolean; alias?: string; description?: string }) =>
+        call<EngineModel>("/api/models", { method: "POST", body: JSON.stringify(payload) }),
+    deleteModel: (id: string) => call<{ ok: boolean }>(`/api/models/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    duplicateModel: (id: string) => call<EngineModel>(`/api/models/${encodeURIComponent(id)}/duplicate`, { method: "POST", body: JSON.stringify({}) }),
 
     runninghub: () => call<{ config: RunningHubConfigView; status: Record<string, unknown>; session: RunningHubSession }>("/api/runninghub"),
     saveRunningHub: (config: Partial<RunningHubConfigView>) => call<{ config: RunningHubConfigView; status: Record<string, unknown> }>("/api/runninghub/config", { method: "PUT", body: JSON.stringify(config) }),

@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { createEngine } from "../server/engine.js";
 import { createEngineServer } from "../server/http.js";
-import { buildModels, capabilityOf } from "./registry.js";
+import { buildModelViews, capabilityOf } from "./registry.js";
 
 test("能力从输出节点派生，不认工作流名", () => {
     assert.equal(capabilityOf([{ id: "9", classType: "SaveImage" }]), "image");
@@ -51,18 +51,27 @@ test("模型注册表：工作流派生能力与输入槽，覆盖项生效，/v
             }),
         });
 
-        const models = await buildModels(engine);
-        const i2i = models.find((model) => model.id === name);
-        assert.equal(i2i?.capability, "image", "输出是 SaveImage，能力应为 image");
-        assert.equal(i2i?.inputs.images, 1, "LoadImage 字段要算成图片输入槽");
-        assert.equal(i2i?.field_count, 2);
-        assert.equal(i2i?.exposed, true, "默认对外暴露");
+        const models = await buildModelViews(engine);
+        const i2i = models.find((model) => model.name === name);
+        assert.ok(i2i, "每个工作流都要有对应的默认模型（迁移后按名字仍能直接调）");
+        assert.equal(i2i.origin, "workflow-seed");
+        assert.equal(i2i.capability_resolved, "image", "输出是 SaveImage，能力应为 image");
+        assert.equal(i2i.inputs.images, 1, "LoadImage 字段要算成图片输入槽");
+        assert.equal(i2i.field_count, 2);
+        assert.equal(i2i.exposed, true, "默认对外暴露");
+        assert.deepEqual(i2i.routing_resolved, { text: name, single: name, multi: name }, "默认模型全场景指向同一张图，行为与迁移前一致");
 
         // 关掉暴露 → /v1/models 不再列它
-        const hidden = await call(`/api/models/${name}`, { method: "PUT", body: JSON.stringify({ exposed: false, alias: "i2i-fast" }) });
+        const hidden = await call(`/api/models/${encodeURIComponent(i2i.id)}`, { method: "PUT", body: JSON.stringify({ exposed: false, alias: "i2i-fast" }) });
         assert.equal((await hidden.json() as { alias: string }).alias, "i2i-fast");
         const listed = (await (await call("/v1/models")).json() as { data: Array<{ id: string }> }).data;
         assert.equal(listed.some((model) => model.id === name || model.id === "i2i-fast"), false, "关掉暴露后 /v1/models 不应再列它");
+
+        // 多对一：再建一个模型绑同一张图，两个模型同时存在
+        const twin = await call("/api/models", { method: "POST", body: JSON.stringify({ name: "i2i-preset", workflows: [name] }) });
+        assert.equal(twin.status, 201);
+        const after = await buildModelViews(engine);
+        assert.equal(after.filter((model) => model.workflows.includes(name)).length, 2, "同一工作流可被多个模型绑定");
     } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
         engine.close();

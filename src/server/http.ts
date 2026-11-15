@@ -11,7 +11,7 @@ import { absoluteMediaUrl, fieldValuesFor, type UploadedMedia } from "./openai-m
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { handleControlApi } from "./control-api.js";
-import { buildModels, publicModel } from "../models/registry.js";
+import { buildModelViews, publicModel, resolveModel } from "../models/registry.js";
 import { CONSOLE_HTML } from "./console.js";
 
 /** 前端构建产物：`npm run build:web` 生成 `<包>/dist/web`，serve 直接托管。 */
@@ -154,18 +154,33 @@ function baseUrlOf(req: http.IncomingMessage) {
     return `${proto}://${host}`;
 }
 
-async function resolveWorkflow(engine: Engine, model: unknown): Promise<WorkflowDetail> {
+/**
+ * 模型 → 工作流。迁移后模型层是多对多（多个模型共用一个工作流、一个模型按场景分派），
+ * 所以这里先按"模型名/别名 + 参考图数量"解析出工作流，再取实体。
+ * 解析不到模型时，退一步按工作流名直调（兼容只传文件名的老调用方）。
+ */
+async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 0): Promise<{ detail: WorkflowDetail; params: Record<string, unknown> }> {
     const raw = String(model ?? "").trim();
     if (!raw) throw new HttpError(400, "缺少 model");
-    // 允许 `<channel>::<workflow>` 形式：服务端只取工作流名部分。
     const name = raw.includes("::") ? raw.split("::").slice(1).join("::") : raw;
-    for (const candidate of [name, `${name}.json`]) {
-        try { return await engine.workflows.get(candidate); } catch { /* 继续尝试下一个候选 */ }
+
+    const resolved = resolveModel(engine, name, referenceCount);
+    if (resolved.ok) {
+        const detail = await engine.workflows.get(resolved.workflow);
+        return { detail, params: resolved.params };
     }
-    // 别名：模型层允许给工作流起 alias，调用方拿 alias 也要能用
-    const aliased = (await buildModels(engine)).find((model) => model.alias && model.alias === name);
-    if (aliased) return engine.workflows.get(aliased.id);
-    throw new HttpError(404, `工作流不存在：${name}`, { code: "model_not_found" });
+    if (resolved.reason === "unsupported") {
+        throw new HttpError(400, `模型「${name}」不支持 ${resolved.scenario} 场景输入`, { code: "route_unsupported" });
+    }
+    for (const candidate of [name, `${name}.json`]) {
+        try { return { detail: await engine.workflows.get(candidate), params: {} }; } catch { /* 继续尝试下一个候选 */ }
+    }
+    throw new HttpError(404, `模型不存在：${name}`, { code: "model_not_found" });
+}
+
+/** 模型自带的参数覆盖只作为默认值：请求里显式给的值优先。 */
+function mergeModelParams(params: Record<string, unknown>, values: Record<string, unknown>): Record<string, unknown> {
+    return { ...params, ...values };
 }
 
 function mediaOf(task: RuntimeTask, baseUrl: string) {
@@ -284,20 +299,21 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
         if (path === "/v1/models" && method === "GET") {
             // 只列对外暴露的模型（模型层可以在控制台里关掉某一个）
-            const models = (await buildModels(engine)).filter((model) => model.exposed);
+            const models = (await buildModelViews(engine)).filter((model) => model.exposed);
             return send(res, 200, { object: "list", data: models.map((model) => publicModel(model)) });
         }
 
         const modelMatch = /^\/v1\/models\/(.+)$/.exec(path);
         if (modelMatch && method === "GET") {
-            const detail = await resolveWorkflow(engine, decodeURIComponent(modelMatch[1]));
+            const { detail } = await resolveWorkflow(engine, decodeURIComponent(modelMatch[1]));
             return send(res, 200, { object: "model", ...modelDetailOf(detail) });
         }
 
         if ((path === "/v1/images/generations" || path === "/v1/images/edits") && method === "POST") {
             const { json, uploads } = await parseRequest(req);
-            const detail = await resolveWorkflow(engine, json.model);
-            const task = await runAndWait(engine, detail, fieldValuesFor(detail.config, json, uploads), syncTimeoutMs);
+            const resolved = await resolveWorkflow(engine, json.model, uploads.length);
+            const detail = resolved.detail;
+            const task = await runAndWait(engine, detail, mergeModelParams(resolved.params, fieldValuesFor(detail.config, json, uploads)), syncTimeoutMs);
             const media = mediaOf(task, baseUrlOf(req));
             return send(res, 200, {
                 created: Math.floor(Date.now() / 1000),
@@ -308,10 +324,11 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
         if (path === "/v1/videos" && method === "POST") {
             const { json, uploads } = await parseRequest(req);
-            const detail = await resolveWorkflow(engine, json.model);
+            const resolved = await resolveWorkflow(engine, json.model, uploads.length);
+            const detail = resolved.detail;
             const clientId = `media-engine-${crypto.randomUUID()}`;
             const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
-                fieldValuesFor(detail.config, json, uploads), clientId, undefined, detail.name);
+                mergeModelParams(resolved.params, fieldValuesFor(detail.config, json, uploads)), clientId, undefined, detail.name);
             return send(res, 202, {
                 id: taskId, object: "video", status: "queued", model: detail.name,
                 created_at: Math.floor(Date.now() / 1000),
@@ -332,8 +349,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
         if (path === "/v1/audio/speech" && method === "POST") {
             const { json, uploads } = await parseRequest(req);
-            const detail = await resolveWorkflow(engine, json.model);
-            const task = await runAndWait(engine, detail, fieldValuesFor(detail.config, json, uploads), syncTimeoutMs);
+            const resolved = await resolveWorkflow(engine, json.model, uploads.length);
+            const detail = resolved.detail;
+            const task = await runAndWait(engine, detail, mergeModelParams(resolved.params, fieldValuesFor(detail.config, json, uploads)), syncTimeoutMs);
             const first = mediaOf(task, baseUrlOf(req))[0];
             if (!first?.url) throw new HttpError(502, "执行完成但没有音频产物");
             const storageKey = String(first.storage_key ?? "");
