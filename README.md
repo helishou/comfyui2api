@@ -37,6 +37,56 @@
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
 
+## 自定义参数怎么走 OpenAI 协议
+
+OpenAI 协议本身不拦额外字段：`/v1/images/generations` 收的是自由 JSON，SDK 的 `extra_body` 就是把键摊到 body 顶层。
+所以「自定义参数暴露不出来」是个误判——**缺的是寻址规则，不是协议通道**。引擎给了三条（参考 Comfyui2api 的 overrides/params 设计）：
+
+```jsonc
+POST /v1/images/generations
+{
+  "model": "2.1",
+  "prompt": "一只猫",
+
+  // ① 未知顶层键：写字段 id / 显示名 / 图里的 input 键都行（extra_body 就是这一层）
+  "加速": true,
+
+  // ② params：显式点名，键同上；同名 input 命中多个节点时全改
+  "params": { "Template": "测试模板", "strength_model": 0.8 },
+
+  // ③ overrides：节点级，`节点id.输入名`，跨工作流通用、语义最准
+  "overrides": { "11.megapixels": 2 }
+}
+```
+
+优先级：`overrides` > `params` > `fields` > 未知顶层键 > 标准别名（`size`/`seed`/`steps`/`seconds`）。
+落不到任何字段的键**不报错、也不瞎塞**，进 `params_ignored` 明确告诉你。
+
+响应里带回执，别靠猜：
+
+```jsonc
+{
+  "data": [...],
+  "params_used":    [{ "key": "overrides.11.megapixels", "field": "f_1792158785162_1f4k", "via": "overrides" }],
+  "params_ignored": ["Seed"]            // 这个工作流没有 seed 字段，直说
+}
+```
+
+**调参前先预演**（不跑图、不吃显存）：
+
+```jsonc
+POST /v1/images/generations  { "model": "2.1", "prompt": "猫", "dry_run": true, "params": { "加速": true } }
+→ { "object": "params_preview", "values": { "f_1792051098530_tj4x": "猫", "f_1792051243703_p1oc": true }, ... }
+```
+
+**让客户端知道能传什么**：`GET /v1/models/{id}` 现在返回
+
+- `parameter_spec[]`：每个字段的 `id / name / type / default / node / input`，外加 `address{field,name,input,node_input}` 四种寻址写法；
+- `standard_aliases`：`prompt / width / height / seed / steps / duration` 各自落到哪个字段（`null` = 这个工作流没有该能力）。
+
+自建前端照着 `parameter_spec` 渲染表单即可；成品客户端（LobeChat / Cherry Studio 等）只认标准字段，
+这时候要么用 `params` 手填，要么直接用引擎自带的工作流页——那一页本来就是全参数表单。
+
 ## OpenAI 协议符合度
 
 用官方 `openai` Python SDK（2.24.0）对着引擎逐项跑过（脚本：`scripts/openai-compliance.py`，起假 ComfyUI，全程只走 HTTP）：
@@ -281,6 +331,56 @@ schtasks /create /tn "media-engine" /tr "\"E:\无限画布\media-engine\start-en
   调用方行为不变。
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
+
+## 自定义参数怎么走 OpenAI 协议
+
+OpenAI 协议本身不拦额外字段：`/v1/images/generations` 收的是自由 JSON，SDK 的 `extra_body` 就是把键摊到 body 顶层。
+所以「自定义参数暴露不出来」是个误判——**缺的是寻址规则，不是协议通道**。引擎给了三条（参考 Comfyui2api 的 overrides/params 设计）：
+
+```jsonc
+POST /v1/images/generations
+{
+  "model": "2.1",
+  "prompt": "一只猫",
+
+  // ① 未知顶层键：写字段 id / 显示名 / 图里的 input 键都行（extra_body 就是这一层）
+  "加速": true,
+
+  // ② params：显式点名，键同上；同名 input 命中多个节点时全改
+  "params": { "Template": "测试模板", "strength_model": 0.8 },
+
+  // ③ overrides：节点级，`节点id.输入名`，跨工作流通用、语义最准
+  "overrides": { "11.megapixels": 2 }
+}
+```
+
+优先级：`overrides` > `params` > `fields` > 未知顶层键 > 标准别名（`size`/`seed`/`steps`/`seconds`）。
+落不到任何字段的键**不报错、也不瞎塞**，进 `params_ignored` 明确告诉你。
+
+响应里带回执，别靠猜：
+
+```jsonc
+{
+  "data": [...],
+  "params_used":    [{ "key": "overrides.11.megapixels", "field": "f_1792158785162_1f4k", "via": "overrides" }],
+  "params_ignored": ["Seed"]            // 这个工作流没有 seed 字段，直说
+}
+```
+
+**调参前先预演**（不跑图、不吃显存）：
+
+```jsonc
+POST /v1/images/generations  { "model": "2.1", "prompt": "猫", "dry_run": true, "params": { "加速": true } }
+→ { "object": "params_preview", "values": { "f_1792051098530_tj4x": "猫", "f_1792051243703_p1oc": true }, ... }
+```
+
+**让客户端知道能传什么**：`GET /v1/models/{id}` 现在返回
+
+- `parameter_spec[]`：每个字段的 `id / name / type / default / node / input`，外加 `address{field,name,input,node_input}` 四种寻址写法；
+- `standard_aliases`：`prompt / width / height / seed / steps / duration` 各自落到哪个字段（`null` = 这个工作流没有该能力）。
+
+自建前端照着 `parameter_spec` 渲染表单即可；成品客户端（LobeChat / Cherry Studio 等）只认标准字段，
+这时候要么用 `params` 手填，要么直接用引擎自带的工作流页——那一页本来就是全参数表单。
 
 ## OpenAI 协议符合度
 

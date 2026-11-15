@@ -1,5 +1,20 @@
 import type { WorkflowConfig, WorkflowField } from "../contracts.js";
 
+/** 自定义参数落点报告：哪些键生效、哪些键没处可放。 */
+export type ParamReport = {
+    used: Array<{ key: string; field: string; via: "fields" | "overrides" | "params" | "body" | "alias" }>;
+    ignored: string[];
+};
+
+/** OpenAI 标准键：它们有自己的语义通道，不作为“自定义参数”去匹配字段。 */
+const STANDARD_KEYS = new Set([
+    "model", "prompt", "n", "size", "quality", "style", "response_format", "user", "stream",
+    "seed", "steps", "num_inference_steps", "seconds", "duration", "input", "voice", "speed",
+    "language", "negative_prompt", "image", "mask", "file", "images", "audios", "videos",
+    "audio", "video", "fields", "params", "overrides", "workflow", "task_id", "input_reference",
+    "dry_run", "extra_body", "metadata", "X-Async",
+]);
+
 /** 工作流字段值：field.id → value（与执行器内部约定一致）。 */
 type FieldValues = Record<string, unknown>;
 
@@ -13,7 +28,8 @@ const STEPS = /steps?$/i;
 const DURATION = /(duration|seconds|length)$/i;
 
 function matches(field: WorkflowField, pattern: RegExp) {
-    return pattern.test(field.id) || pattern.test(field.name ?? "");
+    // 真实画布字段的 id 是 `f_1792...`、显示名是「宽」，唯一靠谱的线索是图里的 input 键（width/height/seed/steps）
+    return pattern.test(field.id) || pattern.test(field.name ?? "") || pattern.test(String(field.input ?? ""));
 }
 
 function numericField(fields: WorkflowField[], pattern: RegExp) {
@@ -22,6 +38,100 @@ function numericField(fields: WorkflowField[], pattern: RegExp) {
 
 function mediaFields(fields: WorkflowField[], type: WorkflowField["type"]) {
     return fields.filter((field) => field.type === type);
+}
+
+/**
+ * 字段寻址：一条自定义参数怎么落到具体字段上。
+ * 顺序：`node.input`（节点级，最准）→ 字段 id → 显示名 → 图里的 input 键。
+ * 返回可能多个：`strength_model` 这种同名 input 在一个图里出现两次时两条都要改。
+ */
+export function resolveFieldSelector(fields: WorkflowField[], selector: string): WorkflowField[] {
+    const key = selector.trim();
+    if (!key) return [];
+    const nodeMatch = /^([^.]{1,32})\.(.{1,64})$/.exec(key);
+    if (nodeMatch) {
+        const [, node, input] = nodeMatch;
+        const hit = fields.filter((field) => String(field.node ?? "") === node.trim() && String(field.input ?? "") === input.trim());
+        if (hit.length) return hit;
+    }
+    const byId = fields.filter((field) => field.id === key);
+    if (byId.length) return byId;
+    const byName = fields.filter((field) => String(field.name ?? "").trim().toLowerCase() === key.toLowerCase());
+    if (byName.length) return byName;
+    const byInput = fields.filter((field) => String(field.input ?? "").trim().toLowerCase() === key.toLowerCase());
+    return byInput;
+}
+
+function coerce(field: WorkflowField, value: unknown): unknown {
+    if (value === null || value === undefined) return value;
+    if (field.type === "number" || field.type === "slider") {
+        const numeric = Number(value);
+        return Number.isFinite(numeric) ? numeric : value;
+    }
+    if (field.type === "boolean") {
+        if (typeof value === "boolean") return value;
+        if (value === "true" || value === "1" || value === 1) return true;
+        if (value === "false" || value === "0" || value === 0) return false;
+        return value;
+    }
+    return typeof value === "string" ? value : String(value);
+}
+
+/**
+ * 自定义参数的三条通道（对齐 Comfyui2api 的 overrides / params / 未知键直通）：
+ *  1. `overrides: {"9.seed": 42}`        —— 节点级，语义最准，跨工作流通用；
+ *  2. `params: {"Seed": 42}`            —— 按字段 id / 显示名 / input 键寻址；
+ *  3. 未知顶层键 `{"Seed": 42}`          —— OpenAI SDK 的 `extra_body` 就是直接摊到顶层。
+ * 三条都只写**已存在的字段**，命中不了的进 `ignored`，不瞎猜节点。
+ */
+export function customParamValues(fields: WorkflowField[], request: Record<string, unknown>): { values: FieldValues; report: ParamReport } {
+    const values: FieldValues = {};
+    const report: ParamReport = { used: [], ignored: [] };
+    const put = (entry: { key: string; via: ParamReport["used"][number]["via"] }, field: WorkflowField, value: unknown) => {
+        if (values[field.id] !== undefined) return;
+        const next = coerce(field, value);
+        if (next === undefined) return;
+        values[field.id] = next;
+        report.used.push({ key: entry.key, field: field.id, via: entry.via });
+    };
+
+    const overrides = request.overrides;
+    if (overrides && typeof overrides === "object" && !Array.isArray(overrides)) {
+        for (const [key, value] of Object.entries(overrides as Record<string, unknown>)) {
+            const targets = resolveFieldSelector(fields, key);
+            if (!targets.length) { report.ignored.push(`overrides.${key}`); continue; }
+            targets.forEach((field) => put({ key: `overrides.${key}`, via: "overrides" }, field, value));
+        }
+    }
+
+    const params = request.params;
+    if (params && typeof params === "object" && !Array.isArray(params)) {
+        for (const [key, value] of Object.entries(params as Record<string, unknown>)) {
+            const targets = resolveFieldSelector(fields, key);
+            if (!targets.length) { report.ignored.push(`params.${key}`); continue; }
+            targets.forEach((field) => put({ key: `params.${key}`, via: "params" }, field, value));
+        }
+    }
+
+    const fieldsJson = request.fields;
+    if (fieldsJson && typeof fieldsJson === "object" && !Array.isArray(fieldsJson)) {
+        for (const [id, value] of Object.entries(fieldsJson as Record<string, unknown>)) {
+            const field = fields.find((item) => item.id === id);
+            if (!field) { report.ignored.push(`fields.${id}`); continue; }
+            put({ key: `fields.${id}`, via: "fields" }, field, value);
+        }
+    }
+
+    // 未知顶层键：extra_body 的落地形态（SDK 会把它摊进 body 顶层）
+    for (const [key, value] of Object.entries(request)) {
+        if (STANDARD_KEYS.has(key)) continue;
+        if (value === null || value === undefined || typeof value === "object") continue;
+        const targets = resolveFieldSelector(fields, key);
+        if (!targets.length) { report.ignored.push(key); continue; }
+        targets.forEach((field) => put({ key, via: "body" }, field, value));
+    }
+
+    return { values, report };
 }
 
 function toDataUrl(mimeType: string, data: Buffer) {
@@ -40,8 +150,17 @@ export function fieldValuesFor(
     request: Record<string, unknown>,
     uploads: UploadedMedia[] = [],
 ): FieldValues {
+    return fieldValuesForDetailed(config, request, uploads).values;
+}
+
+/** 同 fieldValuesFor，但把「哪些自定义参数生效 / 哪些没处可放」一并返回。 */
+export function fieldValuesForDetailed(
+    config: WorkflowConfig,
+    request: Record<string, unknown>,
+    uploads: UploadedMedia[] = [],
+): { values: FieldValues; report: ParamReport } {
     const fields = config.fields ?? [];
-    const values: FieldValues = { ...(request.fields && typeof request.fields === "object" ? request.fields as FieldValues : {}) };
+    const values: FieldValues = {};
     const has = (id: string) => Object.prototype.hasOwnProperty.call(values, id);
 
     const prompt = typeof request.prompt === "string" ? request.prompt : typeof request.input === "string" ? request.input : "";
@@ -77,6 +196,14 @@ export function fieldValuesFor(
         if (field && !has(field.id)) values[field.id] = Number(seconds);
     }
 
+    // 自定义参数（overrides / params / fields / 未知顶层键）优先于上面的标准别名：
+    // 显式写了字段名的调用方，意图比 "size=1024x1024" 更具体。
+    const custom = customParamValues(fields, request);
+    for (const [id, value] of Object.entries(custom.values)) {
+        // 显式点名字段的调用方意图更具体，压过 size / seed 这类便捷别名
+        values[id] = value;
+    }
+
     // 媒体槽按声明顺序填：显式 files 优先（multipart），其次 JSON 里的图片/音频/视频引用。
     const jsonReferences: Record<UploadedMedia["field"], unknown> = {
         images: request.images ?? request.image,
@@ -96,7 +223,25 @@ export function fieldValuesFor(
         });
     }
 
-    return values;
+    return { values, report: custom.report };
+}
+
+/** 标准 OpenAI 参数各自会落到哪个字段（给发现接口 /v1/models/{id} 用，让客户端知道能传什么）。 */
+export function standardAliasMap(fields: WorkflowField[]) {
+    const width = numericField(fields, WIDTH);
+    const height = numericField(fields, HEIGHT);
+    const seed = numericField(fields, SEED);
+    const steps = numericField(fields, STEPS);
+    const duration = numericField(fields, DURATION);
+    const prompt = fields.find((field) => field.isPrompt) ?? fields.find((field) => field.type === "text");
+    return {
+        prompt: prompt?.id ?? null,
+        width: width?.id ?? null,
+        height: height?.id ?? null,
+        seed: seed?.id ?? null,
+        steps: steps?.id ?? null,
+        duration: duration?.id ?? null,
+    };
 }
 
 /** 媒体引用 → 对外 URL（相对 /media/ 路径补成绝对地址，其余原样）。 */

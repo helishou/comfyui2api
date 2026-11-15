@@ -88,7 +88,10 @@ test("OpenAI 协议：模型对象、b64_json、n、视频 completed/content、�
             method: "PUT",
             body: JSON.stringify({
                 title: "协议测试",
-                fields: [{ id: "prompt", node: "1", input: "value", name: "提示词", type: "text", isPrompt: true, required: true }],
+                fields: [
+                    { id: "prompt", node: "1", input: "value", name: "提示词", type: "text", isPrompt: true, required: true },
+                    { id: "f_seed", node: "3", input: "seed", name: "Seed", type: "number" },
+                ],
                 outputNodes: ["9"],
             }),
         });
@@ -99,6 +102,34 @@ test("OpenAI 协议：模型对象、b64_json、n、视频 completed/content、�
         assert.equal(detail.owned_by, "media-engine");
         assert.equal(typeof detail.created, "number");
         assert.ok(Array.isArray(detail.fields), "业务扩展字段（fields）继续保留给画布用");
+
+        // 2) 自定义参数三条通道（extra_body 形态 + params + overrides），dry_run 只回映射
+        const preview = (await (await call("/v1/images/generations", {
+            method: "POST",
+            body: JSON.stringify({
+                model: name,
+                prompt: "一只猫",
+                dry_run: true,
+                params: { Seed: 42 },
+                不存在的键: "x",
+            }),
+        })).body.json()) as { values: Record<string, unknown>; params_used: Array<{ field: string; via: string }>; params_ignored: string[] };
+        assert.equal(preview.values.f_seed, 42, "params 里的自定义参数要进字段值");
+        assert.equal(preview.values.prompt, "一只猫");
+        assert.deepEqual(preview.params_used.map((item) => item.via), ["params"]);
+        assert.deepEqual(preview.params_ignored, ["不存在的键"], "落不到字段的键要明说");
+
+        const byOverride = (await (await call("/v1/images/generations", {
+            method: "POST",
+            body: JSON.stringify({ model: name, prompt: "猫", dry_run: true, overrides: { "3.seed": 7 }, params: { Seed: 42 } }),
+        })).body.json()) as { values: Record<string, unknown>; params_used: Array<{ via: string }> };
+        assert.equal(byOverride.values.f_seed, 7, "overrides 是节点级、优先级最高");
+        assert.equal(byOverride.params_used[0].via, "overrides");
+
+        // 3) 发现面：字段寻址表
+        assert.ok(Array.isArray((detail as { parameter_spec?: unknown[] }).parameter_spec), "要能查到每个字段怎么传");
+        const spec = (detail as { parameter_spec: Array<{ address: { node_input: string } }> }).parameter_spec;
+        assert.ok(spec.some((item) => item.address.node_input === "3.seed"));
 
         // 2) b64_json
         const b64 = (await (await call("/v1/images/generations", {

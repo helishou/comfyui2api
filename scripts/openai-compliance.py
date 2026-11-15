@@ -84,7 +84,10 @@ WORKFLOW = {
 }
 CONFIG = {
     "title": "协议测试", "backend": "comfyui", "operation": "text-to-image", "description": "",
-    "fields": [{"id": "prompt", "node": "1", "input": "value", "name": "提示词", "type": "text", "isPrompt": True, "required": True}],
+    "fields": [
+        {"id": "prompt", "node": "1", "input": "value", "name": "提示词", "type": "text", "isPrompt": True, "required": True},
+        {"id": "f_seed", "node": "3", "input": "seed", "name": "Seed", "type": "number"},
+    ],
     "outputNodes": ["9"],
 }
 
@@ -212,7 +215,30 @@ def main() -> int:
         except Exception as error:
             record("videos.create", False, f"{type(error).__name__}: {str(error)[:120]}")
 
-        # 9) 错误体形状
+        # 9) 自定义参数（extra_body / params / overrides）+ dry_run 预演
+        try:
+            preview = client.images.generate(
+                model=name, prompt="一只猫", response_format="url",
+                extra_body={"dry_run": True, "params": {"Seed": 42}, "overrides": {"3.seed": 7}, "没这个参数": "x"},
+            )
+            payload = preview if isinstance(preview, dict) else preview.model_dump()
+            used = payload.get("params_used") or []
+            ignored = payload.get("params_ignored") or []
+            record("自定义参数(dry_run)", payload.get("values", {}).get("f_seed") == 7 and "没这个参数" in ignored,
+                   f"values={payload.get('values')} used={[u.get('key') for u in used]} ignored={ignored}")
+        except Exception as error:
+            record("自定义参数(dry_run)", False, f"{type(error).__name__}: {str(error)[:140]}")
+
+        # 10) 参数发现面
+        try:
+            spec = client.models.retrieve(name)
+            fields = getattr(spec, "parameter_spec", None) or (spec.model_dump().get("parameter_spec") if hasattr(spec, "model_dump") else None)
+            aliases = (spec.model_dump().get("standard_aliases") if hasattr(spec, "model_dump") else getattr(spec, "standard_aliases", None))
+            record("parameter_spec", bool(fields), f"{len(fields or [])} 个字段可寻址，aliases={aliases}")
+        except Exception as error:
+            record("parameter_spec", False, f"{type(error).__name__}: {str(error)[:140]}")
+
+        # 11) 错误体形状
         try:
             client.images.generate(model="不存在的模型", prompt="x")
             record("错误体", False, "不存在的模型没有报错")

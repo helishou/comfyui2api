@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { RuntimeTask } from "../contracts.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
-import { absoluteMediaUrl, fieldValuesFor, type UploadedMedia } from "./openai-mapping.js";
+import { absoluteMediaUrl, fieldValuesFor, fieldValuesForDetailed, standardAliasMap, type ParamReport, type UploadedMedia } from "./openai-mapping.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { handleControlApi } from "./control-api.js";
@@ -204,6 +204,14 @@ function mergeModelParams(params: Record<string, unknown>, values: Record<string
     return { ...params, ...values };
 }
 
+/** 参数报告 → 响应里的扩展字段（客户端可用来确认自定义参数到底进没进去）。 */
+function paramReportFields(report: ParamReport) {
+    const out: Record<string, unknown> = {};
+    if (report.used.length) out.params_used = report.used;
+    if (report.ignored.length) out.params_ignored = report.ignored;
+    return out;
+}
+
 /** 引擎任务状态 → OpenAI 视频状态。 */
 function openAIvideoStatus(status: string): string {
     switch (status) {
@@ -254,6 +262,28 @@ export function modelDetailOf(detail: WorkflowDetail) {
         title: detail.config?.title ?? detail.name,
         builtin: detail.builtin,
         fields,
+        // 自定义参数的发现面：每个字段怎么寻址（id / 显示名 / 图里的 input / 节点.输入）
+        parameter_spec: fields.map((field) => ({
+            id: field.id,
+            name: field.name ?? field.id,
+            type: field.type,
+            node: field.node ?? null,
+            input: field.input ?? null,
+            default: field.default ?? null,
+            required: field.required ?? false,
+            is_prompt: field.isPrompt ?? false,
+            address: {
+                field: field.id,
+                name: field.name ?? field.id,
+                input: field.input ?? null,
+                node_input: field.node && field.input ? `${field.node}.${field.input}` : null,
+            },
+            ...("options" in field && field.options ? { options: field.options } : {}),
+            ...("min" in field && field.min !== undefined ? { min: field.min } : {}),
+            ...("max" in field && field.max !== undefined ? { max: field.max } : {}),
+            ...("step" in field && field.step !== undefined ? { step: field.step } : {}),
+        })),
+        standard_aliases: standardAliasMap(fields),
         output_nodes: detail.config?.outputNodes ?? [],
         run_target: detail.config?.runTarget ?? "local",
         image_input: { counts: media.imageCounts, field_ids: media.images },
@@ -421,7 +451,18 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             }
             const resolved = await resolveWorkflow(engine, json.model, uploads.length);
             const detail = resolved.detail;
-            const values = mergeModelParams(resolved.params, fieldValuesFor(detail.config, json, uploads));
+            const mapped = fieldValuesForDetailed(detail.config, json, uploads);
+            const values = mergeModelParams(resolved.params, mapped.values);
+            // dry_run：只回映射结果不跑图。调自定义参数时先这么验，别拿显卡试错。
+            if (json.dry_run === true) {
+                return send(res, 200, {
+                    object: "params_preview",
+                    model: detail.name,
+                    workflow: detail.workflow ? detail.name : detail.name,
+                    values,
+                    ...paramReportFields(mapped.report),
+                });
+            }
             // OpenAI 的 n = 要几张图：一张图不够就再跑一次（同参数），上限 4 次避免一次请求打满显卡。
             const requested = Number(json.n ?? 1);
             const repeat = Number.isFinite(requested) && requested > 1 ? Math.min(Math.floor(requested), 4) : 1;
@@ -454,6 +495,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 created: Math.floor(Date.now() / 1000),
                 data,
                 task_id: task.id,
+                ...paramReportFields(mapped.report),
             });
         }
 
@@ -465,11 +507,15 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const resolved = await resolveWorkflow(engine, json.model, uploads.length);
             const detail = resolved.detail;
             const clientId = `media-engine-${crypto.randomUUID()}`;
+            const mapped = fieldValuesForDetailed(detail.config, json, uploads);
             const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
-                mergeModelParams(resolved.params, fieldValuesFor(detail.config, json, uploads)), clientId, undefined, detail.name);
+                mergeModelParams(resolved.params, mapped.values), clientId, undefined, detail.name);
             return send(res, 202, {
                 id: taskId, object: "video", status: "queued", model: detail.name,
+                seconds: typeof json.seconds === "string" || typeof json.seconds === "number" ? String(json.seconds) : null,
+                size: typeof json.size === "string" ? json.size : null,
                 created_at: Math.floor(Date.now() / 1000),
+                ...paramReportFields(mapped.report),
             });
         }
 
@@ -528,14 +574,21 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             }
             const resolved = await resolveWorkflow(engine, json.model, uploads.length);
             const detail = resolved.detail;
-            const task = await runAndWait(engine, detail, mergeModelParams(resolved.params, fieldValuesFor(detail.config, json, uploads)), syncTimeoutMs);
+            const mapped = fieldValuesForDetailed(detail.config, json, uploads);
+            const task = await runAndWait(engine, detail, mergeModelParams(resolved.params, mapped.values), syncTimeoutMs);
             const first = mediaOf(task, baseUrlOf(req))[0];
             if (!first?.url) throw new HttpError(502, "执行完成但没有音频产物");
             const storageKey = String(first.storage_key ?? "");
             const file = storageKey ? engine.media.meta(storageKey) : null;
             if (!file) throw new HttpError(502, "音频产物不在媒体库");
             const bytes = await engine.media.read(storageKey);
-            res.writeHead(200, { "content-type": file.mimeType, "content-length": String(bytes.length), "x-task-id": task.id });
+            res.writeHead(200, {
+                "content-type": file.mimeType,
+                "content-length": String(bytes.length),
+                "x-task-id": task.id,
+                "x-params-used": String(mapped.report.used.length),
+                "x-params-ignored": String(mapped.report.ignored.length),
+            });
             return res.end(bytes);
         }
 
