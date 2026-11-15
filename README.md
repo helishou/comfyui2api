@@ -37,6 +37,39 @@
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
 
+## 标准字段（OpenAI 标准参数）怎么落到节点上
+
+OpenAI 的标准参数（`size` / `seed` / `steps` / `quality` / `voice` / `language` / `seconds` …）不是靠猜字段名，
+而是靠**字段自带的标准角色**（`fields_json` 里每个字段的 `role`）：
+
+| OpenAI 参数 | 可落的角色 | 值怎么翻译 |
+| --- | --- | --- |
+| `prompt` / `input` | `prompt` | 原文写入 |
+| `negative_prompt` | `negative_prompt` | 原文写入 |
+| `size: "1024x768"` | `width`+`height`（数值）→ `size_option`（分辨率下拉）→ `aspect_ratio`（比例下拉） | 精确命中 → 面积+比例最近 → `W:H` 折算比例如 `4:3 (Standard)` |
+| `seed` / `steps` / `cfg_scale` / `guidance` / `fps` / `frames` | 同名角色 | 按字段 `min/max` 夹紧 |
+| `seconds` | `duration` | 同时写引擎契约 `values.seconds`（执行器换帧数用） |
+| `quality: "hd"` | `quality` | `hd→HIGH / standard→MEDIUM / low→LOW`（只认整项是等级词的选项） |
+| `language: "zh"` | `language` | `zh→中文/ZH`、`en→英文/EN`… |
+| `style: "vivid"` | `style` | `vivid→鲜艳`、`natural→自然` |
+| `voice: "达妮娅"` | `voice` | 音色档案按包含匹配（`达妮娅 → 达妮娅.safetensors`） |
+| `image` / `video` / `audio` | `input_image` / `input_video` / `input_audio` | 媒体槽按顺序填 |
+| `output_format` / `background` / `moderation` / `user` | — | **明确不做**：引擎回传 ComfyUI 原始字节，不转码/不抠透明/不审图；`user` 只记日志 |
+
+### 绑定与识别
+
+- 字段页签新增「标准角色」列：人可以直接给字段挂角色，改完保存即生效；
+- 「自动识别标准字段」按钮：token + 选项形态双重识别（`Text1→prompt`、「画面比例」带 `1:1` 选项→`aspect_ratio`、
+  `Resolution` 带 `1024x768` 选项→`size_option`、`音色…`下拉→`voice`），一键落库；
+- 绑定**存在字段上**，同步/导入带回来的新字段按 `node+input` 认领旧角色，一次同步不会把映射抹掉；
+- 页签右侧实时显示覆盖率：`标准参数：prompt / size / language / style；缺 seed / steps / …`。
+
+### 发现与回执
+
+`GET /v1/models/{id}` → `standard_params.{supported, missing, roles}`：这个模型到底能吃哪些标准参数。
+任何一次生成响应都带 `standard_mapped`（参数→字段）与 `standard_unsupported`（吃不下 + 原因）。
+`dry_run: true` 在图片/视频/音频三个端点都支持，先验映射再烧显卡。
+
 ## 自定义参数怎么走 OpenAI 协议
 
 OpenAI 协议本身不拦额外字段：`/v1/images/generations` 收的是自由 JSON，SDK 的 `extra_body` 就是把键摊到 body 顶层。
@@ -331,6 +364,39 @@ schtasks /create /tn "media-engine" /tr "\"E:\无限画布\media-engine\start-en
   调用方行为不变。
 - 能力（image/video/audio）与输入槽从主工作流（`text` 路由）的输出节点和字段派生，只做展示。
 - 管理面：`GET/POST /api/models`、`GET/PUT/DELETE /api/models/{id}`、`POST /api/models/{id}/duplicate`。
+
+## 标准字段（OpenAI 标准参数）怎么落到节点上
+
+OpenAI 的标准参数（`size` / `seed` / `steps` / `quality` / `voice` / `language` / `seconds` …）不是靠猜字段名，
+而是靠**字段自带的标准角色**（`fields_json` 里每个字段的 `role`）：
+
+| OpenAI 参数 | 可落的角色 | 值怎么翻译 |
+| --- | --- | --- |
+| `prompt` / `input` | `prompt` | 原文写入 |
+| `negative_prompt` | `negative_prompt` | 原文写入 |
+| `size: "1024x768"` | `width`+`height`（数值）→ `size_option`（分辨率下拉）→ `aspect_ratio`（比例下拉） | 精确命中 → 面积+比例最近 → `W:H` 折算比例如 `4:3 (Standard)` |
+| `seed` / `steps` / `cfg_scale` / `guidance` / `fps` / `frames` | 同名角色 | 按字段 `min/max` 夹紧 |
+| `seconds` | `duration` | 同时写引擎契约 `values.seconds`（执行器换帧数用） |
+| `quality: "hd"` | `quality` | `hd→HIGH / standard→MEDIUM / low→LOW`（只认整项是等级词的选项） |
+| `language: "zh"` | `language` | `zh→中文/ZH`、`en→英文/EN`… |
+| `style: "vivid"` | `style` | `vivid→鲜艳`、`natural→自然` |
+| `voice: "达妮娅"` | `voice` | 音色档案按包含匹配（`达妮娅 → 达妮娅.safetensors`） |
+| `image` / `video` / `audio` | `input_image` / `input_video` / `input_audio` | 媒体槽按顺序填 |
+| `output_format` / `background` / `moderation` / `user` | — | **明确不做**：引擎回传 ComfyUI 原始字节，不转码/不抠透明/不审图；`user` 只记日志 |
+
+### 绑定与识别
+
+- 字段页签新增「标准角色」列：人可以直接给字段挂角色，改完保存即生效；
+- 「自动识别标准字段」按钮：token + 选项形态双重识别（`Text1→prompt`、「画面比例」带 `1:1` 选项→`aspect_ratio`、
+  `Resolution` 带 `1024x768` 选项→`size_option`、`音色…`下拉→`voice`），一键落库；
+- 绑定**存在字段上**，同步/导入带回来的新字段按 `node+input` 认领旧角色，一次同步不会把映射抹掉；
+- 页签右侧实时显示覆盖率：`标准参数：prompt / size / language / style；缺 seed / steps / …`。
+
+### 发现与回执
+
+`GET /v1/models/{id}` → `standard_params.{supported, missing, roles}`：这个模型到底能吃哪些标准参数。
+任何一次生成响应都带 `standard_mapped`（参数→字段）与 `standard_unsupported`（吃不下 + 原因）。
+`dry_run: true` 在图片/视频/音频三个端点都支持，先验映射再烧显卡。
 
 ## 自定义参数怎么走 OpenAI 协议
 

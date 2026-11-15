@@ -138,6 +138,11 @@ export type WorkflowField = {
     randomEnabled?: boolean;
     isPrompt?: boolean;
     /**
+     * 标准角色（prompt / width / height / seed / size_option / aspect_ratio / voice …）。
+     * OpenAI 标准参数靠它落到具体节点输入，而不是靠猜字段名。存在 fields_json 里，不需要新列。
+     */
+    role?: string;
+    /**
      * 可选媒体字段：值为空时直接把加载器节点从提交图里剪掉（连同悬空连线），
      * 让下游的“可选输入”分支退回原始行为。用于视频续写这类“有就用、没有就当首段”的加载器。
      */

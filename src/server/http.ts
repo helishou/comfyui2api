@@ -8,6 +8,7 @@ import type { RuntimeTask } from "../contracts.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
 import { absoluteMediaUrl, fieldValuesFor, fieldValuesForDetailed, standardAliasMap, type ParamReport, type UploadedMedia } from "./openai-mapping.js";
+import { roleCoverage } from "../workflows/standard-fields.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { handleControlApi } from "./control-api.js";
@@ -209,6 +210,8 @@ function paramReportFields(report: ParamReport) {
     const out: Record<string, unknown> = {};
     if (report.used.length) out.params_used = report.used;
     if (report.ignored.length) out.params_ignored = report.ignored;
+    if (report.standard_mapped.length) out.standard_mapped = report.standard_mapped;
+    if (report.standard_unsupported.length) out.standard_unsupported = report.standard_unsupported;
     return out;
 }
 
@@ -284,6 +287,15 @@ export function modelDetailOf(detail: WorkflowDetail) {
             ...("step" in field && field.step !== undefined ? { step: field.step } : {}),
         })),
         standard_aliases: standardAliasMap(fields),
+        // 标准参数支持矩阵：哪些 OpenAI 参数这个模型能吃、落到哪个字段（给客户端/画布看）
+        standard_params: (() => {
+            const coverage = roleCoverage(fields);
+            return {
+                supported: coverage.supported,
+                missing: coverage.missing,
+                roles: coverage.roles.filter((role) => role.bound || role.openai_param),
+            };
+        })(),
         output_nodes: detail.config?.outputNodes ?? [],
         run_target: detail.config?.runTarget ?? "local",
         image_input: { counts: media.imageCounts, field_ids: media.images },
@@ -508,6 +520,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const detail = resolved.detail;
             const clientId = `media-engine-${crypto.randomUUID()}`;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
+            if (json.dry_run === true) {
+                return send(res, 200, { object: "params_preview", model: detail.name, values: mergeModelParams(resolved.params, mapped.values), ...paramReportFields(mapped.report) });
+            }
             const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
                 mergeModelParams(resolved.params, mapped.values), clientId, undefined, detail.name);
             return send(res, 202, {
@@ -575,6 +590,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const resolved = await resolveWorkflow(engine, json.model, uploads.length);
             const detail = resolved.detail;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
+            if (json.dry_run === true) {
+                return send(res, 200, { object: "params_preview", model: detail.name, values: mergeModelParams(resolved.params, mapped.values), ...paramReportFields(mapped.report) });
+            }
             const task = await runAndWait(engine, detail, mergeModelParams(resolved.params, mapped.values), syncTimeoutMs);
             const first = mediaOf(task, baseUrlOf(req))[0];
             if (!first?.url) throw new HttpError(502, "执行完成但没有音频产物");

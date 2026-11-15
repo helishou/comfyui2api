@@ -1,9 +1,14 @@
 import type { WorkflowConfig, WorkflowField } from "../contracts.js";
+import { applyStandardParams, type StandardReport } from "./standard-params.js";
 
 /** 自定义参数落点报告：哪些键生效、哪些键没处可放。 */
 export type ParamReport = {
     used: Array<{ key: string; field: string; via: "fields" | "overrides" | "params" | "body" | "alias" }>;
     ignored: string[];
+    /** 标准参数的去向（按字段角色翻译过的） */
+    standard_mapped: StandardReport[];
+    /** 明确吃不下、并说明原因的标准参数 */
+    standard_unsupported: StandardReport[];
 };
 
 /** OpenAI 标准键：它们有自己的语义通道，不作为“自定义参数”去匹配字段。 */
@@ -13,6 +18,8 @@ const STANDARD_KEYS = new Set([
     "language", "negative_prompt", "image", "mask", "file", "images", "audios", "videos",
     "audio", "video", "fields", "params", "overrides", "workflow", "task_id", "input_reference",
     "dry_run", "extra_body", "metadata", "X-Async",
+    "cfg", "cfg_scale", "guidance", "guidance_scale", "aspect_ratio", "fps", "frames",
+    "output_format", "background", "moderation", "output_compression", "partial_images", "input_fidelity",
 ]);
 
 /** 工作流字段值：field.id → value（与执行器内部约定一致）。 */
@@ -86,7 +93,7 @@ function coerce(field: WorkflowField, value: unknown): unknown {
  */
 export function customParamValues(fields: WorkflowField[], request: Record<string, unknown>): { values: FieldValues; report: ParamReport } {
     const values: FieldValues = {};
-    const report: ParamReport = { used: [], ignored: [] };
+    const report: ParamReport = { used: [], ignored: [], standard_mapped: [], standard_unsupported: [] };
     const put = (entry: { key: string; via: ParamReport["used"][number]["via"] }, field: WorkflowField, value: unknown) => {
         if (values[field.id] !== undefined) return;
         const next = coerce(field, value);
@@ -160,14 +167,17 @@ export function fieldValuesForDetailed(
     uploads: UploadedMedia[] = [],
 ): { values: FieldValues; report: ParamReport } {
     const fields = config.fields ?? [];
-    const values: FieldValues = {};
+    // 第一层：标准参数按「字段角色」翻译（prompt / size / seed / voice / quality …）
+    const standard = applyStandardParams(fields, request);
+    const values: FieldValues = { ...standard.values };
     const has = (id: string) => Object.prototype.hasOwnProperty.call(values, id);
 
-    const prompt = typeof request.prompt === "string" ? request.prompt : typeof request.input === "string" ? request.input : "";
+    const promptHandled = standard.handled.has("prompt");
+    const prompt = promptHandled ? "" : typeof request.prompt === "string" ? request.prompt : typeof request.input === "string" ? request.input : "";
     const promptField = fields.find((field) => field.isPrompt) ?? fields.find((field) => field.type === "text");
     if (prompt && promptField && !has(promptField.id)) values[promptField.id] = prompt;
 
-    const size = typeof request.size === "string" ? request.size : "";
+    const size = standard.handled.has("size") ? "" : typeof request.size === "string" ? request.size : "";
     const sizeMatch = /^(\d{2,5})\s*[x×]\s*(\d{2,5})$/i.exec(size.trim());
     if (sizeMatch) {
         const width = numericField(fields, WIDTH);
@@ -176,19 +186,19 @@ export function fieldValuesForDetailed(
         if (height && !has(height.id)) values[height.id] = Number(sizeMatch[2]);
     }
 
-    const seed = request.seed ?? (typeof request.fields === "object" ? undefined : undefined);
+    const seed = standard.handled.has("seed") ? undefined : request.seed;
     if (seed !== undefined && seed !== null) {
         const field = numericField(fields, SEED);
         if (field && !has(field.id)) values[field.id] = Number(seed);
     }
 
-    const steps = request.steps ?? request.num_inference_steps;
+    const steps = standard.handled.has("steps") ? undefined : request.steps ?? request.num_inference_steps;
     if (steps !== undefined && steps !== null) {
         const field = numericField(fields, STEPS);
         if (field && !has(field.id)) values[field.id] = Number(steps);
     }
 
-    const seconds = request.seconds ?? request.duration;
+    const seconds = standard.handled.has("seconds") ? undefined : request.seconds ?? request.duration;
     if (seconds !== undefined && seconds !== null && seconds !== "") {
         // 引擎按 `values.seconds` 读取时长（duration 注入契约）；字段映射只是附带便利。
         if (values.seconds === undefined) values.seconds = Number(seconds);
@@ -223,7 +233,14 @@ export function fieldValuesForDetailed(
         });
     }
 
-    return { values, report: custom.report };
+    return {
+        values,
+        report: {
+            ...custom.report,
+            standard_mapped: standard.applied,
+            standard_unsupported: standard.ignored,
+        },
+    };
 }
 
 /** 标准 OpenAI 参数各自会落到哪个字段（给发现接口 /v1/models/{id} 用，让客户端知道能传什么）。 */

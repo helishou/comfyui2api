@@ -1,5 +1,6 @@
 import type { WorkflowConfig } from "../contracts.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
+import { detectRoles, roleCoverage } from "../workflows/standard-fields.js";
 import { openInComfy } from "../comfyui/open-in-comfy.js";
 import { loadInstances } from "../comfyui/instances.js";
 import { readLocalComfyWorkflow } from "../comfyui/local-workflow-file.js";
@@ -118,6 +119,49 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
 
     if (path.startsWith(NAME_PREFIX)) {
         const rest = path.slice(NAME_PREFIX.length);
+        // 标准字段：查询现状 / 自动识别（可落库）/ 手工绑定
+        const standardMatch = /^(.*?)\/standard-fields(\/detect)?$/.exec(rest);
+        if (standardMatch) {
+            const target = decode(standardMatch[1]);
+            const detail = await engine.workflows.get(target);
+            if (method === "GET" && !standardMatch[2]) {
+                return { status: 200, body: { name: target, ...roleCoverage(detail.config?.fields ?? []) } };
+            }
+            if (method === "POST" && standardMatch[2]) {
+                const payload = await body();
+                const proposals = detectRoles(detail.config?.fields ?? []);
+                if (payload.apply !== true) return { status: 200, body: { name: target, applied: false, proposals } };
+                // 同一个字段可能同时像两个角色（比例下拉的选项里含 "Standard" 就会像 quality），
+                // 只按置信度最高的那个落库，别让后写入的把对的覆盖掉。
+                const byField = new Map<string, string>();
+                for (const proposal of [...proposals].sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0))) {
+                    if (!byField.has(proposal.fieldId)) byField.set(proposal.fieldId, proposal.role);
+                }
+                const fields = (detail.config?.fields ?? []).map((field) => {
+                    const role = byField.get(field.id);
+                    return role ? { ...field, role } : field;
+                });
+                const saved = await engine.workflows.saveConfig(target, { ...detail.config, fields } as WorkflowConfig);
+                return { status: 200, body: { name: target, applied: true, proposals, ...roleCoverage(saved.config?.fields ?? []) } };
+            }
+            if (method === "PUT") {
+                const payload = await body();
+                const bindings = (payload.bindings ?? {}) as Record<string, string | null>;
+                // 先清掉这些角色在其它字段上的旧绑定，再按新绑定写回；null 表示解绑。
+                const fields = (detail.config?.fields ?? []).map((field) => {
+                    const fieldRole = field.role;
+                    const cleared = fieldRole && Object.prototype.hasOwnProperty.call(bindings, fieldRole)
+                        ? { ...field, role: undefined }
+                        : field;
+                    const wanted = Object.entries(bindings).find(([, fieldId]) => fieldId === field.id)?.[0];
+                    return wanted ? { ...cleared, role: wanted } : cleared;
+                });
+                const saved = await engine.workflows.saveConfig(target, { ...detail.config, fields } as WorkflowConfig);
+                return { status: 200, body: { name: target, ...roleCoverage(saved.config?.fields ?? []) } };
+            }
+            return error(405, "只支持 GET / POST …/standard-fields/detect / PUT");
+        }
+
         const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|open-in-comfyui|sync-comfyui)$/.exec(rest);
         const rawName = suffix ? rest.slice(0, -suffix[0].length) : rest;
         const name = decode(rawName);
@@ -166,7 +210,18 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             // 与已存配置合并：客户端没带上的键（mediaInputs / miniCards / runningHubProfileId …）
             // 一律保留。画布与引擎共用同一份配置，任何一侧漏字段都不能把另一侧的配置清空。
             const existing = await engine.workflows.get(name);
-            const merged = { ...existing.config, ...incoming } as WorkflowConfig;
+            // 字段上的标准角色是「人配过的东西」：同步/导入带回来的新字段如果没写 role，
+            // 就按 node+input 认领旧绑定，不能让一次同步把 20 个工作流的映射全抹掉。
+            const previousRoles = new Map<string, string>();
+            for (const field of existing.config?.fields ?? []) {
+                if (field.role) previousRoles.set(`${field.node}|${field.input}`, field.role);
+            }
+            const fieldsWithRoles = incoming.fields.map((field) => {
+                if (field.role) return field;
+                const inherited = previousRoles.get(`${field.node}|${field.input ?? field.name}`);
+                return inherited ? { ...field, role: inherited } : field;
+            });
+            const merged = { ...existing.config, ...incoming, fields: fieldsWithRoles } as WorkflowConfig;
             return { status: 200, body: await engine.workflows.saveConfig(name, merged) };
         }
         if (suffix?.[1] === "title" && method === "PUT") {

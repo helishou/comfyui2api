@@ -229,7 +229,21 @@ def main() -> int:
         except Exception as error:
             record("自定义参数(dry_run)", False, f"{type(error).__name__}: {str(error)[:140]}")
 
-        # 10) 参数发现面
+        # 10) 标准参数翻译（size / seed / quality），并区分「支持」和「明说不支持」
+        try:
+            std = client.images.generate(
+                model=name, prompt="一只猫", response_format="url",
+                extra_body={"dry_run": True, "size": "1024x768", "seed": 5, "quality": "hd"},
+            )
+            payload = std if isinstance(std, dict) else std.model_dump()
+            mapped = [item.get("param") for item in payload.get("standard_mapped") or []]
+            unsupported = [item.get("param") for item in payload.get("standard_unsupported") or []]
+            ok = "prompt" in mapped and any(p in unsupported for p in ("size", "quality", "seed"))
+            record("标准参数翻译", ok, f"mapped={mapped} unsupported={unsupported} values={payload.get('values')}")
+        except Exception as error:
+            record("标准参数翻译", False, f"{type(error).__name__}: {str(error)[:140]}")
+
+        # 11) 参数发现面
         try:
             spec = client.models.retrieve(name)
             fields = getattr(spec, "parameter_spec", None) or (spec.model_dump().get("parameter_spec") if hasattr(spec, "model_dump") else None)

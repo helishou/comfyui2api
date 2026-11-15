@@ -76,10 +76,28 @@ export type WorkflowFieldCfg = {
     options?: string[];
     randomEnabled?: boolean;
     isPrompt?: boolean;
+    /** 标准角色：OpenAI 标准参数靠它落到这个字段（见 lib/roles.ts） */
+    role?: string;
     min?: number;
     max?: number;
     step?: number;
     optionalWhenEmpty?: boolean;
+};
+export type StandardFieldRole = {
+    role: string;
+    label: string;
+    openai_param: string | null;
+    bound: boolean;
+    field: string | null;
+    field_name: string | null;
+    via: "field-role" | "heuristic" | null;
+};
+export type StandardFieldCoverage = {
+    name?: string;
+    roles: StandardFieldRole[];
+    openai_params: string[];
+    supported: string[];
+    missing: string[];
 };
 export type WorkflowSourceLink = {
     instance: string;
@@ -192,6 +210,15 @@ export const api = {
             `/api/workflows/${encodeURIComponent(name)}/open-in-comfyui`,
             { method: "POST", body: JSON.stringify({}) },
         ),
+    standardFields: (name: string) =>
+        call<StandardFieldCoverage>(`/api/workflows/${encodeURIComponent(name)}/standard-fields`),
+    detectStandardFields: (name: string, apply: boolean) =>
+        call<StandardFieldCoverage & { applied: boolean; proposals: Array<{ fieldId: string; role: string; confidence: number; reason: string }> }>(
+            `/api/workflows/${encodeURIComponent(name)}/standard-fields/detect`,
+            { method: "POST", body: JSON.stringify({ apply }) },
+        ),
+    saveStandardFields: (name: string, bindings: Record<string, string | null>) =>
+        call<StandardFieldCoverage>(`/api/workflows/${encodeURIComponent(name)}/standard-fields`, { method: "PUT", body: JSON.stringify({ bindings }) }),
     run: (name: string, fields: Record<string, unknown>) => call<{ taskId: string }>(`/api/workflows/${encodeURIComponent(name)}/run`, { method: "POST", body: JSON.stringify({ fields }) }),
     tasks: (limit = 30) => call<{ data: TaskSummary[] }>(`/api/tasks?limit=${limit}`),
     task: (id: string) => call<TaskSummary & { events?: Array<{ at: number; type: string; data?: unknown }> }>(`/api/tasks/${encodeURIComponent(id)}`),

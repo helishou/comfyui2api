@@ -29,6 +29,7 @@ import { GraphView } from "../components/GraphView";
 import { NodeFieldsPanel } from "../components/NodeFieldsPanel";
 import { derivedConfigDefaults } from "../lib/output-nodes";
 import { moveMediaId, reorderMediaFields } from "../lib/run-fields";
+import { ROLE_OPTIONS, coverageText } from "../lib/roles";
 import { groupRunFields } from "../lib/run-fields";
 
 const FIELD_TYPES: WorkflowFieldCfg["type"][] = ["text", "number", "boolean", "image", "video", "audio", "dropdown"];
@@ -91,7 +92,27 @@ export function WorkflowPage() {
     const [history, setHistory] = useState<GenerationLog[]>([]);
     const [historyLoading, setHistoryLoading] = useState(false);
     const [dragOverId, setDragOverId] = useState<string | null>(null);
+    const [coverage, setCoverage] = useState<{ supported: string[]; missing: string[] } | null>(null);
     const dragIdRef = useRef<string | null>(null);
+
+    const refreshCoverage = useCallback((target: string) => {
+        api.standardFields(target)
+            .then((result) => setCoverage({ supported: result.supported, missing: result.missing }))
+            .catch(() => setCoverage(null));
+    }, []);
+
+    const loadRef = useRef<() => void>(() => undefined);
+
+    const autoDetectStandardFields = useCallback(async () => {
+        try {
+            const result = await api.detectStandardFields(name, true);
+            setCoverage({ supported: result.supported, missing: result.missing });
+            loadRef.current();
+            message.success(`已按识别结果绑定标准角色（${result.roles.filter((role) => role.bound).length} 个）`);
+        } catch (error) {
+            message.error((error as Error).message);
+        }
+    }, [name, message]);
 
     const load = useCallback(() => {
         Promise.all([api.workflow(name), api.nodes(name)])
@@ -113,8 +134,10 @@ export function WorkflowPage() {
                     void api.saveConfig(name, nextConfig).catch(() => undefined);
                 }
             })
-            .catch((error: Error) => message.error(error.message));
-    }, [name, message]);
+            .catch((error: Error) => message.error(error.message))
+            .finally(() => refreshCoverage(name));
+    }, [name, message, refreshCoverage]);
+    loadRef.current = load;
 
     const loadHistory = useCallback(() => {
         setHistoryLoading(true);
@@ -365,6 +388,21 @@ export function WorkflowPage() {
                     title: "类型",
                     width: 110,
                     render: (_, field, index) => <Select size="small" style={{ width: "100%" }} value={field.type} onChange={(type) => updateField(index, { type })} options={FIELD_TYPES.map((value) => ({ value, label: value }))} />,
+                },
+                {
+                    title: "标准角色",
+                    width: 132,
+                    render: (_, field, index) => (
+                        <Select
+                            size="small"
+                            allowClear
+                            style={{ width: "100%" }}
+                            placeholder="未绑定"
+                            value={field.role}
+                            onChange={(role: string | undefined) => updateField(index, { role })}
+                            options={ROLE_OPTIONS.map((option) => ({ value: option.value, label: option.param ? `${option.label} · ${option.param}` : option.label }))}
+                        />
+                    ),
                 },
                 {
                     title: "节点.输入",
@@ -759,9 +797,19 @@ export function WorkflowPage() {
                                             { value: "group", label: "按节点分组" },
                                         ]}
                                     />
-                                    <Button size="small" onClick={autoDetectMediaFields}>
-                                        自动识别媒体字段
-                                    </Button>
+                                    <Space wrap size={8}>
+                                        <Button size="small" onClick={autoDetectMediaFields}>
+                                            自动识别媒体字段
+                                        </Button>
+                                        <Button size="small" type="primary" ghost onClick={autoDetectStandardFields}>
+                                            自动识别标准字段
+                                        </Button>
+                                        {coverage ? (
+                                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                                {coverageText(coverage)}
+                                            </Typography.Text>
+                                        ) : null}
+                                    </Space>
                                     {grouped
                                         ? groupedFields.map((group) => (
                                               <Card
