@@ -1,6 +1,8 @@
 import type { WorkflowConfig } from "../contracts.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { openInComfy } from "../comfyui/open-in-comfy.js";
+import { loadInstances } from "../comfyui/instances.js";
+import { readLocalComfyWorkflow } from "../comfyui/local-workflow-file.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import type { Engine } from "./engine.js";
 
@@ -100,9 +102,23 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         return { status: 201, body: imported };
     }
 
+    // 把任意工作流统一成 API 格式，并回带 UI 原件（不落库）；CLI/外部工具直接用
+    if (path === "/api/workflows/convert-graph" && method === "POST") {
+        const payload = await body();
+        const input = payload.workflow;
+        if (!input || typeof input !== "object" || Array.isArray(input)) return error(400, "缺少 workflow 对象");
+        const uiWorkflow = Array.isArray((input as { nodes?: unknown }).nodes) ? (input as Record<string, unknown>) : undefined;
+        try {
+            const workflow = convertComfyWorkflowToApi(input);
+            return { status: 200, body: { workflow, ...(uiWorkflow ? { uiWorkflow } : {}) } };
+        } catch (cause) {
+            return error(400, cause instanceof Error ? cause.message : String(cause));
+        }
+    }
+
     if (path.startsWith(NAME_PREFIX)) {
         const rest = path.slice(NAME_PREFIX.length);
-        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|open-in-comfyui)$/.exec(rest);
+        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|open-in-comfyui|sync-comfyui)$/.exec(rest);
         const rawName = suffix ? rest.slice(0, -suffix[0].length) : rest;
         const name = decode(rawName);
         if (!name) return error(400, "缺少工作流名");
@@ -113,7 +129,26 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             const raw = detail.workflow as Record<string, unknown>;
             const workflow = Array.isArray(raw.nodes) ? convertComfyWorkflowToApi(raw) : raw;
             const media = workflowMediaInputs(workflow, detail.config?.fields ?? [], detail.config?.outputNodes);
-            return { status: 200, body: { ...detail, config: normalizeWorkflowConfig(detail.config), imageInputCounts: media.imageCounts, imageInputFieldIds: media.images } };
+            // 与画布一致：有来源链接就现场比一次哈希，告诉前端 ComfyUI 里那份是否已改动
+            let source = detail.source;
+            if (source) {
+                try {
+                    const read = await readLocalComfyWorkflow(await loadInstances(), source.instance, source.relativePath);
+                    source = { ...source, syncState: read.sha256 === source.syncedSha256 ? "current" : "changed" };
+                } catch {
+                    source = { ...source, syncState: "missing" };
+                }
+            }
+            return {
+                status: 200,
+                body: {
+                    ...detail,
+                    ...(source ? { source } : {}),
+                    config: normalizeWorkflowConfig(detail.config),
+                    imageInputCounts: media.imageCounts,
+                    imageInputFieldIds: media.images,
+                },
+            };
         }
         if (!suffix && method === "DELETE") {
             await engine.workflows.delete(name);
@@ -145,6 +180,19 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         if (suffix?.[1] === "combo-options" && method === "GET") {
             const options = await engine.workflows.getComboOptions(name, engine.bridge);
             return { status: 200, body: { options } };
+        }
+        if (suffix?.[1] === "sync-comfyui" && method === "POST") {
+            const detail = await engine.workflows.get(name);
+            if (!detail.source) return error(409, "该工作流没有记录 ComfyUI 原流来源（只有「从 ComfyUI 导入」的才有）");
+            try {
+                const read = await readLocalComfyWorkflow(await loadInstances(), detail.source.instance, detail.source.relativePath);
+                await engine.workflows.saveWorkflow(name, JSON.parse(read.raw) as Record<string, unknown>);
+                const updated = { ...detail.source, syncedSha256: read.sha256, syncedAt: new Date().toISOString() };
+                await engine.workflows.saveSourceLink(name, updated);
+                return { status: 200, body: { name, source: { ...updated, syncState: "current" } } };
+            } catch (cause) {
+                return error(400, cause instanceof Error ? cause.message : String(cause));
+            }
         }
         if (suffix?.[1] === "open-in-comfyui" && method === "POST") {
             const result = await openInComfy(engine, name);

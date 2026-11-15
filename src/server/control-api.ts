@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { loadInstances, saveInstances, validateInstance } from "../comfyui/instances.js";
+import { readLocalComfyWorkflow } from "../comfyui/local-workflow-file.js";
 import { buildModelViews, createModel, deleteModel, duplicateModel, syncModels, updateModel, type ModelPatch, type SyncedModelInput } from "../models/registry.js";
 import type { Engine } from "./engine.js";
 
@@ -167,18 +168,52 @@ async function handleComfyImport(engine: Engine, method: string, pathname: strin
         const instance = String(payload.instance ?? "").trim();
         const relativePath = String(payload.relativePath ?? "").split("\\").join("/");
         if (!instance || !relativePath) return err(400, "缺少 instance 或 relativePath");
-        const root = readableRoots(await loadInstances()).find((item) => item.instance === instance)?.root;
-        if (!root) return err(400, `实例 ${instance} 没有配置本机根目录，无法直读`);
-        const workflowsDir = path.resolve(root, "user", "default", "workflows");
-        const absolute = path.resolve(workflowsDir, ...relativePath.split("/"));
-        const relative = path.relative(workflowsDir, absolute);
-        if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return err(400, "路径必须位于 ComfyUI 工作流目录内");
-        let raw: string;
-        try { raw = await fs.readFile(absolute, "utf8"); } catch (error) { return err(400, `读取失败：${error instanceof Error ? error.message : String(error)}`); }
+
+        let read: Awaited<ReturnType<typeof readLocalComfyWorkflow>>;
+        try {
+            read = await readLocalComfyWorkflow(await loadInstances(), instance, relativePath);
+        } catch (error) {
+            return err(400, error instanceof Error ? error.message : String(error));
+        }
         let workflow: unknown;
-        try { workflow = JSON.parse(raw); } catch { return err(400, "不是合法 JSON"); }
-        const name = `${path.basename(absolute).replace(/\.json$/i, "")}.json`;
+        try { workflow = JSON.parse(read.raw); } catch { return err(400, "不是合法 JSON"); }
+
+        // 命名去重与画布一致：同名优先；没有同名就找「同一个来源文件」的旧条目；
+        // 都没有才用 `custom/<文件名>`，仍然撞名就加 (2)(3)。
+        const address = instance.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
+        const sourceName = path.basename(relativePath);
+        const extension = path.extname(sourceName) || ".json";
+        const stem = path.basename(sourceName, extension);
+        const library = await engine.workflows.list();
+        const lower = (value: string) => value.toLocaleLowerCase();
+        const existing = new Set(library.map((item) => lower(item.name)));
+        const customName = `custom/${sourceName}`;
+        const sameName = library.find((item) => lower(item.name) === lower(customName)) ?? library.find((item) => lower(item.name) === lower(sourceName));
+        let sameSource: (typeof library)[number] | undefined;
+        if (!sameName) {
+            for (const item of library) {
+                const link = await engine.workflows.getSourceLink(item.name);
+                if (link?.instance === address && link.relativePath === relativePath) {
+                    sameSource = item;
+                    break;
+                }
+            }
+        }
+        let name = sameName?.name ?? sameSource?.name ?? sourceName;
+        if (!sameName && !sameSource && existing.has(lower(name))) {
+            for (let suffix = 2; existing.has(lower(`custom/${name}`)) || existing.has(lower(name)); suffix += 1) {
+                name = `${stem} (${suffix})${extension}`;
+            }
+        }
+
         const stored = await engine.workflows.upload(name, workflow as Record<string, unknown>);
+        // 记来源：之后才能显示「ComfyUI 里已改动」并支持「从 ComfyUI 同步」
+        await engine.workflows.saveSourceLink(stored.name, {
+            instance: address,
+            relativePath,
+            syncedSha256: read.sha256,
+            syncedAt: new Date().toISOString(),
+        });
         return { status: 201, body: stored };
     }
     return null;

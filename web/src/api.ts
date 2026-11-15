@@ -81,7 +81,21 @@ export type WorkflowFieldCfg = {
     step?: number;
     optionalWhenEmpty?: boolean;
 };
-export type WorkflowDetail = { name: string; workflow: Record<string, unknown>; config: WorkflowConfig; builtin?: boolean; imageInputCounts?: number[] };
+export type WorkflowSourceLink = {
+    instance: string;
+    relativePath: string;
+    syncedSha256: string;
+    syncedAt: string;
+    syncState?: "current" | "changed" | "missing";
+};
+export type WorkflowDetail = {
+    name: string;
+    workflow: Record<string, unknown>;
+    config: WorkflowConfig;
+    builtin?: boolean;
+    imageInputCounts?: number[];
+    source?: WorkflowSourceLink;
+};
 export type FlatNode = { id: string; classType: string; title?: string; outputLike: boolean; inputs: Array<{ name: string; type: "text" | "number" | "boolean" | "link"; value?: string | number | boolean }> };
 export type TaskMedia = { url: string; storage_key?: string; mime_type?: string; filename?: string };
 export type TaskSummary = {
@@ -166,6 +180,13 @@ export const api = {
     rename: (name: string, title: string) => call<{ name: string; title: string }>(`/api/workflows/${encodeURIComponent(name)}/title`, { method: "PUT", body: JSON.stringify({ title }) }),
     remove: (name: string) => call<{ ok: boolean }>(`/api/workflows/${encodeURIComponent(name)}`, { method: "DELETE" }),
     exportPackage: (name: string) => call<Record<string, unknown>>(`/api/workflows/${encodeURIComponent(name)}/export`),
+    syncFromComfy: (name: string) =>
+        call<{ name: string; source: WorkflowSourceLink }>(`/api/workflows/${encodeURIComponent(name)}/sync-comfyui`, { method: "POST", body: JSON.stringify({}) }),
+    convertGraph: (workflow: unknown) =>
+        call<{ workflow: Record<string, unknown>; uiWorkflow?: Record<string, unknown> }>("/api/workflows/convert-graph", {
+            method: "POST",
+            body: JSON.stringify({ workflow }),
+        }),
     openInComfy: (name: string) =>
         call<{ ok: boolean; url?: string; file?: string; path?: string; written?: boolean; pushed?: boolean; pushError?: string; reason?: string; error?: string }>(
             `/api/workflows/${encodeURIComponent(name)}/open-in-comfyui`,

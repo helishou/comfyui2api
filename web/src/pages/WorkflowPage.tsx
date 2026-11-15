@@ -18,14 +18,16 @@ import {
     Table,
     Tabs,
     Tag,
+    Tooltip,
     Typography,
 } from "antd";
-import { ArrowLeftOutlined, ExportOutlined, PlayCircleOutlined, ReloadOutlined, SaveOutlined, StopOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, ExportOutlined, PlayCircleOutlined, ReloadOutlined, SaveOutlined, StopOutlined, SyncOutlined } from "@ant-design/icons";
 
 import { api, mediaUrl, type FlatNode, type GenerationLog, type RunningHubProfile, type TaskSummary, type WorkflowDetail, type WorkflowFieldCfg } from "../api";
 import { Upload } from "antd";
 import { GraphView } from "../components/GraphView";
 import { NodeFieldsPanel } from "../components/NodeFieldsPanel";
+import { derivedConfigDefaults } from "../lib/output-nodes";
 
 const FIELD_TYPES: WorkflowFieldCfg["type"][] = ["text", "number", "boolean", "image", "video", "audio", "dropdown"];
 const PROMPT_HINT = /prompt|text|description|instruction|台词|提示/i;
@@ -89,11 +91,23 @@ export function WorkflowPage() {
 
     const load = useCallback(() => {
         Promise.all([api.workflow(name), api.nodes(name)])
-            .then(([loadedDetail, loadedNodes]) => {
+            .then(async ([loadedDetail, loadedNodes]) => {
                 setDetail(loadedDetail);
                 setNodes(loadedNodes.nodes);
-                setConfig(JSON.parse(JSON.stringify(loadedDetail.config)) as WorkflowDetail["config"]);
+                // 与画布一致：没配过输出节点就默认勾链路末端，没配过预览节点就采用唯一的逐帧桥。
+                // 判定需要 API 格式图，UI 图先经后端换一次。
+                const raw = loadedDetail.workflow as { nodes?: unknown };
+                const graph = Array.isArray(raw.nodes)
+                    ? ((await api.convertGraph(loadedDetail.workflow).catch(() => null))?.workflow as Record<string, { class_type?: string; inputs?: Record<string, unknown>; _meta?: { title?: string } }> | null)
+                    : (loadedDetail.workflow as Record<string, { class_type?: string; inputs?: Record<string, unknown>; _meta?: { title?: string } }>);
+                const defaults = graph ? derivedConfigDefaults(loadedDetail.config, graph) : { persistPreview: false };
+                const nextConfig = { ...loadedDetail.config, ...(defaults.outputNodes ? { outputNodes: defaults.outputNodes } : {}), ...(defaults.previewNodeId ? { previewNodeId: defaults.previewNodeId } : {}) };
+                setConfig(JSON.parse(JSON.stringify(nextConfig)) as WorkflowDetail["config"]);
                 setDirty(false);
+                // 自动采用的预览节点必须落库：后端运行时读的是持久化配置，只在前端选中不生效
+                if (defaults.persistPreview) {
+                    void api.saveConfig(name, nextConfig).catch(() => undefined);
+                }
             })
             .catch((error: Error) => message.error(error.message));
     }, [name, message]);
@@ -254,12 +268,92 @@ export function WorkflowPage() {
           )
         : {};
 
+    // 扫描加载节点补媒体字段（画布同款）：本地导入的流常常没配字段，运行页签就是空的。
+    // 注意节点图两种格式：UI 图（nodes 数组）要先经 /convert-graph 转成 API 图才能按 class_type 扫。
+    const autoDetectMediaFields = () => {
+        const run = (graph: Record<string, { class_type?: string; inputs?: Record<string, unknown> }>) => {
+            const counters = { image: 0, video: 0, audio: 0 };
+            const suggested: WorkflowFieldCfg[] = [];
+            for (const [nodeId, node] of Object.entries(graph ?? {})) {
+                const cls = String(node?.class_type ?? "");
+                let type: WorkflowFieldCfg["type"] | null = null;
+                let input = "";
+                if (cls === "LoadImage") {
+                    type = "image";
+                    input = "image";
+                } else if (cls === "LoadAudio") {
+                    type = "audio";
+                    input = "audio";
+                } else if (/(?:^|_)LoadVideo/.test(cls)) {
+                    type = "video";
+                    input = "video";
+                }
+                if (!type) continue;
+                counters[type as "image" | "video" | "audio"] += 1;
+                suggested.push({
+                    id: `f_auto_${nodeId}_${input}`,
+                    node: nodeId,
+                    input,
+                    name: type === "image" ? `参考图 ${counters.image}` : type === "video" ? `参考视频 ${counters.video}` : `参考音频 ${counters.audio}`,
+                    type,
+                });
+            }
+            const seen = new Set(config.fields.map((field) => `${field.node}::${field.input}`));
+            const added = suggested.filter((field) => !seen.has(`${field.node}::${field.input}`));
+            if (!added.length) {
+                message.info(suggested.length ? "媒体节点都已经有字段了" : "这份图里没找到媒体加载节点");
+                return;
+            }
+            update({ fields: [...config.fields, ...added] });
+            message.success(`已补 ${added.length} 个媒体字段`);
+        };
+
+        if (Array.isArray((detail.workflow as { nodes?: unknown }).nodes)) {
+            api.convertGraph(detail.workflow)
+                .then((converted) => run(converted.workflow as Record<string, { class_type?: string }>))
+                .catch((error: Error) => message.error(`转换节点图失败：${error.message}`));
+            return;
+        }
+        run(detail.workflow as Record<string, { class_type?: string }>);
+    };
+
     const fieldsTable = (
         <Table<WorkflowFieldCfg>
             size="small"
             rowKey={(field, index) => `${field.id}-${index}`}
             dataSource={config.fields}
             pagination={false}
+            expandable={{
+                expandedRowRender: (field, index) => (
+                    <Space wrap size={12}>
+                        <Space size={4}>
+                            <Typography.Text type="secondary">最小</Typography.Text>
+                            <InputNumber size="small" style={{ width: 90 }} value={field.min} onChange={(value) => updateField(index, { min: value ?? undefined })} />
+                        </Space>
+                        <Space size={4}>
+                            <Typography.Text type="secondary">最大</Typography.Text>
+                            <InputNumber size="small" style={{ width: 90 }} value={field.max} onChange={(value) => updateField(index, { max: value ?? undefined })} />
+                        </Space>
+                        <Space size={4}>
+                            <Typography.Text type="secondary">步长</Typography.Text>
+                            <InputNumber size="small" style={{ width: 80 }} value={field.step} onChange={(value) => updateField(index, { step: value ?? undefined })} />
+                        </Space>
+                        <Space size={4}>
+                            <Typography.Text type="secondary">选项</Typography.Text>
+                            <Input
+                                size="small"
+                                style={{ width: 260 }}
+                                placeholder="逗号分隔，dropdown 用"
+                                value={(field.options ?? []).join(",")}
+                                onChange={(event) => updateField(index, { options: event.target.value.split(",").map((item) => item.trim()).filter(Boolean) })}
+                            />
+                        </Space>
+                        <Checkbox checked={field.randomEnabled === true} onChange={(event) => updateField(index, { randomEnabled: event.target.checked })}>
+                            默认随机（seed 类字段）
+                        </Checkbox>
+                    </Space>
+                ),
+            }}
             columns={[
                 { title: "字段 id", width: 150, render: (_, field, index) => <Input size="small" value={field.id} onChange={(event) => updateField(index, { id: event.target.value })} /> },
                 { title: "显示名", width: 140, render: (_, field, index) => <Input size="small" value={field.name ?? ""} onChange={(event) => updateField(index, { name: event.target.value })} /> },
@@ -405,6 +499,15 @@ export function WorkflowPage() {
         </Space>
     );
 
+    const syncFromComfy = () =>
+        api
+            .syncFromComfy(name)
+            .then(() => {
+                message.success("已从 ComfyUI 重新读取节点图");
+                load();
+            })
+            .catch((error: Error) => message.error(error.message));
+
     const openInComfy = () =>
         api
             .openInComfy(name)
@@ -436,8 +539,24 @@ export function WorkflowPage() {
                     {name}
                 </Typography.Text>
                 {detail.builtin ? <Tag color="blue">内置</Tag> : null}
+                {detail.source ? (
+                    <Tooltip title={`${detail.source.instance} · ${detail.source.relativePath}`}>
+                        <Tag color={detail.source.syncState === "changed" ? "orange" : detail.source.syncState === "missing" ? "red" : undefined}>
+                            {detail.source.syncState === "changed"
+                                ? "ComfyUI 里已改动"
+                                : detail.source.syncState === "missing"
+                                  ? "ComfyUI 原文件不在了"
+                                  : "与 ComfyUI 一致"}
+                        </Tag>
+                    </Tooltip>
+                ) : null}
                 {dirty ? <Tag color="orange">未保存</Tag> : null}
                 <Space size={6} style={{ marginLeft: "auto" }}>
+                    {detail.source ? (
+                        <Button icon={<SyncOutlined />} onClick={syncFromComfy} disabled={detail.source.syncState === "missing"} title="从本机 ComfyUI 的工作流文件重新读取节点图">
+                            从 ComfyUI 同步
+                        </Button>
+                    ) : null}
                     <Button icon={<ExportOutlined />} onClick={openInComfy} title="把这份节点图写进 ComfyUI 并在浏览器里打开">
                         在 ComfyUI 打开
                     </Button>
@@ -486,6 +605,17 @@ export function WorkflowPage() {
                                 onChange={(outputNodes) => update({ outputNodes })}
                                 options={nodes.map((node) => ({ value: node.id, label: `${node.id} · ${node.classType}` }))}
                             />
+                            <Button
+                                size="small"
+                                type="text"
+                                onClick={() => update({ outputNodes: nodes.filter((node) => node.outputLike).map((node) => node.id) })}
+                                title="勾选所有会产出文件的节点"
+                            >
+                                全选
+                            </Button>
+                            <Button size="small" type="text" onClick={() => update({ outputNodes: [] })} title="清空后按图的叶子节点自动判定">
+                                清空
+                            </Button>
                         </Space>
                         <Space size={4}>
                             <Typography.Text type="secondary">预览节点</Typography.Text>
@@ -558,6 +688,9 @@ export function WorkflowPage() {
                                             { value: "group", label: "按节点分组" },
                                         ]}
                                     />
+                                    <Button size="small" onClick={autoDetectMediaFields}>
+                                        自动识别媒体字段
+                                    </Button>
                                     {grouped
                                         ? groupedFields.map((group) => (
                                               <Card
