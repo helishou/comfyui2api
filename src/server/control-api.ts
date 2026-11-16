@@ -11,6 +11,7 @@ type RunningHubSiteValue = "default" | "ai" | "cn";
 const siteOf = (value: unknown): RunningHubSiteValue | undefined =>
     value === "ai" || value === "cn" || value === "default" ? value : undefined;
 import { handleWorkflowApi, type ApiResult } from "./workflow-api.js";
+import { clearMockLog, debugState, mockMediaFile, readMockLog, setDebugState, type MockKind } from "./debug-mode.js";
 
 /**
  * 控制面里"非工作流"的三组接口：ComfyUI 实例、生成日志、RunningHub。
@@ -412,8 +413,54 @@ async function handleRunningHub(engine: Engine, method: string, path: string, ur
     return err(404, `未实现的 RunningHub 接口：${method} ${path}`);
 }
 
+/**
+ * 调试模式（mock）：开关 + 命中日志。
+ *
+ * GET    /api/debug            → 开/关状态、延迟、日志路径、最近命中
+ * PUT    /api/debug            → { enabled?, delayMs? }
+ * GET    /api/debug/logs       → ?limit=200 命中记录（倒序）
+ * DELETE /api/debug/logs       → 清空命中日志
+ * POST   /api/debug/preview    → { kind: image|video|audio } 现场造一个假产物看效果
+ */
+async function handleDebug(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
+    if (!path.startsWith("/api/debug")) return null;
+
+    if (path === "/api/debug" && method === "GET") {
+        const log = readMockLog(engine, 50);
+        return { status: 200, body: { ...debugState(engine), logPath: log.path, total: log.total, recent: log.entries } };
+    }
+
+    if (path === "/api/debug" && (method === "PUT" || method === "PATCH" || method === "POST")) {
+        const payload = await body();
+        const enabled = typeof payload.enabled === "boolean" ? payload.enabled : undefined;
+        const delayMs = typeof payload.delayMs === "number" ? payload.delayMs : undefined;
+        if (enabled === undefined && delayMs === undefined) return err(400, "PUT /api/debug 需要 enabled 或 delayMs");
+        return { status: 200, body: setDebugState(engine, { enabled, delayMs }) };
+    }
+
+    if (path === "/api/debug/logs" && method === "GET") {
+        const limit = Math.max(1, Math.min(Number(url.searchParams.get("limit") ?? 200) || 200, 2000));
+        const log = readMockLog(engine, limit);
+        return { status: 200, body: { data: log.entries, total: log.total, path: log.path } };
+    }
+
+    if (path === "/api/debug/logs" && method === "DELETE") {
+        await clearMockLog(engine);
+        return { status: 200, body: { ok: true } };
+    }
+
+    if (path === "/api/debug/preview" && method === "POST") {
+        const payload = await body();
+        const kind = payload.kind === "video" || payload.kind === "audio" ? payload.kind : "image";
+        const file = await mockMediaFile(engine, kind as MockKind, `preview-${Date.now()}`);
+        return { status: 200, body: { file: { ...file, url: engine.media.url(file) } } };
+    }
+
+    return null;
+}
+
 export async function handleControlApi(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
-    for (const handler of [handleInstances, handleComfyImport, handleLogs, handleRunningHub, handleModels]) {
+    for (const handler of [handleDebug, handleInstances, handleComfyImport, handleLogs, handleRunningHub, handleModels]) {
         const result = await handler(engine, method, path, url, body);
         if (result) return result;
     }

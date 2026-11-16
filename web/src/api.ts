@@ -52,6 +52,18 @@ export function mediaUrl(url: string): string {
     return `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
 }
 
+export type DebugState = { enabled: boolean; delayMs: number; updatedAt: string | null };
+export type DebugLogEntry = {
+    at: string;
+    kind: "image" | "video" | "audio" | "other";
+    path: string;
+    model: string | null;
+    taskId: string | null;
+    bytes: number;
+    prompt: string | null;
+    note?: string | null;
+};
+
 export type WorkflowSummary = { name: string; title?: string; builtin?: boolean; fieldCount?: number; config: WorkflowConfig | null };
 export type WorkflowConfig = {
     title?: string;
@@ -273,6 +285,11 @@ export const api = {
         if (!response.ok) throw new ApiError(parsed?.error?.message ?? `HTTP ${response.status}`, response.status);
         return parsed as { storageKey: string; url: string; filename: string; mimeType: string; bytes: number };
     },
+    debugState: () => call<DebugState & { logPath: string; total: number; recent: DebugLogEntry[] }>("/api/debug"),
+    setDebug: (patch: { enabled?: boolean; delayMs?: number }) => call<DebugState>("/api/debug", { method: "PUT", body: JSON.stringify(patch) }),
+    debugLogs: (limit = 200) => call<{ data: DebugLogEntry[]; total: number; path: string }>(`/api/debug/logs?limit=${limit}`),
+    clearDebugLogs: () => call<{ ok: true }>("/api/debug/logs", { method: "DELETE" }),
+    debugPreview: (kind: "image" | "video" | "audio") => call<{ file: { url: string; mimeType: string; bytes: number } }>("/api/debug/preview", { method: "POST", body: JSON.stringify({ kind }) }),
     localComfyWorkflows: () => call<{ data: Array<{ instance: string; relativePath: string; name: string; bytes: number; modifiedAt: number; ui: boolean }> }>("/api/comfyui/local-workflows"),
     importComfyui: (instance: string, relativePath: string) => call<{ name: string }>("/api/workflows/import-comfyui", { method: "POST", body: JSON.stringify({ instance, relativePath }) }),
     importPackage: (name: string, workflowPackage: unknown) => call<{ name: string }>("/api/workflows/import", { method: "POST", body: JSON.stringify({ name, package: workflowPackage }) }),

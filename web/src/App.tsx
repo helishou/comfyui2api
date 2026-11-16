@@ -3,6 +3,7 @@ import { Alert, App as AntApp, Button, Input, Layout, Menu, Popover, Space, Typo
 import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import {
     ApiOutlined,
+    BugOutlined,
     CloudServerOutlined,
     ClusterOutlined,
     DatabaseOutlined,
@@ -17,6 +18,7 @@ import { LibraryPage } from "./pages/LibraryPage";
 import { WorkflowPage } from "./pages/WorkflowPage";
 import { TasksPage } from "./pages/TasksPage";
 import { RunningHubPage } from "./pages/RunningHubPage";
+import { DebugPage } from "./pages/DebugPage";
 import { InstancesPage } from "./pages/InstancesPage";
 import { LogsPage } from "./pages/LogsPage";
 import { ModelsPage } from "./pages/ModelsPage";
@@ -28,6 +30,7 @@ const NAV = [
     { key: "runninghub", path: "/runninghub", icon: <CloudServerOutlined />, label: "RunningHub" },
     { key: "instances", path: "/instances", icon: <ApiOutlined />, label: "实例" },
     { key: "logs", path: "/logs", icon: <HistoryOutlined />, label: "生成日志" },
+    { key: "debug", path: "/debug", icon: <BugOutlined />, label: "调试" },
 ];
 
 export function App() {
@@ -146,6 +149,7 @@ export function App() {
                         <Route path="/runninghub" element={<RunningHubPage key={nonce} />} />
                         <Route path="/instances" element={<InstancesPage key={nonce} />} />
                         <Route path="/logs" element={<LogsPage key={nonce} />} />
+                        <Route path="/debug" element={<DebugPage key={nonce} />} />
                     </Routes>
                 </Layout.Content>
             </Layout>

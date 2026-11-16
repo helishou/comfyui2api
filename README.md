@@ -185,6 +185,7 @@ POST /v1/images/generations  { "model": "2.1", "prompt": "猫", "dry_run": true,
 | 能力 | 端点 / 位置 | 说明 |
 |---|---|---|
 | 库增删改查 / 导出 / 导入 / 跑一次 / 任务 | `/api/workflows*`、`/api/tasks/:id` | 一致 |
+| 调试模式开关 / 命中日志 | `GET|PUT /api/debug`、`GET|DELETE /api/debug/logs`、`POST /api/debug/preview` | 引擎独有 |
 | 从 ComfyUI 导入 | `POST /api/workflows/import-comfyui` | 会记 `source{instance, relativePath, syncedSha256}`，同一来源重复导入复用条目 |
 | 来源状态 | `GET /api/workflows/{name}` 的 `source.syncState` | `current / changed / missing`，现场比 sha256 |
 | 从 ComfyUI 同步 | `POST /api/workflows/{name}/sync-comfyui` | 重新读原图，保留字段配置与模型绑定 |
@@ -634,3 +635,26 @@ node --import tsx scripts/param-snapshot.mts out.json   # 手动拍一份快照
 npm run dev:web      # Vite 5273，/api 反代到 8300
 npm run build        # tsc + vite → dist/web，serve 自动托管
 ```
+
+## 调试模式（mock）
+
+控制台左侧「调试」页，或直接：
+
+```bash
+curl -X PUT http://127.0.0.1:8300/api/debug -H 'content-type: application/json' -d '{"enabled":true}'
+curl -X PUT http://127.0.0.1:8300/api/debug -H 'content-type: application/json' -d '{"delayMs":1500}'   # 可选：人为延迟
+curl http://127.0.0.1:8300/api/debug/logs?limit=50
+```
+
+打开后 `POST /v1/images/generations`、`/v1/images/edits`、`/v1/videos`、`/v1/audio/speech` 不再提交 ComfyUI：
+
+| 请求 | 假产物 |
+| --- | --- |
+| 图片 | 现场编码的 768×768 PNG（`response_format=b64_json` 时回 base64） |
+| 视频 | ffmpeg 合成的 1 秒 mp4，任务直接 `succeeded`，`GET /v1/videos/{id}` 与 `/content` 可用 |
+| 音频 | 现场合成的 1.5 秒 WAV，响应头带 `x-mock: 1` |
+
+- 开关存 `runtime_settings.debug.mock`，进程重启后仍生效
+- 每次命中按行写 `<dataDir>/debug-mock.log`（JSONL，>8MB 自动只留最后 5000 行），开关切换本身也记一行
+- mock 不写 `generation_logs`，所以「生成日志」页看不到；命中记录只在「调试」页/`/api/debug/logs`
+- 关掉即恢复真实链路，无需重启

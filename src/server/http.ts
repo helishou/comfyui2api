@@ -12,6 +12,7 @@ import { roleCoverage } from "../workflows/standard-fields.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { handleControlApi } from "./control-api.js";
+import { isMocked, mockDelay, mockMediaFile, recordMock } from "./debug-mode.js";
 import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel } from "../models/registry.js";
 import { CONSOLE_HTML } from "./console.js";
 
@@ -482,6 +483,31 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     ...paramReportFields(mapped.report),
                 });
             }
+            // 调试模式：不提交 ComfyUI，直接回可用的假图（开关在控制台「调试」页 / PUT /api/debug）
+            if (isMocked(engine)) {
+                await mockDelay(engine);
+                const wanted = Math.max(1, Math.min(4, Math.floor(Number(json.n ?? 1)) || 1));
+                const data: Array<{ url?: string; b64_json?: string; revised_prompt: string | null }> = [];
+                let bytes = 0;
+                for (let index = 0; index < wanted; index += 1) {
+                    const file = await mockMediaFile(engine, "image", `${detail.name}|${typeof json.prompt === "string" ? json.prompt : ""}|${index}`);
+                    bytes += file.bytes;
+                    if (json.response_format === "b64_json") {
+                        data.push({ b64_json: (await engine.media.read(file.storageKey)).toString("base64"), revised_prompt: typeof json.prompt === "string" ? json.prompt : null });
+                    } else {
+                        data.push({ url: engine.media.url(file), revised_prompt: typeof json.prompt === "string" ? json.prompt : null });
+                    }
+                }
+                const mockTaskId = `mock-${crypto.randomUUID()}`;
+                recordMock(engine, { kind: "image", path, model: detail.name, taskId: mockTaskId, bytes, prompt: typeof json.prompt === "string" ? json.prompt : null });
+                return send(res, 200, {
+                    created: Math.floor(Date.now() / 1000),
+                    data,
+                    task_id: mockTaskId,
+                    mock: true,
+                    ...paramReportFields(mapped.report),
+                });
+            }
             // OpenAI 的 n = 要几张图：一张图不够就再跑一次（同参数），上限 4 次避免一次请求打满显卡。
             const requested = Number(json.n ?? 1);
             const repeat = Number.isFinite(requested) && requested > 1 ? Math.min(Math.floor(requested), 4) : 1;
@@ -501,14 +527,14 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const data = [];
             for (const item of picked) {
                 if (!asBase64) {
-                    data.push({ url: item.url, revised_prompt: json.prompt ?? null });
+                    data.push({ url: item.url, revised_prompt: typeof json.prompt === "string" ? json.prompt : null });
                     continue;
                 }
                 const key = String(item.storage_key ?? "");
                 const file = key ? engine.media.meta(key) : null;
                 const bytes = key && file ? await engine.media.read(key) : null;
                 if (!bytes) throw new HttpError(502, "产物不在媒体库，无法返回 b64_json");
-                data.push({ b64_json: bytes.toString("base64"), revised_prompt: json.prompt ?? null });
+                data.push({ b64_json: bytes.toString("base64"), revised_prompt: typeof json.prompt === "string" ? json.prompt : null });
             }
             return send(res, 200, {
                 created: Math.floor(Date.now() / 1000),
@@ -527,6 +553,26 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
             if (json.dry_run === true) {
                 return send(res, 200, { object: "params_preview", model: detail.name, values: mergeModelParams(resolved.params, mapped.values), ...paramReportFields(mapped.report) });
+            }
+            // 调试模式：造一个已完成的任务，GET /v1/videos/{id} 与 /content 都能正常读到假产物
+            if (isMocked(engine)) {
+                await mockDelay(engine);
+                const file = await mockMediaFile(engine, "video", `${detail.name}|${typeof json.prompt === "string" ? json.prompt : ""}`);
+                const mockTask = engine.tasks.create("video", { prompt: typeof json.prompt === "string" ? json.prompt : null, mock: true }, mergeModelParams(resolved.params, mapped.values));
+                engine.tasks.update(mockTask.id, {
+                    status: "succeeded",
+                    progress: 1,
+                    result: { media: [{ url: engine.media.url(file), storageKey: file.storageKey, mimeType: file.mimeType, filename: `mock-video${file.mimeType === "video/mp4" ? ".mp4" : ".png"}` }], mock: true },
+                });
+                recordMock(engine, { kind: "video", path, model: detail.name, taskId: mockTask.id, bytes: file.bytes, prompt: typeof json.prompt === "string" ? json.prompt : null });
+                return send(res, 202, {
+                    id: mockTask.id, object: "video", status: "queued", model: detail.name,
+                    seconds: typeof json.seconds === "string" || typeof json.seconds === "number" ? String(json.seconds) : null,
+                    size: typeof json.size === "string" ? json.size : null,
+                    created_at: Math.floor(Date.now() / 1000),
+                    mock: true,
+                    ...paramReportFields(mapped.report),
+                });
             }
             const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
                 mergeModelParams(resolved.params, mapped.values), clientId, undefined, detail.name);
@@ -587,6 +633,22 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
             if (json.dry_run === true) {
                 return send(res, 200, { object: "params_preview", model: detail.name, values: mergeModelParams(resolved.params, mapped.values), ...paramReportFields(mapped.report) });
+            }
+            if (isMocked(engine)) {
+                await mockDelay(engine);
+                const file = await mockMediaFile(engine, "audio", `${detail.name}|${String(json.input ?? "")}`);
+                const bytes = await engine.media.read(file.storageKey);
+                const mockTaskId = `mock-${crypto.randomUUID()}`;
+                recordMock(engine, { kind: "audio", path, model: detail.name, taskId: mockTaskId, bytes: bytes.length, prompt: typeof json.input === "string" ? json.input : null });
+                res.writeHead(200, {
+                    "content-type": file.mimeType,
+                    "content-length": String(bytes.length),
+                    "x-task-id": mockTaskId,
+                    "x-mock": "1",
+                    "x-params-used": String(mapped.report.used.length),
+                    "x-params-ignored": String(mapped.report.ignored.length),
+                });
+                return res.end(bytes);
             }
             const task = await runAndWait(engine, detail, mergeModelParams(resolved.params, mapped.values), syncTimeoutMs);
             const first = mediaOf(task, baseUrlOf(req))[0];
