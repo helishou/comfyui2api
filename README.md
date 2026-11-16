@@ -655,8 +655,8 @@ curl http://127.0.0.1:8300/api/debug/logs?limit=50
 | 请求 | 假产物 |
 | --- | --- |
 | 图片 | 现场编码的 768×768 PNG（`response_format=b64_json` 时回 base64） |
-| 视频 | ffmpeg 合成的 1 秒 mp4，任务直接 `succeeded`，`GET /v1/videos/{id}` 与 `/content` 可用 |
-| 音频 | 现场合成的 1.5 秒 WAV，响应头带 `x-mock: 1` |
+| 视频 | 仓库自带 `assets/mock/video.mp4`（1 秒 320×240，1.9 KB）；缺失时用 ffmpeg 现场合成，再不行才退 PNG。任务直接 `succeeded`，`/content` 可下载 |
+| 音频 | 仓库自带 `assets/mock/audio.wav`（1.2 秒 440Hz，38 KB）；缺失时程序化合成 1.5 秒 WAV。响应头带 `x-mock: 1` |
 
 - 开关存 `runtime_settings.debug.mock`，进程重启后仍生效
 - 每次命中按行写 `<dataDir>/debug-mock.log`（JSONL，>8MB 自动只留最后 5000 行），开关切换本身也记一行

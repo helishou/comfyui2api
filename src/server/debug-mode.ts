@@ -10,6 +10,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import type { MediaFile } from "../contracts.js";
 import type { Engine } from "./engine.js";
@@ -42,6 +43,17 @@ const MAX_LOG_LINES = 5_000;
 
 function logPath(engine: Engine): string {
     return path.join(engine.dirs.dataDir, LOG_FILE);
+}
+
+/** 仓库自带的假素材（assets/mock/）：新克隆也有，不靠 ffmpeg 现合成。 */
+function staticMockAsset(kind: "video" | "audio"): { bytes: Buffer; mimeType: string } | null {
+    const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../assets/mock", kind === "video" ? "video.mp4" : "audio.wav");
+    try {
+        const bytes = fs.readFileSync(file);
+        return { bytes, mimeType: kind === "video" ? "video/mp4" : "audio/wav" };
+    } catch {
+        return null;
+    }
 }
 
 export function debugState(engine: Engine): DebugState {
@@ -188,13 +200,13 @@ export async function mockMediaFile(engine: Engine, kind: MockKind, seed = ""): 
     const key = `${kind}:${seed.slice(0, 64)}`;
     let bytes = cache.get(key);
     if (!bytes) {
-        if (kind === "image") bytes = mockPng(768, 768, seed || crypto.randomUUID());
-        else if (kind === "audio") bytes = mockWav(1.5);
-        else {
-            bytes = (await mockMp4(engine)) ?? mockPng(640, 360, seed || "video");
-            if (bytes.length && bytes.subarray(0, 4).toString("binary") !== "\u0000\u0000\u0000\u0018") {
-                // ffmpeg 不可用：退回 PNG 兜底，至少产物可下载可预览
-            }
+        if (kind === "image") {
+            bytes = mockPng(768, 768, seed || crypto.randomUUID());
+        } else if (kind === "audio") {
+            bytes = staticMockAsset("audio")?.bytes ?? mockWav(1.5);
+        } else {
+            // 视频优先用仓库自带 mp4；没有才现场 ffmpeg 合成；都不可用才退 PNG（会标成 image/png）
+            bytes = staticMockAsset("video")?.bytes ?? (await mockMp4(engine)) ?? mockPng(640, 360, seed || "video");
         }
         cache.set(key, bytes);
     }
