@@ -1,10 +1,10 @@
 """
-media-engine 的 ComfyUI 接入点（服务型节点，不提供节点类）。
+comfyui2api 的 ComfyUI 接入点（服务型节点，不提供节点类）。
 
-导入即生效：ComfyUI 启动时拉起 media-engine，关闭时把它停掉。
+导入即生效：ComfyUI 启动时拉起 comfyui2api，关闭时把它停掉。
 配置全部走环境变量，不用改这个文件：
-  MEDIA_ENGINE_HOME   引擎目录（默认 E:\\无限画布\\media-engine）
-  MEDIA_ENGINE_PORT   引擎端口（默认 8300）
+  COMFYUI2API_HOME   引擎目录（默认 E:\\无限画布\\comfyui2api）
+  COMFYUI2API_PORT   引擎端口（默认 8300）
   COMFYUI_PORT        ComfyUI 自己的端口（默认 8188；一般不用改，ComfyUI 会自己传）
 """
 
@@ -21,7 +21,7 @@ _SUPERVISOR = None
 def _load_supervisor():
     """按文件路径显式加载：ComfyUI 不同版本加载 custom node 的方式不一致（有的不给
     submodule_search_locations），相对导入会让整个节点静默失效。"""
-    spec = importlib.util.spec_from_file_location("comfyui_media_engine_supervisor", os.path.join(_HERE, "engine_supervisor.py"))
+    spec = importlib.util.spec_from_file_location("comfyui2api_supervisor", os.path.join(_HERE, "engine_supervisor.py"))
     if spec is None or spec.loader is None:
         raise ImportError("engine_supervisor.py 缺失")
     module = importlib.util.module_from_spec(spec)
@@ -64,7 +64,7 @@ def status() -> dict:
 try:
     _boot()
 except Exception as error:  # 引擎挂了也不能拖垮 ComfyUI
-    print(f"[media-engine] 启动守护失败：{error}", flush=True)
+    print(f"[comfyui2api] 启动守护失败：{error}", flush=True)
 
 
 NODE_CLASS_MAPPINGS: dict = {}

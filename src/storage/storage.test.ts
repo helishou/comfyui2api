@@ -12,7 +12,7 @@ import { createEngineSettingStore } from "./settings-store.js";
 import { createEngineTaskStore } from "./task-store.js";
 
 function fixture() {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "media-engine-store-"));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "comfyui2api-store-"));
     const dirs = { dataDir: root, mediaDir: path.join(root, "runtime-media"), mediaToolsDir: "" };
     setEngineDirs(dirs);
     const db = openEngineDatabase(path.join(root, "engine.sqlite"));

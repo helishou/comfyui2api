@@ -52,8 +52,8 @@ def canvas_target() -> tuple[str, str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--engine", default=os.environ.get("MEDIA_ENGINE_URL", DEFAULT_ENGINE))
-    parser.add_argument("--engine-token", default=os.environ.get("MEDIA_ENGINE_TOKEN", ""))
+    parser.add_argument("--engine", default=os.environ.get("COMFYUI2API_URL", DEFAULT_ENGINE))
+    parser.add_argument("--engine-token", default=os.environ.get("COMFYUI2API_TOKEN", ""))
     parser.add_argument("--canvas", default=None, help="画布后端地址，默认读 ~/.infinite-canvas/backend.json")
     parser.add_argument("--channel", action="append", help="只同步指定渠道 id（可重复），默认所有 kind=comfyui")
     parser.add_argument("--dry-run", action="store_true")

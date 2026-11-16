@@ -7,7 +7,7 @@ import { engineDirs } from "../dirs.js";
  * 独立服务的 SQLite 权威库。
  *
  * 引擎在宿主里由宿主数据库实现四个接口（TaskStore/MediaStore/SettingStore/EnginePersistence），
- * 独立服务没有宿主，所以自己建库：媒体目录与工作流目录与画布完全无关，默认 `~/.media-engine`。
+ * 独立服务没有宿主，所以自己建库：媒体目录与工作流目录与画布完全无关，默认 `~/.comfyui2api`。
  */
 export const ENGINE_SCHEMA_VERSION = 1;
 
@@ -15,7 +15,11 @@ export type EngineDatabase = DatabaseSync & { file: string };
 
 export function openEngineDatabase(file?: string): EngineDatabase {
     const dirs = engineDirs();
-    const target = file ?? path.join(dirs.dataDir, "media-engine.sqlite");
+    const currentDb = path.join(dirs.dataDir, "comfyui2api.sqlite");
+    // 改名前的库叫 media-engine.sqlite：只有新库不存在时才沿用旧库。
+    const legacyDb = path.join(dirs.dataDir, "media-engine.sqlite");
+    const defaultDb = !fs.existsSync(currentDb) && fs.existsSync(legacyDb) ? legacyDb : currentDb;
+    const target = file ?? defaultDb;
     if (target !== ":memory:") fs.mkdirSync(path.dirname(target), { recursive: true });
     const db = new DatabaseSync(target) as EngineDatabase;
     db.file = target;

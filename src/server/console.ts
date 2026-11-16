@@ -8,7 +8,7 @@ export const CONSOLE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>media-engine 控制台</title>
+<title>comfyui2api 控制台</title>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <style>
   :root { color-scheme: dark; --bg:#111318; --panel:#181b22; --line:#2a2f3a; --text:#e6e9ef; --muted:#8d95a5; --accent:#5aa9ff; --ok:#43c383; --bad:#ff6b6b; }
@@ -51,11 +51,11 @@ export const CONSOLE_HTML = String.raw`<!doctype html>
 </head>
 <body>
 <header>
-  <h1>media-engine 控制台</h1>
+  <h1>comfyui2api 控制台</h1>
   <span class="muted" id="health">连接中…</span>
   <span class="spacer"></span>
   <label class="muted">令牌</label>
-  <input id="token" type="password" placeholder="MEDIA_ENGINE_TOKEN（可留空）" style="width:240px" />
+  <input id="token" type="password" placeholder="COMFYUI2API_TOKEN（可留空）" style="width:240px" />
   <button id="refresh">刷新</button>
 </header>
 
@@ -79,8 +79,8 @@ export const CONSOLE_HTML = String.raw`<!doctype html>
 <script>
 const state = { name: null, detail: null, timer: null };
 const tokenInput = document.getElementById("token");
-tokenInput.value = localStorage.getItem("media-engine-token") || "";
-tokenInput.addEventListener("change", () => { localStorage.setItem("media-engine-token", tokenInput.value.trim()); loadList(); loadTasks(); });
+tokenInput.value = localStorage.getItem("comfyui2api-token") || "";
+tokenInput.addEventListener("change", () => { localStorage.setItem("comfyui2api-token", tokenInput.value.trim()); loadList(); loadTasks(); });
 
 function headers(json) {
   const token = tokenInput.value.trim();

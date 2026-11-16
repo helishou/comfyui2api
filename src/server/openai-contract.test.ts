@@ -99,7 +99,7 @@ test("OpenAI 协议：模型对象、b64_json、n、视频 completed/content、�
         // 1) Model 对象必备字段
         const detail = (await (await call(`/v1/models/${encodeURIComponent(name)}`)).body.json()) as Record<string, unknown>;
         assert.equal(detail.object, "model");
-        assert.equal(detail.owned_by, "media-engine");
+        assert.equal(detail.owned_by, "comfyui2api");
         assert.equal(typeof detail.created, "number");
         assert.ok(Array.isArray(detail.fields), "业务扩展字段（fields）继续保留给画布用");
 

@@ -298,7 +298,7 @@ export function modelDetailOf(detail: WorkflowDetail) {
         // OpenAI 的 Model 对象必备字段（SDK 会校验）：object / created / owned_by
         object: "model" as const,
         created: 0,
-        owned_by: "media-engine",
+        owned_by: "comfyui2api",
         id: detail.name,
         title: detail.config?.title ?? detail.name,
         builtin: detail.builtin,
@@ -343,7 +343,7 @@ export function modelDetailOf(detail: WorkflowDetail) {
 
 /** 提交并把任务跑到终态：超时不取消任务，返回 504 + task_id 让调用方继续轮询。 */
 export async function runAndWait(engine: Engine, detail: WorkflowDetail, values: Record<string, unknown>, timeoutMs: number) {
-    const clientId = `media-engine-${crypto.randomUUID()}`;
+    const clientId = `comfyui2api-${crypto.randomUUID()}`;
     const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config, values, clientId, undefined, detail.name);
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -358,7 +358,7 @@ export async function runAndWait(engine: Engine, detail: WorkflowDetail, values:
 }
 
 export function createEngineServer(engine: Engine, options: EngineServerOptions = {}) {
-    const syncTimeoutMs = options.syncTimeoutMs ?? Number(process.env.MEDIA_ENGINE_SYNC_TIMEOUT_MS ?? 600_000);
+    const syncTimeoutMs = options.syncTimeoutMs ?? Number(process.env.COMFYUI2API_SYNC_TIMEOUT_MS ?? 600_000);
 
     async function route(req: http.IncomingMessage, res: http.ServerResponse) {
         const url = new URL(req.url ?? "/", baseUrlOf(req));
@@ -369,7 +369,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const dist_mtime = distStamp();
             return send(res, 200, {
                 ok: true,
-                service: "media-engine",
+                service: "comfyui2api",
                 comfyui: engine.bridge.getUrl(),
                 data_dir: engine.dirs.dataDir,
                 started_at: new Date(STARTED_AT).toISOString(),
@@ -503,7 +503,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             
             const resolved = await resolveWorkflow(engine, json.model, uploads.length);
             const detail = resolved.detail;
-            const clientId = `media-engine-${crypto.randomUUID()}`;
+            const clientId = `comfyui2api-${crypto.randomUUID()}`;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
             if (json.dry_run === true) {
                 return send(res, 200, { object: "params_preview", model: detail.name, values: mergeModelParams(resolved.params, mapped.values), ...paramReportFields(mapped.report) });

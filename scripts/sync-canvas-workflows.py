@@ -15,10 +15,10 @@ import urllib.request
 CANVAS_DATA = os.path.expanduser("~/.infinite-canvas")
 CANVAS_DB = os.path.join(CANVAS_DATA, "runtime.sqlite")
 CANVAS_WORKFLOWS = os.path.join(CANVAS_DATA, "workflows")
-ENGINE_DATA = os.path.expanduser("~/.media-engine")
+ENGINE_DATA = os.path.expanduser("~/.comfyui2api")
 ENGINE_WORKFLOWS = os.path.join(ENGINE_DATA, "workflows")
 BASE = os.environ.get("ENGINE_BASE", "http://127.0.0.1:8300")
-TOKEN = os.environ.get("MEDIA_ENGINE_TOKEN", "")
+TOKEN = os.environ.get("COMFYUI2API_TOKEN", "")
 
 
 def call(method: str, path: str, body=None):

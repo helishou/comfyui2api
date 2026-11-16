@@ -43,7 +43,7 @@ const graph = await buildExpandedNanFengV10Workflow(
     new AbortController().signal,
 );
 
-const out = path.join(os.homedir(), ".media-engine", "workflows", "custom", "H3 展开流.json");
+const out = path.join(os.homedir(), ".comfyui2api", "workflows", "custom", "H3 展开流.json");
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, JSON.stringify(graph, null, 2), "utf8");
 

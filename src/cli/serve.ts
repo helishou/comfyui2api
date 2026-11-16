@@ -3,15 +3,15 @@ import { createEngine } from "../server/engine.js";
 import { createEngineServer } from "../server/http.js";
 
 const USAGE = `用法：
-  media-engine serve [选项]
+  comfyui2api serve [选项]
 
 选项：
-  --port <n>            监听端口（默认 8189，环境变量 MEDIA_ENGINE_PORT）
-  --host <addr>         监听地址（默认 127.0.0.1，环境变量 MEDIA_ENGINE_HOST）
+  --port <n>            监听端口（默认 8189，环境变量 COMFYUI2API_PORT）
+  --host <addr>         监听地址（默认 127.0.0.1，环境变量 COMFYUI2API_HOST）
   --comfy <url>         ComfyUI 地址（默认取设置或 http://127.0.0.1:8188）
-  --data-dir <path>     数据目录（默认 ~/.media-engine，环境变量 MEDIA_ENGINE_DATA_DIR）
+  --data-dir <path>     数据目录（默认 ~/.comfyui2api，环境变量 COMFYUI2API_DATA_DIR）
   --media-dir <path>    媒体目录（默认 <data-dir>/runtime-media）
-  --token <value>       Bearer 鉴权令牌（环境变量 MEDIA_ENGINE_TOKEN）
+  --token <value>       Bearer 鉴权令牌（环境变量 COMFYUI2API_TOKEN）
   --sync-timeout <sec>  同步接口等待上限（默认 600）`;
 
 function flag(name: string) {
@@ -24,12 +24,12 @@ function main() {
     if (command === "--help" || command === "-h" || command === "help") { console.log(USAGE); return; }
     if (command !== "serve") { console.error(`未知命令：${command}\n\n${USAGE}`); process.exitCode = 1; return; }
 
-    const port = Number(flag("port") ?? process.env.MEDIA_ENGINE_PORT ?? 8189);
-    const host = flag("host") ?? process.env.MEDIA_ENGINE_HOST ?? "127.0.0.1";
-    const token = flag("token") ?? process.env.MEDIA_ENGINE_TOKEN ?? "";
-    const dataDir = flag("data-dir") ?? process.env.MEDIA_ENGINE_DATA_DIR;
-    const mediaDir = flag("media-dir") ?? process.env.MEDIA_ENGINE_MEDIA_DIR;
-    const comfyUrl = flag("comfy") ?? process.env.MEDIA_ENGINE_COMFY_URL;
+    const port = Number(flag("port") ?? (process.env.COMFYUI2API_PORT ?? process.env.MEDIA_ENGINE_PORT) ?? 8189);
+    const host = flag("host") ?? (process.env.COMFYUI2API_HOST ?? process.env.MEDIA_ENGINE_HOST) ?? "127.0.0.1";
+    const token = flag("token") ?? (process.env.COMFYUI2API_TOKEN ?? process.env.MEDIA_ENGINE_TOKEN) ?? "";
+    const dataDir = flag("data-dir") ?? (process.env.COMFYUI2API_DATA_DIR ?? process.env.MEDIA_ENGINE_DATA_DIR);
+    const mediaDir = flag("media-dir") ?? process.env.COMFYUI2API_MEDIA_DIR;
+    const comfyUrl = flag("comfy") ?? (process.env.COMFYUI2API_COMFY_URL ?? process.env.MEDIA_ENGINE_COMFY_URL);
     const syncTimeoutMs = Number(flag("sync-timeout") ?? 600) * 1000;
 
     // 执行器遇到 /media/<storageKey> 会回来拉，所以要把自己的回环地址告诉它
@@ -37,11 +37,11 @@ function main() {
     const engine = createEngine({ dirs: { dataDir, mediaDir }, comfyUrl, mediaBaseUrl: `http://${loopback}:${port}` });
     const server = createEngineServer(engine, { token: token || undefined, syncTimeoutMs });
     server.listen(port, host, () => {
-        console.log(`media-engine 已启动：http://${host}:${port}`);
+        console.log(`comfyui2api 已启动：http://${host}:${port}`);
         console.log(`  数据目录 ${engine.dirs.dataDir}`);
         console.log(`  媒体目录 ${engine.dirs.mediaDir}`);
         console.log(`  ComfyUI  ${engine.bridge.getUrl()}`);
-        if (!token) console.log("  ⚠ 未设置 MEDIA_ENGINE_TOKEN：本机回环以外的地址请勿直接暴露");
+        if (!token) console.log("  ⚠ 未设置 COMFYUI2API_TOKEN：本机回环以外的地址请勿直接暴露");
     });
 
     const shutdown = () => {

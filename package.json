@@ -1,5 +1,5 @@
 {
-    "name": "@basketikun/media-engine",
+    "name": "comfyui2api",
     "version": "0.1.0",
     "license": "MIT",
     "type": "module",
@@ -103,9 +103,9 @@
     "types": "./dist/index.d.ts",
     "repository": {
         "type": "git",
-        "url": "git+ssh://git@github.com/helishou/media-engine.git"
+        "url": "git+ssh://git@github.com/helishou/comfyui2api.git"
     },
     "bin": {
-        "media-engine": "./dist/cli/serve.js"
+        "comfyui2api": "./dist/cli/serve.js"
     }
 }

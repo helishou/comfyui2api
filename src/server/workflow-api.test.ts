@@ -49,7 +49,7 @@ test("控制台与工作流管理面：列表/详情/改配置/运行/任务/删
         const page = await fetch(`${base}/`);
         assert.equal(page.status, 200);
         assert.match(page.headers.get("content-type") ?? "", /text\/html/);
-        assert.match(await page.text(), /media-engine 控制台/);
+        assert.match(await page.text(), /comfyui2api 控制台/);
 
         // 上传一个工作流
         const uploaded = await call("/api/workflows", { method: "POST", body: JSON.stringify({ name: "pipe.json", workflow: pipeWorkflow() }) });

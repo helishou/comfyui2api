@@ -1,5 +1,5 @@
 """
-media-engine 随 ComfyUI 启停的守护模块。
+comfyui2api 随 ComfyUI 启停的守护模块。
 
 为什么挂在自定义节点里：ComfyUI 没有"启动钩子"，但自定义节点在 import 时会执行，
 PromptServer 又有 on_shutdown 钩子——用这两点就能做到"ComfyUI 起来引擎跟着起、
@@ -23,8 +23,8 @@ import time
 import urllib.error
 import urllib.request
 
-DEFAULT_ENGINE_HOME = os.environ.get("MEDIA_ENGINE_HOME", r"E:\无限画布\media-engine")
-DEFAULT_PORT = int(os.environ.get("MEDIA_ENGINE_PORT", "8300"))
+DEFAULT_ENGINE_HOME = os.environ.get("COMFYUI2API_HOME") or os.environ.get("MEDIA_ENGINE_HOME") or r"E:\无限画布\comfyui2api"
+DEFAULT_PORT = int(os.environ.get("COMFYUI2API_PORT") or os.environ.get("MEDIA_ENGINE_PORT") or "8300")
 COMFY_PORT = int(os.environ.get("COMFYUI_PORT", "8188"))
 MAX_RESTARTS = 5
 
@@ -35,13 +35,13 @@ def _log_path() -> str:
 
         base = folder_paths.get_user_directory()
         os.makedirs(base, exist_ok=True)
-        return os.path.join(base, "media-engine.log")
+        return os.path.join(base, "comfyui2api.log")
     except Exception:
-        return os.path.join(os.path.dirname(os.path.abspath(__file__)), "media-engine.log")
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), "comfyui2api.log")
 
 
 def _log(message: str) -> None:
-    line = f"[media-engine] {time.strftime('%Y-%m-%d %H:%M:%S')} {message}"
+    line = f"[comfyui2api] {time.strftime('%Y-%m-%d %H:%M:%S')} {message}"
     print(line, flush=True)
     try:
         with open(_log_path(), "a", encoding="utf-8") as handle:
@@ -85,7 +85,7 @@ class EngineSupervisor:
                 _log(f"端口 {self.port} 被别的进程占着但不是引擎，跳过自启")
                 return
             self._spawn()
-        self._thread = threading.Thread(target=self._watch, name="media-engine-watch", daemon=True)
+        self._thread = threading.Thread(target=self._watch, name="comfyui2api-watch", daemon=True)
         self._thread.start()
 
     def _spawn(self) -> None:
@@ -93,7 +93,7 @@ class EngineSupervisor:
         if not os.path.exists(entry):
             _log(f"找不到引擎入口 {entry}，先在该目录跑 npm run build")
             return
-        node = os.environ.get("MEDIA_ENGINE_NODE") or "node"
+        node = os.environ.get("COMFYUI2API_NODE") or os.environ.get("MEDIA_ENGINE_NODE") or "node"
         command = [
             node,
             entry,

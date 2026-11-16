@@ -55,7 +55,7 @@ function api(base: string, token?: string) {
 }
 
 test("服务：健康检查、鉴权、模型列表", async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "media-engine-api-"));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "comfyui2api-api-"));
     const comfy = await startFakeComfy();
     const engine = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: comfy.url });
     const server = createEngineServer(engine, { token: "secret", syncTimeoutMs: 20_000 });
@@ -96,7 +96,7 @@ test("服务：健康检查、鉴权、模型列表", async () => {
 });
 
 test("服务：图片同步生成 → /media 取回；视频异步 → 轮询到成功", async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "media-engine-run-"));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "comfyui2api-run-"));
     const comfy = await startFakeComfy();
     const engine = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: comfy.url });
     const server = createEngineServer(engine, { syncTimeoutMs: 30_000 });

@@ -1,4 +1,4 @@
-# @basketikun/media-engine
+# comfyui2api
 
 画布（Infinite Canvas）的执行引擎，从 `infinite-canvas-mcp` 单体里抽出来的独立包：ComfyUI 工作流执行、H3 潜空间/像素续写的身份与种子对齐、RunningHub 云执行、媒体归档。
 
@@ -22,7 +22,7 @@
 引擎只依赖四个接口 + 目录注入，实现由宿主提供：
 
 - `TaskStore` / `MediaStore` / `SettingStore` / `EnginePersistence`（`src/contracts.ts`）
-- `setEngineDirs({ dataDir, mediaDir, mediaToolsDir })`（`src/dirs.ts`），或走 `MEDIA_ENGINE_*` 环境变量（兼容 `INFINITE_CANVAS_*`），默认 `~/.media-engine`
+- `setEngineDirs({ dataDir, mediaDir, mediaToolsDir })`（`src/dirs.ts`），或走 `COMFYUI2API_*` 环境变量（兼容 `INFINITE_CANVAS_*`），默认 `~/.comfyui2api`
 - 可选 `onTaskTerminal` 回写钩子；不传即无宿主回写
 
 ## 模型目录（多对多）
@@ -145,7 +145,7 @@ POST /v1/images/generations  { "model": "2.1", "prompt": "猫", "dry_run": true,
 
 | 调用 | 结果 | 说明 |
 | --- | --- | --- |
-| `models.list()` | ✅ | `object=model`、`owned_by=media-engine` |
+| `models.list()` | ✅ | `object=model`、`owned_by=comfyui2api` |
 | `models.retrieve(id)` | ✅ | Model 必备三字段齐全，同时保留 `fields` 等业务扩展 |
 | `images.generate(...)` | ✅ | 返回 `created` + `data[].url`，另带 `task_id` |
 | `images.generate(response_format="b64_json")` | ✅ | 直接从媒体库读字节转 base64，不再只给 URL |
@@ -287,17 +287,17 @@ npm run check     # 只做类型检查（增量）
 npm test          # node:test（163 个用例，含一个对着假 ComfyUI 的服务端集成测试）
 ```
 
-## 独立服务（`media-engine serve`）
+## 独立服务（`comfyui2api serve`）
 
 引擎自带存储与对外协议面，可以直接当一个服务跑，不需要画布在场：
 
 ```bash
-MEDIA_ENGINE_TOKEN=secret node dist/cli/serve.js serve --port 8189 --comfy http://127.0.0.1:8188
+COMFYUI2API_TOKEN=secret node dist/cli/serve.js serve --port 8189 --comfy http://127.0.0.1:8188
 ```
 
-- **存储**：`<data-dir>/media-engine.sqlite`（WAL）里六张表——`tasks` / `task_events` / `task_tombstones` / `media_files` / `runtime_settings` / `workflow_configs` / `generation_logs`；媒体落在 `<media-dir>/<category>/`。不迁移任何画布数据，两边库互不相干。
+- **存储**：`<data-dir>/comfyui2api.sqlite`（WAL）里六张表——`tasks` / `task_events` / `task_tombstones` / `media_files` / `runtime_settings` / `workflow_configs` / `generation_logs`；媒体落在 `<media-dir>/<category>/`。不迁移任何画布数据，两边库互不相干。
 - **工作流库**：`<data-dir>/workflows/` 扫描，首启把包内 `workflows/` 的内置流复制进去；`GET /v1/models` 直接以工作流名当模型 id。
-- **鉴权**：设置 `MEDIA_ENGINE_TOKEN` 后除 `/health` 外都要求 `Authorization: Bearer <token>`。
+- **鉴权**：设置 `COMFYUI2API_TOKEN` 后除 `/health` 外都要求 `Authorization: Bearer <token>`。
 
 | 接口 | 语义 |
 |---|---|
@@ -322,8 +322,8 @@ MEDIA_ENGINE_TOKEN=secret node dist/cli/serve.js serve --port 8189 --comfy http:
 | `GET /media/{storageKey}` | 产物取回 |
 
 - 请求字段映射：`prompt` → `isPrompt` 字段、`size` → 宽/高字段、`seed` / `steps` / `seconds` 按字段名匹配；**权威入口是 `fields`**（`field.id → value`），映射不到就忽略，不猜节点输入名。
-- 同步接口超时（默认 600s，`--sync-timeout` / `MEDIA_ENGINE_SYNC_TIMEOUT_MS`）返回 504 并带 `task_id`，任务继续跑、可继续轮询。
-- 环境变量：`MEDIA_ENGINE_PORT` / `MEDIA_ENGINE_HOST` / `MEDIA_ENGINE_TOKEN` / `MEDIA_ENGINE_DATA_DIR` / `MEDIA_ENGINE_MEDIA_DIR` / `MEDIA_ENGINE_COMFY_URL`。
+- 同步接口超时（默认 600s，`--sync-timeout` / `COMFYUI2API_SYNC_TIMEOUT_MS`）返回 504 并带 `task_id`，任务继续跑、可继续轮询。
+- 环境变量：`COMFYUI2API_PORT` / `COMFYUI2API_HOST` / `COMFYUI2API_TOKEN` / `COMFYUI2API_DATA_DIR` / `COMFYUI2API_MEDIA_DIR` / `COMFYUI2API_COMFY_URL`。
 
 ## 还没做
 
@@ -341,21 +341,21 @@ MEDIA_ENGINE_TOKEN=secret node dist/cli/serve.js serve --port 8189 --comfy http:
 
 ```bash
 # 把整个目录复制进 ComfyUI 的 custom_nodes
-xcopy /E /I integrations\comfyui-node "D:\ComfyUIV16\ComfyUI\custom_nodes\comfyui-media-engine"
+xcopy /E /I integrations\comfyui-node "D:\ComfyUIV16\ComfyUI\custom_nodes\comfyui2api"
 ```
 
 然后重启 ComfyUI。行为：
 - 引擎已在监听（比如手动起过）→ 只做健康检查，不重复拉起；
 - 只有它自己拉起的进程才会被停掉，不误杀别人的；
 - 引擎崩溃会自动重启（10 秒内发现，最多 5 次）；
-- 日志：`<ComfyUI user dir>/media-engine.log` 与 `media-engine-stdout.log`。
+- 日志：`<ComfyUI user dir>/comfyui2api.log` 与 `comfyui2api-stdout.log`。
 
 环境变量（可不设）：
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `MEDIA_ENGINE_HOME` | `E:\无限画布\media-engine` | 引擎目录 |
-| `MEDIA_ENGINE_PORT` | `8300` | 引擎端口 |
-| `MEDIA_ENGINE_TOKEN` | 空 | 令牌（留空只建议本机用） |
+| `COMFYUI2API_HOME` | `E:\无限画布\comfyui2api` | 引擎目录 |
+| `COMFYUI2API_PORT` | `8300` | 引擎端口 |
+| `COMFYUI2API_TOKEN` | 空 | 令牌（留空只建议本机用） |
 
 ### 2) 手动起停
 
@@ -367,10 +367,10 @@ stop-engine.bat       # 按端口停，不碰其他 node 进程
 ### 3) 开机自启（不用 ComfyUI 时）
 
 ```powershell
-schtasks /create /tn "media-engine" /tr "\"E:\无限画布\media-engine\start-engine.bat\"" /sc onlogon /rl highest
+schtasks /create /tn "comfyui2api" /tr "\"E:\无限画布\comfyui2api\start-engine.bat\"" /sc onlogon /rl highest
 ```
 
-删除：`schtasks /delete /tn "media-engine" /f`
+删除：`schtasks /delete /tn "comfyui2api" /f`
 
 ### 模型目录（多对多）
 
@@ -492,7 +492,7 @@ POST /v1/images/generations  { "model": "2.1", "prompt": "猫", "dry_run": true,
 
 | 调用 | 结果 | 说明 |
 | --- | --- | --- |
-| `models.list()` | ✅ | `object=model`、`owned_by=media-engine` |
+| `models.list()` | ✅ | `object=model`、`owned_by=comfyui2api` |
 | `models.retrieve(id)` | ✅ | Model 必备三字段齐全，同时保留 `fields` 等业务扩展 |
 | `images.generate(...)` | ✅ | 返回 `created` + `data[].url`，另带 `task_id` |
 | `images.generate(response_format="b64_json")` | ✅ | 直接从媒体库读字节转 base64，不再只给 URL |
@@ -561,7 +561,7 @@ POST /v1/images/generations  { "model": "2.1", "prompt": "猫", "dry_run": true,
   文件，所以接口返回 `reason: "api-only"` 而不是制造垃圾文件；这种情况只能靠伴生扩展推送。
 - 推送失败不影响写盘（ComfyUI 没开 → `pushed:false` + `pushError`），前端提示 File → Load。
 - 远程实例写不了别人的磁盘 → `reason: "remote"`，前端走导出下载。
-- 实例根目录在「实例」页登记（`~/.media-engine/comfyui-instances.json` 的 `roots`），没登记报 `no-root`。
+- 实例根目录在「实例」页登记（`~/.comfyui2api/comfyui-instances.json` 的 `roots`），没登记报 `no-root`。
 
 ## 接入 OpenAI 兼容的上游模型
 

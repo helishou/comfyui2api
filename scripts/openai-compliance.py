@@ -116,7 +116,7 @@ def main() -> int:
     engine = subprocess.Popen(
         ["node", "dist/cli/serve.js", "serve", "--port", str(ENGINE_PORT), "--comfy", f"http://127.0.0.1:{comfy_port}",
          "--data-dir", os.path.join(root, "data"), "--media-dir", os.path.join(root, "media")],
-        cwd=r"E:\无限画布\media-engine", env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        cwd=r"E:\无限画布\comfyui2api", env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
         for _ in range(60):

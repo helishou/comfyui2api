@@ -1,6 +1,6 @@
 /** 引擎前端的接口层：只管 HTTP，不引任何外部状态库。令牌存 localStorage，随每个请求带上。 */
 
-const TOKEN_KEY = "media-engine-token";
+const TOKEN_KEY = "comfyui2api-token";
 
 export function getToken(): string {
     return localStorage.getItem(TOKEN_KEY) ?? "";

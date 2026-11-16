@@ -348,7 +348,7 @@ export function publicModel(view: ModelView) {
         id: view.alias || view.name,
         object: "model" as const,
         created: 0,
-        owned_by: "media-engine",
+        owned_by: "comfyui2api",
         title: view.name,
         capability: view.capability_resolved,
         media_inputs: view.inputs,
