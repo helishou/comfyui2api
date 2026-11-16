@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-    Alert, App as AntApp, Button, Card, Collapse, Divider, Empty, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography, Upload,
+    Alert, App as AntApp, Button, Card, Collapse, Divider, Empty, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography,
 } from "antd";
-import type { UploadFile } from "antd";
 import { api, getToken, type ExposedModel, type ExposedModelDetail, type ModelFieldSpec } from "../api";
 
 type Cap = "text" | "image" | "video" | "audio";
 type ParamValue = string | number | boolean | undefined;
+type RefKind = "images" | "audios" | "videos";
+
+type RefFile = { uid: string; kind: RefKind; file: File; url: string; name: string; isImage: boolean };
 
 type Attempt = {
     key: string;
@@ -25,6 +27,7 @@ type Attempt = {
     error?: string;
     streaming?: boolean;
     request?: string;
+    refCount?: number;
 };
 
 const CAP_LABEL: Record<Cap, string> = { text: "文字", image: "图片", video: "视频", audio: "音频" };
@@ -35,8 +38,9 @@ const EXAMPLE: Record<Cap, string> = {
     video: "镜头缓慢推近，海面泛着夕阳的金光，帆船从右侧划过",
     audio: "你好，这是一段试用语音",
 };
+const MAX_REFS = 5;
 
-/** 对话类（chat/completions）专用参数：不是工作流字段，直接进请求体。 */
+/** 对话类（chat/completions）专用参数 */
 const CHAT_PARAMS: Array<{ key: string; label: string; type: "number" | "text" | "select"; options?: string[]; placeholder?: string }> = [
     { key: "temperature", label: "temperature", type: "number", placeholder: "0–2" },
     { key: "top_p", label: "top_p", type: "number", placeholder: "0–1" },
@@ -48,7 +52,6 @@ const CHAT_PARAMS: Array<{ key: string; label: string; type: "number" | "text" |
     { key: "response_format", label: "response_format", type: "select", options: ["", "text", "json_object"] },
 ];
 
-/** 工作流生成类参数：label 与控件类型；是否可用由模型 roles 决定（未绑定的置灰）。 */
 const MEDIA_PARAM_LABEL: Record<string, { label: string; type: "number" | "text" | "size" }> = {
     prompt: { label: "提示词", type: "text" },
     negative_prompt: { label: "负面提示词", type: "text" },
@@ -68,28 +71,25 @@ const MEDIA_PARAM_LABEL: Record<string, { label: string; type: "number" | "text"
 };
 
 const SIZE_OPTIONS = ["", "1024x1024", "1536x1024", "1024x1536", "1792x1024", "1024x1792", "1280x720", "720x1280", "1920x1080", "1080x1920"];
+const MEDIA_PARAMS = new Set(["image", "images", "video", "videos", "audio", "audios", "mask"]);
 
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
     const token = getToken();
     return { ...(token ? { authorization: `Bearer ${token}` } : {}), ...extra };
 }
 
-function toSeconds(ms: number): string {
-    return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
-}
+const toSeconds = (ms: number) => (ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
 
-function isMediaField(spec: ModelFieldSpec): boolean {
-    return spec.type === "image" || spec.type === "video" || spec.type === "audio";
-}
+const isMediaField = (spec: ModelFieldSpec) => spec.type === "image" || spec.type === "video" || spec.type === "audio";
+
+const kindOfFile = (file: File): RefKind =>
+    file.type.startsWith("image/") ? "images" : file.type.startsWith("video/") ? "videos" : "audios";
 
 /**
- * 试用页：拿 /v1/models 暴露的模型，按能力发请求，参数尽量铺全。
+ * 试用页：客户端那条链路的快速验证台。
  *
- * 参数四层，与引擎取值顺序一致（后者覆盖前者）：
- *   1. 标准参数（OpenAI 名字：size / seed / steps / cfg / fps / seconds / voice …）→ 按字段角色落
- *   2. 模型字段（params{} 里按 field id / 名字 / 节点.输入 点名，最具体）
- *   3. 参考素材（multipart images/audios/videos）
- *   4. 原始 JSON（整包覆盖）
+ * 结构与画布首页的 composer 对齐：能力 tabs → 模型 → 参考素材 chips → 大输入框 → 参数（折叠）→ 提交，
+ * 结果按尝试铺成卡片流。参考图既能上传（图片/视频/音频走 multipart），也能在文字模型上作为 vision 输入。
  */
 export function PlaygroundPage() {
     const { message } = AntApp.useApp();
@@ -101,15 +101,20 @@ export function PlaygroundPage() {
     const [detailLoading, setDetailLoading] = useState(false);
     const [prompt, setPrompt] = useState("");
     const [systemPrompt, setSystemPrompt] = useState("");
+    const [refs, setRefs] = useState<RefFile[]>([]);
     const [std, setStd] = useState<Record<string, ParamValue>>({});
     const [fieldValues, setFieldValues] = useState<Record<string, ParamValue>>({});
-    const [files, setFiles] = useState<{ images: UploadFile[]; audios: UploadFile[]; videos: UploadFile[] }>({ images: [], audios: [], videos: [] });
     const [advanced, setAdvanced] = useState("");
     const [showAllFields, setShowAllFields] = useState(false);
     const [dryRun, setDryRun] = useState(false);
     const [stream, setStream] = useState(true);
     const [running, setRunning] = useState(false);
     const [attempts, setAttempts] = useState<Attempt[]>([]);
+    const [dragging, setDragging] = useState(false);
+    // 默认折叠：参数多到十几项，展开会盖住输入框（画布首页也是收在 popover 里）
+    const [paramsOpen, setParamsOpen] = useState<string[]>([]);
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const dropRef = useRef<HTMLDivElement | null>(null);
     const abortRef = useRef<AbortController | null>(null);
 
     const refresh = useCallback(() => {
@@ -148,11 +153,11 @@ export function PlaygroundPage() {
         if (caps.length && !caps.includes(cap)) setCap(caps[0] as Cap);
     }, [caps, cap]);
 
-    // 切模型/能力：拉模型规格，并清掉上一层参数（同名参数跨模型串味比空着更难查）
+    // 切模型/能力：拉模型规格；参考素材与参数清空（媒体槽位数会变，留着会串味）
     useEffect(() => {
         setStd({});
         setFieldValues({});
-        setFiles({ images: [], audios: [], videos: [] });
+        setRefs([]);
         setDetail(null);
         if (!activeModel || cap === "text") return;
         setDetailLoading(true);
@@ -163,8 +168,6 @@ export function PlaygroundPage() {
     }, [activeModel, cap, message]);
 
     const roles = detail?.standard_params?.roles ?? [];
-
-    /** openai_param → 绑没绑上（置灰用）+ 落到哪个字段 */
     const paramBinding = useMemo(() => {
         const map = new Map<string, { bound: boolean; field?: string | null }>();
         for (const role of roles) {
@@ -188,12 +191,82 @@ export function PlaygroundPage() {
         return showAllFields ? all : all.filter((spec) => !coveredFields.has(spec.id));
     }, [detail, coveredFields, showAllFields]);
 
-    const mediaSlots = detail?.media_inputs ?? { images: [], videos: [], audios: [] };
-    const imageCounts = (detail?.image_input?.counts ?? []) as number[];
+    const standardParams = useMemo(() => (detail
+        ? Array.from(new Set(
+            roles
+                .filter((role) => role.openai_param && role.role !== "prompt")
+                .map((role) => String(role.openai_param))
+                .filter((param) => !MEDIA_PARAMS.has(param)),
+        ))
+        : []), [detail, roles]);
+
+    const slotHint = useMemo(() => {
+        if (cap === "text") return "文字模型会把参考图作为 vision 输入（不支持视觉的上游会报错）";
+        const slots = detail?.media_inputs ?? { images: [], videos: [], audios: [] };
+        const counts = (detail?.image_input?.counts ?? []) as number[];
+        const total = (slots.images?.length ?? 0) + (slots.videos?.length ?? 0) + (slots.audios?.length ?? 0);
+        if (!total) {
+            return refs.length
+                ? "已带素材：引擎会按图生图 / 图生视频路由（模型需要有 single/multi 路由，否则会报错）"
+                : "这个模型没声明媒体输入槽；带素材时会按图生图路由";
+        }
+        return `媒体槽：图 ${slots.images?.length ?? 0} / 视频 ${slots.videos?.length ?? 0} / 音频 ${slots.audios?.length ?? 0}${counts.length ? `（可接受张数 ${counts.join("/")}）` : ""}`;
+    }, [cap, detail, refs.length]);
 
     const pushAttempt = (attempt: Attempt) => setAttempts((list) => [attempt, ...list].slice(0, 30));
     const patchAttempt = (key: string, patch: Partial<Attempt>) =>
         setAttempts((list) => list.map((item) => (item.key === key ? { ...item, ...patch } : item)));
+
+    /* -------------------------------------------------------------- 参考素材 */
+
+    const addFiles = useCallback((files: File[]) => {
+        if (!files.length) return;
+        setRefs((current) => {
+            const room = MAX_REFS - current.length;
+            if (room <= 0) { message.warning(`最多 ${MAX_REFS} 个参考素材`); return current; }
+            const next = files.slice(0, room).map((file) => ({
+                uid: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                kind: kindOfFile(file),
+                file,
+                url: URL.createObjectURL(file),
+                name: file.name,
+                isImage: file.type.startsWith("image/"),
+            }));
+            if (files.length > room) message.warning(`只加了前 ${room} 个（上限 ${MAX_REFS}）`);
+            return [...current, ...next];
+        });
+    }, [message]);
+
+    // 拖拽 + 粘贴：画布首页也是这么收素材的
+    useEffect(() => {
+        const node = dropRef.current;
+        if (!node) return;
+        const onDragOver = (event: DragEvent) => { event.preventDefault(); setDragging(true); };
+        const onDragLeave = () => setDragging(false);
+        const onDrop = (event: DragEvent) => {
+            event.preventDefault();
+            setDragging(false);
+            const files = Array.from(event.dataTransfer?.files ?? []);
+            addFiles(files);
+        };
+        node.addEventListener("dragover", onDragOver);
+        node.addEventListener("dragleave", onDragLeave);
+        node.addEventListener("drop", onDrop);
+        return () => {
+            node.removeEventListener("dragover", onDragOver);
+            node.removeEventListener("dragleave", onDragLeave);
+            node.removeEventListener("drop", onDrop);
+        };
+    }, [addFiles]);
+
+    const onPaste = (event: React.ClipboardEvent) => {
+        const files = Array.from(event.clipboardData?.files ?? []);
+        if (!files.length) return;
+        event.preventDefault();
+        addFiles(files);
+    };
+
+    const removeRef = (uid: string) => setRefs((list) => list.filter((item) => item.uid !== uid));
 
     /* -------------------------------------------------------------- 请求体 */
 
@@ -220,13 +293,28 @@ export function PlaygroundPage() {
         return out;
     };
 
-    const buildBody = (model: string, asDryRun: boolean): Record<string, unknown> => {
+    const fileToDataUrl = (file: File) => new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => reject(new Error("读文件失败"));
+        reader.readAsDataURL(file);
+    });
+
+    const buildBody = async (model: string, asDryRun: boolean): Promise<Record<string, unknown>> => {
         const base: Record<string, unknown> = { model };
         const standard = cleanStd();
         if (cap === "text") {
-            const messages: Array<{ role: string; content: string }> = [];
+            const messages: Array<{ role: string; content: unknown }> = [];
             if (systemPrompt.trim()) messages.push({ role: "system", content: systemPrompt.trim() });
-            messages.push({ role: "user", content: prompt });
+            const images = refs.filter((ref) => ref.isImage);
+            if (images.length) {
+                // vision：OpenAI 的 multimodal content 数组，引擎原样转发
+                const parts: unknown[] = [{ type: "text", text: prompt }];
+                for (const ref of images) parts.push({ type: "image_url", image_url: { url: await fileToDataUrl(ref.file) } });
+                messages.push({ role: "user", content: parts });
+            } else {
+                messages.push({ role: "user", content: prompt });
+            }
             Object.assign(base, { messages, stream }, standard);
         } else if (cap === "audio") {
             Object.assign(base, { input: prompt }, standard);
@@ -250,28 +338,18 @@ export function PlaygroundPage() {
     };
 
     const buildInit = (body: Record<string, unknown>): RequestInit => {
-        const hasFiles = files.images.length + files.audios.length + files.videos.length > 0;
-        if (!hasFiles) {
+        const mediaRefs = refs.filter((ref) => !(cap === "text" && ref.isImage));
+        if (!mediaRefs.length) {
             return { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) };
         }
         // multipart：文本部分只能是字符串；params/overrides/fields 引擎会尝试 JSON.parse
         const form = new FormData();
         for (const [key, value] of Object.entries(body)) {
-            if (key === "messages") {
-                form.append("prompt", prompt);
-                continue;
-            }
-            if (key === "params" || key === "overrides" || key === "fields") {
-                form.append(key, JSON.stringify(value));
-                continue;
-            }
+            if (key === "messages") { form.append("prompt", prompt); continue; }
+            if (key === "params" || key === "overrides" || key === "fields") { form.append(key, JSON.stringify(value)); continue; }
             form.append(key, typeof value === "object" ? JSON.stringify(value) : String(value));
         }
-        for (const [kind, list] of Object.entries(files)) {
-            for (const file of list) {
-                if (file.originFileObj) form.append(kind, file.originFileObj as File);
-            }
-        }
+        for (const ref of mediaRefs) form.append(ref.kind, ref.file);
         return { method: "POST", headers: authHeaders(), body: form };
     };
 
@@ -407,13 +485,13 @@ export function PlaygroundPage() {
         });
     };
 
-    const submit = (asDryRun = false) => {
+    const submit = async (asDryRun = false) => {
         if (!activeModel) { message.warning("先选一个模型"); return; }
         if (!prompt.trim()) { message.warning("写点内容再发"); return; }
         let body: Record<string, unknown>;
         let init: RequestInit;
         try {
-            body = buildBody(activeModel, asDryRun);
+            body = await buildBody(activeModel, asDryRun);
             init = buildInit(body);
         } catch (error) {
             message.error((error as Error).message);
@@ -431,7 +509,8 @@ export function PlaygroundPage() {
             status: 0,
             ok: true,
             streaming: cap === "text" && stream,
-            request: JSON.stringify(body, null, 2).slice(0, 4000),
+            refCount: refs.length,
+            request: JSON.stringify(body, (field, value) => (typeof value === "string" && value.startsWith("data:") ? `${value.slice(0, 40)}…(${value.length}B)` : value), 2).slice(0, 4000),
         });
         setRunning(true);
         const runner = cap === "text" ? runText : cap === "image" ? runImage : cap === "video" ? runVideo : runAudio;
@@ -530,16 +609,9 @@ export function PlaygroundPage() {
         );
     };
 
-    /** 媒体槽位（image/video/audio/mask）由上传控件负责，不放进参数网格 */
-    const MEDIA_PARAMS = new Set(["image", "images", "video", "videos", "audio", "audios", "mask"]);
-    const standardParams = detail
-        ? Array.from(new Set(
-            roles
-                .filter((role) => role.openai_param && role.role !== "prompt")
-                .map((role) => String(role.openai_param))
-                .filter((param) => !MEDIA_PARAMS.has(param)),
-        ))
-        : [];
+    const paramSummary = cap === "text"
+        ? `${CHAT_PARAMS.filter((param) => std[param.key] !== undefined).length} 个对话参数`
+        : `${standardParams.length} 个标准参数 · ${customFields.length} 个模型字段`;
 
     /* -------------------------------------------------------------- 渲染 */
 
@@ -580,11 +652,77 @@ export function PlaygroundPage() {
                         <Button type="primary" size="small" loading={running} onClick={() => submit()} disabled={!caps.length}>发送</Button>
                     </Space>
 
+                    {/* 参考素材：缩略图 chips + 点击/拖拽/粘贴上传 */}
+                    <div
+                        ref={dropRef}
+                        onPaste={onPaste}
+                        style={{
+                            border: `1px dashed ${dragging ? "var(--ant-color-primary)" : "var(--ant-color-border)"}`,
+                            background: dragging ? "var(--ant-color-primary-bg)" : "transparent",
+                            borderRadius: 8,
+                            padding: 8,
+                            transition: "border-color .15s, background .15s",
+                        }}
+                    >
+                        <Space size={8} wrap align="center">
+                            {refs.map((ref) => (
+                                <div key={ref.uid} style={{ position: "relative" }}>
+                                    {ref.isImage ? (
+                                        <img
+                                            src={ref.url}
+                                            alt={ref.name}
+                                            title={`${ref.name}（${ref.kind}）`}
+                                            style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 6, border: "1px solid var(--ant-color-border)" }}
+                                        />
+                                    ) : (
+                                        <div
+                                            title={`${ref.name}（${ref.kind}）`}
+                                            style={{
+                                                width: 56, height: 56, borderRadius: 6, border: "1px solid var(--ant-color-border)",
+                                                display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+                                                fontSize: 10, color: "var(--ant-color-text-secondary)", padding: 2, textAlign: "center", overflow: "hidden",
+                                            }}
+                                        >
+                                            <span style={{ fontSize: 16 }}>{ref.kind === "videos" ? "🎬" : "🎵"}</span>
+                                            <span style={{ width: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ref.name}</span>
+                                        </div>
+                                    )}
+                                    <Button
+                                        size="small"
+                                        type="text"
+                                        onClick={() => removeRef(ref.uid)}
+                                        style={{ position: "absolute", top: -8, right: -8, minWidth: 18, height: 18, padding: 0, borderRadius: 9, background: "var(--ant-color-bg-container)", border: "1px solid var(--ant-color-border)", fontSize: 11, lineHeight: "16px" }}
+                                    >
+                                        ×
+                                    </Button>
+                                </div>
+                            ))}
+                            <Button size="small" onClick={() => fileInputRef.current?.click()} disabled={refs.length >= MAX_REFS}>
+                                添加参考素材
+                            </Button>
+                            <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                                {refs.length}/{MAX_REFS} · 可拖拽文件到此，或 Ctrl+V 粘贴图片 · {slotHint}
+                            </Typography.Text>
+                        </Space>
+                        <input
+                            ref={fileInputRef}
+                            type="file"
+                            multiple
+                            hidden
+                            accept={cap === "text" || cap === "image" ? "image/*" : cap === "video" ? "image/*,video/*" : "audio/*,image/*"}
+                            onChange={(event) => {
+                                addFiles(Array.from(event.target.files ?? []));
+                                event.target.value = "";
+                            }}
+                        />
+                    </div>
+
                     <Input.TextArea
                         value={prompt}
                         onChange={(event) => setPrompt(event.target.value)}
+                        onPaste={onPaste}
                         placeholder={`${CAP_LABEL[cap]}输入…（Ctrl/⌘+Enter 发送）`}
-                        autoSize={{ minRows: 2, maxRows: 6 }}
+                        autoSize={{ minRows: 3, maxRows: 8 }}
                         onKeyDown={(event) => {
                             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
                         }}
@@ -592,148 +730,119 @@ export function PlaygroundPage() {
                 </Space>
             </Card>
 
-            {cap === "text" ? (
-                <Card
-                    size="small"
-                    title="对话参数"
-                    extra={<Typography.Text type="secondary" style={{ fontSize: 11 }}>直接进 /v1/chat/completions 请求体，上游不吃会自动忽略</Typography.Text>}
-                >
-                    <Space direction="vertical" size={8} style={{ width: "100%" }}>
-                        <Input.TextArea
-                            value={systemPrompt}
-                            onChange={(event) => setSystemPrompt(event.target.value)}
-                            placeholder="system（可选）"
-                            autoSize={{ minRows: 1, maxRows: 3 }}
-                        />
-                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 10 }}>
-                            {CHAT_PARAMS.map((param) => (
-                                <div key={param.key}>
-                                    <Typography.Text style={{ fontSize: 12 }}>{param.label}</Typography.Text>
-                                    {param.type === "number" ? (
-                                        <InputNumber
-                                            size="small"
-                                            style={{ width: "100%" }}
-                                            value={std[param.key] as number | undefined}
-                                            onChange={(next) => setStd((prev) => ({ ...prev, [param.key]: next ?? undefined }))}
-                                            placeholder={param.placeholder}
-                                        />
-                                    ) : param.type === "select" ? (
-                                        <Select
-                                            size="small"
-                                            style={{ width: "100%" }}
-                                            allowClear
-                                            value={std[param.key] as string | undefined}
-                                            onChange={(next) => setStd((prev) => ({ ...prev, [param.key]: next }))}
-                                            options={(param.options ?? []).map((option) => ({ value: option, label: option || "（不传）" }))}
-                                        />
-                                    ) : (
-                                        <Input
-                                            size="small"
-                                            value={std[param.key] as string | undefined}
-                                            onChange={(event) => setStd((prev) => ({ ...prev, [param.key]: event.target.value }))}
-                                            placeholder={param.placeholder}
-                                        />
-                                    )}
-                                </div>
-                            ))}
-                        </div>
-                    </Space>
-                </Card>
-            ) : (
-                <Card
-                    size="small"
-                    loading={detailLoading}
-                    title={(
+            <Collapse
+                size="small"
+                activeKey={paramsOpen}
+                onChange={(keys) => setParamsOpen(Array.isArray(keys) ? keys : [keys])}
+                items={[{
+                    key: "",
+                    label: (
                         <Space size={8} wrap>
-                            <span>模型参数</span>
-                            {detail?.run_target ? <Tag color={detail.run_target === "cloud" ? "gold" : "default"} style={{ marginInlineEnd: 0 }}>运行位置 {detail.run_target}</Tag> : null}
-                            {detail?.standard_params?.supported?.length ? (
-                                <Typography.Text type="secondary" style={{ fontSize: 11 }}>已支持：{detail.standard_params.supported.join(" / ")}</Typography.Text>
-                            ) : null}
+                            <span>{cap === "text" ? "对话参数" : "模型参数"}</span>
+                            <Typography.Text type="secondary" style={{ fontSize: 11 }}>{paramSummary}</Typography.Text>
+                            {cap !== "text" && detail?.run_target ? <Tag color={detail.run_target === "cloud" ? "gold" : "default"} style={{ marginInlineEnd: 0 }}>运行位置 {detail.run_target}</Tag> : null}
                         </Space>
-                    )}
-                    extra={(
-                        <Space size={6}>
-                            <Typography.Text type="secondary" style={{ fontSize: 11 }}>显示全部字段</Typography.Text>
-                            <Switch size="small" checked={showAllFields} onChange={setShowAllFields} />
-                        </Space>
-                    )}
-                >
-                    <Space direction="vertical" size={12} style={{ width: "100%" }}>
-                        {standardParams.length ? (
-                            <>
-                                <Typography.Text type="secondary" style={{ fontSize: 11 }}>标准参数（OpenAI 名字，引擎按字段角色翻译）</Typography.Text>
-                                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))", gap: 10 }}>
-                                    {standardParams.map((param) => renderStandardInput(param))}
-                                </div>
-                                <Divider style={{ margin: "2px 0" }} />
-                            </>
-                        ) : null}
-
-                        {customFields.length ? (
-                            <>
-                                <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                                    模型字段（进 params 对象，点名到具体字段的优先级最高）
-                                </Typography.Text>
-                                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 10 }}>
-                                    {customFields.map((spec) => (
-                                        <div key={spec.id}>
-                                            <Space size={4} style={{ marginBottom: 2 }}>
-                                                <Typography.Text style={{ fontSize: 12 }}>{spec.name || spec.id}</Typography.Text>
-                                                <Typography.Text type="secondary" style={{ fontSize: 10 }}>
-                                                    {spec.node && spec.input ? `${spec.node}.${spec.input}` : spec.type}{spec.required ? " · 必填" : ""}
-                                                </Typography.Text>
-                                            </Space>
-                                            {renderFieldInput(spec)}
-                                        </div>
-                                    ))}
-                                </div>
-                            </>
-                        ) : (
-                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                                这个模型的字段都被标准参数覆盖了（打开「显示全部字段」可看原始字段）
-                            </Typography.Text>
-                        )}
-
-                        <Divider style={{ margin: "2px 0" }} />
-                        <Space size={14} wrap align="start">
-                            {(["images", "audios", "videos"] as const).map((kind) => (
-                                <div key={kind} style={{ minWidth: 240 }}>
-                                    <Typography.Text style={{ fontSize: 12 }}>
-                                        {kind === "images" ? "参考图 images" : kind === "audios" ? "参考音频 audios" : "参考视频 videos"}
-                                        <Typography.Text type="secondary" style={{ fontSize: 10, marginLeft: 6 }}>
-                                            槽位 {mediaSlots[kind]?.length ?? 0}
-                                            {kind === "images" && imageCounts.length ? `（需要 ${imageCounts.join("/")} 张）` : ""}
-                                        </Typography.Text>
-                                    </Typography.Text>
-                                    <Upload
-                                        multiple
-                                        fileList={files[kind]}
-                                        beforeUpload={() => false}
-                                        onChange={({ fileList }) => setFiles((prev) => ({ ...prev, [kind]: fileList.slice(0, 6) }))}
-                                        listType="text"
-                                    >
-                                        <Button size="small">选择文件</Button>
-                                    </Upload>
-                                </div>
-                            ))}
-                        </Space>
-                        <div>
-                            <Space size={6} style={{ marginBottom: 2 }}>
-                                <Typography.Text style={{ fontSize: 12 }}>原始 JSON（整包覆盖）</Typography.Text>
-                                <Typography.Text type="secondary" style={{ fontSize: 10 }}>写什么都发什么，最后合并</Typography.Text>
-                            </Space>
+                    ),
+                    children: cap === "text" ? (
+                        <Space direction="vertical" size={8} style={{ width: "100%" }}>
                             <Input.TextArea
-                                value={advanced}
-                                onChange={(event) => setAdvanced(event.target.value)}
-                                placeholder='{"overrides": {"311.text": "..."}, "seed": 42}'
-                                autoSize={{ minRows: 2, maxRows: 6 }}
-                                style={{ fontFamily: "ui-monospace, monospace", fontSize: 12 }}
+                                value={systemPrompt}
+                                onChange={(event) => setSystemPrompt(event.target.value)}
+                                placeholder="system（可选）"
+                                autoSize={{ minRows: 1, maxRows: 3 }}
                             />
-                        </div>
-                    </Space>
-                </Card>
-            )}
+                            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 10 }}>
+                                {CHAT_PARAMS.map((param) => (
+                                    <div key={param.key}>
+                                        <Typography.Text style={{ fontSize: 12 }}>{param.label}</Typography.Text>
+                                        {param.type === "number" ? (
+                                            <InputNumber
+                                                size="small"
+                                                style={{ width: "100%" }}
+                                                value={std[param.key] as number | undefined}
+                                                onChange={(next) => setStd((prev) => ({ ...prev, [param.key]: next ?? undefined }))}
+                                                placeholder={param.placeholder}
+                                            />
+                                        ) : param.type === "select" ? (
+                                            <Select
+                                                size="small"
+                                                style={{ width: "100%" }}
+                                                allowClear
+                                                value={std[param.key] as string | undefined}
+                                                onChange={(next) => setStd((prev) => ({ ...prev, [param.key]: next }))}
+                                                options={(param.options ?? []).map((option) => ({ value: option, label: option || "（不传）" }))}
+                                            />
+                                        ) : (
+                                            <Input
+                                                size="small"
+                                                value={std[param.key] as string | undefined}
+                                                onChange={(event) => setStd((prev) => ({ ...prev, [param.key]: event.target.value }))}
+                                                placeholder={param.placeholder}
+                                            />
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        </Space>
+                    ) : (
+                        <Spin spinning={detailLoading}>
+                            <Space direction="vertical" size={12} style={{ width: "100%" }}>
+                                {detail?.standard_params?.supported?.length ? (
+                                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                                        已支持：{detail.standard_params.supported.join(" / ")}
+                                    </Typography.Text>
+                                ) : null}
+                                {standardParams.length ? (
+                                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))", gap: 10 }}>
+                                        {standardParams.map((param) => renderStandardInput(param))}
+                                    </div>
+                                ) : null}
+
+                                {customFields.length ? (
+                                    <>
+                                        <Divider style={{ margin: "2px 0" }} />
+                                        <Space size={8}>
+                                            <Typography.Text type="secondary" style={{ fontSize: 11 }}>模型字段（进 params 对象，点名到具体字段优先级最高）</Typography.Text>
+                                            <Space size={4}>
+                                                <Typography.Text type="secondary" style={{ fontSize: 11 }}>显示全部</Typography.Text>
+                                                <Switch size="small" checked={showAllFields} onChange={setShowAllFields} />
+                                            </Space>
+                                        </Space>
+                                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 10 }}>
+                                            {customFields.map((spec) => (
+                                                <div key={spec.id}>
+                                                    <Space size={4} style={{ marginBottom: 2 }}>
+                                                        <Typography.Text style={{ fontSize: 12 }}>{spec.name || spec.id}</Typography.Text>
+                                                        <Typography.Text type="secondary" style={{ fontSize: 10 }}>
+                                                            {spec.node && spec.input ? `${spec.node}.${spec.input}` : spec.type}{spec.required ? " · 必填" : ""}
+                                                        </Typography.Text>
+                                                    </Space>
+                                                    {renderFieldInput(spec)}
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </>
+                                ) : null}
+
+                                <Divider style={{ margin: "2px 0" }} />
+                                <div>
+                                    <Space size={6} style={{ marginBottom: 2 }}>
+                                        <Typography.Text style={{ fontSize: 12 }}>原始 JSON（整包覆盖）</Typography.Text>
+                                        <Typography.Text type="secondary" style={{ fontSize: 10 }}>写什么都发什么，最后合并</Typography.Text>
+                                    </Space>
+                                    <Input.TextArea
+                                        value={advanced}
+                                        onChange={(event) => setAdvanced(event.target.value)}
+                                        placeholder='{"overrides": {"311.text": "..."}, "seed": 42}'
+                                        autoSize={{ minRows: 2, maxRows: 6 }}
+                                        style={{ fontFamily: "ui-monospace, monospace", fontSize: 12 }}
+                                    />
+                                </div>
+                            </Space>
+                        </Spin>
+                    ),
+                }]}
+            />
 
             <Typography.Text type="secondary" style={{ fontSize: 11 }}>
                 {cap === "text" ? "POST /v1/chat/completions" : cap === "image" ? "POST /v1/images/generations" : cap === "video" ? "POST /v1/videos" : "POST /v1/audio/speech"}
@@ -748,9 +857,15 @@ export function PlaygroundPage() {
                         <Space size={8} wrap>
                             <Tag color={CAP_COLOR[attempt.cap]} style={{ marginInlineEnd: 0 }}>{CAP_LABEL[attempt.cap]}</Tag>
                             <Typography.Text style={{ fontSize: 12 }}>{attempt.model}</Typography.Text>
-                            <Tag color={attempt.ok ? "success" : "error"} style={{ marginInlineEnd: 0 }}>{attempt.ok ? (attempt.streaming ? "streaming" : "OK") : `失败 ${attempt.status || ""}`}</Tag>
-                            <Typography.Text type="secondary" style={{ fontSize: 11 }}>{toSeconds(attempt.ms)}</Typography.Text>
+                            {(() => {
+                                const pending = attempt.status === 0 && !attempt.error && !attempt.mediaUrls?.length && !attempt.text;
+                                if (pending) return <Tag color="processing" style={{ marginInlineEnd: 0 }}>等待响应</Tag>;
+                                if (attempt.streaming) return <Tag color="processing" style={{ marginInlineEnd: 0 }}>streaming</Tag>;
+                                return <Tag color={attempt.ok ? "success" : "error"} style={{ marginInlineEnd: 0 }}>{attempt.ok ? "OK" : `失败 ${attempt.status || ""}`}</Tag>;
+                            })()}
+                            {attempt.ms > 0 ? <Typography.Text type="secondary" style={{ fontSize: 11 }}>{toSeconds(attempt.ms)}</Typography.Text> : null}
                             {attempt.channel ? <Tag style={{ marginInlineEnd: 0 }}>{attempt.channel}</Tag> : null}
+                            {attempt.refCount ? <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>参考 {attempt.refCount}</Tag> : null}
                             {attempt.taskId ? <Typography.Text type="secondary" copyable={{ text: attempt.taskId }} style={{ fontSize: 11 }}>{attempt.taskId.slice(0, 8)}…</Typography.Text> : null}
                         </Space>
                     )}
@@ -767,7 +882,7 @@ export function PlaygroundPage() {
                             <Space size={8} wrap>
                                 {attempt.mediaUrls.map((url) => (
                                     attempt.cap === "image"
-                                        ? <img key={url} src={url} alt="产物" style={{ width: 220, borderRadius: 6, border: "1px solid var(--ant-color-border)" }} />
+                                        ? <img key={url} src={url} alt="产物" style={{ maxWidth: 320, borderRadius: 6, border: "1px solid var(--ant-color-border)" }} />
                                         : attempt.cap === "video"
                                             ? <video key={url} src={url} controls style={{ width: 320, borderRadius: 6 }} />
                                             : <audio key={url} src={url} controls style={{ width: 320 }} />

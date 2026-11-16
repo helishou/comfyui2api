@@ -160,6 +160,16 @@ async function parseRequest(req: http.IncomingMessage): Promise<{ json: Record<s
                 try { json[part.name] = JSON.parse(text); } catch { json[part.name] = text; }
             } else json[part.name] = text;
         }
+        // multipart 的文本部分全是字符串：布尔/数字要按 JSON 的语义归一，
+        // 否则 `-F dry_run=true` 会走成真跑图（严格等于 true 判断不到）。
+        for (const key of ["dry_run", "stream", "keep_prompt"]) {
+            if (json[key] === "true") json[key] = true;
+            else if (json[key] === "false") json[key] = false;
+        }
+        for (const key of ["n", "seed", "steps", "cfg", "guidance", "fps", "frames", "seconds", "speed", "max_tokens", "temperature", "top_p"]) {
+            const raw = json[key];
+            if (typeof raw === "string" && raw.trim() !== "" && Number.isFinite(Number(raw))) json[key] = Number(raw);
+        }
         return { json, uploads };
     }
     if (!body.length) return { json: {}, uploads: [] };
@@ -476,7 +486,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 category: "input",
                 ...(req.headers["content-type"] ? { mimeType: String(req.headers["content-type"]).split(";")[0] } : {}),
             });
-            return send(res, 200, { storageKey: stored.storageKey, url: engine.media.url(stored), filename, mimeType: stored.mimeType, bytes: stored.bytes });
+            return send(res, 200, { storageKey: stored.storageKey, url: absoluteMediaUrl(baseUrlOf(req), engine.media.url(stored)), filename, mimeType: stored.mimeType, bytes: stored.bytes });
         }
 
         // 工作流管理面（人改库）：/api/*
@@ -600,7 +610,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     if (json.response_format === "b64_json") {
                         data.push({ b64_json: (await engine.media.read(file.storageKey)).toString("base64"), revised_prompt: typeof json.prompt === "string" ? json.prompt : null });
                     } else {
-                        data.push({ url: engine.media.url(file), revised_prompt: typeof json.prompt === "string" ? json.prompt : null });
+                        // 媒体 URL 一律绝对地址：客户端可能在 Node 里直接 fetch 这个地址（相对路径会 TypeError: Failed to parse URL）
+                        data.push({ url: absoluteMediaUrl(baseUrlOf(req), engine.media.url(file)), revised_prompt: typeof json.prompt === "string" ? json.prompt : null });
                     }
                 }
                 const mockTaskId = `mock-${crypto.randomUUID()}`;
@@ -672,7 +683,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 engine.tasks.update(mockTask.id, {
                     status: "succeeded",
                     progress: 1,
-                    result: { media: [{ url: engine.media.url(file), storageKey: file.storageKey, mimeType: file.mimeType, filename: `mock-video${file.mimeType === "video/mp4" ? ".mp4" : ".png"}` }], mock: true },
+                    result: { media: [{ url: absoluteMediaUrl(baseUrlOf(req), engine.media.url(file)), storageKey: file.storageKey, mimeType: file.mimeType, filename: `mock-video${file.mimeType === "video/mp4" ? ".mp4" : ".png"}` }], mock: true },
                 });
                 recordMock(engine, { kind: "video", path, model: detail.name, taskId: mockTask.id, bytes: file.bytes, prompt: typeof json.prompt === "string" ? json.prompt : null });
                 return send(res, 202, {

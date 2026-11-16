@@ -164,7 +164,7 @@
   "nf_image_0": {
     "class_type": "LoadImage",
     "inputs": {
-      "image": "example.png"
+      "image": ""
     },
     "_meta": {
       "title": "nf_image_0"
@@ -205,6 +205,62 @@
       "ref_image_size": "match",
       "ref_images.ref_image_0": [
         "nf_image_limit_0",
+        0
+      ],
+      "ref_images.ref_image_1": [
+        "nf_image_limit_1",
+        0
+      ],
+      "ref_images.ref_image_2": [
+        "nf_image_limit_2",
+        0
+      ],
+      "ref_images.ref_image_3": [
+        "nf_image_limit_3",
+        0
+      ],
+      "ref_images.ref_image_4": [
+        "nf_image_limit_4",
+        0
+      ],
+      "ref_images.ref_image_5": [
+        "nf_image_limit_5",
+        0
+      ],
+      "ref_images.ref_image_6": [
+        "nf_image_limit_6",
+        0
+      ],
+      "ref_images.ref_image_7": [
+        "nf_image_limit_7",
+        0
+      ],
+      "ref_images.ref_image_8": [
+        "nf_image_limit_8",
+        0
+      ],
+      "ref_videos.ref_video_0": [
+        "nf_video_parts_0",
+        0
+      ],
+      "ref_video_audios.ref_video_audio_0": [
+        "nf_video_parts_0",
+        1
+      ],
+      "ref_videos.ref_video_1": [
+        "nf_video_parts_1",
+        0
+      ],
+      "ref_video_audios.ref_video_audio_1": [
+        "nf_video_parts_1",
+        1
+      ],
+      "ref_audios.ref_audio_0": [
+        "nf_audio_0",
+        0
+      ],
+      "ref_audios.ref_audio_1": [
+        "nf_audio_1",
         0
       ]
     },
@@ -422,6 +478,242 @@
     },
     "_meta": {
       "title": "nf_output"
+    }
+  },
+  "nf_image_1": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_1"
+    }
+  },
+  "nf_image_limit_1": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_1",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_1"
+    }
+  },
+  "nf_image_2": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_2"
+    }
+  },
+  "nf_image_limit_2": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_2",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_2"
+    }
+  },
+  "nf_image_3": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_3"
+    }
+  },
+  "nf_image_limit_3": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_3",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_3"
+    }
+  },
+  "nf_image_4": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_4"
+    }
+  },
+  "nf_image_limit_4": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_4",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_4"
+    }
+  },
+  "nf_image_5": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_5"
+    }
+  },
+  "nf_image_limit_5": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_5",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_5"
+    }
+  },
+  "nf_image_6": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_6"
+    }
+  },
+  "nf_image_limit_6": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_6",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_6"
+    }
+  },
+  "nf_image_7": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_7"
+    }
+  },
+  "nf_image_limit_7": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_7",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_7"
+    }
+  },
+  "nf_image_8": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_8"
+    }
+  },
+  "nf_image_limit_8": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_8",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_8"
+    }
+  },
+  "nf_video_0": {
+    "class_type": "LoadVideo",
+    "inputs": {
+      "file": ""
+    },
+    "_meta": {
+      "title": "nf_video_0"
+    }
+  },
+  "nf_video_parts_0": {
+    "class_type": "GetVideoComponents",
+    "inputs": {
+      "video": [
+        "nf_video_0",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "nf_video_parts_0"
+    }
+  },
+  "nf_video_1": {
+    "class_type": "LoadVideo",
+    "inputs": {
+      "file": ""
+    },
+    "_meta": {
+      "title": "nf_video_1"
+    }
+  },
+  "nf_video_parts_1": {
+    "class_type": "GetVideoComponents",
+    "inputs": {
+      "video": [
+        "nf_video_1",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "nf_video_parts_1"
+    }
+  },
+  "nf_audio_0": {
+    "class_type": "LoadAudio",
+    "inputs": {
+      "audio": ""
+    },
+    "_meta": {
+      "title": "nf_audio_0"
+    }
+  },
+  "nf_audio_1": {
+    "class_type": "LoadAudio",
+    "inputs": {
+      "audio": ""
+    },
+    "_meta": {
+      "title": "nf_audio_1"
     }
   }
 }
