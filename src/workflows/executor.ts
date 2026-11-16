@@ -1,4 +1,5 @@
 import { comfyWorkflowSwitch } from "../comfyui/workflow-switch.js";
+import type { RunningHubBackend } from "../runtime/runninghub.js";
 import { ComfyExecutionClock, comfyTimeoutMessage, readComfyQueueState, resolveComfyTimeoutMs } from "../comfyui/execution-clock.js";
 import type { WorkflowConfig, WorkflowField, RuntimeTask, EnginePersistence } from "../contracts.js";
 import type { ComfyUiBackend } from "../comfyui/bridge.js";
@@ -32,6 +33,24 @@ export function selectOutputNodes(outputs: Record<string, unknown>, outputNodes?
     if (!Array.isArray(outputNodes) || !outputNodes.length) return outputs;
     const wanted = new Set(outputNodes.map((id) => String(id)));
     return Object.fromEntries(Object.entries(outputs || {}).filter(([nodeId]) => wanted.has(nodeId)));
+}
+
+/** 工作流的运行位置是否在云端（RunningHub）。 */
+function isCloudRun(config: WorkflowConfig): boolean {
+    return config.runTarget === "cloud";
+}
+
+/**
+ * 本地字段值 → RunningHub 归档参数：媒体走 url，其余按字段 id/名字原样传，
+ * 由档案自己的字段映射决定最终落在平台的哪个输入。
+ */
+function runningHubValues(fieldValues: FieldValues): Record<string, unknown> {
+    const values: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(fieldValues ?? {})) {
+        if (value === undefined || value === null || value === "") continue;
+        values[key] = value;
+    }
+    return values;
 }
 
 type RunResult = {
@@ -663,6 +682,8 @@ export class WorkflowExecutor {
         private readonly events?: EngineEventBus,
         private readonly db?: EnginePersistence,
         private readonly mediaBaseUrl?: string,
+        /** 运行位置=cloud 的工作流交给它跑；未配置时本地流完全不受影响。 */
+        private readonly runningHub?: RunningHubBackend,
     ) {}
 
     private updateCanvasImageWorkflowSettingsLog(parentTaskId: string | undefined, workflowName: string | undefined, fields: WorkflowField[], values: FieldValues) {
@@ -1085,6 +1106,7 @@ export class WorkflowExecutor {
         nodeId?: string,
         parentTaskId?: string,
     ): Promise<RunResult> {
+        if (isCloudRun(config)) return this.runOnRunningHub(config, fieldValues, clientTaskId, true) as Promise<RunResult>;
         const ctx = await this.prepareRun(workflowJson, config, fieldValues, clientId, comfyUrl, name, clientTaskId, projectId, nodeId, parentTaskId);
         return this.executeAndFinalize(ctx);
     }
@@ -1117,6 +1139,10 @@ export class WorkflowExecutor {
             const pending = this.backgroundSubmissions.get(clientTaskId);
             if (pending) return pending;
         }
+        if (isCloudRun(config)) {
+            const started = await this.runOnRunningHub(config, fieldValues, clientTaskId, false) as { taskId: string };
+            return { taskId: started.taskId };
+        }
         const submission = (async () => {
             const ctx = await this.prepareRun(workflowJson, config, fieldValues, clientId, comfyUrl, name, clientTaskId, projectId, nodeId, parentTaskId);
             // executeAndFinalize owns terminal state and logs; a detached caller must not rerun it.
@@ -1126,6 +1152,48 @@ export class WorkflowExecutor {
         if (clientTaskId) this.backgroundSubmissions.set(clientTaskId, submission);
         try { return await submission; }
         finally { if (clientTaskId) this.backgroundSubmissions.delete(clientTaskId); }
+    }
+
+    /**
+     * 运行位置=cloud：工作流绑了 RunningHub 档案时整条流交给平台执行，
+     * 本地 ComfyUI 完全不参与（画布那边也不再认识 comfy / RunningHub 这两个后端）。
+     */
+    private async runOnRunningHub(
+        config: WorkflowConfig,
+        fieldValues: FieldValues,
+        clientTaskId: string | undefined,
+        wait: boolean,
+    ): Promise<RunResult | { taskId: string }> {
+        if (!this.runningHub) throw new Error("执行引擎没有启用 RunningHub，无法运行「运行位置=cloud」的工作流");
+        const profileId = String(config.runningHubProfileId || "").trim();
+        if (!profileId) throw new Error("这个工作流的运行位置是 cloud，但没有绑定 RunningHub 工作流档案：请在基本配置里选择「RunningHub 档案」");
+        const values = runningHubValues(fieldValues);
+        const task = await this.runningHub.runWorkflow(profileId, { ...fieldValues } as Record<string, unknown>, values, { outputNodes: config.outputNodes ?? [] }, clientTaskId);
+        if (!wait) return { taskId: task.id };
+
+        const deadline = Date.now() + 30 * 60 * 1000;
+        while (Date.now() < deadline) {
+            const current = this.tasks.get(task.id);
+            if (!current) throw new Error(`RunningHub 任务 ${task.id} 记录丢失`);
+            if (current.status === "succeeded") {
+                const media = Array.isArray(current.result?.media) ? (current.result.media as Array<Record<string, unknown>>) : [];
+                return {
+                    taskId: current.id,
+                    promptId: String((current.params as Record<string, unknown>)?.remoteId ?? ""),
+                    outputs: {},
+                    media: media.map((item) => ({
+                        url: String(item.url ?? ""),
+                        ...(item.storageKey ? { storageKey: String(item.storageKey) } : {}),
+                        mimeType: String(item.mimeType ?? "application/octet-stream"),
+                        filename: String(item.filename ?? ""),
+                    })),
+                    status: { status_str: "success", completed: true },
+                };
+            }
+            if (["failed", "cancelled"].includes(current.status)) throw new Error(current.error || `RunningHub 任务${current.status === "cancelled" ? "已取消" : "失败"}`);
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+        throw new Error("RunningHub 任务超时（30 分钟）");
     }
 
     cancel(id: string) {

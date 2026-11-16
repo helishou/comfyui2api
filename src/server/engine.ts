@@ -39,9 +39,10 @@ export function createEngine(options: EngineBuildOptions = {}) {
     if (options.comfyUrl && !settings.get("comfyui.url")) settings.set("comfyui.url", options.comfyUrl);
     const bridge = new ComfyUiBackend({ tasks, settings, media, events: bus });
     const workflows = new WorkflowStore(persistence);
-    const executor = new WorkflowExecutor(bridge, tasks, media, bus, persistence, options.mediaBaseUrl);
     // 云端一路：RunningHub 客户端（配置与档案存 settings，任务落同一个 TaskStore）。
+    // 先建好再注入 executor：运行位置=cloud 的工作流由它整条执行。
     const runningHub = new RunningHubBackend(tasks, settings, bus, media);
+    const executor = new WorkflowExecutor(bridge, tasks, media, bus, persistence, options.mediaBaseUrl, runningHub);
 
     return {
         dirs, db, tasks, media, settings, persistence, workflows, bridge, executor, runningHub, bus,
