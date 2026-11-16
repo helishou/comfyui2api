@@ -65,7 +65,7 @@ export function App() {
             <Layout.Header className="engine-header">
                 <div className="brand">
                     <span className="brand-dot" />
-                    media-engine
+                    comfyui2api
                 </div>
                 <span className={`status-pill ${health ? "" : "off"}`} title={healthError || undefined}>
                     <span className="dot" />

@@ -5,7 +5,11 @@ import { fieldIdFor, suggestStandardFields } from "../workflows/standard-field-s
 import { openInComfy } from "../comfyui/open-in-comfy.js";
 import { loadInstances } from "../comfyui/instances.js";
 import { readLocalComfyWorkflow } from "../comfyui/local-workflow-file.js";
+import { findUiWorkflowFile } from "../workflows/ui-workflow-file.js";
+import { convertApiWorkflowToUi, loadObjectInfo } from "../workflows/api-to-ui.js";
+import nodePath from "node:path";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
+import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import type { Engine } from "./engine.js";
 
 /**
@@ -79,7 +83,11 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             engine.bridge.cancel(id);
             return { status: 200, body: taskSummary(cancelled) };
         }
-        if (method === "GET") return { status: 200, body: { ...taskSummary(task), events: engine.tasks.events(id) } };
+        if (method === "GET") {
+            // 实时预览：先看 bridge 内存帧（一次采样过程中每步都更新），再看工作流注册表里的落盘帧。
+            const preview = engine.bridge.getLivePreview(id) || readWorkflowLivePreview(id) || null;
+            return { status: 200, body: { ...taskSummary(task), ...(preview ? { preview } : {}), events: engine.tasks.events(id) } };
+        }
     }
 
     if (path === "/api/workflows" && method === "GET") {
@@ -194,7 +202,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             return error(405, "只支持 GET / POST …/standard-fields/detect / PUT");
         }
 
-        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|open-in-comfyui|sync-comfyui)$/.exec(rest);
+        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|open-in-comfyui|sync-comfyui|source)$/.exec(rest);
         const rawName = suffix ? rest.slice(0, -suffix[0].length) : rest;
         const name = decode(rawName);
         if (!name) return error(400, "缺少工作流名");
@@ -256,6 +264,16 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             const merged = { ...existing.config, ...incoming, fields: fieldsWithRoles } as WorkflowConfig;
             return { status: 200, body: await engine.workflows.saveConfig(name, merged) };
         }
+        // 画布导入 ComfyUI 原流后要记来源（实例 + 相对路径 + 同步哈希），
+        // 画布不再直连库，所以补一个 HTTP 入口。
+        if (suffix?.[1] === "source" && method === "PUT") {
+            const payload = await body();
+            const source = payload.source;
+            if (!source || typeof source !== "object") return error(400, "source 必须是对象");
+            await engine.workflows.saveSourceLink(name, source as never);
+            return { status: 200, body: { ok: true } };
+        }
+
         if (suffix?.[1] === "title" && method === "PUT") {
             const payload = await body();
             return { status: 200, body: await engine.workflows.renameTitle(name, String(payload.title ?? "")) };
@@ -287,8 +305,29 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             return { status: 200, body: result };
         }
         if (suffix?.[1] === "export" && method === "GET") {
-            const exported = await engine.workflows.exportPackage(name);
-            return { status: 200, body: exported };
+            // 默认导出 ComfyUI 可直接 File→Load 的 UI 格式工作流；
+            // ?format=package 仍然给画布/引擎自己的数据包（含字段配置）。
+            if (url.searchParams.get("format") === "package") {
+                return { status: 200, body: await engine.workflows.exportPackage(name) };
+            }
+            const detail = await engine.workflows.get(name);
+            const raw = detail.workflow as Record<string, unknown>;
+            if (Array.isArray(raw.nodes)) {
+                return { status: 200, body: { name, format: "ui", workflow: raw } };
+            }
+            // 存的是 API 格式时，去 ComfyUI 的 user/default/workflows 里找同名 UI 原件。
+            const instances = await loadInstances();
+            for (const address of instances.instances ?? []) {
+                const root = instances.roots?.[address.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "")];
+                if (!root) continue;
+                const hit = await findUiWorkflowFile(nodePath.join(root, "user", "default", "workflows"), name).catch(() => null);
+                if (hit) return { status: 200, body: { name, format: "ui", workflow: hit as unknown as Record<string, unknown> } };
+            }
+            // 既没有 UI 原件，就把 API 图反推成 UI 格式：ComfyUI 能直接 File→Load。
+            // object_info 拿得到就按官方定义排控件顺序，拿不到按 API 字面量顺序。
+            const objectInfo = await loadObjectInfo(engine.bridge.getUrl()).catch(() => null);
+            const ui = convertApiWorkflowToUi(raw as never, { objectInfo });
+            return { status: 200, body: { name, format: "ui", generated: true, workflow: ui } };
         }
         if (suffix?.[1] === "run" && method === "POST") {
             const payload = await body();

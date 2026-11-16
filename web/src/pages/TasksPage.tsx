@@ -23,17 +23,38 @@ export function TasksPage() {
         return () => clearInterval(timer);
     }, [load]);
 
+    const running = rows.filter((row) => ["running", "queued"].includes(row.status)).length;
+    const failed = rows.filter((row) => row.status === "failed").length;
+
     return (
-        <Space direction="vertical" size={12} style={{ width: "100%" }}>
-            <Space>
-                <Typography.Title level={5} style={{ margin: 0 }}>
-                    任务（最近 50 条）
-                </Typography.Title>
-                <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
-                    刷新
-                </Button>
-                <Typography.Text type="secondary">每 5 秒自动刷新</Typography.Text>
-            </Space>
+        <div className="engine-page">
+            <div className="page-header">
+                <div>
+                    <Typography.Title level={4} style={{ margin: 0 }}>
+                        任务
+                    </Typography.Title>
+                    <Typography.Text type="secondary">执行引擎的在途与最近 50 次运行，每 5 秒自动刷新。</Typography.Text>
+                </div>
+                <Space>
+                    <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
+                        刷新
+                    </Button>
+                </Space>
+            </div>
+            <div className="stat-row">
+                <div className="stat-card">
+                    <Typography.Text type="secondary">进行中</Typography.Text>
+                    <div className="stat-value">{running}</div>
+                </div>
+                <div className="stat-card">
+                    <Typography.Text type="secondary">最近失败</Typography.Text>
+                    <div className="stat-value" style={{ color: failed ? "#f87171" : undefined }}>{failed}</div>
+                </div>
+                <div className="stat-card">
+                    <Typography.Text type="secondary">记录条数</Typography.Text>
+                    <div className="stat-value">{rows.length}</div>
+                </div>
+            </div>
             <Table<TaskSummary>
                 size="small"
                 rowKey="id"
@@ -78,6 +99,6 @@ export function TasksPage() {
                     },
                 ]}
             />
-        </Space>
+        </div>
     );
 }

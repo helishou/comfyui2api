@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { App as AntApp, Button, Checkbox, Input, Modal, Popconfirm, Segmented, Space, Table, Tabs, Tag, Tooltip, Typography, Upload } from "antd";
+import { App as AntApp, Button, Checkbox, Dropdown, Input, Modal, Popconfirm, Segmented, Space, Table, Tabs, Tag, Tooltip, Typography, Upload } from "antd";
 import { CloudUploadOutlined, DownloadOutlined, ImportOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
 import { Link } from "react-router-dom";
 
@@ -77,15 +77,28 @@ export function LibraryPage() {
             .catch((error: Error) => message.error(`导入失败：${error.message}`));
     };
 
+    const downloadJson = (filename: string, value: unknown) => {
+        const blob = new Blob([JSON.stringify(value, null, 2)], { type: "application/json" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = filename;
+        link.click();
+        URL.revokeObjectURL(link.href);
+    };
+
+    const stemOf = (name: string) => name.replace(/\.json$/i, "").split("/").pop() || "workflow";
+
+    /** 默认导出 ComfyUI 能直接 File→Load 的 UI 格式工作流。 */
     const exportOne = (name: string) =>
-        api.exportPackage(name).then((pkg) => {
-            const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: "application/json" });
-            const link = document.createElement("a");
-            link.href = URL.createObjectURL(blob);
-            link.download = `${name.replace(/\.json$/, "").replace(/\//g, "_")}.package.json`;
-            link.click();
-            URL.revokeObjectURL(link.href);
-        }).catch((error: Error) => message.error(error.message));
+        api.exportWorkflowUi(name)
+            .then((value) => downloadJson(`${stemOf(name)}.json`, value.workflow))
+            .catch((error: Error) => message.error(`导出 ComfyUI 工作流失败：${error.message}`));
+
+    /** 数据包：含画布字段配置，用于换机/备份后重新导入。 */
+    const exportPackageOne = (name: string) =>
+        api.exportPackage(name)
+            .then((pkg) => downloadJson(`${stemOf(name)}.package.json`, pkg))
+            .catch((error: Error) => message.error(error.message));
 
     const removeMany = () =>
         Promise.all(selected.map((name) => api.remove(name).catch((error: Error) => error.message)))
@@ -160,11 +173,21 @@ export function LibraryPage() {
                                 <Button size="small" type="link" href={`/w/${encodeURIComponent(row.name)}`}>
                                     打开
                                 </Button>
-                                <Tooltip title="下载可再导入的包（含字段配置）">
-                                    <Button size="small" type="link" icon={<DownloadOutlined />} onClick={() => exportOne(row.name)}>
-                                        导出
-                                    </Button>
-                                </Tooltip>
+                                <Dropdown
+                                    menu={{
+                                        items: [
+                                            { key: "ui", label: "ComfyUI 工作流 (.json)" },
+                                            { key: "package", label: "数据包（含字段配置）" },
+                                        ],
+                                        onClick: ({ key }: { key: string }) => (key === "ui" ? exportOne(row.name) : exportPackageOne(row.name)),
+                                    }}
+                                >
+                                    <Tooltip title="导出 ComfyUI 可直接载入的工作流 JSON">
+                                        <Button size="small" type="link" icon={<DownloadOutlined />}>
+                                            导出
+                                        </Button>
+                                    </Tooltip>
+                                </Dropdown>
                                 <Popconfirm title={`删除 ${row.name}？`} disabled={row.builtin} onConfirm={() => api.remove(row.name).then(() => { message.success("已删除"); load(); }).catch((error: Error) => message.error(error.message))}>
                                     <Button size="small" type="link" danger disabled={row.builtin} icon={<CloudUploadOutlined />}>
                                         删除

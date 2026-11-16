@@ -160,20 +160,40 @@ export function createEnginePersistence(db: EngineDatabase): EnginePersistence {
         },
 
         listGenerationLogs(filter: GenerationLogFilter = {}) {
-            const where: string[] = [];
-            const args: unknown[] = [];
-            if (filter.projectId) { where.push("project_id = ?"); args.push(filter.projectId); }
-            if (filter.nodeId) { where.push("node_id = ?"); args.push(filter.nodeId); }
-            if (filter.segmentId) { where.push("segment_id = ?"); args.push(filter.segmentId); }
-            if (filter.runtimeTaskId) { where.push("runtime_task_id = ?"); args.push(filter.runtimeTaskId); }
-            if (filter.platform) { where.push("platform = ?"); args.push(filter.platform); }
-            if (filter.model) { where.push("model = ?"); args.push(filter.model); }
-            if (filter.status) { where.push("status = ?"); args.push(filter.status); }
-            if (filter.from) { where.push("created_at >= ?"); args.push(filter.from); }
-            if (filter.to) { where.push("created_at <= ?"); args.push(filter.to); }
+            const { where, args } = generationLogWhere(filter);
             args.push(filter.limit ?? 100, filter.offset ?? 0);
             return (db.prepare(`SELECT * FROM generation_logs ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
                 .all(...(args as never[])) as LogRow[]).map(toLog);
         },
+
+        countGenerationLogs(filter: GenerationLogFilter = {}) {
+            const { where, args } = generationLogWhere(filter);
+            const row = db.prepare(`SELECT COUNT(*) as total FROM generation_logs ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`)
+                .get(...(args as never[])) as { total?: number } | undefined;
+            return Number(row?.total ?? 0);
+        },
+
     };
+}
+
+/** 生成日志的公共 WHERE 构造：列表与计数共用，避免两处条件漂移。 */
+function generationLogWhere(filter: GenerationLogFilter) {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (filter.projectId) { where.push("project_id = ?"); args.push(filter.projectId); }
+    if (filter.nodeId) { where.push("node_id = ?"); args.push(filter.nodeId); }
+    if (filter.segmentId) { where.push("segment_id = ?"); args.push(filter.segmentId); }
+    if (filter.runtimeTaskId) { where.push("runtime_task_id = ?"); args.push(filter.runtimeTaskId); }
+    if (filter.platform) { where.push("platform = ?"); args.push(filter.platform); }
+    if (filter.model) { where.push("model = ?"); args.push(filter.model); }
+    if (filter.status) { where.push("status = ?"); args.push(filter.status); }
+    if (filter.from) { where.push("created_at >= ?"); args.push(filter.from); }
+    if (filter.to) { where.push("created_at <= ?"); args.push(filter.to); }
+    if (filter.q) {
+        // 关键词同时匹配提示词、工作流、模型和错误文本，前端只需要一个输入框。
+        where.push("(prompt LIKE ? OR workflow LIKE ? OR model LIKE ? OR COALESCE(error, '') LIKE ?)");
+        const like = `%${filter.q}%`;
+        args.push(like, like, like, like);
+    }
+    return { where, args };
 }

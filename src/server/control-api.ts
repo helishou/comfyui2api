@@ -287,16 +287,20 @@ async function handleLogs(engine: Engine, method: string, path: string, url: URL
         const get = (key: string) => url.searchParams.get(key) || undefined;
         const limit = Number(url.searchParams.get("limit") ?? 50);
         const offset = Number(url.searchParams.get("offset") ?? 0);
-        const data = engine.persistence.listGenerationLogs({
+        const filter = {
             platform: get("platform"),
             model: get("model"),
             status: get("status") as never,
             from: get("from"),
             to: get("to"),
+            q: get("q"),
             limit: Number.isFinite(limit) ? limit : 50,
             offset: Number.isFinite(offset) ? offset : 0,
-        });
-        return { status: 200, body: { object: "list", data } };
+        };
+        const data = engine.persistence.listGenerationLogs(filter);
+        // total 让前端能做真正的分页，而不是只拉 100 条。
+        const total = engine.persistence.countGenerationLogs({ ...filter, limit: undefined, offset: undefined });
+        return { status: 200, body: { object: "list", data, total, limit: filter.limit, offset: filter.offset } };
     }
     if (path === "/api/logs/summary" && method === "GET") {
         // 运行历史按工作流聚合：一次生成留一条日志，和工作流页的"历史"同源。

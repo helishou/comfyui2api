@@ -117,7 +117,7 @@ export type GenerationLog = {
 };
 
 export type GenerationLogInput = Omit<GenerationLog, "id" | "createdAt" | "updatedAt">;
-export type GenerationLogFilter = { projectId?: string; nodeId?: string; segmentId?: string; runtimeTaskId?: string; platform?: string; model?: string; status?: GenerationLogStatus; from?: string; to?: string; limit?: number; offset?: number };
+export type GenerationLogFilter = { projectId?: string; nodeId?: string; segmentId?: string; runtimeTaskId?: string; platform?: string; model?: string; status?: GenerationLogStatus; from?: string; to?: string; /** 关键词：提示词 / 工作流 / 模型 / 错误信息 里任一命中 */ q?: string; limit?: number; offset?: number };
 
 // ── 工作流契约 ────────────────────────────────────────────────────────────────
 
@@ -210,6 +210,7 @@ export type EnginePersistence = {
     createGenerationLog(input: GenerationLogInput): GenerationLog;
     updateGenerationLog(id: string, patch: Partial<Omit<GenerationLog, "id" | "projectId" | "createdAt">>): GenerationLog;
     listGenerationLogs(options?: GenerationLogFilter): GenerationLog[];
+    countGenerationLogs(options?: GenerationLogFilter): number;
     deleteGenerationLogs(ids: string[]): number;
 };
 

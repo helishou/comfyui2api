@@ -183,7 +183,7 @@ export type GenerationLog = {
     error: string | null;
     createdAt: string;
     durationMs?: number;
-    outputs?: Array<{ url: string }>;
+    outputs?: Array<{ url: string; mimeType?: string; storageKey?: string; name?: string }>;
     params?: Record<string, unknown>;
 };
 
@@ -197,7 +197,9 @@ export const api = {
     saveConfig: (name: string, config: WorkflowConfig) => call<{ name: string }>(`/api/workflows/${encodeURIComponent(name)}/config`, { method: "PUT", body: JSON.stringify(config) }),
     rename: (name: string, title: string) => call<{ name: string; title: string }>(`/api/workflows/${encodeURIComponent(name)}/title`, { method: "PUT", body: JSON.stringify({ title }) }),
     remove: (name: string) => call<{ ok: boolean }>(`/api/workflows/${encodeURIComponent(name)}`, { method: "DELETE" }),
-    exportPackage: (name: string) => call<Record<string, unknown>>(`/api/workflows/${encodeURIComponent(name)}/export`),
+    /** ComfyUI 可直接 File→Load 的 UI 格式工作流。 */
+    exportWorkflowUi: (name: string) => call<{ name: string; format: string; workflow: Record<string, unknown> }>(`/api/workflows/${encodeURIComponent(name)}/export?format=ui`),
+    exportPackage: (name: string) => call<Record<string, unknown>>(`/api/workflows/${encodeURIComponent(name)}/export?format=package`),
     syncFromComfy: (name: string) =>
         call<{ name: string; source: WorkflowSourceLink }>(`/api/workflows/${encodeURIComponent(name)}/sync-comfyui`, { method: "POST", body: JSON.stringify({}) }),
     convertGraph: (workflow: unknown) =>
@@ -236,7 +238,7 @@ export const api = {
 
     logs: (filter: Record<string, string | number | undefined> = {}) => {
         const query = new URLSearchParams(Object.entries(filter).filter(([, value]) => value !== undefined && value !== "") as Array<[string, string]>).toString();
-        return call<{ data: GenerationLog[] }>(`/api/logs${query ? `?${query}` : ""}`);
+        return call<{ data: GenerationLog[]; total?: number; limit?: number; offset?: number }>(`/api/logs${query ? `?${query}` : ""}`);
     },
     removeLogs: (ids: string[]) => call<{ removed: number }>("/api/logs", { method: "DELETE", body: JSON.stringify({ ids }) }),
     logsSummary: () => call<{ data: LogSummary[] }>("/api/logs/summary"),
