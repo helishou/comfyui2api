@@ -100,6 +100,7 @@ function migrate(db: DatabaseSync) {
             output_nodes_json TEXT NOT NULL DEFAULT '',
             preview_node_id TEXT NOT NULL DEFAULT '',
             duration_target_json TEXT NOT NULL DEFAULT '',
+            llm_json TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS generation_logs (
@@ -128,8 +129,17 @@ function migrate(db: DatabaseSync) {
         );
         CREATE INDEX IF NOT EXISTS generation_logs_task ON generation_logs (runtime_task_id, created_at DESC);
     `);
+    // 老库补列：CREATE TABLE IF NOT EXISTS 不会给已存在的表加列
+    ensureColumn(db, "workflow_configs", "llm_json", "TEXT NOT NULL DEFAULT ''");
     const current = Number(readMeta(db, "schema_version") ?? 0);
     if (current !== ENGINE_SCHEMA_VERSION) writeMeta(db, "schema_version", String(ENGINE_SCHEMA_VERSION));
+}
+
+/** 幂等补列：PRAGMA 里没有才 ALTER（SQLite 不支持 ADD COLUMN IF NOT EXISTS）。 */
+export function ensureColumn(db: DatabaseSync, table: string, column: string, definition: string) {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: string }>;
+    if (columns.some((item) => item.name === column)) return;
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
 export function readMeta(db: DatabaseSync, key: string): string | null {

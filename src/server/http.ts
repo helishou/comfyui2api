@@ -14,6 +14,7 @@ import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { handleControlApi } from "./control-api.js";
 import { isMocked, mockDelay, mockMediaFile, recordMock } from "./debug-mode.js";
 import { channelById, forwardChat, resolveTextModel, textModelViews } from "./text-channels.js";
+import { compilePrompt, workflowLlmOf } from "./llm.js";
 import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel } from "../models/registry.js";
 import { CONSOLE_HTML } from "./console.js";
 
@@ -373,7 +374,48 @@ export function modelDetailOf(detail: WorkflowDetail) {
 }
 
 /** 提交并把任务跑到终态：超时不取消任务，返回 504 + task_id 让调用方继续轮询。 */
-export async function runAndWait(engine: Engine, detail: WorkflowDetail, values: Record<string, unknown>, timeoutMs: number) {
+export /**
+ * LLM 前置解析（工作流开启后生效）：把用户输入编译成「优化提示词 + 字段值」。
+ *
+ * 合并顺序：LLM 参数 < 用户显式参数（用户写的更具体，不能被模型改掉）；
+ * 提示词只在用户没显式指定提示词字段时才用优化版。失败只是不优化，不影响生成。
+ */
+async function applyLlmPrefetch(
+    engine: Engine,
+    detail: WorkflowDetail,
+    values: Record<string, unknown>,
+    request: Record<string, unknown>,
+): Promise<{ values: Record<string, unknown>; report: Record<string, unknown> | null }> {
+    const llm = workflowLlmOf(engine, detail.config);
+    if (!llm.enabled) return { values, report: null };
+    const promptField = (detail.config?.fields ?? []).find((field) => field.isPrompt)
+        ?? (detail.config?.fields ?? []).find((field) => field.type === "text");
+    const prompt = typeof request.prompt === "string" ? request.prompt : typeof request.input === "string" ? request.input : "";
+    if (!prompt.trim()) return { values, report: null };
+
+    const compiled = await compilePrompt(engine, { config: detail.config, llm, prompt, provided: values });
+    const merged: Record<string, unknown> = { ...compiled.params, ...values };
+    // 「优化提示词」是这个功能的全部意义：拿到就替换（request.prompt 就是喂给它的原料，
+    // 不能拿它当「用户显式指定」的证据，字段 id 恰好也叫 prompt）。
+    // 想保留原文的调用方显式传 keep_prompt: true。
+    if (promptField && compiled.prompt && compiled.prompt !== prompt && request.keep_prompt !== true) {
+        merged[promptField.id] = compiled.prompt;
+    }
+    const report: Record<string, unknown> = {
+        model: compiled.llm?.model ?? llm.model ?? null,
+        ms: compiled.llm?.ms ?? 0,
+        cached: compiled.llm?.cached ?? false,
+        prompt: compiled.prompt,
+        params: compiled.params,
+        ...(compiled.notes ? { notes: compiled.notes } : {}),
+        ...(compiled.llm?.error ? { error: compiled.llm.error } : {}),
+    };
+    return { values: merged, report };
+}
+
+const llmReportOf = (report: Record<string, unknown> | null) => (report ? { llm: report } : {});
+
+async function runAndWait(engine: Engine, detail: WorkflowDetail, values: Record<string, unknown>, timeoutMs: number) {
     const clientId = `comfyui2api-${crypto.randomUUID()}`;
     const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config, values, clientId, undefined, detail.name);
     const deadline = Date.now() + timeoutMs;
@@ -533,7 +575,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const resolved = await resolveWorkflow(engine, json.model, uploads.length + jsonReferenceCount(json));
             const detail = resolved.detail;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
-            const values = mergeModelParams(resolved.params, mapped.values);
+            const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
+            const values = prefetch.values;
             // dry_run：只回映射结果不跑图。调自定义参数时先这么验，别拿显卡试错。
             if (json.dry_run === true) {
                 return send(res, 200, {
@@ -542,6 +585,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     workflow: detail.workflow ? detail.name : detail.name,
                     values,
                     ...paramReportFields(mapped.report),
+                    ...llmReportOf(prefetch.report),
                 });
             }
             // 调试模式：不提交 ComfyUI，直接回可用的假图（开关在控制台「调试」页 / PUT /api/debug）
@@ -602,6 +646,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 data,
                 task_id: task.id,
                 ...paramReportFields(mapped.report),
+                ...llmReportOf(prefetch.report),
             });
         }
 
@@ -612,8 +657,12 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const detail = resolved.detail;
             const clientId = `comfyui2api-${crypto.randomUUID()}`;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
+            const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
             if (json.dry_run === true) {
-                return send(res, 200, { object: "params_preview", model: detail.name, values: mergeModelParams(resolved.params, mapped.values), ...paramReportFields(mapped.report) });
+                return send(res, 200, {
+                    object: "params_preview", model: detail.name, values: prefetch.values,
+                    ...paramReportFields(mapped.report), ...llmReportOf(prefetch.report),
+                });
             }
             // 调试模式：造一个已完成的任务，GET /v1/videos/{id} 与 /content 都能正常读到假产物
             if (isMocked(engine)) {
@@ -636,9 +685,10 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 });
             }
             const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
-                mergeModelParams(resolved.params, mapped.values), clientId, undefined, detail.name);
+                prefetch.values, clientId, undefined, detail.name);
             return send(res, 202, {
                 id: taskId, object: "video", status: "queued", model: detail.name,
+                ...llmReportOf(prefetch.report),
                 seconds: typeof json.seconds === "string" || typeof json.seconds === "number" ? String(json.seconds) : null,
                 size: typeof json.size === "string" ? json.size : null,
                 created_at: Math.floor(Date.now() / 1000),
@@ -807,8 +857,12 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const resolved = await resolveWorkflow(engine, json.model, uploads.length + jsonReferenceCount(json));
             const detail = resolved.detail;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
+            const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
             if (json.dry_run === true) {
-                return send(res, 200, { object: "params_preview", model: detail.name, values: mergeModelParams(resolved.params, mapped.values), ...paramReportFields(mapped.report) });
+                return send(res, 200, {
+                    object: "params_preview", model: detail.name, values: prefetch.values,
+                    ...paramReportFields(mapped.report), ...llmReportOf(prefetch.report),
+                });
             }
             if (isMocked(engine)) {
                 await mockDelay(engine);
@@ -826,7 +880,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 });
                 return res.end(bytes);
             }
-            const task = await runAndWait(engine, detail, mergeModelParams(resolved.params, mapped.values), syncTimeoutMs);
+            const task = await runAndWait(engine, detail, prefetch.values, syncTimeoutMs);
             const first = mediaOf(task, baseUrlOf(req))[0];
             if (!first?.url) throw new HttpError(502, "执行完成但没有音频产物");
             const storageKey = String(first.storage_key ?? "");

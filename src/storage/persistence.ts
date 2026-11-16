@@ -9,7 +9,7 @@ type ConfigRow = {
     name: string; title: string; backend: string; description: string; operation: string;
     fields_json: string; media_inputs_json: string; mini_cards_json: string; updated_at: string;
     running_hub_profile_id: string; run_target: string; output_nodes_json: string;
-    preview_node_id: string; duration_target_json: string;
+    preview_node_id: string; duration_target_json: string; llm_json?: string;
 };
 
 type LogRow = {
@@ -26,6 +26,7 @@ function toConfig(row: ConfigRow): WorkflowConfigRow {
         fieldsJson: row.fields_json, mediaInputsJson: row.media_inputs_json, miniCardsJson: row.mini_cards_json,
         updatedAt: row.updated_at, runningHubProfileId: row.running_hub_profile_id, runTarget: row.run_target,
         outputNodesJson: row.output_nodes_json, previewNodeId: row.preview_node_id, durationTargetJson: row.duration_target_json,
+        llmJson: row.llm_json ?? "",
     };
 }
 
@@ -67,19 +68,20 @@ export function createEnginePersistence(db: EngineDatabase): EnginePersistence {
                 outputNodesJson: patch.outputNodesJson ?? existing?.outputNodesJson ?? "",
                 previewNodeId: patch.previewNodeId ?? existing?.previewNodeId ?? "",
                 durationTargetJson: patch.durationTargetJson ?? existing?.durationTargetJson ?? "",
+                llmJson: patch.llmJson ?? existing?.llmJson ?? "",
             };
             db.prepare(`INSERT INTO workflow_configs (name, title, backend, description, operation, fields_json, media_inputs_json,
-                            mini_cards_json, running_hub_profile_id, run_target, output_nodes_json, preview_node_id, duration_target_json, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            mini_cards_json, running_hub_profile_id, run_target, output_nodes_json, preview_node_id, duration_target_json, llm_json, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(name) DO UPDATE SET title = excluded.title, backend = excluded.backend,
                             description = excluded.description, operation = excluded.operation, fields_json = excluded.fields_json,
                             media_inputs_json = excluded.media_inputs_json, mini_cards_json = excluded.mini_cards_json,
                             running_hub_profile_id = excluded.running_hub_profile_id, run_target = excluded.run_target,
                             output_nodes_json = excluded.output_nodes_json, preview_node_id = excluded.preview_node_id,
-                            duration_target_json = excluded.duration_target_json, updated_at = excluded.updated_at`)
+                            duration_target_json = excluded.duration_target_json, llm_json = excluded.llm_json, updated_at = excluded.updated_at`)
                 .run(merged.name, merged.title, merged.backend, merged.description, merged.operation, merged.fieldsJson,
                     merged.mediaInputsJson, merged.miniCardsJson, merged.runningHubProfileId, merged.runTarget,
-                    merged.outputNodesJson, merged.previewNodeId, merged.durationTargetJson, merged.updatedAt);
+                    merged.outputNodesJson, merged.previewNodeId, merged.durationTargetJson, merged.llmJson, merged.updatedAt);
         },
 
         deleteWorkflowConfig(name: string) {

@@ -12,7 +12,8 @@ const siteOf = (value: unknown): RunningHubSiteValue | undefined =>
     value === "ai" || value === "cn" || value === "default" ? value : undefined;
 import { handleWorkflowApi, type ApiResult } from "./workflow-api.js";
 import { clearMockLog, debugState, mockMediaFile, readMockLog, setDebugState, type MockKind } from "./debug-mode.js";
-import { channelById, deleteTextChannel, fetchChannelModels, listTextChannels, publicTextChannel, saveTextChannel, testChannel } from "./text-channels.js";
+import { channelById, deleteTextChannel, fetchChannelModels, listTextChannels, publicTextChannel, saveTextChannel, testChannel, textModelViews } from "./text-channels.js";
+import { analyzeWorkflowFields, compilePrompt, readLlmSettings, workflowLlmOf, writeLlmSettings } from "./llm.js";
 
 /**
  * 控制面里"非工作流"的三组接口：ComfyUI 实例、生成日志、RunningHub。
@@ -571,8 +572,127 @@ async function handleTextChannels(engine: Engine, method: string, path: string, 
     return null;
 }
 
+/**
+ * LLM 前置解析：全局默认 + 单工作流配置 + 两个试跑口子。
+ *
+ * GET    /api/llm                          → { settings, models, channels }
+ * PUT    /api/llm                          → { defaultModel?, timeoutMs? }
+ * PUT    /api/workflows/{name}/llm         → { enabled, model?, instructions?, timeoutMs? }  存进工作流配置
+ * POST   /api/workflows/{name}/llm/preview → { prompt, params? } 只跑解析，不执行工作流
+ * POST   /api/workflows/{name}/llm/fields  → { model?, apply?, maxFields? } 分析工作流、建议可配置字段
+ */
+async function handleLlm(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
+    if (path === "/api/llm" && method === "GET") {
+        return {
+            status: 200,
+            body: {
+                settings: readLlmSettings(engine),
+                models: textModelViews(engine).map((item) => ({ id: item.id, qualifiedId: item.qualifiedId, channel: item.channelName })),
+                channels: listTextChannels(engine).map(publicTextChannel),
+            },
+        };
+    }
+
+    if (path === "/api/llm" && (method === "PUT" || method === "PATCH")) {
+        const payload = await body();
+        return {
+            status: 200,
+            body: writeLlmSettings(engine, {
+                ...(typeof payload.defaultModel === "string" ? { defaultModel: payload.defaultModel } : {}),
+                ...(typeof payload.timeoutMs === "number" ? { timeoutMs: payload.timeoutMs } : {}),
+            }),
+        };
+    }
+
+    const llmMatch = /^\/api\/workflows\/([^/]+)\/llm(\/preview|\/fields)?$/.exec(path);
+    if (!llmMatch) return null;
+    const name = decodeURIComponent(llmMatch[1]);
+
+    if (llmMatch[2] === undefined && (method === "PUT" || method === "PATCH")) {
+        const payload = await body();
+        let detail;
+        try {
+            detail = await engine.workflows.get(name);
+        } catch {
+            return err(404, "工作流不存在");
+        }
+        const current = detail.config;
+        const enabled = payload.enabled === undefined ? Boolean(current.llm?.enabled) : Boolean(payload.enabled);
+        const llm = {
+            enabled,
+            ...(typeof payload.model === "string" && payload.model ? { model: payload.model } : current.llm?.model ? { model: current.llm.model } : {}),
+            ...(typeof payload.instructions === "string" && payload.instructions ? { instructions: payload.instructions } : current.llm?.instructions ? { instructions: current.llm.instructions } : {}),
+            ...(typeof payload.timeoutMs === "number" ? { timeoutMs: payload.timeoutMs } : current.llm?.timeoutMs ? { timeoutMs: current.llm.timeoutMs } : {}),
+        };
+        const saved = await engine.workflows.saveConfig(name, { ...current, llm });
+        return { status: 200, body: { llm: saved.config.llm ?? llm } };
+    }
+
+    if (llmMatch[2] === "/preview" && method === "POST") {
+        const payload = await body();
+        let detail;
+        try {
+            detail = await engine.workflows.get(name);
+        } catch {
+            return err(404, "工作流不存在");
+        }
+        const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
+        if (!prompt.trim()) return err(400, "需要 prompt");
+        const configured = workflowLlmOf(engine, detail.config);
+        const llm = {
+            ...configured,
+            enabled: true,
+            ...(typeof payload.model === "string" && payload.model ? { model: payload.model } : {}),
+            timeoutMs: Math.max(configured.timeoutMs ?? 12_000, 5_000),
+        };
+        const compiled = await compilePrompt(engine, {
+            config: detail.config,
+            llm,
+            prompt,
+            provided: payload.params && typeof payload.params === "object" ? payload.params as Record<string, unknown> : {},
+            noCache: true,
+        });
+        return { status: 200, body: { compiled } };
+    }
+
+    if (llmMatch[2] === "/fields" && method === "POST") {
+        const payload = await body();
+        let detail;
+        try {
+            detail = await engine.workflows.get(name);
+        } catch {
+            return err(404, "工作流不存在");
+        }
+        const configured = workflowLlmOf(engine, detail.config);
+        const llm = {
+            ...configured,
+            enabled: true,
+            ...(typeof payload.model === "string" && payload.model ? { model: payload.model } : {}),
+            // 字段分析是一次性操作，不在生成热路径上：大工作流的节点清单更长，给到 30s
+            timeoutMs: Math.max(configured.timeoutMs ?? 12_000, 30_000),
+        };
+        const result = await analyzeWorkflowFields(engine, {
+            config: detail.config,
+            workflow: detail.workflow as Record<string, unknown>,
+            llm,
+            maxFields: typeof payload.maxFields === "number" ? payload.maxFields : undefined,
+            existing: detail.config.fields ?? [],
+        });
+        if (payload.apply !== true) return { status: 200, body: { ...result, applied: false } };
+
+        const existing = detail.config.fields ?? [];
+        const taken = new Set(existing.map((field) => `${field.node}.${field.input}`));
+        const additions = result.fields.filter((field) => !taken.has(`${field.node}.${field.input}`));
+        const fields = [...existing, ...additions.map(({ reason: _reason, ...field }) => field)];
+        const saved = await engine.workflows.saveConfig(name, { ...detail.config, fields });
+        return { status: 200, body: { ...result, applied: true, added: additions.length, fieldCount: saved.config.fields.length } };
+    }
+
+    return null;
+}
+
 export async function handleControlApi(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
-    for (const handler of [handleDebug, handleTextChannels, handleInstances, handleComfyImport, handleLogs, handleRunningHub, handleModels]) {
+    for (const handler of [handleDebug, handleTextChannels, handleLlm, handleInstances, handleComfyImport, handleLogs, handleRunningHub, handleModels]) {
         const result = await handler(engine, method, path, url, body);
         if (result) return result;
     }

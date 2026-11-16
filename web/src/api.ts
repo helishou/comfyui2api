@@ -122,12 +122,41 @@ export type DebugLogEntry = {
 };
 
 export type WorkflowSummary = { name: string; title?: string; builtin?: boolean; fieldCount?: number; config: WorkflowConfig | null };
+export type WorkflowLlmConfig = {
+    enabled: boolean;
+    model?: string;
+    instructions?: string;
+    timeoutMs?: number;
+    maxOutputTokens?: number;
+};
+
+export type LlmCompileResult = {
+    prompt: string;
+    params: Record<string, unknown>;
+    notes: string;
+    llm: { model: string; channel: string; ms: number; cached: boolean; raw: string; error?: string } | null;
+};
+
+export type LlmFieldSuggestion = {
+    id: string;
+    node: string;
+    input: string;
+    name: string;
+    type: string;
+    role?: string;
+    default?: unknown;
+    options?: string[];
+    isPrompt?: boolean;
+    reason?: string;
+};
+
 export type WorkflowConfig = {
     title?: string;
     description?: string;
     backend?: string;
     operation?: string;
     runTarget?: "local" | "cloud" | "hybrid";
+    llm?: WorkflowLlmConfig | null;
     fields: WorkflowFieldCfg[];
     outputNodes?: string[];
     previewNodeId?: string;
@@ -345,6 +374,16 @@ export const api = {
     /** 试用页要用「客户端看到的」模型列表，所以直接打 /v1/models，不走 /api/models。 */
     exposedModels: () => call<{ object: string; data: ExposedModel[] }>("/v1/models"),
     exposedModelDetail: (id: string) => call<ExposedModelDetail>(`/v1/models/${encodeURIComponent(id)}`),
+    llmState: () => call<{ settings: { defaultModel: string; timeoutMs: number }; models: Array<{ id: string; qualifiedId: string; channel: string }> }>("/api/llm"),
+    saveLlmSettings: (payload: { defaultModel?: string; timeoutMs?: number }) =>
+        call<{ defaultModel: string; timeoutMs: number }>("/api/llm", { method: "PUT", body: JSON.stringify(payload) }),
+    llmPreview: (name: string, payload: { prompt: string; model?: string }) =>
+        call<{ compiled: LlmCompileResult }>(`/api/workflows/${encodeURIComponent(name)}/llm/preview`, { method: "POST", body: JSON.stringify(payload) }),
+    llmFields: (name: string, payload: { model?: string; apply?: boolean; maxFields?: number }) =>
+        call<{ fields: LlmFieldSuggestion[]; applied?: boolean; added?: number; fieldCount?: number; llm: { model: string; ms: number; error?: string } | null }>(
+            `/api/workflows/${encodeURIComponent(name)}/llm/fields`,
+            { method: "POST", body: JSON.stringify(payload) },
+        ),
     textChannels: () => call<{ data: TextChannel[] }>("/api/text-channels"),
     createTextChannel: (payload: { name: string; baseUrl: string; apiKey?: string; models?: string[] }) =>
         call<{ channel: TextChannel; modelsError: string | null }>("/api/text-channels", { method: "POST", body: JSON.stringify(payload) }),

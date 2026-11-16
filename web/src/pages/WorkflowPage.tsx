@@ -10,6 +10,7 @@ import {
     Empty,
     Input,
     InputNumber,
+    Modal,
     Progress,
     Segmented,
     Select,
@@ -79,6 +80,11 @@ export function WorkflowPage() {
     const [detail, setDetail] = useState<WorkflowDetail | null>(null);
     const [nodes, setNodes] = useState<FlatNode[]>([]);
     const [config, setConfig] = useState<WorkflowDetail["config"] | null>(null);
+    const [llmModels, setLlmModels] = useState<Array<{ id: string; qualifiedId: string; channel: string }>>([]);
+    const [llmDefault, setLlmDefault] = useState("");
+    const [llmProbe, setLlmProbe] = useState("");
+    const [llmPreview, setLlmPreview] = useState<{ prompt: string; params: Record<string, unknown>; notes: string; ms: number; error?: string } | null>(null);
+    const [llmBusy, setLlmBusy] = useState<"" | "preview" | "fields">("");
     const [dirty, setDirty] = useState(false);
     const [saving, setSaving] = useState(false);
     const [tab, setTab] = useState("fields");
@@ -168,10 +174,74 @@ export function WorkflowPage() {
         if (tab === "history") loadHistory();
     }, [tab, loadHistory]);
 
+    useEffect(() => {
+        api.llmState()
+            .then((value) => {
+                setLlmModels(value.models);
+                setLlmDefault(value.settings.defaultModel);
+            })
+            .catch(() => undefined);
+    }, []);
+
     const update = (change: Partial<WorkflowDetail["config"]>) => {
         setConfig((current) => (current ? { ...current, ...change } : current));
         setDirty(true);
     };
+    const runLlmPreview = () => {
+        if (!llmProbe.trim()) { message.warning("先写一段提示词再试跑"); return; }
+        setLlmBusy("preview");
+        api.llmPreview(name, { prompt: llmProbe.trim(), ...(config?.llm?.model ? { model: config.llm.model } : {}) })
+            .then((value) => {
+                const compiled = value.compiled;
+                setLlmPreview({
+                    prompt: compiled.prompt,
+                    params: compiled.params,
+                    notes: compiled.notes,
+                    ms: compiled.llm?.ms ?? 0,
+                    ...(compiled.llm?.error ? { error: compiled.llm.error } : {}),
+                });
+            })
+            .catch((error: Error) => message.error(error.message))
+            .finally(() => setLlmBusy(""));
+    };
+
+    const runLlmFields = () => {
+        setLlmBusy("fields");
+        api.llmFields(name, { ...(config?.llm?.model ? { model: config.llm.model } : {}) })
+            .then((value) => {
+                if (value.llm?.error) { message.error(`分析失败：${value.llm.error}`); return; }
+                if (!value.fields.length) { message.info("模型没给出新字段"); return; }
+                Modal.confirm({
+                    title: `LLM 建议 ${value.fields.length} 个字段（${value.llm?.ms ?? 0}ms）`,
+                    width: 720,
+                    content: (
+                        <Table
+                            size="small"
+                            rowKey={(row) => `${row.node}.${row.input}`}
+                            pagination={false}
+                            dataSource={value.fields}
+                            columns={[
+                                { title: "节点", dataIndex: "node", width: 80 },
+                                { title: "输入", dataIndex: "input", width: 140 },
+                                { title: "名称", dataIndex: "name", width: 110 },
+                                { title: "类型", dataIndex: "type", width: 90 },
+                                { title: "角色", dataIndex: "role", width: 110, render: (role?: string) => role ?? "—" },
+                                { title: "理由", dataIndex: "reason", ellipsis: true },
+                            ]}
+                        />
+                    ),
+                    okText: "应用这些字段",
+                    onOk: async () => {
+                        const applied = await api.llmFields(name, { ...(config?.llm?.model ? { model: config.llm.model } : {}), apply: true });
+                        message.success(`已加入 ${applied.added ?? 0} 个字段，当前共 ${applied.fieldCount ?? 0} 个`);
+                        load();
+                    },
+                });
+            })
+            .catch((error: Error) => message.error(error.message))
+            .finally(() => setLlmBusy(""));
+    };
+
     const updateField = (index: number, change: Partial<WorkflowFieldCfg>) => {
         if (!config) return;
         update({ fields: config.fields.map((field, at) => (at === index ? { ...field, ...change } : field)) });
@@ -915,6 +985,83 @@ export function WorkflowPage() {
                             ]}
                         />
                     </Space>
+                </Space>
+            </Card>
+
+            <Card
+                size="small"
+                title={(
+                    <Space size={8}>
+                        <span>LLM 前置解析</span>
+                        <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                            开启后先让文字模型把输入编译成「优化提示词 + 字段值」再执行
+                        </Typography.Text>
+                    </Space>
+                )}
+                extra={(
+                    <Switch
+                        checked={Boolean(config.llm?.enabled)}
+                        onChange={(enabled) => update({
+                            llm: { ...(config.llm ?? {}), enabled, ...(config.llm?.model ? { model: config.llm.model } : {}) },
+                        })}
+                    />
+                )}
+            >
+                <Space direction="vertical" size={8} style={{ width: "100%" }}>
+                    <Space size={12} wrap>
+                        <Space size={4}>
+                            <Typography.Text type="secondary">模型</Typography.Text>
+                            <Select
+                                allowClear
+                                style={{ width: 260 }}
+                                placeholder={llmDefault ? `跟随全局默认（${llmDefault}）` : "先接入文字模型"}
+                                value={config.llm?.model}
+                                onChange={(model) => update({ llm: { ...(config.llm ?? { enabled: false }), enabled: Boolean(config.llm?.enabled), model: model ?? undefined } })}
+                                options={llmModels.map((item) => ({ value: item.qualifiedId, label: `${item.id}（${item.channel}）` }))}
+                            />
+                        </Space>
+                        <Space size={4}>
+                            <Typography.Text type="secondary">额外指令</Typography.Text>
+                            <Input
+                                style={{ width: 320 }}
+                                placeholder="例如：必须保留服装颜色，风格偏写实"
+                                value={config.llm?.instructions ?? ""}
+                                onChange={(event) => update({ llm: { ...(config.llm ?? { enabled: false }), enabled: Boolean(config.llm?.enabled), instructions: event.target.value } })}
+                            />
+                        </Space>
+                        <Button size="small" loading={llmBusy === "fields"} onClick={runLlmFields}>LLM 分析字段</Button>
+                    </Space>
+                    <Space size={8} wrap>
+                        <Input
+                            style={{ width: 460 }}
+                            placeholder="试跑：写一句用户会怎么说话"
+                            value={llmProbe}
+                            onChange={(event) => setLlmProbe(event.target.value)}
+                            onPressEnter={runLlmPreview}
+                        />
+                        <Button size="small" loading={llmBusy === "preview"} onClick={runLlmPreview}>试跑解析</Button>
+                        <Typography.Text type="secondary" style={{ fontSize: 11 }}>只跑解析，不执行工作流</Typography.Text>
+                    </Space>
+                    {llmPreview ? (
+                        <Alert
+                            type={llmPreview.error ? "warning" : "success"}
+                            showIcon
+                            message={llmPreview.error ? `降级：${llmPreview.error}` : `优化后（${llmPreview.ms}ms）`}
+                            description={(
+                                <Space direction="vertical" size={4} style={{ width: "100%" }}>
+                                    <Typography.Paragraph style={{ marginBottom: 0, fontSize: 12 }} copyable={{ text: llmPreview.prompt }}>
+                                        {llmPreview.prompt}
+                                    </Typography.Paragraph>
+                                    {Object.keys(llmPreview.params).length ? (
+                                        <Typography.Text code style={{ fontSize: 11 }}>
+                                            {JSON.stringify(llmPreview.params, null, 0)}
+                                        </Typography.Text>
+                                    ) : null}
+                                    {llmPreview.notes ? <Typography.Text type="secondary" style={{ fontSize: 11 }}>{llmPreview.notes}</Typography.Text> : null}
+                                </Space>
+                            )}
+                        />
+                    ) : null}
                 </Space>
             </Card>
 

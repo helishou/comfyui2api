@@ -188,6 +188,8 @@ POST /v1/images/generations  { "model": "2.1", "prompt": "猫", "dry_run": true,
 | 调试模式开关 / 命中日志 | `GET|PUT /api/debug`、`GET|DELETE /api/debug/logs`、`POST /api/debug/preview` | 引擎独有 |
 | 文字模型渠道 | `GET|POST /api/text-channels`、`PUT|DELETE /api/text-channels/{id}`、`POST /api/text-channels/{id}/models|test` | 引擎独有 |
 | 文字模型转发 | `POST /v1/chat/completions`（支持 `stream`） | OpenAI 兼容 |
+| LLM 前置解析 | `GET|PUT /api/llm`、`PUT /api/workflows/{name}/llm`、`POST /api/workflows/{name}/llm/preview` | 引擎独有 |
+| LLM 分析字段 | `POST /api/workflows/{name}/llm/fields`（`apply:true` 才写回） | 引擎独有 |
 | 从 ComfyUI 导入 | `POST /api/workflows/import-comfyui` | 会记 `source{instance, relativePath, syncedSha256}`，同一来源重复导入复用条目 |
 | 来源状态 | `GET /api/workflows/{name}` 的 `source.syncState` | `current / changed / missing`，现场比 sha256 |
 | 从 ComfyUI 同步 | `POST /api/workflows/{name}/sync-comfyui` | 重新读原图，保留字段配置与模型绑定 |
@@ -688,3 +690,48 @@ curl http://127.0.0.1:8300/v1/chat/completions -H 'content-type: application/jso
 - 上游 401/403 折成 502（避免客户端以为自己 key 错）；上游不可达 → 502 `upstream_unreachable`
 - 「调试」页打开 mock 时 `/v1/chat/completions` 也回假回复，不会打到上游
 - apiKey 只存 `runtime_settings.text.channels`，对外一律 `sk-…1234` 形式掩码
+
+## LLM 前置解析（可选，逐工作流）
+
+工作流可以开一个开关：生成前先让**文字模型**把用户的自然语言编译成「优化后的提示词 + 字段值」，再执行工作流。
+
+```bash
+# 打开（model 可省略，跟随全局默认）
+curl -X PUT http://127.0.0.1:8300/api/workflows/custom%2FKrea2%E6%96%87%E7%94%9F%E5%9B%BE.json/llm \
+  -H 'content-type: application/json' \
+  -d '{"enabled":true,"model":"cc-proxy::deepseek/deepseek-v4.1-flash","instructions":"必须保留服装颜色"}'
+
+# 试跑：只跑解析，不执行工作流
+curl -X POST http://127.0.0.1:8300/api/workflows/<name>/llm/preview \
+  -H 'content-type: application/json' -d '{"prompt":"画个穿红裙的女孩在雨夜街头回头"}'
+
+# 全局默认（不配的话取第一个文字模型）
+curl -X PUT http://127.0.0.1:8300/api/llm -H 'content-type: application/json' \
+  -d '{"defaultModel":"deepseek/deepseek-v4.1-flash","timeoutMs":12000}'
+```
+
+行为要点：
+
+- **合并顺序**：LLM 给的参数 < 用户显式参数（用户写的更具体，不被模型改掉）。提示词默认被优化版替换，传 `keep_prompt: true` 保留原文。
+- **输出必须是 JSON**：请求带 `response_format:{type:"json_object"}`，system 里限死 schema `{"prompt","params","notes"}`；解析时还会剥 ```json 代码块、从解释文字里抠第一个对象。
+- **params 会被校验**：只接受工作流真实存在的字段（id / 名称 / 输入名都能寻址），数字检查 `min/max`，dropdown 检查 `options`，别的全丢——模型编造字段进不去。
+- **失败只降级**：没配模型、上游超时、JSON 坏 → 用原始提示词照常生成，响应里带 `llm.error` 说明原因。
+- **速度**：默认 12s 超时、`max_tokens 600`、提示词要求 300 字以内；同一（模型 + 提示词 + 字段签名）在进程内缓存 10 分钟，重复点发送不重复烧钱。实测 deepseek-v4.1-flash 编译一条中文提示词 3.4–5.5s。
+- 响应里多一个 `llm` 字段：`{model, ms, cached, prompt, params, notes, error?}`，`dry_run: true` 也能看到（不跑图）。
+
+## LLM 分析字段（导入时用）
+
+```bash
+# 只看建议
+curl -X POST http://127.0.0.1:8300/api/workflows/<name>/llm/fields \
+  -H 'content-type: application/json' -d '{"maxFields":8}'
+
+# 直接写回字段配置（不重复已有 node.input）
+curl -X POST http://127.0.0.1:8300/api/workflows/<name>/llm/fields \
+  -H 'content-type: application/json' -d '{"maxFields":8,"apply":true}'
+```
+
+- 喂给模型的是压缩后的节点清单（`id | class_type | 输入名=示例值`，最多 45 个节点），要它挑出「值得暴露的参数」并给出 `name/type/role/default/options/reason`。
+- 返回的 `node.input` 必须真实存在（用图的输入表校验），编造的直接丢；`type` 只允许 text/number/slider/boolean/dropdown/image/audio/video，`role` 只允许标准角色表里的值。
+- 这是一次性配置操作，不进热路径，超时给到 30s（实测 331 节点级工作流约 10s）。控制台工作流详情页有「LLM 分析字段」按钮：先弹建议表，确认后才写回。
+- 控制台对应卡片：工作流详情页「LLM 前置解析」（开关 / 模型 / 额外指令 / 试跑解析 / LLM 分析字段）。

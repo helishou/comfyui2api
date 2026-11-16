@@ -151,6 +151,20 @@ export type WorkflowField = {
 
 export type WorkflowRunTarget = "local" | "cloud" | "hybrid";
 
+/**
+ * 工作流的 LLM 前置解析配置。
+ * enabled=true 时，生成前先用文字模型把用户输入编译成「优化提示词 + 字段值」，再执行工作流。
+ */
+export type WorkflowLlmConfig = {
+    enabled: boolean;
+    /** 文字模型（`模型名` 或 `渠道名::模型名`）；留空用全局默认 */
+    model?: string;
+    /** 额外指令（风格偏好、必须保留的元素等） */
+    instructions?: string;
+    timeoutMs?: number;
+    maxOutputTokens?: number;
+};
+
 export type WorkflowConfig = {
     title: string;
     backend: string;
@@ -176,6 +190,8 @@ export type WorkflowConfig = {
     runningHubProfileId?: string;
     /** 运行位置：本地 ComfyUI / 云端 RunningHub / 两者自动（本地并发占满时上云）。 */
     runTarget?: WorkflowRunTarget;
+    /** LLM 前置解析（可选）。null = 明确关闭，undefined = 没配过。 */
+    llm?: WorkflowLlmConfig | null;
 };
 
 export type WorkflowConfigRow = {
@@ -186,6 +202,8 @@ export type WorkflowConfigRow = {
     outputNodesJson: string;
     /** 预览桥节点 id；空串表示未选择。 */
     previewNodeId: string;
+    /** LLM 前置解析配置 JSON；空串表示未配置。 */
+    llmJson: string;
     /** 时长输入目标的原始 JSON；空串表示未配置（含显式清空）。 */
     durationTargetJson: string;
 };
@@ -194,7 +212,7 @@ export type WorkflowConfigPatch = {
     title?: string; backend?: string; description?: string; operation?: string;
     fieldsJson?: string; mediaInputsJson?: string; miniCardsJson?: string;
     runningHubProfileId?: string; runTarget?: string; outputNodesJson?: string; previewNodeId?: string;
-    durationTargetJson?: string;
+    durationTargetJson?: string; llmJson?: string;
 };
 
 /**

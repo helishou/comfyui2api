@@ -165,6 +165,15 @@ export type WorkflowPackage = {
     config: WorkflowConfig;
 };
 
+/** 配置里的 JSON 列可能被手改成坏数据：读不回来就当没配，不要让整条配置炸掉。 */
+function safeJson(text: string): unknown {
+    try {
+        return JSON.parse(text);
+    } catch {
+        return null;
+    }
+}
+
 function workflowDir(): string {
     const dirs = engineDirs();
     return dirs.workflowsDir ?? path.join(dirs.dataDir, "workflows");
@@ -413,6 +422,10 @@ export class WorkflowStore {
             // 预览桥节点：没带沿用旧值，显式传 '' 表示清空选择。
             previewNodeId: config.previewNodeId === undefined ? undefined : config.previewNodeId,
             // 时长输入节点：没带沿用旧值；显式 null 表示清空（存空串）。
+            // LLM 前置解析：undefined = 沿用旧值；null = 显式关闭（存空串）；对象 = 存 JSON
+            llmJson: config.llm === undefined
+                ? undefined
+                : config.llm === null ? "" : JSON.stringify(config.llm),
             durationTargetJson: config.durationTarget === undefined
                 ? undefined
                 : config.durationTarget ? JSON.stringify(config.durationTarget) : "",
@@ -473,6 +486,7 @@ export class WorkflowStore {
                 miniCards: JSON.parse(row.miniCardsJson),
                 ...(row.runningHubProfileId ? { runningHubProfileId: row.runningHubProfileId } : {}),
                 ...(row.runTarget && row.runTarget !== "local" ? { runTarget: row.runTarget as WorkflowConfig["runTarget"] } : {}),
+                ...(row.llmJson ? { llm: safeJson(row.llmJson) as WorkflowConfig["llm"] } : {}),
                 // 空串 = 从未配置过（前端据此默认勾选链路末端的输出节点）；'[]' = 用户显式清空，要如实返回空数组。
                 ...(row.outputNodesJson ? { outputNodes: parseOutputNodes(row.outputNodesJson) } : {}),
                 // 空串 = 用户显式关闭预览；字段缺失 = 从未配置（前端据此推荐唯一的预览桥）。
