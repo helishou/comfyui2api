@@ -54,6 +54,46 @@ export function mediaUrl(url: string): string {
 
 export type ExposedModel = { id: string; title?: string; capability?: string; driver?: string; channel?: string };
 
+/** 模型字段规格（引擎 /v1/models/{id} 的 parameter_spec） */
+export type ModelFieldSpec = {
+    id: string;
+    name: string;
+    type: string;
+    node?: string | null;
+    input?: string | null;
+    default?: unknown;
+    required?: boolean;
+    is_prompt?: boolean;
+    options?: string[];
+    min?: number;
+    max?: number;
+    step?: number;
+};
+
+export type StandardRoleRow = {
+    role: string;
+    label: string;
+    openai_param?: string | null;
+    bound: boolean;
+    field?: string | null;
+    field_name?: string | null;
+    via?: string | null;
+};
+
+export type ExposedModelDetail = {
+    id: string;
+    title?: string;
+    capability?: string;
+    driver?: string;
+    channel?: string;
+    fields?: Array<{ id: string; name?: string; type?: string; node?: string; input?: string; default?: unknown; isPrompt?: boolean; role?: string }>;
+    parameter_spec?: ModelFieldSpec[];
+    standard_params?: { supported: string[]; missing: string[]; roles: StandardRoleRow[] };
+    media_inputs?: { images: string[]; videos: string[]; audios: string[] };
+    image_input?: { counts?: unknown[]; field_ids?: string[] };
+    run_target?: string;
+};
+
 export type TextChannel = {
     id: string;
     name: string;
@@ -304,6 +344,7 @@ export const api = {
     },
     /** 试用页要用「客户端看到的」模型列表，所以直接打 /v1/models，不走 /api/models。 */
     exposedModels: () => call<{ object: string; data: ExposedModel[] }>("/v1/models"),
+    exposedModelDetail: (id: string) => call<ExposedModelDetail>(`/v1/models/${encodeURIComponent(id)}`),
     textChannels: () => call<{ data: TextChannel[] }>("/api/text-channels"),
     createTextChannel: (payload: { name: string; baseUrl: string; apiKey?: string; models?: string[] }) =>
         call<{ channel: TextChannel; modelsError: string | null }>("/api/text-channels", { method: "POST", body: JSON.stringify(payload) }),
