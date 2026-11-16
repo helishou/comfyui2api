@@ -72,11 +72,7 @@ def main() -> int:
     workflow_channels = [channel for channel in targets if channel.get("kind") == "comfyui"]
     # kind=hermes 是画布导演 agent 的通道（baseUrl 常指向 api.openai.com 但模型 id 是网关虚拟名），
     # 不是媒体模型来源，转发过去只会 404，跳过。
-    upstream_channels = [
-        channel
-        for channel in targets
-        if channel.get("kind") not in ("comfyui", "hermes") and channel.get("baseUrl") and (channel.get("models") or [])
-    ]
+    upstream_channels = []  # 引擎不再转发上游 OpenAI；下面的原逻辑保留但恒为空
     if not workflow_channels and not upstream_channels:
         raise SystemExit("没有可同步的渠道（既没有 kind=comfyui，也没有带 baseUrl 的 api/local/hermes 渠道）")
 
