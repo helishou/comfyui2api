@@ -61,6 +61,10 @@ function samplerTextTargets(graph: ApiGraph) {
     return { positive, negative };
 }
 
+/** 分辨率/尺寸选择节点：值形如 "1:1 (Square)" 或 "1920x1080 (16:9)"。 */
+const RESOLUTION_CLASS = /ResolutionSelector|ResolutionSelect|ImageSize|Resolution|AspectRatioSelector/i;
+const RATIO_VALUE = /^\s*(\d{1,2}\s*:\s*\d{1,2}|\d{3,5}\s*[x×]\s*\d{3,5})/i;
+
 const ROLE_LABELS: Record<string, string> = {
     prompt: "提示词",
     negative_prompt: "负面提示词",
@@ -71,6 +75,7 @@ const ROLE_LABELS: Record<string, string> = {
     cfg: "CFG",
     fps: "帧率",
     frames: "帧数",
+    size_option: "尺寸",
 };
 
 export function suggestStandardFields(graph: ApiGraph, fields: WorkflowField[]): SuggestedField[] {
@@ -166,6 +171,17 @@ export function suggestStandardFields(graph: ApiGraph, fields: WorkflowField[]):
         }
         if (literalNumber(node, "cfg") !== null) {
             add({ role: "cfg", node: id, input: "cfg", type: "number", name: ROLE_LABELS.cfg, reason: `${node.class_type}.cfg`, confidence: 0.85 });
+        }
+    }
+
+    // 3.5) 尺寸下拉（ResolutionSelector 这类）：值形如 "1:1 (Square)" / "1920x1080 (16:9)"
+    const resolutionNode = Object.entries(graph).find(([, node]) => RESOLUTION_CLASS.test(node.class_type ?? "")
+        && Object.values(node.inputs ?? {}).some((value) => typeof value === "string" && RATIO_VALUE.test(value)));
+    if (resolutionNode) {
+        const [nodeId, node] = resolutionNode;
+        const input = Object.entries(node.inputs ?? {}).find(([, value]) => typeof value === "string" && RATIO_VALUE.test(String(value)))?.[0];
+        if (input) {
+            add({ role: "size_option", node: nodeId, input, type: "dropdown", name: ROLE_LABELS.size_option, reason: `${node.class_type}.${input}`, confidence: 0.8 });
         }
     }
 

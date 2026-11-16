@@ -155,8 +155,13 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
                 }
                 const fields = [...(detail.config?.fields ?? [])];
                 const added: Array<{ id: string; role: string; node: string; input: string }> = [];
+                // 下拉字段（分辨率选择器这类）必须带选项，否则 OpenAI 的 size 翻不成具体值。
+                const comboOptions: Record<string, Record<string, string[]>> = suggestions.some((item) => item.type === "dropdown")
+                    ? await engine.workflows.getComboOptions(target, engine.bridge).catch(() => ({}))
+                    : {};
                 for (const suggestion of suggestions) {
                     const id = fieldIdFor(suggestion.role, fields);
+                    const options = comboOptions?.[suggestion.node]?.[suggestion.input];
                     fields.push({
                         id,
                         node: suggestion.node,
@@ -164,6 +169,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
                         name: suggestion.name,
                         type: suggestion.type,
                         role: suggestion.role,
+                        ...(options?.length ? { options } : {}),
                     } as WorkflowConfig["fields"][number]);
                     added.push({ id, role: suggestion.role, node: suggestion.node, input: suggestion.input });
                 }

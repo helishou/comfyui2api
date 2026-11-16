@@ -191,8 +191,18 @@ export function applyStandardParams(fields: WorkflowField[], request: Record<str
             const h = asNumber(height, size.height);
             if (w !== null) put("size.width", width, w);
             if (h !== null) put("size.height", height, h);
+            // 有些工作流把宽高放在「使用自定义分辨率 / Use custom resolution」开关后面：
+            // 只写宽高不打开开关等于没写，画面还是走 Resolution 下拉的默认值。
+            for (const gate of fields) {
+                if (gate.type !== "boolean") continue;
+                if (!/custom|自定义|手动|manual|enable|启用/i.test(`${gate.name ?? ""} ${gate.id}`)) continue;
+                put("size.gate", gate, true);
+            }
         } else if (sizeOption?.options?.length) {
-            const option = pickSizeOption(sizeOption.options, size.width, size.height);
+            // 选项可能是「1920x1080 (16:9)」这种带像素的，也可能只是「16:9 (Widescreen)」，
+            // 两种都要能翻——否则 ResolutionSelector 这类节点会白拿一个下拉却永远匹配不上。
+            const option = pickSizeOption(sizeOption.options, size.width, size.height)
+                ?? pickAspectOption(sizeOption.options, size.width, size.height);
             if (option) put("size", sizeOption, option);
             else skip("size", `${sizeOption.name} 的选项里没有接近 ${size.width}x${size.height} 的值`);
         } else if (aspect?.options?.length) {

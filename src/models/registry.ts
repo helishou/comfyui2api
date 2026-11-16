@@ -60,7 +60,10 @@ function asEntry(value: unknown): EngineModelEntry | null {
     const record = value as Record<string, unknown>;
     if (typeof record.id !== "string" || typeof record.name !== "string") return null;
     const workflows = Array.isArray(record.workflows) ? record.workflows.map(String).filter(Boolean) : [];
-    const driver = record.driver === "openai" ? "openai" : "comfyui";
+    // 引擎只做一件事：把 ComfyUI 工作流包成 OpenAI 风格接口。
+    // OpenAI 上游转发已移除，旧数据里的 driver=openai 记录读入即丢弃。
+    if (record.driver === "openai" || record.endpoint) return null;
+    const driver = "comfyui" as "comfyui" | "openai";
     const endpointRaw = record.endpoint as Record<string, unknown> | undefined;
     // 上游模型可以没有 workflows（纯 API 模型），但必须有 endpoint
     if (!workflows.length && driver !== "openai") return null;
@@ -156,10 +159,10 @@ export function listModelEntries(engine: Engine): EngineModelEntry[] {
 export function createModel(engine: Engine, payload: ModelPatch & { name?: string; workflows?: string[] }): EngineModelEntry {
     const name = String(payload.name ?? "").trim();
     const workflows = (payload.workflows ?? []).map(String).filter(Boolean);
-    const driver = payload.driver === "openai" ? "openai" : "comfyui";
+    if (payload.driver === "openai" || payload.endpoint) throw new Error("执行引擎不再支持 OpenAI 上游转发，只能建 ComfyUI 工作流模型");
+    const driver = "comfyui" as "comfyui" | "openai";
     if (!name) throw new Error("模型名不能为空");
     if (driver === "comfyui" && !workflows.length) throw new Error("至少要绑定一个工作流");
-    if (driver === "openai" && !payload.endpoint?.baseUrl) throw new Error("OpenAI 上游模型必须给 endpoint.baseUrl");
     const existing = readRegistry(engine.settings);
     if (existing.some((model) => model.name === name)) throw new Error(`模型名已存在：${name}`);
     const now = new Date().toISOString();
@@ -230,10 +233,20 @@ export function resolveModel(engine: Engine, value: unknown, referenceCount = 0)
     if (!raw) return { ok: false, reason: "not_found", scenario };
     const model = readRegistry(engine.settings).find((entry) => entry.name === raw || entry.alias === raw);
     if (!model) return { ok: false, reason: "not_found", scenario };
-    const workflow = model.routing?.[scenario] ?? model.workflows[0];
+    let workflow = model.routing?.[scenario] ?? model.workflows[0];
+    let effective = scenario;
+    // 只带 1 张参考图，但工作流声明了多个图片槽（只登记了 multi）时，允许降级到 multi：
+    // 少给一张参考图不应该直接判死，未映射的槽维持工作流默认值。
+    if (workflow === ROUTE_UNSUPPORTED && scenario === "single") {
+        const multi = model.routing?.multi;
+        if (multi && multi !== ROUTE_UNSUPPORTED) {
+            workflow = multi;
+            effective = "multi";
+        }
+    }
     if (!workflow) return { ok: false, reason: "no_workflow", scenario };
     if (workflow === ROUTE_UNSUPPORTED) return { ok: false, reason: "unsupported", scenario };
-    return { ok: true, model, workflow, scenario, params: model.params?.[scenario] ?? {} };
+    return { ok: true, model, workflow, scenario: effective, params: model.params?.[effective] ?? {} };
 }
 
 export function capabilityOf(outputs: Array<{ id: string; classType: string }>): ModelCapability {
@@ -304,6 +317,7 @@ export async function buildModelViews(engine: Engine): Promise<ModelView[]> {
                 : null;
             fieldCount = detail.config.fields?.length ?? 0;
         }
+        const missingFiles = model.workflows.filter((name) => !workflowNames.has(name));
         views.push({
             ...model,
             capability_resolved: capability,
@@ -312,12 +326,13 @@ export async function buildModelViews(engine: Engine): Promise<ModelView[]> {
                 single: model.routing?.single ?? model.workflows[0] ?? null,
                 multi: model.routing?.multi ?? model.workflows[0] ?? null,
             },
-            missing: model.workflows.filter((name) => !workflowNames.has(name)),
+            missing: missingFiles,
             inputs,
             duration,
             output_nodes: outputNodes,
             field_count: fieldCount,
-            exposed: model.exposed !== false,
+            // 绑定的工作流一个都不在 = 这个模型必然跑不起来：即便用户没手动关，也不对外暴露
+            exposed: model.exposed !== false && missingFiles.length < model.workflows.length,
         });
     }
     return views;

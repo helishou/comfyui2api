@@ -13,7 +13,6 @@ import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-convers
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { handleControlApi } from "./control-api.js";
 import { buildModelViews, listModelEntries, publicModel, resolveModel } from "../models/registry.js";
-import { UpstreamError, formDataOf, proxyBinary, proxyJson, proxyStream, resolveUpstreamModel } from "../runtime/openai-upstream.js";
 import { CONSOLE_HTML } from "./console.js";
 
 /** 前端构建产物：`npm run build:web` 生成 `<包>/dist/web`，serve 直接托管。 */
@@ -170,6 +169,22 @@ async function parseRequest(req: http.IncomingMessage): Promise<{ json: Record<s
     }
 }
 
+/**
+ * 文件名不能原样进 header：非 ASCII（中文/全角）会让 Node 抛
+ * ERR_INVALID_CHAR 并返回 500。降级成 ASCII 兜底 + RFC 5987 的 filename*，
+ * 浏览器仍能拿到正确的中文名。
+ */
+function contentDispositionOf(filename: string | null | undefined, fallback = "download.bin") {
+    const raw = String(filename || fallback);
+    const stripped = raw.split("\r").join("_").split("\n").join("_").split('"').join("_").split("\\").join("_");
+    let ascii = "";
+    for (const ch of stripped) {
+        const code = ch.codePointAt(0) ?? 0;
+        ascii += code >= 0x20 && code <= 0x7e ? ch : "_";
+    }
+    return `attachment; filename="${ascii || fallback}"; filename*=UTF-8''${encodeURIComponent(stripped)}`;
+}
+
 function baseUrlOf(req: http.IncomingMessage) {
     const host = req.headers.host || "127.0.0.1";
     const proto = (req.headers["x-forwarded-proto"] as string) || "http";
@@ -188,11 +203,19 @@ async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 
 
     const resolved = resolveModel(engine, name, referenceCount);
     if (resolved.ok) {
-        const detail = await engine.workflows.get(resolved.workflow);
-        return { detail, params: resolved.params };
+        try {
+            const detail = await engine.workflows.get(resolved.workflow);
+            return { detail, params: resolved.params };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (/not found/i.test(message)) {
+                throw new HttpError(404, `模型「${name}」绑定的工作流不存在：${resolved.workflow}（文件可能被改名或删除，请在引擎里重新绑定或删除该模型）`, { code: "workflow_missing" });
+            }
+            throw error;
+        }
     }
     if (resolved.reason === "unsupported") {
-        throw new HttpError(400, `模型「${name}」不支持 ${resolved.scenario} 场景输入`, { code: "route_unsupported" });
+        throw new HttpError(400, `模型「${name}」是图生图模型：这次请求没有带输入素材（${resolved.scenario} 场景），请提供参考图后再提交`, { code: "route_unsupported" });
     }
     for (const candidate of [name, `${name}.json`]) {
         try { return { detail: await engine.workflows.get(candidate), params: {} }; } catch { /* 继续尝试下一个候选 */ }
@@ -251,10 +274,25 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * 模型详情：客户端（画布）不再需要自己转换工作流图或推断图片槽位，
  * 直接读这里的能力描述即可——这是「只走协议」的关键一步。
  */
+/** 字段没声明默认值时，回落到工作流图里那个输入的字面量（节点实际用的值）。 */
+function graphLiteralOf(workflow: Record<string, unknown>, node?: string, input?: string): unknown {
+    if (!node || !input) return undefined;
+    const target = workflow[node] as { inputs?: Record<string, unknown> } | undefined;
+    const value = target?.inputs?.[input];
+    return typeof value === "number" || typeof value === "string" || typeof value === "boolean" ? value : undefined;
+}
+
 export function modelDetailOf(detail: WorkflowDetail) {
     const raw = detail.workflow as Record<string, unknown>;
     const workflow = Array.isArray(raw.nodes) ? convertComfyWorkflowToApi(raw) : raw;
-    const fields = detail.config?.fields ?? [];
+    const configured = detail.config?.fields ?? [];
+    // 没有默认值的字段（例如 std_seed / std_steps / std_cfg）用图里的实际值兜底，
+    // 否则客户端面板只能显示空格子，用户不知道这个模型当前是什么参数。
+    const fields = configured.map((field) => {
+        if (field.default !== undefined && field.default !== null && field.default !== "") return field;
+        const literal = graphLiteralOf(workflow, field.node, field.input);
+        return literal === undefined ? field : { ...field, default: literal };
+    });
     const media = workflowMediaInputs(workflow, fields, detail.config?.outputNodes);
     return {
         // OpenAI 的 Model 对象必备字段（SDK 会校验）：object / created / owned_by
@@ -389,33 +427,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             res.writeHead(apiResult.status, {
                 "content-type": apiResult.mimeType,
                 "content-length": String(apiResult.raw.length),
-                ...(apiResult.filename ? { "content-disposition": `attachment; filename="${apiResult.filename}"` } : {}),
+                ...(apiResult.filename ? { "content-disposition": contentDispositionOf(apiResult.filename) } : {}),
             });
             return res.end(apiResult.raw);
-        }
-
-        // OpenAI 兼容上游模型（画布 ai.config 里 kind=api/local/hermes 那些）：原样转发，不二次翻译
-        if (path === "/v1/chat/completions" && method === "POST") {
-            const { json } = await parseRequest(req);
-            const upstream = resolveUpstreamModel(engine, json.model);
-            if (!upstream) {
-                const known = listModelEntries(engine).find((model) => model.name === String(json.model ?? "") || model.alias === String(json.model ?? ""));
-                throw known
-                    ? new HttpError(400, `模型「${known.name}」是工作流模型，不支持 /v1/chat/completions（图片走 /v1/images/generations，视频走 /v1/videos，音频走 /v1/audio/speech）`, {
-                          code: "not_a_chat_model",
-                      })
-                    : new HttpError(404, `没有这个模型：${String(json.model ?? "")}`, { code: "model_not_found" });
-            }
-            if (json.stream === true) {
-                res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
-                const result = await proxyStream(upstream, "/chat/completions", json, (chunk) => res.write(chunk));
-                if (result.errorText) res.write(`data: ${JSON.stringify({ error: { message: result.errorText } })}
-
-`);
-                return res.end();
-            }
-            const proxied = await proxyJson(upstream, "/chat/completions", json);
-            return send(res, proxied.status, proxied.body);
         }
 
         if (path === "/v1/models" && method === "GET") {
@@ -427,40 +441,13 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         const modelMatch = /^\/v1\/models\/(.+)$/.exec(path);
         if (modelMatch && method === "GET") {
             const id = decodeURIComponent(modelMatch[1]);
-            const upstream = resolveUpstreamModel(engine, id);
-            if (upstream) {
-                return send(res, 200, {
-                    object: "model",
-                    created: 0,
-                    owned_by: "media-engine",
-                    id: upstream.model.alias || upstream.model.name,
-                    capability: upstream.model.capability ?? "workflow",
-                    driver: "openai",
-                    upstream: { base_url: upstream.endpoint.baseUrl, model: upstream.upstreamModel, api_format: upstream.endpoint.apiFormat ?? "openai" },
-                    fields: [],
-                    image_input: { counts: [0], field_ids: [] },
-                });
-            }
             const { detail } = await resolveWorkflow(engine, id);
             return send(res, 200, modelDetailOf(detail));
         }
 
         if ((path === "/v1/images/generations" || path === "/v1/images/edits") && method === "POST") {
             const { json, uploads } = await parseRequest(req);
-            const upstream = resolveUpstreamModel(engine, json.model);
-            if (upstream) {
-                if (path.endsWith("/edits")) {
-                    const form = formDataOf(
-                        { ...json, model: upstream.upstreamModel },
-                        uploads.map((upload) => ({ blob: new Blob([upload.data as unknown as BlobPart], { type: upload.mimeType }), name: upload.name })),
-                    );
-                    const proxied = await proxyBinary(upstream, "/images/edits", { body: form });
-                    res.writeHead(proxied.status, { "content-type": proxied.contentType, "content-length": String(proxied.bytes.length) });
-                    return res.end(proxied.bytes);
-                }
-                const proxied = await proxyJson(upstream, "/images/generations", json);
-                return send(res, proxied.status, proxied.body);
-            }
+
             const resolved = await resolveWorkflow(engine, json.model, uploads.length);
             const detail = resolved.detail;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
@@ -513,9 +500,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
         if (path === "/v1/videos" && method === "POST") {
             const { json, uploads } = await parseRequest(req);
-            if (resolveUpstreamModel(engine, json.model)) {
-                throw new HttpError(501, "上游 OpenAI 兼容模型暂不支持 /v1/videos（各家异步格式不一致，需要逐家适配）", { code: "upstream_video_unsupported" });
-            }
+            
             const resolved = await resolveWorkflow(engine, json.model, uploads.length);
             const detail = resolved.detail;
             const clientId = `media-engine-${crypto.randomUUID()}`;
@@ -551,7 +536,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 res.writeHead(200, {
                     "content-type": file?.mimeType ?? "video/mp4",
                     "content-length": String(bytes.length),
-                    "content-disposition": `attachment; filename="${videoFileName(first?.filename, file?.mimeType)}"`,
+                    "content-disposition": contentDispositionOf(videoFileName(first?.filename, file?.mimeType)),
                 });
                 return res.end(bytes);
             }
@@ -576,17 +561,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
         if (path === "/v1/audio/speech" && method === "POST") {
             const { json, uploads } = await parseRequest(req);
-            const upstream = resolveUpstreamModel(engine, json.model);
-            if (upstream) {
-                const payload = Buffer.from(JSON.stringify({ ...json, model: upstream.upstreamModel }), "utf8");
-                const proxied = await proxyBinary(upstream, "/audio/speech", { body: payload, contentType: "application/json" });
-                res.writeHead(proxied.status, {
-                    "content-type": proxied.contentType,
-                    "content-length": String(proxied.bytes.length),
-                    ...(proxied.status >= 400 ? {} : { "x-upstream-model": upstream.upstreamModel }),
-                });
-                return res.end(proxied.bytes);
-            }
+
             const resolved = await resolveWorkflow(engine, json.model, uploads.length);
             const detail = resolved.detail;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
@@ -659,18 +634,23 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
     const server = http.createServer((req, res) => {
         route(req, res).catch((error) => {
-            const status = error instanceof HttpError ? error.status : error instanceof UpstreamError ? error.status : 500;
+            const status = error instanceof HttpError ? error.status : 500;
             const payload = {
                 error: {
                     message: error instanceof Error ? error.message : String(error),
                     type: error instanceof HttpError ? "invalid_request_error" : "server_error",
-                    ...(error instanceof HttpError ? error.extra : error instanceof UpstreamError ? { code: error.code } : {}),
+                    ...(error instanceof HttpError ? error.extra : {}),
                 },
             };
             if (!res.headersSent) send(res, status, payload);
             else res.end();
         });
     });
+    // Node 默认 keepAliveTimeout 只有 5s：GPU 跑满时事件循环会卡住几秒，
+    // 复用中的连接会被服务端关掉，客户端拿到 ECONNABORTED(10053)。
+    // 画布前端每秒轮询任务，这条必须放宽。
+    server.keepAliveTimeout = 65_000;
+    server.headersTimeout = 66_000;
     return server;
 }
 
