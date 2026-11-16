@@ -1,0 +1,152 @@
+{
+ "title": "MiniMax H3 REF2I 静态图编辑",
+ "backend": "comfyui",
+ "operation": "image-edit",
+ "description": "MiniMax H3 REF2I 多参考图静态编辑；以首张参考图作为主体/构图锚点，支持最多 9 张参考图片，输出静态候选图。",
+ "fields": [
+  {
+   "input": "value",
+   "node": "5",
+   "name": "编辑提示词",
+   "isPrompt": true,
+   "type": "text",
+   "id": "prompt",
+   "required": true,
+   "default": "",
+   "role": "prompt"
+  },
+  {
+   "type": "number",
+   "max": 8192,
+   "step": 32,
+   "name": "宽度（像素）",
+   "default": 768,
+   "node": "6",
+   "id": "width",
+   "input": "value",
+   "min": 32,
+   "role": "width"
+  },
+  {
+   "type": "number",
+   "max": 8192,
+   "step": 32,
+   "name": "高度（像素）",
+   "default": 1024,
+   "node": "7",
+   "id": "height",
+   "input": "value",
+   "min": 32,
+   "role": "height"
+  },
+  {
+   "type": "number",
+   "max": 1.6,
+   "step": 0.1,
+   "name": "候选时长（秒）",
+   "default": 0.9,
+   "node": "8",
+   "id": "duration_seconds",
+   "input": "value",
+   "min": 0.2,
+   "role": "duration"
+  },
+  {
+   "id": "seed",
+   "type": "number",
+   "input": "value",
+   "node": "10",
+   "randomEnabled": true,
+   "default": 21,
+   "name": "随机种子",
+   "role": "seed"
+  },
+  {
+   "type": "number",
+   "max": 40,
+   "step": 1,
+   "name": "采样步数",
+   "default": 20,
+   "node": "11",
+   "id": "steps",
+   "input": "value",
+   "min": 1,
+   "role": "steps"
+  },
+  {
+   "type": "image",
+   "node": "40",
+   "name": "参考图 1（主体/构图）",
+   "id": "reference_image_1",
+   "required": true,
+   "input": "image",
+   "role": "input_image"
+  },
+  {
+   "node": "41",
+   "type": "image",
+   "input": "image",
+   "name": "参考图 2",
+   "id": "reference_image_2",
+   "role": null
+  },
+  {
+   "node": "42",
+   "type": "image",
+   "input": "image",
+   "name": "参考图 3",
+   "id": "reference_image_3",
+   "role": null
+  },
+  {
+   "node": "50",
+   "type": "image",
+   "input": "image",
+   "name": "参考图 4",
+   "id": "reference_image_4",
+   "role": null
+  },
+  {
+   "node": "51",
+   "type": "image",
+   "input": "image",
+   "name": "参考图 5",
+   "id": "reference_image_5",
+   "role": null
+  },
+  {
+   "node": "52",
+   "type": "image",
+   "input": "image",
+   "name": "参考图 6",
+   "id": "reference_image_6",
+   "role": null
+  },
+  {
+   "node": "53",
+   "type": "image",
+   "input": "image",
+   "name": "参考图 7",
+   "id": "reference_image_7",
+   "role": null
+  },
+  {
+   "node": "54",
+   "type": "image",
+   "input": "image",
+   "name": "参考图 8",
+   "id": "reference_image_8",
+   "role": null
+  },
+  {
+   "node": "55",
+   "type": "image",
+   "input": "image",
+   "name": "参考图 9",
+   "id": "reference_image_9",
+   "role": null
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {}
+}

@@ -1,0 +1,39 @@
+{
+ "title": "p-h3-image_edit_INT8",
+ "backend": "",
+ "operation": "",
+ "description": "",
+ "fields": [
+  {
+   "id": "f_1793779582866_2chp",
+   "node": "17",
+   "input": "value",
+   "name": "提示词",
+   "type": "text",
+   "default": "Put the hat from <Picture 2> on the person in <Picture 1>.",
+   "isPrompt": true,
+   "role": "prompt"
+  },
+  {
+   "id": "f_1793779680371_c932",
+   "node": "4",
+   "input": "image",
+   "name": "编辑图像",
+   "type": "image",
+   "role": "input_image"
+  },
+  {
+   "id": "f_1793779725100_hfk8",
+   "node": "5",
+   "input": "image",
+   "name": "参考图",
+   "type": "image",
+   "role": null
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {},
+ "outputNodes": [
+  "13"
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "title": "moyou 自动色阶",
+ "backend": "comfyui",
+ "operation": "image",
+ "description": "分析输入图片的色阶并生成自动校正结果。",
+ "fields": [
+  {
+   "id": "source_image",
+   "node": "2",
+   "input": "image",
+   "name": "输入图片",
+   "type": "image",
+   "required": true,
+   "role": "input_image"
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {},
+ "outputNodes": [
+  "16"
+ ]
+}

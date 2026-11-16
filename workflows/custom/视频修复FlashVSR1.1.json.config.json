@@ -1,0 +1,37 @@
+{
+ "title": "FlashVSR 视频修复",
+ "backend": "",
+ "operation": "",
+ "description": "FlashVSR 1.1 视频修复工作流",
+ "fields": [
+  {
+   "id": "scale",
+   "node": "2",
+   "input": "value",
+   "name": "放大倍数",
+   "type": "number",
+   "default": 4,
+   "role": null
+  },
+  {
+   "id": "longer_edge",
+   "node": "40",
+   "input": "longer_edge",
+   "name": "长边",
+   "type": "number",
+   "default": 960,
+   "role": null
+  },
+  {
+   "id": "video",
+   "node": "10",
+   "input": "video",
+   "name": "输入视频",
+   "type": "video",
+   "required": true,
+   "role": "input_video"
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {}
+}

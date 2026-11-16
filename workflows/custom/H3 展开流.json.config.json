@@ -1,0 +1,85 @@
+{
+ "title": "H3 展开流",
+ "backend": "",
+ "operation": "video",
+ "description": "",
+ "fields": [
+  {
+   "id": "reference_image_1",
+   "node": "nf_image_0",
+   "input": "image",
+   "name": "参考图1",
+   "type": "image",
+   "role": "input_image"
+  },
+  {
+   "id": "prompt",
+   "node": "nf_ref_condition",
+   "input": "prompt",
+   "name": "提示词",
+   "type": "text",
+   "required": true,
+   "isPrompt": true,
+   "role": "prompt",
+   "default": "<Picture 1> 她缓缓抬头，风把头发吹起\n画面不要额外字幕、文字、水印或Logo。"
+  },
+  {
+   "id": "width",
+   "node": "nf_ref_condition",
+   "input": "width",
+   "name": "宽",
+   "type": "number",
+   "role": "width",
+   "default": 864
+  },
+  {
+   "id": "height",
+   "node": "nf_ref_condition",
+   "input": "height",
+   "name": "高",
+   "type": "number",
+   "role": "height",
+   "default": 480
+  },
+  {
+   "id": "frames",
+   "node": "nf_ref_condition",
+   "input": "length",
+   "name": "帧数",
+   "type": "number",
+   "role": "frames",
+   "default": 124
+  },
+  {
+   "id": "seed",
+   "node": "nf_noise",
+   "input": "noise_seed",
+   "name": "种子",
+   "type": "number",
+   "role": "seed",
+   "default": 12345
+  },
+  {
+   "id": "steps",
+   "node": "nf_scheduler",
+   "input": "steps",
+   "name": "步数",
+   "type": "number",
+   "role": "steps",
+   "default": 20
+  },
+  {
+   "id": "sampler",
+   "node": "nf_sampler",
+   "input": "sampler_name",
+   "name": "采样器",
+   "type": "dropdown",
+   "default": "er_sde"
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {},
+ "outputNodes": [
+  "nf_output"
+ ]
+}

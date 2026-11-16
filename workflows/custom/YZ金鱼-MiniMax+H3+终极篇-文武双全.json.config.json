@@ -1,0 +1,264 @@
+{
+ "title": "YZ金鱼-MiniMax+H3+终极篇-文武双全",
+ "backend": "comfyui",
+ "operation": "video-generation",
+ "description": "YZ 金鱼 MiniMax H3 终极篇（文武双全）：9 图 / 3 视频 / 3 音频参考，SelfLift 两段采样 + 潜空间放大。",
+ "fields": [
+  {
+   "id": "wuxia_mode",
+   "name": "武戏模式（关闭＝文戏）",
+   "type": "boolean",
+   "node": "402",
+   "input": "switch",
+   "default": false,
+   "role": null
+  },
+  {
+   "id": "prompt",
+   "node": "265",
+   "input": "prompt",
+   "name": "提示词",
+   "type": "text",
+   "required": true,
+   "isPrompt": true,
+   "default": "",
+   "role": "prompt"
+  },
+  {
+   "id": "reference_image_1",
+   "node": "51",
+   "input": "image",
+   "name": "参考图 1",
+   "type": "image",
+   "required": false,
+   "role": "input_image"
+  },
+  {
+   "id": "reference_image_2",
+   "node": "49",
+   "input": "image",
+   "name": "参考图 2",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_image_3",
+   "node": "50",
+   "input": "image",
+   "name": "参考图 3",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_image_4",
+   "node": "43",
+   "input": "image",
+   "name": "参考图 4",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_image_5",
+   "node": "19",
+   "input": "image",
+   "name": "参考图 5",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_image_6",
+   "node": "23",
+   "input": "image",
+   "name": "参考图 6",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_image_7",
+   "node": "199",
+   "input": "image",
+   "name": "参考图 7",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_image_8",
+   "node": "200",
+   "input": "image",
+   "name": "参考图 8",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_image_9",
+   "node": "201",
+   "input": "image",
+   "name": "参考图 9",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_video_1",
+   "node": "27",
+   "input": "video",
+   "name": "参考视频 1",
+   "type": "video",
+   "required": false,
+   "role": "input_video"
+  },
+  {
+   "id": "reference_video_2",
+   "node": "25",
+   "input": "video",
+   "name": "参考视频 2",
+   "type": "video",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_video_3",
+   "node": "26",
+   "input": "video",
+   "name": "参考视频 3",
+   "type": "video",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_audio_1",
+   "node": "48",
+   "input": "audio",
+   "name": "参考音频 1",
+   "type": "audio",
+   "required": false,
+   "role": "input_audio"
+  },
+  {
+   "id": "reference_audio_2",
+   "node": "14",
+   "input": "audio",
+   "name": "参考音频 2",
+   "type": "audio",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_audio_3",
+   "node": "15",
+   "input": "audio",
+   "name": "参考音频 3",
+   "type": "audio",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "seconds",
+   "node": "259",
+   "input": "value",
+   "name": "时长（秒）",
+   "type": "number",
+   "default": 12,
+   "min": 1,
+   "max": 15,
+   "step": 1,
+   "role": "duration"
+  },
+  {
+   "id": "aspect_ratio",
+   "node": "252",
+   "input": "aspect_ratio",
+   "name": "画面比例",
+   "type": "dropdown",
+   "default": "16:9 (Widescreen)",
+   "options": [
+    "1:1 (Square)",
+    "2:3 (Portrait Photo)",
+    "3:2 (Photo)",
+    "3:4 (Portrait Standard)",
+    "4:3 (Standard)",
+    "9:16 (Portrait Widescreen)",
+    "16:9 (Widescreen)",
+    "21:9 (Ultrawide)"
+   ],
+   "role": "aspect_ratio"
+  },
+  {
+   "id": "megapixels",
+   "node": "252",
+   "input": "megapixels",
+   "name": "百万像素",
+   "type": "number",
+   "default": 1.5,
+   "min": 0.25,
+   "max": 2.5,
+   "step": 0.25,
+   "role": null
+  },
+  {
+   "id": "ref_image_size",
+   "node": "265",
+   "input": "ref_image_size",
+   "name": "参考图尺寸",
+   "type": "dropdown",
+   "default": "max",
+   "options": [
+    "match",
+    "max"
+   ],
+   "role": null
+  },
+  {
+   "id": "seed",
+   "node": "397",
+   "input": "seed",
+   "name": "随机种子",
+   "type": "number",
+   "default": -1,
+   "randomEnabled": true,
+   "role": "seed"
+  },
+  {
+   "id": "steps",
+   "node": "261",
+   "input": "steps",
+   "name": "采样步数",
+   "type": "number",
+   "default": 12,
+   "min": 4,
+   "max": 40,
+   "step": 1,
+   "role": "steps"
+  },
+  {
+   "id": "denoise",
+   "node": "261",
+   "input": "denoise",
+   "name": "降噪强度",
+   "type": "number",
+   "default": 1,
+   "min": 0,
+   "max": 1,
+   "step": 0.05,
+   "role": null
+  },
+  {
+   "id": "std_fps",
+   "node": "364",
+   "input": "frame_rate",
+   "name": "帧率",
+   "type": "number",
+   "role": "fps"
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {},
+ "runningHubProfileId": "a029cc48-a0e2-4205-9923-665a9cff4a0f"
+}

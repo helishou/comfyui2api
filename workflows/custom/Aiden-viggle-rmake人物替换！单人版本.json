@@ -1,0 +1,4188 @@
+{
+  "id": "17c2da0b-ad9b-4946-92ca-b29c48b2f236",
+  "revision": 0,
+  "last_node_id": 61,
+  "last_link_id": 120,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "UNETLoader",
+      "pos": [
+        -600,
+        80
+      ],
+      "size": [
+        480,
+        90
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            25
+          ]
+        }
+      ],
+      "title": "UNET Remake INT8 | Remake底模 INT8",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "UNETLoader",
+        "ue_properties": {
+          "widget_ue_connectable": {},
+          "input_ue_unconnectable": {},
+          "version": "8.0.1"
+        }
+      },
+      "widgets_values": [
+        "viggle_remake\\viggle_remake_swap_pruned_int8_convrot.safetensors",
+        "default"
+      ],
+      "widgets_values_named": {
+        "unet_name": "viggle_remake\\viggle_remake_swap_pruned_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    {
+      "id": 3,
+      "type": "RemakeKeyframeUntil",
+      "pos": [
+        1100,
+        70
+      ],
+      "size": [
+        400,
+        60
+      ],
+      "flags": {},
+      "order": 30,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            11
+          ]
+        }
+      ],
+      "title": "Viggle Remake Keyframe Until | Remake关键帧截止",
+      "properties": {
+        "Node name for S&R": "RemakeKeyframeUntil",
+        "ue_properties": {
+          "widget_ue_connectable": {
+            "keyframe_until": true
+          },
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        0.9
+      ],
+      "widgets_values_named": {
+        "keyframe_until": 0.9
+      }
+    },
+    {
+      "id": 4,
+      "type": "CLIPLoader",
+      "pos": [
+        -580,
+        230
+      ],
+      "size": [
+        460,
+        110
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            38
+          ]
+        }
+      ],
+      "title": "CLIP Qwen3VL nvfp4 | 文本编码器",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "CLIPLoader",
+        "ue_properties": {
+          "widget_ue_connectable": {
+            "clip_name": true,
+            "type": true,
+            "device": true
+          },
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        "minimax_h3\\qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "minimax",
+        "default"
+      ],
+      "widgets_values_named": {
+        "clip_name": "minimax_h3\\qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "type": "minimax",
+        "device": "default"
+      }
+    },
+    {
+      "id": 5,
+      "type": "VAELoader",
+      "pos": [
+        -580,
+        390
+      ],
+      "size": [
+        400,
+        60
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            19,
+            39
+          ]
+        }
+      ],
+      "title": "Video VAE | 视频VAE",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "VAELoader",
+        "ue_properties": {
+          "widget_ue_connectable": {
+            "vae_name": true
+          },
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        "minimax_h3\\minimax_h3_video_vae_fp16.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "minimax_h3\\minimax_h3_video_vae_fp16.safetensors"
+      }
+    },
+    {
+      "id": 6,
+      "type": "VAELoader",
+      "pos": [
+        -570,
+        530
+      ],
+      "size": [
+        400,
+        60
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            21,
+            40
+          ]
+        }
+      ],
+      "title": "Audio VAE | 音频VAE",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "VAELoader",
+        "ue_properties": {
+          "widget_ue_connectable": {
+            "vae_name": true
+          },
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        "minimax_h3\\minimax_h3_audio_vae_fp32.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "minimax_h3\\minimax_h3_audio_vae_fp32.safetensors"
+      }
+    },
+    {
+      "id": 9,
+      "type": "LoadImage",
+      "pos": [
+        360,
+        760
+      ],
+      "size": [
+        270,
+        320
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            29
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": null
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "LoadImage",
+        "guhaiImageValue": "viggle_remake_multi2_ref_green.png",
+        "ue_properties": {
+          "widget_ue_connectable": {
+            "image": true,
+            "upload": true
+          },
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        "viggle_remake_multi2_ref_green.png",
+        "image"
+      ]
+    },
+    {
+      "id": 12,
+      "type": "RemakeNoise",
+      "pos": [
+        1940,
+        170
+      ],
+      "size": [
+        290,
+        90
+      ],
+      "flags": {},
+      "order": 31,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 45
+        }
+      ],
+      "outputs": [
+        {
+          "name": "NOISE",
+          "type": "NOISE",
+          "links": [
+            13
+          ]
+        }
+      ],
+      "title": "Viggle Remake Noise | Remake噪声",
+      "properties": {
+        "Node name for S&R": "RemakeNoise",
+        "ue_properties": {
+          "widget_ue_connectable": {
+            "seed": true
+          },
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        608739106861467,
+        "randomize"
+      ],
+      "widgets_values_named": {
+        "seed": 608739106861467,
+        "control_after_generate": "randomize"
+      }
+    },
+    {
+      "id": 13,
+      "type": "BasicGuider",
+      "pos": [
+        1940,
+        60
+      ],
+      "size": [
+        290,
+        50
+      ],
+      "flags": {},
+      "order": 32,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 11
+        },
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "link": 46
+        }
+      ],
+      "outputs": [
+        {
+          "name": "GUIDER",
+          "type": "GUIDER",
+          "links": [
+            14
+          ]
+        }
+      ],
+      "title": "BasicGuider",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "BasicGuider",
+        "ue_properties": {
+          "widget_ue_connectable": {},
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      }
+    },
+    {
+      "id": 14,
+      "type": "KSamplerSelect",
+      "pos": [
+        1940,
+        320
+      ],
+      "size": [
+        290,
+        60
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "SAMPLER",
+          "type": "SAMPLER",
+          "links": [
+            15
+          ]
+        }
+      ],
+      "title": "KSamplerSelect",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "KSamplerSelect",
+        "ue_properties": {
+          "widget_ue_connectable": {
+            "sampler_name": true
+          },
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        "euler"
+      ],
+      "widgets_values_named": {
+        "sampler_name": "euler"
+      }
+    },
+    {
+      "id": 15,
+      "type": "ManualSigmas",
+      "pos": [
+        1910,
+        450
+      ],
+      "size": [
+        330,
+        70
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "SIGMAS",
+          "type": "SIGMAS",
+          "links": [
+            16
+          ]
+        }
+      ],
+      "title": "ManualSigmas (Remake)（swap）",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "ManualSigmas",
+        "ue_properties": {
+          "widget_ue_connectable": {
+            "sigmas": true
+          },
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        "1.0, 0.990476, 0.965243, 0.923077, 0.8, 0.631579, 0.0"
+      ],
+      "widgets_values_named": {
+        "sigmas": "1.0, 0.990476, 0.965243, 0.923077, 0.8, 0.631579, 0.0"
+      }
+    },
+    {
+      "id": 16,
+      "type": "SamplerCustomAdvanced",
+      "pos": [
+        2290,
+        240
+      ],
+      "size": [
+        300,
+        110
+      ],
+      "flags": {},
+      "order": 33,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "noise",
+          "type": "NOISE",
+          "link": 13
+        },
+        {
+          "name": "guider",
+          "type": "GUIDER",
+          "link": 14
+        },
+        {
+          "name": "sampler",
+          "type": "SAMPLER",
+          "link": 15
+        },
+        {
+          "name": "sigmas",
+          "type": "SIGMAS",
+          "link": 16
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 47
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "type": "LATENT",
+          "links": [
+            18,
+            20
+          ]
+        },
+        {
+          "name": "denoised_output",
+          "type": "LATENT",
+          "links": null
+        }
+      ],
+      "title": "SamplerCustomAdvanced",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "SamplerCustomAdvanced",
+        "ue_properties": {
+          "widget_ue_connectable": {},
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      }
+    },
+    {
+      "id": 17,
+      "type": "VAEDecode",
+      "pos": [
+        2640,
+        70
+      ],
+      "size": [
+        140,
+        50
+      ],
+      "flags": {},
+      "order": 34,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 18
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 19
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            22
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "VAEDecode",
+        "ue_properties": {
+          "widget_ue_connectable": {},
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      }
+    },
+    {
+      "id": 18,
+      "type": "VAEDecodeAudio",
+      "pos": [
+        2630,
+        200
+      ],
+      "size": [
+        160,
+        50
+      ],
+      "flags": {},
+      "order": 35,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 20
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 21
+        }
+      ],
+      "outputs": [
+        {
+          "name": "AUDIO",
+          "type": "AUDIO",
+          "links": [
+            23
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "VAEDecodeAudio",
+        "ue_properties": {
+          "widget_ue_connectable": {},
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      }
+    },
+    {
+      "id": 19,
+      "type": "CreateVideo",
+      "pos": [
+        2820,
+        180
+      ],
+      "size": [
+        270,
+        180
+      ],
+      "flags": {},
+      "order": 36,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 22
+        },
+        {
+          "name": "audio",
+          "shape": 7,
+          "type": "AUDIO",
+          "link": 23
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VIDEO",
+          "type": "VIDEO",
+          "links": [
+            60
+          ]
+        }
+      ],
+      "title": "CreateVideo",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "CreateVideo",
+        "ue_properties": {
+          "widget_ue_connectable": {
+            "fps": true,
+            "bit_depth": true,
+            "color_space": true,
+            "chroma_subsampling": true,
+            "codec": true
+          },
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        24,
+        "auto",
+        "sRGB",
+        "auto",
+        "none"
+      ],
+      "widgets_values_named": {
+        "fps": 24,
+        "bit_depth": "auto",
+        "color_space": "sRGB",
+        "chroma_subsampling": "auto",
+        "codec": "none"
+      }
+    },
+    {
+      "id": 21,
+      "type": "MiniMaxH3SigmaShift",
+      "pos": [
+        -90,
+        80
+      ],
+      "size": [
+        390,
+        90
+      ],
+      "flags": {},
+      "order": 17,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 25
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            26
+          ]
+        }
+      ],
+      "title": "SigmaShift Video12/Audio2 | SigmaShift 视频12/音频2",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "MiniMaxH3SigmaShift",
+        "ue_properties": {
+          "widget_ue_connectable": {
+            "shift_video": true,
+            "shift_audio": true
+          },
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        12,
+        2
+      ],
+      "widgets_values_named": {
+        "shift_video": 12,
+        "shift_audio": 2
+      }
+    },
+    {
+      "id": 22,
+      "type": "ModelAttentionBackend",
+      "pos": [
+        -80,
+        230
+      ],
+      "size": [
+        270,
+        60
+      ],
+      "flags": {},
+      "order": 20,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 26
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            27
+          ]
+        }
+      ],
+      "title": "Attention Backend | 注意力后端",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "ModelAttentionBackend",
+        "ue_properties": {
+          "widget_ue_connectable": {
+            "attention": true
+          },
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        "comfy kitchen attention"
+      ],
+      "widgets_values_named": {
+        "attention": "comfy kitchen attention"
+      }
+    },
+    {
+      "id": 23,
+      "type": "ModelPreviewOverrideKJ",
+      "pos": [
+        350,
+        80
+      ],
+      "size": [
+        330,
+        600
+      ],
+      "flags": {},
+      "order": 25,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 27
+        },
+        {
+          "name": "vae",
+          "shape": 7,
+          "type": "VAE",
+          "link": null
+        },
+        {
+          "name": "audio_vae",
+          "shape": 7,
+          "type": "VAE",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            28
+          ]
+        }
+      ],
+      "title": "Live Preview (KJ) | 实时预览 (KJ)",
+      "properties": {
+        "cnr_id": "comfyui-kjnodes",
+        "ver": "ab72eda7ffad6280422d71ab7d54d3fb87c0ba18",
+        "Node name for S&R": "ModelPreviewOverrideKJ",
+        "ue_properties": {
+          "widget_ue_connectable": {
+            "max_resolution": true,
+            "jpeg_quality": true,
+            "suppress_default_preview": true,
+            "preview_frames": true,
+            "preview_fps": true,
+            "tiny_vae": true
+          },
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        1024,
+        80,
+        true,
+        1024,
+        12,
+        "taeh3.safetensors",
+        ""
+      ],
+      "widgets_values_named": {
+        "max_resolution": 1024,
+        "jpeg_quality": 80,
+        "suppress_default_preview": true,
+        "preview_frames": 1024,
+        "preview_fps": 12,
+        "tiny_vae": "taeh3.safetensors",
+        "preview": ""
+      }
+    },
+    {
+      "id": 24,
+      "type": "BlockSparseAttention",
+      "pos": [
+        740,
+        70
+      ],
+      "size": [
+        290,
+        250
+      ],
+      "flags": {},
+      "order": 28,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 28
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "title": "Block Sparse Attention | 块稀疏注意力",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "BlockSparseAttention",
+        "ue_properties": {
+          "widget_ue_connectable": {
+            "selection": true,
+            "selection.tau": true,
+            "start_percent": true,
+            "end_percent": true,
+            "dense_blocks": true,
+            "min_tokens": true,
+            "extra_tokens": true,
+            "sink_conditioning": true,
+            "verbose": true
+          },
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        "sol-attn",
+        1.1,
+        0.2,
+        1,
+        "",
+        12288,
+        256,
+        "exact_kv_and_rows",
+        false
+      ],
+      "widgets_values_named": {
+        "selection": "sol-attn",
+        "selection.tau": 1.1,
+        "start_percent": 0.2,
+        "end_percent": 1,
+        "dense_blocks": "",
+        "min_tokens": 12288,
+        "extra_tokens": 256,
+        "sink_conditioning": "exact_kv_and_rows",
+        "verbose": false
+      }
+    },
+    {
+      "id": 33,
+      "type": "ManualSigmas",
+      "pos": [
+        1900,
+        590
+      ],
+      "size": [
+        340,
+        80
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "SIGMAS",
+          "type": "SIGMAS",
+          "links": []
+        }
+      ],
+      "title": "ManualSigmas (Remake)（edit）",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "ManualSigmas",
+        "ue_properties": {
+          "widget_ue_connectable": {
+            "sigmas": true
+          },
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        "1.0, 0.983607, 0.96, 0.923077, 0.857143, 0.705882, 0.0"
+      ],
+      "widgets_values_named": {
+        "sigmas": "1.0, 0.983607, 0.96, 0.923077, 0.857143, 0.705882, 0.0"
+      }
+    },
+    {
+      "id": 34,
+      "type": "easy positive",
+      "pos": [
+        1120,
+        210
+      ],
+      "size": [
+        380,
+        100
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "label": "正面提示词",
+          "name": "positive",
+          "type": "STRING",
+          "links": [
+            30
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfyui-easy-use",
+        "ver": "b0b47ca1372117fce575d9e744655344ebff6bef",
+        "Node name for S&R": "easy positive",
+        "ue_properties": {
+          "widget_ue_connectable": {},
+          "input_ue_unconnectable": {},
+          "version": "8.0.1"
+        }
+      },
+      "widgets_values": [
+        "subject_definitions:\n<Video 1> is the source video.\n<Picture 1> is a frame of the target video showing the replacement person.\n<Subject 1> is the person in <Picture 1>: {{CHAR_DESC}}. He/She replaces the original performer in <Video 1>.\n\nsummary:\n[video editing + character replacement] The target video is an edited version of <Video 1> in which the original person becomes <Subject 1>, looking exactly as in <Picture 1>, performing the same actions. Background, props, camera, motion and timing of <Video 1> are kept.\n\nretention_analysis:\n<Video 1> (source video editing): fully_preserved - shot structure, camera path, scene, lighting, background people and action timing stay frame-accurate.\n<Picture 1> (appears in [Shot 1]): reference - identity and wardrobe for the target person.\n<Subject 1> (appears in [Shot 1]): fully_preserved - matches <Picture 1> throughout; no leftover original face, hair or clothes.\n\ndetailed_description:\nThe target video matches <Video 1> in scene, colour grade and camera.\n[Shot 1] From start to end, the original performer is replaced by <Subject 1> exactly as in <Picture 1>, following the same body path, poses and timing as <Video 1>. Hair and clothes move naturally with the action. Only this figure changes; everything else stays as in <Video 1>.\n\noverall_soundscape:\nThe source soundtrack continues throughout.\n\nnon_diegetic_music:\nN/A"
+      ],
+      "widgets_values_named": {
+        "positive": "subject_definitions:\n<Video 1> is the source video.\n<Picture 1> is a frame of the target video showing the replacement person.\n<Subject 1> is the person in <Picture 1>: {{CHAR_DESC}}. He/She replaces the original performer in <Video 1>.\n\nsummary:\n[video editing + character replacement] The target video is an edited version of <Video 1> in which the original person becomes <Subject 1>, looking exactly as in <Picture 1>, performing the same actions. Background, props, camera, motion and timing of <Video 1> are kept.\n\nretention_analysis:\n<Video 1> (source video editing): fully_preserved - shot structure, camera path, scene, lighting, background people and action timing stay frame-accurate.\n<Picture 1> (appears in [Shot 1]): reference - identity and wardrobe for the target person.\n<Subject 1> (appears in [Shot 1]): fully_preserved - matches <Picture 1> throughout; no leftover original face, hair or clothes.\n\ndetailed_description:\nThe target video matches <Video 1> in scene, colour grade and camera.\n[Shot 1] From start to end, the original performer is replaced by <Subject 1> exactly as in <Picture 1>, following the same body path, poses and timing as <Video 1>. Hair and clothes move naturally with the action. Only this figure changes; everything else stays as in <Video 1>.\n\noverall_soundscape:\nThe source soundtrack continues throughout.\n\nnon_diegetic_music:\nN/A"
+      },
+      "color": "#232",
+      "bgcolor": "#353"
+    },
+    {
+      "id": 35,
+      "type": "MarkdownNote",
+      "pos": [
+        3150,
+        0
+      ],
+      "size": [
+        1100,
+        720
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "Markdown注释",
+      "properties": {
+        "ue_properties": {
+          "widget_ue_connectable": {},
+          "version": "8.0.1",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        "## Viggle Remake 素材用法\n\n### 你要准备什么\n1. **源视频 `<Video 1>`**  \n   - 要被「重拍」的原片（动作、运镜、时长、原声都以它为准）。  \n   - 建议先转成 **24 fps** 再进工作流。  \n   - 单次窗口大约 **十几秒内**（帧数须满足 `17n+5`，常见 90～345；竖/横屏均可）。\n\n2. **重绘关键帧 `<Picture 1>`…`<Picture 4>`（1～4 张）**  \n   - **不是**单纯角色设定三视图。  \n   - 正确做法：从源片里 **抠一帧**，在图里把人/物画成目标样子（同画幅更好）。  \n   - 身份和长相主要由这些帧决定；可再 `pin` 到对应帧号，用来钉住构图。\n\n3. **六段提示词**（英文正文）  \n   按官方结构写：`subject_definitions` → `summary` → `retention_analysis` → `detailed_description` → `overall_soundscape` → `non_diegetic_music`。  \n   - 写成「目标成片长什么样」，不要写「把 A 换成 B」。  \n   - 时间戳必须落在本次 `frames` 对应时长内。  \n   - `retention_analysis` 写什么就尽量保什么。\n\n### 标签约定\n| 标签 | 含义 |\n| --- | --- |\n| `<Video 1>` | 源视频 |\n| `<Picture N>` | 第 N 张重绘关键帧 |\n| `<Subject N>` | 提示词里指代的对象（要换上的角色 / 要保留的元素） |\n\n### 模式怎么选\n- **Swap**：换人、换角色（可多人）。用 Swap 工作流 + Swap int8 模型 + **Swap ManualSigmas**。  \n- **Edit**：改物体、背景、天气、光、风格等。用 Edit 工作流 + Edit int8 + **Edit ManualSigmas**。  \n- int8 合并包 **不要再叠** Remake LoRA。\n\n### 推荐参数（本机分享版）\n- `short_edge = 736`（约 720P）；显存紧可降到 `544`。  \n- 采样：官方 6 步 ManualSigmas（Swap / Edit 两套不同，勿混用）。  \n- 输出会带上源片音轨；源片无声则结果也无声。\n"
+      ],
+      "widgets_values_named": {
+        "text": "## Viggle Remake 素材用法\n\n### 你要准备什么\n1. **源视频 `<Video 1>`**  \n   - 要被「重拍」的原片（动作、运镜、时长、原声都以它为准）。  \n   - 建议先转成 **24 fps** 再进工作流。  \n   - 单次窗口大约 **十几秒内**（帧数须满足 `17n+5`，常见 90～345；竖/横屏均可）。\n\n2. **重绘关键帧 `<Picture 1>`…`<Picture 4>`（1～4 张）**  \n   - **不是**单纯角色设定三视图。  \n   - 正确做法：从源片里 **抠一帧**，在图里把人/物画成目标样子（同画幅更好）。  \n   - 身份和长相主要由这些帧决定；可再 `pin` 到对应帧号，用来钉住构图。\n\n3. **六段提示词**（英文正文）  \n   按官方结构写：`subject_definitions` → `summary` → `retention_analysis` → `detailed_description` → `overall_soundscape` → `non_diegetic_music`。  \n   - 写成「目标成片长什么样」，不要写「把 A 换成 B」。  \n   - 时间戳必须落在本次 `frames` 对应时长内。  \n   - `retention_analysis` 写什么就尽量保什么。\n\n### 标签约定\n| 标签 | 含义 |\n| --- | --- |\n| `<Video 1>` | 源视频 |\n| `<Picture N>` | 第 N 张重绘关键帧 |\n| `<Subject N>` | 提示词里指代的对象（要换上的角色 / 要保留的元素） |\n\n### 模式怎么选\n- **Swap**：换人、换角色（可多人）。用 Swap 工作流 + Swap int8 模型 + **Swap ManualSigmas**。  \n- **Edit**：改物体、背景、天气、光、风格等。用 Edit 工作流 + Edit int8 + **Edit ManualSigmas**。  \n- int8 合并包 **不要再叠** Remake LoRA。\n\n### 推荐参数（本机分享版）\n- `short_edge = 736`（约 720P）；显存紧可降到 `544`。  \n- 采样：官方 6 步 ManualSigmas（Swap / Edit 两套不同，勿混用）。  \n- 输出会带上源片音轨；源片无声则结果也无声。\n"
+      },
+      "color": "#432",
+      "bgcolor": "#653"
+    },
+    {
+      "id": 36,
+      "type": "ImageCaptionNode",
+      "pos": [
+        730,
+        740
+      ],
+      "size": [
+        220,
+        310
+      ],
+      "flags": {},
+      "order": 18,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 29
+        }
+      ],
+      "outputs": [
+        {
+          "name": "caption_text",
+          "type": "STRING",
+          "links": [
+            31
+          ]
+        },
+        {
+          "name": "caption_list",
+          "shape": 6,
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "cnr_id": "prompt-assistant",
+        "ver": "e0587e6d50939ae05e92922f1ed2fce008c7f622",
+        "Node name for S&R": "ImageCaptionNode",
+        "ue_properties": {
+          "version": "8.0.1",
+          "widget_ue_connectable": {},
+          "input_ue_unconnectable": {},
+          "title_regex": null,
+          "input_regex": null,
+          "group_regex": null,
+          "title_regex_invert": false,
+          "input_regex_invert": false,
+          "group_regex_invert": false,
+          "apply_to_unrepeated": 0,
+          "send_to_any": 0,
+          "string_to_combo": 0,
+          "repeated_type_rule": 0,
+          "group_restricted": 0,
+          "color_restricted": 0
+        }
+      },
+      "widgets_values": [
+        "像素级描述（by:阿丹）",
+        true,
+        "描述图中的人物发型，形象，外貌，服装等，300字符以内，英文输出",
+        "",
+        "新服务商/deepseek-flash",
+        true,
+        0,
+        "fixed"
+      ],
+      "widgets_values_named": {
+        "rule": "像素级描述（by:阿丹）",
+        "custom_rule": true,
+        "custom_rule_content": "描述图中的人物发型，形象，外貌，服装等，300字符以内，英文输出",
+        "user_prompt": "",
+        "vlm_service": "新服务商/deepseek-flash",
+        "ollama_auto_unload": true,
+        "seed": 0,
+        "control_after_generate": "fixed"
+      }
+    },
+    {
+      "id": 37,
+      "type": "easy promptReplace",
+      "pos": [
+        1040,
+        480
+      ],
+      "size": [
+        210,
+        180
+      ],
+      "flags": {},
+      "order": 21,
+      "mode": 0,
+      "inputs": [
+        {
+          "label": "提示词",
+          "name": "prompt",
+          "type": "STRING",
+          "link": 30
+        },
+        {
+          "label": "搜索_1",
+          "name": "find1",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "find1"
+          },
+          "link": null
+        },
+        {
+          "label": "替换_1",
+          "name": "replace1",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "replace1"
+          },
+          "link": 31
+        },
+        {
+          "label": "搜索_2",
+          "name": "find2",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "find2"
+          },
+          "link": null
+        },
+        {
+          "label": "替换_2",
+          "name": "replace2",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "replace2"
+          },
+          "link": null
+        },
+        {
+          "label": "搜索_3",
+          "name": "find3",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "find3"
+          },
+          "link": null
+        },
+        {
+          "label": "替换_3",
+          "name": "replace3",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "replace3"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "label": "提示词",
+          "name": "prompt",
+          "type": "STRING",
+          "links": [
+            33
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfyui-easy-use",
+        "ver": "b0b47ca1372117fce575d9e744655344ebff6bef",
+        "Node name for S&R": "easy promptReplace",
+        "ue_properties": {
+          "version": "8.0.1",
+          "widget_ue_connectable": {},
+          "input_ue_unconnectable": {},
+          "title_regex": null,
+          "input_regex": null,
+          "group_regex": null,
+          "title_regex_invert": false,
+          "input_regex_invert": false,
+          "group_regex_invert": false,
+          "apply_to_unrepeated": 0,
+          "send_to_any": 0,
+          "string_to_combo": 0,
+          "repeated_type_rule": 0,
+          "group_restricted": 0,
+          "color_restricted": 0
+        }
+      },
+      "widgets_values": [
+        "{{CHAR_DESC}}",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "widgets_values_named": {
+        "find1": "{{CHAR_DESC}}",
+        "replace1": "",
+        "find2": "",
+        "replace2": "",
+        "find3": "",
+        "replace3": ""
+      },
+      "color": "#233",
+      "bgcolor": "#355"
+    },
+    {
+      "id": 39,
+      "type": "easy showAnything",
+      "pos": [
+        1270,
+        460
+      ],
+      "size": [
+        380,
+        190
+      ],
+      "flags": {},
+      "order": 26,
+      "mode": 0,
+      "inputs": [
+        {
+          "label": "输入任何",
+          "name": "anything",
+          "shape": 7,
+          "type": "*",
+          "link": 33
+        }
+      ],
+      "outputs": [
+        {
+          "name": "output",
+          "type": "*",
+          "links": [
+            44
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfyui-easy-use",
+        "ver": "b0b47ca1372117fce575d9e744655344ebff6bef",
+        "Node name for S&R": "easy showAnything",
+        "ue_properties": {
+          "widget_ue_connectable": {},
+          "input_ue_unconnectable": {},
+          "version": "8.0.1"
+        }
+      },
+      "widgets_values": [
+        "subject_definitions:\n<Video 1> is the source video.\n<Picture 1> is a frame of the target video showing the replacement person.\n<Subject 1> is the person in <Picture 1>: A young woman with a short silver-gray bob and icy blue tips. She has fair skin, delicate features, and a neutral expression. She wears a floor-length, emerald green satin slip dress with thin straps, a ruched bodice, and a high leg slit. Accessorized with geometric earrings and pointed heels, she exudes an elegant, modern style.. He/She replaces the original performer in <Video 1>.\n\nsummary:\n[video editing + character replacement] The target video is an edited version of <Video 1> in which the original person becomes <Subject 1>, looking exactly as in <Picture 1>, performing the same actions. Background, props, camera, motion and timing of <Video 1> are kept.\n\nretention_analysis:\n<Video 1> (source video editing): fully_preserved - shot structure, camera path, scene, lighting, background people and action timing stay frame-accurate.\n<Picture 1> (appears in [Shot 1]): reference - identity and wardrobe for the target person.\n<Subject 1> (appears in [Shot 1]): fully_preserved - matches <Picture 1> throughout; no leftover original face, hair or clothes.\n\ndetailed_description:\nThe target video matches <Video 1> in scene, colour grade and camera.\n[Shot 1] From start to end, the original performer is replaced by <Subject 1> exactly as in <Picture 1>, following the same body path, poses and timing as <Video 1>. Hair and clothes move naturally with the action. Only this figure changes; everything else stays as in <Video 1>.\n\noverall_soundscape:\nThe source soundtrack continues throughout.\n\nnon_diegetic_music:\nN/A"
+      ],
+      "widgets_values_named": {
+        "text": "subject_definitions:\n<Video 1> is the source video.\n<Picture 1> is a frame of the target video showing the replacement person.\n<Subject 1> is the person in <Picture 1>: A young woman with a short silver-gray bob and icy blue tips. She has fair skin, delicate features, and a neutral expression. She wears a floor-length, emerald green satin slip dress with thin straps, a ruched bodice, and a high leg slit. Accessorized with geometric earrings and pointed heels, she exudes an elegant, modern style.. He/She replaces the original performer in <Video 1>.\n\nsummary:\n[video editing + character replacement] The target video is an edited version of <Video 1> in which the original person becomes <Subject 1>, looking exactly as in <Picture 1>, performing the same actions. Background, props, camera, motion and timing of <Video 1> are kept.\n\nretention_analysis:\n<Video 1> (source video editing): fully_preserved - shot structure, camera path, scene, lighting, background people and action timing stay frame-accurate.\n<Picture 1> (appears in [Shot 1]): reference - identity and wardrobe for the target person.\n<Subject 1> (appears in [Shot 1]): fully_preserved - matches <Picture 1> throughout; no leftover original face, hair or clothes.\n\ndetailed_description:\nThe target video matches <Video 1> in scene, colour grade and camera.\n[Shot 1] From start to end, the original performer is replaced by <Subject 1> exactly as in <Picture 1>, following the same body path, poses and timing as <Video 1>. Hair and clothes move naturally with the action. Only this figure changes; everything else stays as in <Video 1>.\n\noverall_soundscape:\nThe source soundtrack continues throughout.\n\nnon_diegetic_music:\nN/A"
+      }
+    },
+    {
+      "id": 42,
+      "type": "RemakeConditioning",
+      "pos": [
+        1560,
+        90
+      ],
+      "size": [
+        320,
+        320
+      ],
+      "flags": {},
+      "order": 29,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 38
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 39
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "link": 40
+        },
+        {
+          "name": "source",
+          "type": "IMAGE",
+          "link": 118
+        },
+        {
+          "name": "ref_1",
+          "type": "IMAGE",
+          "link": 117
+        },
+        {
+          "name": "audio",
+          "shape": 7,
+          "type": "AUDIO",
+          "link": 120
+        },
+        {
+          "name": "ref_2",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "ref_3",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "ref_4",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "widget": {
+            "name": "prompt"
+          },
+          "link": 44
+        },
+        {
+          "name": "frames",
+          "type": "INT",
+          "widget": {
+            "name": "frames"
+          },
+          "link": 53
+        },
+        {
+          "name": "short_edge",
+          "type": "INT",
+          "widget": {
+            "name": "short_edge"
+          },
+          "link": 68
+        }
+      ],
+      "outputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "links": [
+            45,
+            46
+          ]
+        },
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "links": [
+            47
+          ]
+        }
+      ],
+      "title": "Viggle Remake Conditioning | Remake条件",
+      "properties": {
+        "Node name for S&R": "RemakeConditioning",
+        "ue_properties": {
+          "widget_ue_connectable": {},
+          "input_ue_unconnectable": {},
+          "version": "8.0.1"
+        }
+      },
+      "widgets_values": [
+        "﻿subject_definitions:\n<Video 1> is the source video for the editing task: one continuous ~9.4 s vertical indoor dance take of two young women dancing together in a bright hallway/room with beige walls and wood floor (Douyin watermark may appear).\n<Picture 1> is a character reference of the left dancer's replacement for [Shot 1]: silver-ash bob with cyan tips in a dark forest-green satin gown (green dress sheet).\n<Picture 2> is a character reference of the right dancer's replacement for [Shot 1]: the same silver-blue short-haired woman in a white outfit/suit sheet.\n<Subject 1> is the woman in <Picture 1> (green gown), replacing the left dancer (blue-white striped shirt, white lace skirt, black bow) in <Video 1>.\n<Subject 2> is the woman in <Picture 2> (white outfit), replacing the right dancer (black tube top, black track pants) in <Video 1>.\n\nsummary:\n[video editing + character replacement] Both dancers in <Video 1> become <Subject 1> and <Subject 2> exactly as in <Picture 1> and <Picture 2>, keeping motion, timing, camera and room of <Video 1>.\n\nretention_analysis:\n<Video 1> (source video editing): fully_preserved - shot continuity, camera, room, dance motion and timing are copied frame for frame.\n<Picture 1> (appears in [Shot 1]): reference - green gown identity for the left figure.\n<Picture 2> (appears in [Shot 1]): reference - white-outfit identity for the right figure.\n<Subject 1> (appears in [Shot 1]): fully_preserved as green-gown look.\n<Subject 2> (appears in [Shot 1]): fully_preserved as white-outfit look.\n\ndetailed_description:\nThe target video is a realistic vertical indoor dance clip.\n[Shot 1] From 00:00.000 to about 00:09.400, <Subject 1> (left) and <Subject 2> (right) perform the same dance interaction as the two women in <Video 1>. In every frame the original two dancers are these two reference characters; room and camera stay as in <Video 1>.\n\noverall_soundscape:\nThe source soundtrack of <Video 1> continues unchanged.\n\nnon_diegetic_music:\nN/A\n",
+        "",
+        124,
+        480
+      ],
+      "widgets_values_named": {
+        "prompt": "﻿subject_definitions:\n<Video 1> is the source video for the editing task: one continuous ~9.4 s vertical indoor dance take of two young women dancing together in a bright hallway/room with beige walls and wood floor (Douyin watermark may appear).\n<Picture 1> is a character reference of the left dancer's replacement for [Shot 1]: silver-ash bob with cyan tips in a dark forest-green satin gown (green dress sheet).\n<Picture 2> is a character reference of the right dancer's replacement for [Shot 1]: the same silver-blue short-haired woman in a white outfit/suit sheet.\n<Subject 1> is the woman in <Picture 1> (green gown), replacing the left dancer (blue-white striped shirt, white lace skirt, black bow) in <Video 1>.\n<Subject 2> is the woman in <Picture 2> (white outfit), replacing the right dancer (black tube top, black track pants) in <Video 1>.\n\nsummary:\n[video editing + character replacement] Both dancers in <Video 1> become <Subject 1> and <Subject 2> exactly as in <Picture 1> and <Picture 2>, keeping motion, timing, camera and room of <Video 1>.\n\nretention_analysis:\n<Video 1> (source video editing): fully_preserved - shot continuity, camera, room, dance motion and timing are copied frame for frame.\n<Picture 1> (appears in [Shot 1]): reference - green gown identity for the left figure.\n<Picture 2> (appears in [Shot 1]): reference - white-outfit identity for the right figure.\n<Subject 1> (appears in [Shot 1]): fully_preserved as green-gown look.\n<Subject 2> (appears in [Shot 1]): fully_preserved as white-outfit look.\n\ndetailed_description:\nThe target video is a realistic vertical indoor dance clip.\n[Shot 1] From 00:00.000 to about 00:09.400, <Subject 1> (left) and <Subject 2> (right) perform the same dance interaction as the two women in <Video 1>. In every frame the original two dancers are these two reference characters; room and camera stay as in <Video 1>.\n\noverall_soundscape:\nThe source soundtrack of <Video 1> continues unchanged.\n\nnon_diegetic_music:\nN/A\n",
+        "pins": "",
+        "frames": 124,
+        "short_edge": 480
+      }
+    },
+    {
+      "id": 45,
+      "type": "AidenH3AudioQueue",
+      "pos": [
+        100,
+        -1770
+      ],
+      "size": [
+        1120,
+        1598
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "label": "素材清单",
+          "name": "queue_state",
+          "type": "STRING",
+          "widget": {
+            "name": "queue_state"
+          },
+          "link": null
+        },
+        {
+          "label": "编辑状态",
+          "name": "h3_editor_state",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "h3_editor_state"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "label": "分段清单（3段）",
+          "name": "分段清单",
+          "type": "H3_AUDIO_QUEUE",
+          "slot_index": 0,
+          "links": [
+            50
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "AidenH3AudioQueue",
+        "ue_properties": {
+          "widget_ue_connectable": {},
+          "input_ue_unconnectable": {},
+          "version": "8.0.1"
+        },
+        "ad_task_id": "8c28cbe067d74f7fb4aeee471d4a86a3"
+      },
+      "widgets_values": [
+        "{\n \"version\": 3,\n \"segmentation\": \"clips\",\n \"duration\": 9.416666666666666,\n \"sources\": [\n  {\n   \"id\": \"0b8b45c80941529f3584a80a0f09d236\",\n   \"kind\": \"video\",\n   \"origin\": \"input\",\n   \"file\": \"AD-Segmented-Loop-input/视频/0b8b45c80941529f3584a80a0f09d236.mp4\",\n   \"name\": \"source.mp4\",\n   \"duration\": 9.416666666666666,\n   \"has_audio\": true\n  },\n  {\n   \"id\": \"dd0c2b0f06fc041228fde61d18ae3557\",\n   \"kind\": \"image\",\n   \"origin\": \"input\",\n   \"file\": \"AD-Segmented-Loop-input/图片/dd0c2b0f06fc041228fde61d18ae3557.png\",\n   \"name\": \"ref1.png\",\n   \"duration\": null\n  }\n ],\n \"video_tracks\": [\n  [\n   {\n    \"id\": \"c-b4912b49f7d0\",\n    \"source\": \"0b8b45c80941529f3584a80a0f09d236\",\n    \"tl_start\": 0.0,\n    \"src_in\": 0.0,\n    \"src_out\": 9.416666666666666\n   }\n  ],\n  [],\n  []\n ],\n \"audio_tracks\": [\n  [],\n  [],\n  []\n ],\n \"images\": [\n  {\n   \"id\": \"img-4025627b1c07\",\n   \"source\": \"dd0c2b0f06fc041228fde61d18ae3557\",\n   \"segment\": -1\n  }\n ],\n \"split_points\": [],\n \"max_frames\": 362,\n \"segment_recipe\": {\n  \"frames\": 243,\n  \"count\": 1,\n  \"unit\": \"f\",\n  \"custom\": false\n },\n \"generation_clips\": [],\n \"session_id\": \"AD-Task-test\",\n \"muted_tracks\": {\n  \"video_tracks\": [\n   false,\n   false,\n   false\n  ],\n  \"audio_tracks\": [\n   false,\n   false,\n   false\n  ]\n },\n \"disabled_tracks\": {\n  \"video_tracks\": [\n   false,\n   false,\n   false\n  ],\n  \"audio_tracks\": [\n   false,\n   false,\n   false\n  ]\n }\n}",
+        "{}"
+      ],
+      "color": "#414957",
+      "bgcolor": "#2b303b",
+      "boxcolor": "#6b8ec6"
+    },
+    {
+      "id": 46,
+      "type": "AidenH3Segment",
+      "pos": [
+        1310,
+        -1770
+      ],
+      "size": [
+        430,
+        1124
+      ],
+      "flags": {},
+      "order": 19,
+      "mode": 0,
+      "inputs": [
+        {
+          "label": "分段清单",
+          "name": "queue",
+          "shape": 7,
+          "type": "H3_AUDIO_QUEUE",
+          "link": 50
+        },
+        {
+          "label": "潜桥续接",
+          "name": "潜桥续接",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "潜桥续接"
+          },
+          "link": null
+        },
+        {
+          "label": "宽高比",
+          "name": "aspect_ratio",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "aspect_ratio"
+          },
+          "link": null
+        },
+        {
+          "label": "百万像素",
+          "name": "megapixels",
+          "shape": 7,
+          "type": "FLOAT",
+          "widget": {
+            "name": "megapixels"
+          },
+          "link": null
+        },
+        {
+          "label": "对齐倍数",
+          "name": "multiple",
+          "shape": 7,
+          "type": "INT",
+          "widget": {
+            "name": "multiple"
+          },
+          "link": null
+        },
+        {
+          "label": "正向提示词",
+          "name": "正向提示词",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "正向提示词"
+          },
+          "link": null
+        },
+        {
+          "label": "统一提示词前缀",
+          "name": "统一提示词前缀",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "统一提示词前缀"
+          },
+          "link": null
+        },
+        {
+          "label": "反向提示词",
+          "name": "反向提示词",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "反向提示词"
+          },
+          "link": null
+        },
+        {
+          "label": "段索引",
+          "name": "段索引",
+          "shape": 7,
+          "type": "INT",
+          "widget": {
+            "name": "段索引"
+          },
+          "link": null
+        },
+        {
+          "label": "ref_counts",
+          "name": "ref_counts",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "ref_counts"
+          },
+          "link": null
+        },
+        {
+          "label": "潜桥模式",
+          "name": "潜桥模式",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "潜桥模式"
+          },
+          "link": null
+        },
+        {
+          "label": "潜桥上下文帧数",
+          "name": "潜桥上下文帧数",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "潜桥上下文帧数"
+          },
+          "link": null
+        },
+        {
+          "label": "潜桥重锚定",
+          "name": "潜桥重锚定",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "潜桥重锚定"
+          },
+          "link": null
+        },
+        {
+          "label": "参考首帧色彩匹配",
+          "name": "参考首帧色彩匹配",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "参考首帧色彩匹配"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "label": "当前段上下文",
+          "name": "context",
+          "type": "H3_LOOP_CONTEXT",
+          "slot_index": 0,
+          "links": [
+            51
+          ]
+        },
+        {
+          "label": "段号",
+          "name": "index",
+          "type": "INT",
+          "slot_index": 1,
+          "links": []
+        },
+        {
+          "label": "分段首帧",
+          "name": "start_frame",
+          "type": "IMAGE",
+          "slot_index": 2,
+          "links": []
+        },
+        {
+          "label": "本段帧数",
+          "name": "generation_frames",
+          "type": "INT",
+          "slot_index": 3,
+          "links": [
+            53,
+            69
+          ]
+        },
+        {
+          "label": "帧率",
+          "name": "fps",
+          "type": "FLOAT",
+          "slot_index": 4,
+          "links": [
+            77
+          ]
+        },
+        {
+          "label": "画面宽度",
+          "name": "width",
+          "type": "INT",
+          "slot_index": 5,
+          "links": []
+        },
+        {
+          "label": "画面高度",
+          "name": "height",
+          "type": "INT",
+          "slot_index": 6,
+          "links": []
+        },
+        {
+          "label": "正向提示词",
+          "name": "positive_prompt",
+          "type": "STRING",
+          "slot_index": 7,
+          "links": []
+        },
+        {
+          "label": "反向提示词",
+          "name": "negative_prompt",
+          "type": "STRING",
+          "slot_index": 8,
+          "links": []
+        },
+        {
+          "label": "本段图像",
+          "name": "round_image",
+          "type": "IMAGE",
+          "slot_index": 9,
+          "links": []
+        },
+        {
+          "label": "本段音频",
+          "name": "round_audio",
+          "type": "AUDIO",
+          "slot_index": 10,
+          "links": []
+        },
+        {
+          "label": "本段视频",
+          "name": "round_video",
+          "type": "VIDEO",
+          "slot_index": 11,
+          "links": [
+            61
+          ]
+        },
+        {
+          "label": "源视频",
+          "name": "source_video",
+          "type": "VIDEO",
+          "slot_index": 12,
+          "links": []
+        },
+        {
+          "label": "源音频",
+          "name": "original_audio",
+          "type": "AUDIO",
+          "slot_index": 13,
+          "links": []
+        },
+        {
+          "label": "参考图 1",
+          "name": "ref_image_0",
+          "type": "IMAGE",
+          "slot_index": 14,
+          "links": [
+            117
+          ]
+        },
+        {
+          "label": "参考视频 1",
+          "name": "ref_video_0",
+          "type": "IMAGE",
+          "slot_index": 15,
+          "links": [
+            118,
+            119
+          ]
+        },
+        {
+          "label": "参考视频 2",
+          "name": "ref_video_1",
+          "type": "IMAGE",
+          "slot_index": 16,
+          "links": []
+        },
+        {
+          "label": "参考视频音频 1",
+          "name": "ref_video_audio_0",
+          "type": "AUDIO",
+          "slot_index": 17,
+          "links": [
+            120
+          ]
+        },
+        {
+          "label": "参考视频音频 2",
+          "name": "ref_video_audio_1",
+          "type": "AUDIO",
+          "slot_index": 18,
+          "links": []
+        },
+        {
+          "label": "遮罩专用",
+          "name": "mask_frames",
+          "type": "IMAGE",
+          "slot_index": 19,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "AidenH3Segment",
+        "ad_relay_ui_version": 2,
+        "ad_task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+        "ad_task_session": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+        "ue_properties": {
+          "widget_ue_connectable": {},
+          "input_ue_unconnectable": {},
+          "version": "8.0.1"
+        },
+        "ad_relay_choice": 0,
+        "ad_execution_round": {
+          "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+          "segment_node": "46",
+          "id": "b7304ea7c454416c91e293bd731d7501"
+        }
+      },
+      "widgets_values": [
+        "0 · 关闭",
+        "16:9 (Widescreen)",
+        0.5,
+        32,
+        "",
+        "",
+        -1,
+        "",
+        "{\"image\":1,\"video\":2,\"video_audio\":2,\"audio\":0}",
+        "关闭",
+        "22",
+        "0 · 不重锚定",
+        "0 · 关闭"
+      ],
+      "widgets_values_named": {
+        "潜桥续接": "0 · 关闭",
+        "aspect_ratio": "16:9 (Widescreen)",
+        "megapixels": 0.5,
+        "multiple": 32,
+        "正向提示词": "",
+        "反向提示词": "",
+        "段索引": -1,
+        "统一提示词前缀": "",
+        "ref_counts": "{\"image\":1,\"video\":2,\"video_audio\":2,\"audio\":0}",
+        "潜桥模式": "关闭",
+        "潜桥上下文帧数": "22",
+        "潜桥重锚定": "0 · 不重锚定",
+        "参考首帧色彩匹配": "0 · 关闭"
+      },
+      "color": "#414957",
+      "bgcolor": "#2b303b",
+      "boxcolor": "#6b8ec6",
+      "__adWidgetOrderRemapped": true,
+      "extensions": {
+        "__adWidgetOrderRemapped": true
+      }
+    },
+    {
+      "id": 47,
+      "type": "AidenH3VideoPreview",
+      "pos": [
+        2510,
+        -1780
+      ],
+      "size": [
+        1020,
+        1690
+      ],
+      "flags": {},
+      "order": 37,
+      "mode": 0,
+      "inputs": [
+        {
+          "label": "当前段上下文",
+          "name": "context",
+          "shape": 7,
+          "type": "H3_LOOP_CONTEXT",
+          "link": 51
+        },
+        {
+          "label": "媒体A（原图/原视频/音频）",
+          "name": "media",
+          "shape": 7,
+          "type": "*",
+          "link": 60
+        },
+        {
+          "label": "媒体B（超分/插帧后/音频）",
+          "name": "对比媒体",
+          "shape": 7,
+          "type": "*",
+          "link": 61
+        },
+        {
+          "label": "视频预览",
+          "name": "video_oasis_ui",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "video_oasis_ui"
+          },
+          "link": null
+        },
+        {
+          "label": "save_config",
+          "name": "save_config",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "save_config"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "label": "媒体",
+          "name": "media",
+          "type": "*",
+          "links": null
+        }
+      ],
+      "properties": {
+        "ad_h3_save": {
+          "dir": "",
+          "template": "",
+          "onlyB": false
+        },
+        "ad_h3_redraw_counts": {
+          "video:A:1:1": 1,
+          "video:A:1:2": 2
+        },
+        "ad_h3_merged_previews": [
+          {
+            "session": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+            "file": "merged_936a57b4efd648efb1ade50d21dcd191.mp4",
+            "origin": "media",
+            "label": "R1 A合并 #01",
+            "merge_serial": 1,
+            "round_no": 1,
+            "round_id": "28ee87018a9749afb7711694b3de039e"
+          },
+          {
+            "session": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+            "file": "merged_092dcf8fd59045dcb90bb38672c399c7.mp4",
+            "origin": "media",
+            "label": "R2 B合并 #02",
+            "merge_serial": 2,
+            "round_no": 2,
+            "round_id": ""
+          },
+          {
+            "session": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+            "file": "merged_87573c7f2a28497ebe9894f7249425e9.mp4",
+            "origin": "media",
+            "label": "R3 A合并 #03",
+            "merge_serial": 3,
+            "round_no": 3,
+            "round_id": "bc341038627846edb60c575fafbffccb"
+          },
+          {
+            "session": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+            "file": "merged_070ecf7871704f80aa17e817d86dcdc1.mp4",
+            "origin": "media",
+            "label": "R3 B合并 #04",
+            "merge_serial": 4,
+            "round_no": 3,
+            "round_id": "bc341038627846edb60c575fafbffccb"
+          },
+          {
+            "session": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+            "file": "merged_3edd2974cdc44a9d91fed66574c6291b.mp4",
+            "origin": "media",
+            "label": "R7 A合并 #05",
+            "merge_serial": 5,
+            "round_no": 7,
+            "round_id": ""
+          }
+        ],
+        "ad_h3_expanded_rounds": [],
+        "ad_h3_media_records": {
+          "image": [],
+          "audio": [],
+          "video": [
+            {
+              "origin": "session",
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/trial_6240c7f1b7fc433fbfa0eba112e0264c_segment_0001_7317f080.mp4",
+              "kind": "video",
+              "round_no": 1,
+              "round_id": "",
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "08982d4ae4de47028e5d40d19c6bceba",
+              "preview_only": true,
+              "segment_index": 1,
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0001_7317f080.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0001_7317f080.mp4",
+              "version_id": "e95af878a9e7499f938977f1fefe9aed",
+              "reset_id": "legacy",
+              "trial_request": "6240c7f1b7fc433fbfa0eba112e0264c",
+              "trial_session": "trial_64f8f585ada44440a9e9cd290c8e5ec0",
+              "trial_file": "segment_0001_7317f080.mp4",
+              "redraw_count": 1,
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/trial_6240c7f1b7fc433fbfa0eba112e0264c_segment_0001_7317f080.mp4",
+                "session/trial_64f8f585ada44440a9e9cd290c8e5ec0/segment_0001_7317f080.mp4"
+              ],
+              "role": "A",
+              "official_redraw_count": 1,
+              "label": "R1-01-1",
+              "serial": 0,
+              "redraw": true,
+              "redraw_base": 1
+            },
+            {
+              "origin": "media",
+              "file": "preview_abcc26487495410b8fff9bd3df0f5f71.mp4",
+              "kind": "video",
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_abcc26487495410b8fff9bd3df0f5f71.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_abcc26487495410b8fff9bd3df0f5f71.mp4",
+              "role": "B",
+              "segment_index": 1,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "77ef53859bd042eea344f477b700fe30",
+              "round_id": "7a13313b5b3945d5a647d4b690d4d806",
+              "round_no": 1,
+              "label": "本次生成片段",
+              "serial": 3
+            },
+            {
+              "origin": "session",
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_9b07b13c.mp4",
+              "kind": "video",
+              "round_no": 1,
+              "round_id": "",
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "141060731f4a4fc783a748238e48c109",
+              "segment_index": 2,
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0002_9b07b13c.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0002_9b07b13c.mp4",
+              "version_id": "fd9bd560962544fba866fcb03cd177c8",
+              "reset_id": "legacy",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_9b07b13c.mp4"
+              ],
+              "role": "A",
+              "label": "R1-02",
+              "serial": 4,
+              "official_redraw_count": 0,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "origin": "media",
+              "file": "preview_1d0707b28e6a49ed9a88762ff12211d3.mp4",
+              "kind": "video",
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_1d0707b28e6a49ed9a88762ff12211d3.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_1d0707b28e6a49ed9a88762ff12211d3.mp4",
+              "role": "B",
+              "segment_index": 2,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "141060731f4a4fc783a748238e48c109",
+              "round_id": "0b8875d7f73944b6aba3ed876d374721",
+              "round_no": 1,
+              "label": "本次生成片段",
+              "serial": 5
+            },
+            {
+              "origin": "session",
+              "file": "trial_ef989e1fc4b44b408806d90eb19bf8aa/segment_0002_1ab9aed2.mp4",
+              "kind": "video",
+              "round_no": 1,
+              "round_id": "a9e24473187945e791c801d94ef42018",
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "9ad08d2f2add484eb86049e82080f924",
+              "preview_only": true,
+              "segment_index": 2,
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0002_1ab9aed2.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0002_1ab9aed2.mp4",
+              "version_id": "ac19c3705553442b83aa4359d186e5f5",
+              "reset_id": "legacy",
+              "trial_request": "59bd520ec71645b9a2a4ed3c8102daf3",
+              "trial_session": "trial_ef989e1fc4b44b408806d90eb19bf8aa",
+              "trial_file": "segment_0002_1ab9aed2.mp4",
+              "redraw_count": 1,
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/trial_59bd520ec71645b9a2a4ed3c8102daf3_segment_0002_1ab9aed2.mp4",
+                "session/trial_ef989e1fc4b44b408806d90eb19bf8aa/segment_0002_1ab9aed2.mp4"
+              ],
+              "role": "A",
+              "official_redraw_count": 1,
+              "label": "R1-02-1",
+              "serial": 0,
+              "redraw": true,
+              "redraw_base": 2
+            },
+            {
+              "origin": "session",
+              "file": "trial_441856ce815d498d9a9781e2800427cf/segment_0002_45982b72.mp4",
+              "kind": "video",
+              "round_no": 1,
+              "round_id": "3cf166b120c74c86bacfebf5245a7ef1",
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "36a9f9b33e8b4d118a03b14b25ace4ad",
+              "preview_only": true,
+              "segment_index": 2,
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0002_45982b72.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0002_45982b72.mp4",
+              "version_id": "a63ab975e5b94836adacc0b99dc4c8e6",
+              "reset_id": "legacy",
+              "trial_request": "4a2a82cc74784b89a50a9a7a7805f32f",
+              "trial_session": "trial_441856ce815d498d9a9781e2800427cf",
+              "trial_file": "segment_0002_45982b72.mp4",
+              "redraw_count": 2,
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/trial_4a2a82cc74784b89a50a9a7a7805f32f_segment_0002_45982b72.mp4",
+                "session/trial_441856ce815d498d9a9781e2800427cf/segment_0002_45982b72.mp4"
+              ],
+              "role": "A",
+              "official_redraw_count": 2,
+              "label": "R1-02-2",
+              "serial": 0,
+              "redraw": true,
+              "redraw_base": 2
+            },
+            {
+              "origin": "session",
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0003_da4273b0.mp4",
+              "kind": "video",
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "e1d6e34d3e8c4acda280151391e06498",
+              "segment_index": 3,
+              "round_no": 1,
+              "version_id": "b734832eb7f545e7896db94006c32b97",
+              "reset_id": "legacy",
+              "official_redraw_count": 0,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0,
+              "round_id": "28ee87018a9749afb7711694b3de039e",
+              "serial": 6,
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0003_da4273b0.mp4"
+              ],
+              "label": "本次生成片段",
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0003_da4273b0.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0003_da4273b0.mp4",
+              "role": "A"
+            },
+            {
+              "origin": "media",
+              "file": "preview_24c7863040dc4033a84999d5139bfdb2.mp4",
+              "kind": "video",
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_24c7863040dc4033a84999d5139bfdb2.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_24c7863040dc4033a84999d5139bfdb2.mp4",
+              "role": "B",
+              "segment_index": 3,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "e1d6e34d3e8c4acda280151391e06498",
+              "round_id": "28ee87018a9749afb7711694b3de039e",
+              "round_no": 1,
+              "label": "本次生成片段",
+              "serial": 7
+            },
+            {
+              "origin": "media",
+              "file": "preview_7a5677796e284c3b8b82166660847626.mp4",
+              "kind": "video",
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_7a5677796e284c3b8b82166660847626.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_7a5677796e284c3b8b82166660847626.mp4",
+              "role": "B",
+              "segment_index": 2,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "9ad08d2f2add484eb86049e82080f924",
+              "round_id": "",
+              "round_no": 2,
+              "label": "本次生成片段",
+              "serial": 8
+            },
+            {
+              "origin": "media",
+              "file": "preview_517504ec766a4d57986d17f7904af700.mp4",
+              "kind": "video",
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_517504ec766a4d57986d17f7904af700.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_517504ec766a4d57986d17f7904af700.mp4",
+              "role": "B",
+              "segment_index": 2,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "36a9f9b33e8b4d118a03b14b25ace4ad",
+              "round_id": "",
+              "round_no": 2,
+              "label": "本次生成片段",
+              "serial": 9
+            },
+            {
+              "origin": "session",
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_a7870ed1.mp4",
+              "kind": "video",
+              "round_no": 3,
+              "round_id": "",
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "3147424faefe43538bfed4ee3266bff2",
+              "segment_index": 1,
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0001_a7870ed1.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0001_a7870ed1.mp4",
+              "version_id": "2542f7ec94c449949a5645421db69c47",
+              "reset_id": "cdc2a4a8c07e4e478925a9e96f7bcabc",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_a7870ed1.mp4"
+              ],
+              "role": "A",
+              "label": "R3-01",
+              "serial": 10,
+              "official_redraw_count": 0,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "origin": "media",
+              "file": "preview_99badb3a0b5b4a8c9ff21448b3b3e254.mp4",
+              "kind": "video",
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_99badb3a0b5b4a8c9ff21448b3b3e254.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_99badb3a0b5b4a8c9ff21448b3b3e254.mp4",
+              "role": "B",
+              "segment_index": 1,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "3147424faefe43538bfed4ee3266bff2",
+              "round_id": "a5d5986fed63408a90ecbdc2e6e8bb6a",
+              "round_no": 3,
+              "label": "本次生成片段",
+              "serial": 11
+            },
+            {
+              "origin": "session",
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_d5e1e75d.mp4",
+              "kind": "video",
+              "round_no": 3,
+              "round_id": "",
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "51a25d0b08614dc7b12737689ddc0680",
+              "segment_index": 2,
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0002_d5e1e75d.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0002_d5e1e75d.mp4",
+              "version_id": "230071ad7b8e405ebaab4f3cea94a8e1",
+              "reset_id": "cdc2a4a8c07e4e478925a9e96f7bcabc",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_d5e1e75d.mp4"
+              ],
+              "role": "A",
+              "label": "R3-02",
+              "serial": 12,
+              "official_redraw_count": 0,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "origin": "media",
+              "file": "preview_e28391edfdba45efb619ff6481f14c88.mp4",
+              "kind": "video",
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_e28391edfdba45efb619ff6481f14c88.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_e28391edfdba45efb619ff6481f14c88.mp4",
+              "role": "B",
+              "segment_index": 2,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "51a25d0b08614dc7b12737689ddc0680",
+              "round_id": "51fe5cf4c22b43fc83091485e7e0a6f3",
+              "round_no": 3,
+              "label": "本次生成片段",
+              "serial": 13
+            },
+            {
+              "origin": "session",
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_0b0274f2.mp4",
+              "kind": "video",
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "15bbcc42c3254fe4ad89972877b22799",
+              "segment_index": 1,
+              "round_no": 4,
+              "version_id": "31cf694ac4bf4c8d8abbcd5acbe780b3",
+              "reset_id": "b45cd06376f54a49863f09a59252dbe3",
+              "official_redraw_count": 0,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0,
+              "round_id": "",
+              "serial": 14,
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_0b0274f2.mp4"
+              ],
+              "label": "R4-01",
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0001_0b0274f2.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0001_0b0274f2.mp4",
+              "role": "A"
+            },
+            {
+              "origin": "media",
+              "file": "preview_b9c8e6b5c464470592f48503be290069.mp4",
+              "kind": "video",
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_b9c8e6b5c464470592f48503be290069.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_b9c8e6b5c464470592f48503be290069.mp4",
+              "role": "B",
+              "segment_index": 1,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "15bbcc42c3254fe4ad89972877b22799",
+              "round_id": "54ba41b428f34ca19017053104a5b7bc",
+              "round_no": 4,
+              "label": "本次生成片段",
+              "serial": 15
+            },
+            {
+              "origin": "session",
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_d5612b1d.mp4",
+              "kind": "video",
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "c8d8b7c9d2654289bf6207f5bf650b75",
+              "segment_index": 1,
+              "round_no": 6,
+              "version_id": "121ef67e841d4e058d61eac462f03307",
+              "reset_id": "17fe5cd786734cf7ba84a1adc43f68c7",
+              "official_redraw_count": 0,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0,
+              "round_id": "",
+              "serial": 16,
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_d5612b1d.mp4"
+              ],
+              "label": "R6-01",
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0001_d5612b1d.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0001_d5612b1d.mp4",
+              "role": "A"
+            },
+            {
+              "origin": "media",
+              "file": "preview_4c384817965e4f998492276a0bfe596b.mp4",
+              "kind": "video",
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_4c384817965e4f998492276a0bfe596b.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_4c384817965e4f998492276a0bfe596b.mp4",
+              "role": "B",
+              "segment_index": 1,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "c8d8b7c9d2654289bf6207f5bf650b75",
+              "round_id": "6a7c965b2e5c4f6cb49762ec4056cd29",
+              "round_no": 6,
+              "label": "本次生成片段",
+              "serial": 17
+            },
+            {
+              "origin": "session",
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_8f281838.mp4",
+              "kind": "video",
+              "round_no": 6,
+              "round_id": "",
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "7650dcf5cd3a49fbaa3537fffcc35688",
+              "segment_index": 2,
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0002_8f281838.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0002_8f281838.mp4",
+              "version_id": "fdf3f3c5d5e14daa9a8bf2e3474d4e69",
+              "reset_id": "17fe5cd786734cf7ba84a1adc43f68c7",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_8f281838.mp4"
+              ],
+              "role": "A",
+              "label": "R6-02",
+              "serial": 18,
+              "official_redraw_count": 0,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "origin": "media",
+              "file": "preview_e8b85f3bbdad4ad2b889a71203eab4b0.mp4",
+              "kind": "video",
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_e8b85f3bbdad4ad2b889a71203eab4b0.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_e8b85f3bbdad4ad2b889a71203eab4b0.mp4",
+              "role": "B",
+              "segment_index": 2,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "7650dcf5cd3a49fbaa3537fffcc35688",
+              "round_id": "207a5374e69d4488a82ffa84a9940cf7",
+              "round_no": 6,
+              "label": "本次生成片段",
+              "serial": 19
+            },
+            {
+              "origin": "session",
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0003_2520dad6.mp4",
+              "kind": "video",
+              "round_no": 6,
+              "round_id": "",
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "6c3c8fbfe6a84b208c81f60f3319256c",
+              "segment_index": 3,
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0003_2520dad6.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\segment_0003_2520dad6.mp4",
+              "version_id": "52d5b30b336e45fe8af19e8685f4156b",
+              "reset_id": "17fe5cd786734cf7ba84a1adc43f68c7",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0003_2520dad6.mp4"
+              ],
+              "role": "A",
+              "label": "R6-03",
+              "serial": 20,
+              "official_redraw_count": 0,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "origin": "media",
+              "file": "preview_9b0fb1fdda874a529f0084f5cd9010de.mp4",
+              "kind": "video",
+              "task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+              "archive": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_9b0fb1fdda874a529f0084f5cd9010de.mp4",
+              "auto_saved": "E:\\AIDEN\\ComfyUI_windows_portable\\ComfyUI\\output\\AD-Segmented-Loop-output\\视频\\preview_9b0fb1fdda874a529f0084f5cd9010de.mp4",
+              "role": "B",
+              "segment_index": 3,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "6c3c8fbfe6a84b208c81f60f3319256c",
+              "round_id": "b7304ea7c454416c91e293bd731d7501",
+              "round_no": 6,
+              "label": "本次生成片段",
+              "serial": 21
+            }
+          ]
+        },
+        "ad_h3_merge_index": [
+          {
+            "file": "preview_abcc26487495410b8fff9bd3df0f5f71.mp4",
+            "origin": "media",
+            "kind": "video",
+            "segment_index": 1,
+            "role": "B",
+            "label": "本次生成片段",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 3,
+            "round_id": "7a13313b5b3945d5a647d4b690d4d806",
+            "round_no": 1
+          },
+          {
+            "version_id": "e95af878a9e7499f938977f1fefe9aed",
+            "trial_request": "6240c7f1b7fc433fbfa0eba112e0264c",
+            "trial_session": "trial_64f8f585ada44440a9e9cd290c8e5ec0",
+            "trial_file": "segment_0001_7317f080.mp4",
+            "result_aliases": [
+              "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/trial_6240c7f1b7fc433fbfa0eba112e0264c_segment_0001_7317f080.mp4",
+              "session/trial_64f8f585ada44440a9e9cd290c8e5ec0/segment_0001_7317f080.mp4"
+            ],
+            "reset_id": "legacy",
+            "official_redraw_count": 1,
+            "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/trial_6240c7f1b7fc433fbfa0eba112e0264c_segment_0001_7317f080.mp4",
+            "origin": "session",
+            "kind": "video",
+            "segment_index": 1,
+            "role": "A",
+            "label": "R1-01-1",
+            "redraw": true,
+            "redraw_base": 1,
+            "redraw_count": 1,
+            "serial": 0,
+            "round_id": "",
+            "round_no": 1
+          },
+          {
+            "version_id": "a63ab975e5b94836adacc0b99dc4c8e6",
+            "trial_request": "4a2a82cc74784b89a50a9a7a7805f32f",
+            "trial_session": "trial_441856ce815d498d9a9781e2800427cf",
+            "trial_file": "segment_0002_45982b72.mp4",
+            "result_aliases": [
+              "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/trial_4a2a82cc74784b89a50a9a7a7805f32f_segment_0002_45982b72.mp4",
+              "session/trial_441856ce815d498d9a9781e2800427cf/segment_0002_45982b72.mp4"
+            ],
+            "reset_id": "legacy",
+            "official_redraw_count": 2,
+            "file": "trial_441856ce815d498d9a9781e2800427cf/segment_0002_45982b72.mp4",
+            "origin": "session",
+            "kind": "video",
+            "segment_index": 2,
+            "role": "A",
+            "label": "R1-02-2",
+            "redraw": true,
+            "redraw_base": 2,
+            "redraw_count": 2,
+            "serial": 0,
+            "round_id": "3cf166b120c74c86bacfebf5245a7ef1",
+            "round_no": 1
+          },
+          {
+            "file": "preview_1d0707b28e6a49ed9a88762ff12211d3.mp4",
+            "origin": "media",
+            "kind": "video",
+            "segment_index": 2,
+            "role": "B",
+            "label": "本次生成片段",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 5,
+            "round_id": "0b8875d7f73944b6aba3ed876d374721",
+            "round_no": 1
+          },
+          {
+            "version_id": "b734832eb7f545e7896db94006c32b97",
+            "result_aliases": [
+              "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0003_da4273b0.mp4"
+            ],
+            "reset_id": "legacy",
+            "official_redraw_count": 0,
+            "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0003_da4273b0.mp4",
+            "origin": "session",
+            "kind": "video",
+            "segment_index": 3,
+            "role": "A",
+            "label": "本次生成片段",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 6,
+            "round_id": "28ee87018a9749afb7711694b3de039e",
+            "round_no": 1
+          },
+          {
+            "file": "preview_24c7863040dc4033a84999d5139bfdb2.mp4",
+            "origin": "media",
+            "kind": "video",
+            "segment_index": 3,
+            "role": "B",
+            "label": "本次生成片段",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 7,
+            "round_id": "28ee87018a9749afb7711694b3de039e",
+            "round_no": 1
+          },
+          {
+            "file": "preview_517504ec766a4d57986d17f7904af700.mp4",
+            "origin": "media",
+            "kind": "video",
+            "segment_index": 2,
+            "role": "B",
+            "label": "本次生成片段",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 9,
+            "round_id": "",
+            "round_no": 2
+          },
+          {
+            "version_id": "2542f7ec94c449949a5645421db69c47",
+            "result_aliases": [
+              "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_a7870ed1.mp4"
+            ],
+            "reset_id": "cdc2a4a8c07e4e478925a9e96f7bcabc",
+            "official_redraw_count": 0,
+            "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_a7870ed1.mp4",
+            "origin": "session",
+            "kind": "video",
+            "segment_index": 1,
+            "role": "A",
+            "label": "R3-01",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 10,
+            "round_id": "",
+            "round_no": 3
+          },
+          {
+            "file": "preview_99badb3a0b5b4a8c9ff21448b3b3e254.mp4",
+            "origin": "media",
+            "kind": "video",
+            "segment_index": 1,
+            "role": "B",
+            "label": "本次生成片段",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 11,
+            "round_id": "a5d5986fed63408a90ecbdc2e6e8bb6a",
+            "round_no": 3
+          },
+          {
+            "version_id": "230071ad7b8e405ebaab4f3cea94a8e1",
+            "result_aliases": [
+              "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_d5e1e75d.mp4"
+            ],
+            "reset_id": "cdc2a4a8c07e4e478925a9e96f7bcabc",
+            "official_redraw_count": 0,
+            "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_d5e1e75d.mp4",
+            "origin": "session",
+            "kind": "video",
+            "segment_index": 2,
+            "role": "A",
+            "label": "R3-02",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 12,
+            "round_id": "",
+            "round_no": 3
+          },
+          {
+            "file": "preview_e28391edfdba45efb619ff6481f14c88.mp4",
+            "origin": "media",
+            "kind": "video",
+            "segment_index": 2,
+            "role": "B",
+            "label": "本次生成片段",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 13,
+            "round_id": "51fe5cf4c22b43fc83091485e7e0a6f3",
+            "round_no": 3
+          },
+          {
+            "version_id": "31cf694ac4bf4c8d8abbcd5acbe780b3",
+            "result_aliases": [
+              "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_0b0274f2.mp4"
+            ],
+            "reset_id": "b45cd06376f54a49863f09a59252dbe3",
+            "official_redraw_count": 0,
+            "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_0b0274f2.mp4",
+            "origin": "session",
+            "kind": "video",
+            "segment_index": 1,
+            "role": "A",
+            "label": "R4-01",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 14,
+            "round_id": "",
+            "round_no": 4
+          },
+          {
+            "file": "preview_b9c8e6b5c464470592f48503be290069.mp4",
+            "origin": "media",
+            "kind": "video",
+            "segment_index": 1,
+            "role": "B",
+            "label": "本次生成片段",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 15,
+            "round_id": "54ba41b428f34ca19017053104a5b7bc",
+            "round_no": 4
+          },
+          {
+            "version_id": "121ef67e841d4e058d61eac462f03307",
+            "result_aliases": [
+              "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_d5612b1d.mp4"
+            ],
+            "reset_id": "17fe5cd786734cf7ba84a1adc43f68c7",
+            "official_redraw_count": 0,
+            "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_d5612b1d.mp4",
+            "origin": "session",
+            "kind": "video",
+            "segment_index": 1,
+            "role": "A",
+            "label": "R6-01",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 16,
+            "round_id": "",
+            "round_no": 6
+          },
+          {
+            "file": "preview_4c384817965e4f998492276a0bfe596b.mp4",
+            "origin": "media",
+            "kind": "video",
+            "segment_index": 1,
+            "role": "B",
+            "label": "本次生成片段",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 17,
+            "round_id": "6a7c965b2e5c4f6cb49762ec4056cd29",
+            "round_no": 6
+          },
+          {
+            "version_id": "fdf3f3c5d5e14daa9a8bf2e3474d4e69",
+            "result_aliases": [
+              "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_8f281838.mp4"
+            ],
+            "reset_id": "17fe5cd786734cf7ba84a1adc43f68c7",
+            "official_redraw_count": 0,
+            "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_8f281838.mp4",
+            "origin": "session",
+            "kind": "video",
+            "segment_index": 2,
+            "role": "A",
+            "label": "R6-02",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 18,
+            "round_id": "",
+            "round_no": 6
+          },
+          {
+            "file": "preview_e8b85f3bbdad4ad2b889a71203eab4b0.mp4",
+            "origin": "media",
+            "kind": "video",
+            "segment_index": 2,
+            "role": "B",
+            "label": "本次生成片段",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 19,
+            "round_id": "207a5374e69d4488a82ffa84a9940cf7",
+            "round_no": 6
+          },
+          {
+            "version_id": "52d5b30b336e45fe8af19e8685f4156b",
+            "result_aliases": [
+              "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0003_2520dad6.mp4"
+            ],
+            "reset_id": "17fe5cd786734cf7ba84a1adc43f68c7",
+            "official_redraw_count": 0,
+            "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0003_2520dad6.mp4",
+            "origin": "session",
+            "kind": "video",
+            "segment_index": 3,
+            "role": "A",
+            "label": "R6-03",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 20,
+            "round_id": "",
+            "round_no": 6
+          },
+          {
+            "file": "preview_9b0fb1fdda874a529f0084f5cd9010de.mp4",
+            "origin": "media",
+            "kind": "video",
+            "segment_index": 3,
+            "role": "B",
+            "label": "本次生成片段",
+            "redraw": false,
+            "redraw_base": 0,
+            "redraw_count": 0,
+            "serial": 21,
+            "round_id": "b7304ea7c454416c91e293bd731d7501",
+            "round_no": 6
+          }
+        ],
+        "ad_h3_strip_previews": {
+          "segment": [
+            {
+              "file": "preview_abcc26487495410b8fff9bd3df0f5f71.mp4",
+              "origin": "media",
+              "label": "R1-01",
+              "kind": "video",
+              "role": "B",
+              "segment_index": 1,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "77ef53859bd042eea344f477b700fe30",
+              "serial": 3,
+              "round_id": "7a13313b5b3945d5a647d4b690d4d806",
+              "round_no": 1,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "version_id": "e95af878a9e7499f938977f1fefe9aed",
+              "trial_request": "6240c7f1b7fc433fbfa0eba112e0264c",
+              "trial_session": "trial_64f8f585ada44440a9e9cd290c8e5ec0",
+              "trial_file": "segment_0001_7317f080.mp4",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/trial_6240c7f1b7fc433fbfa0eba112e0264c_segment_0001_7317f080.mp4",
+                "session/trial_64f8f585ada44440a9e9cd290c8e5ec0/segment_0001_7317f080.mp4"
+              ],
+              "reset_id": "legacy",
+              "official_redraw_count": 1,
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/trial_6240c7f1b7fc433fbfa0eba112e0264c_segment_0001_7317f080.mp4",
+              "origin": "session",
+              "label": "R1-01-1",
+              "kind": "video",
+              "role": "A",
+              "segment_index": 1,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "08982d4ae4de47028e5d40d19c6bceba",
+              "serial": 0,
+              "round_id": "",
+              "round_no": 1,
+              "redraw": true,
+              "redraw_base": 1,
+              "redraw_count": 1
+            },
+            {
+              "version_id": "fd9bd560962544fba866fcb03cd177c8",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_9b07b13c.mp4"
+              ],
+              "reset_id": "legacy",
+              "official_redraw_count": 0,
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_9b07b13c.mp4",
+              "origin": "session",
+              "label": "R1-02",
+              "kind": "video",
+              "role": "A",
+              "segment_index": 2,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "141060731f4a4fc783a748238e48c109",
+              "serial": 4,
+              "round_id": "",
+              "round_no": 1,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "file": "preview_1d0707b28e6a49ed9a88762ff12211d3.mp4",
+              "origin": "media",
+              "label": "R1-02",
+              "kind": "video",
+              "role": "B",
+              "segment_index": 2,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "141060731f4a4fc783a748238e48c109",
+              "serial": 5,
+              "round_id": "0b8875d7f73944b6aba3ed876d374721",
+              "round_no": 1,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "version_id": "ac19c3705553442b83aa4359d186e5f5",
+              "trial_request": "59bd520ec71645b9a2a4ed3c8102daf3",
+              "trial_session": "trial_ef989e1fc4b44b408806d90eb19bf8aa",
+              "trial_file": "segment_0002_1ab9aed2.mp4",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/trial_59bd520ec71645b9a2a4ed3c8102daf3_segment_0002_1ab9aed2.mp4",
+                "session/trial_ef989e1fc4b44b408806d90eb19bf8aa/segment_0002_1ab9aed2.mp4"
+              ],
+              "reset_id": "legacy",
+              "official_redraw_count": 1,
+              "file": "trial_ef989e1fc4b44b408806d90eb19bf8aa/segment_0002_1ab9aed2.mp4",
+              "origin": "session",
+              "label": "R1-02-1",
+              "kind": "video",
+              "role": "A",
+              "segment_index": 2,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "9ad08d2f2add484eb86049e82080f924",
+              "serial": 0,
+              "round_id": "a9e24473187945e791c801d94ef42018",
+              "round_no": 1,
+              "redraw": true,
+              "redraw_base": 2,
+              "redraw_count": 1
+            },
+            {
+              "version_id": "a63ab975e5b94836adacc0b99dc4c8e6",
+              "trial_request": "4a2a82cc74784b89a50a9a7a7805f32f",
+              "trial_session": "trial_441856ce815d498d9a9781e2800427cf",
+              "trial_file": "segment_0002_45982b72.mp4",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/trial_4a2a82cc74784b89a50a9a7a7805f32f_segment_0002_45982b72.mp4",
+                "session/trial_441856ce815d498d9a9781e2800427cf/segment_0002_45982b72.mp4"
+              ],
+              "reset_id": "legacy",
+              "official_redraw_count": 2,
+              "file": "trial_441856ce815d498d9a9781e2800427cf/segment_0002_45982b72.mp4",
+              "origin": "session",
+              "label": "R1-02-2",
+              "kind": "video",
+              "role": "A",
+              "segment_index": 2,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "36a9f9b33e8b4d118a03b14b25ace4ad",
+              "serial": 0,
+              "round_id": "3cf166b120c74c86bacfebf5245a7ef1",
+              "round_no": 1,
+              "redraw": true,
+              "redraw_base": 2,
+              "redraw_count": 2
+            },
+            {
+              "version_id": "b734832eb7f545e7896db94006c32b97",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0003_da4273b0.mp4"
+              ],
+              "reset_id": "legacy",
+              "official_redraw_count": 0,
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0003_da4273b0.mp4",
+              "origin": "session",
+              "label": "R1-03",
+              "kind": "video",
+              "role": "A",
+              "segment_index": 3,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "e1d6e34d3e8c4acda280151391e06498",
+              "serial": 6,
+              "round_id": "28ee87018a9749afb7711694b3de039e",
+              "round_no": 1,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "file": "preview_24c7863040dc4033a84999d5139bfdb2.mp4",
+              "origin": "media",
+              "label": "R1-03",
+              "kind": "video",
+              "role": "B",
+              "segment_index": 3,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "e1d6e34d3e8c4acda280151391e06498",
+              "serial": 7,
+              "round_id": "28ee87018a9749afb7711694b3de039e",
+              "round_no": 1,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "file": "preview_7a5677796e284c3b8b82166660847626.mp4",
+              "origin": "media",
+              "label": "R2-02",
+              "kind": "video",
+              "role": "B",
+              "segment_index": 2,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "9ad08d2f2add484eb86049e82080f924",
+              "serial": 8,
+              "round_id": "",
+              "round_no": 2,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "file": "preview_517504ec766a4d57986d17f7904af700.mp4",
+              "origin": "media",
+              "label": "R2-02",
+              "kind": "video",
+              "role": "B",
+              "segment_index": 2,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "36a9f9b33e8b4d118a03b14b25ace4ad",
+              "serial": 9,
+              "round_id": "",
+              "round_no": 2,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "version_id": "2542f7ec94c449949a5645421db69c47",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_a7870ed1.mp4"
+              ],
+              "reset_id": "cdc2a4a8c07e4e478925a9e96f7bcabc",
+              "official_redraw_count": 0,
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_a7870ed1.mp4",
+              "origin": "session",
+              "label": "R3-01",
+              "kind": "video",
+              "role": "A",
+              "segment_index": 1,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "3147424faefe43538bfed4ee3266bff2",
+              "serial": 10,
+              "round_id": "",
+              "round_no": 3,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "file": "preview_99badb3a0b5b4a8c9ff21448b3b3e254.mp4",
+              "origin": "media",
+              "label": "R3-01",
+              "kind": "video",
+              "role": "B",
+              "segment_index": 1,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "3147424faefe43538bfed4ee3266bff2",
+              "serial": 11,
+              "round_id": "a5d5986fed63408a90ecbdc2e6e8bb6a",
+              "round_no": 3,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "version_id": "230071ad7b8e405ebaab4f3cea94a8e1",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_d5e1e75d.mp4"
+              ],
+              "reset_id": "cdc2a4a8c07e4e478925a9e96f7bcabc",
+              "official_redraw_count": 0,
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_d5e1e75d.mp4",
+              "origin": "session",
+              "label": "R3-02",
+              "kind": "video",
+              "role": "A",
+              "segment_index": 2,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "51a25d0b08614dc7b12737689ddc0680",
+              "serial": 12,
+              "round_id": "",
+              "round_no": 3,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "file": "preview_e28391edfdba45efb619ff6481f14c88.mp4",
+              "origin": "media",
+              "label": "R3-02",
+              "kind": "video",
+              "role": "B",
+              "segment_index": 2,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "51a25d0b08614dc7b12737689ddc0680",
+              "serial": 13,
+              "round_id": "51fe5cf4c22b43fc83091485e7e0a6f3",
+              "round_no": 3,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "version_id": "31cf694ac4bf4c8d8abbcd5acbe780b3",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_0b0274f2.mp4"
+              ],
+              "reset_id": "b45cd06376f54a49863f09a59252dbe3",
+              "official_redraw_count": 0,
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_0b0274f2.mp4",
+              "origin": "session",
+              "label": "R4-01",
+              "kind": "video",
+              "role": "A",
+              "segment_index": 1,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "15bbcc42c3254fe4ad89972877b22799",
+              "serial": 14,
+              "round_id": "",
+              "round_no": 4,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "file": "preview_b9c8e6b5c464470592f48503be290069.mp4",
+              "origin": "media",
+              "label": "R4-01",
+              "kind": "video",
+              "role": "B",
+              "segment_index": 1,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "15bbcc42c3254fe4ad89972877b22799",
+              "serial": 15,
+              "round_id": "54ba41b428f34ca19017053104a5b7bc",
+              "round_no": 4,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "version_id": "121ef67e841d4e058d61eac462f03307",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_d5612b1d.mp4"
+              ],
+              "reset_id": "17fe5cd786734cf7ba84a1adc43f68c7",
+              "official_redraw_count": 0,
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_d5612b1d.mp4",
+              "origin": "session",
+              "label": "R6-01",
+              "kind": "video",
+              "role": "A",
+              "segment_index": 1,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "c8d8b7c9d2654289bf6207f5bf650b75",
+              "serial": 16,
+              "round_id": "",
+              "round_no": 6,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "file": "preview_4c384817965e4f998492276a0bfe596b.mp4",
+              "origin": "media",
+              "label": "R6-01",
+              "kind": "video",
+              "role": "B",
+              "segment_index": 1,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "c8d8b7c9d2654289bf6207f5bf650b75",
+              "serial": 17,
+              "round_id": "6a7c965b2e5c4f6cb49762ec4056cd29",
+              "round_no": 6,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "version_id": "fdf3f3c5d5e14daa9a8bf2e3474d4e69",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_8f281838.mp4"
+              ],
+              "reset_id": "17fe5cd786734cf7ba84a1adc43f68c7",
+              "official_redraw_count": 0,
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0002_8f281838.mp4",
+              "origin": "session",
+              "label": "R6-02",
+              "kind": "video",
+              "role": "A",
+              "segment_index": 2,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "7650dcf5cd3a49fbaa3537fffcc35688",
+              "serial": 18,
+              "round_id": "",
+              "round_no": 6,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "file": "preview_e8b85f3bbdad4ad2b889a71203eab4b0.mp4",
+              "origin": "media",
+              "label": "R6-02",
+              "kind": "video",
+              "role": "B",
+              "segment_index": 2,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "7650dcf5cd3a49fbaa3537fffcc35688",
+              "serial": 19,
+              "round_id": "207a5374e69d4488a82ffa84a9940cf7",
+              "round_no": 6,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "version_id": "52d5b30b336e45fe8af19e8685f4156b",
+              "result_aliases": [
+                "session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0003_2520dad6.mp4"
+              ],
+              "reset_id": "17fe5cd786734cf7ba84a1adc43f68c7",
+              "official_redraw_count": 0,
+              "file": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0003_2520dad6.mp4",
+              "origin": "session",
+              "label": "R6-03",
+              "kind": "video",
+              "role": "A",
+              "segment_index": 3,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "6c3c8fbfe6a84b208c81f60f3319256c",
+              "serial": 20,
+              "round_id": "",
+              "round_no": 6,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            },
+            {
+              "file": "preview_9b0fb1fdda874a529f0084f5cd9010de.mp4",
+              "origin": "media",
+              "label": "R6-03",
+              "kind": "video",
+              "role": "B",
+              "segment_index": 3,
+              "session_id": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "segment_key": "6c3c8fbfe6a84b208c81f60f3319256c",
+              "serial": 21,
+              "round_id": "b7304ea7c454416c91e293bd731d7501",
+              "round_no": 6,
+              "redraw": false,
+              "redraw_base": 0,
+              "redraw_count": 0
+            }
+          ],
+          "merged": [
+            {
+              "session": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "file": "merged_936a57b4efd648efb1ade50d21dcd191.mp4",
+              "origin": "media",
+              "label": "R1 A合并 #01",
+              "merge_serial": 1,
+              "round_no": 1,
+              "round_id": "28ee87018a9749afb7711694b3de039e",
+              "kind": "video"
+            },
+            {
+              "session": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "file": "merged_092dcf8fd59045dcb90bb38672c399c7.mp4",
+              "origin": "media",
+              "label": "R2 B合并 #02",
+              "merge_serial": 2,
+              "round_no": 2,
+              "round_id": "",
+              "kind": "video"
+            },
+            {
+              "session": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "file": "merged_87573c7f2a28497ebe9894f7249425e9.mp4",
+              "origin": "media",
+              "label": "R3 A合并 #03",
+              "merge_serial": 3,
+              "round_no": 3,
+              "round_id": "bc341038627846edb60c575fafbffccb",
+              "kind": "video"
+            },
+            {
+              "session": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "file": "merged_070ecf7871704f80aa17e817d86dcdc1.mp4",
+              "origin": "media",
+              "label": "R3 B合并 #04",
+              "merge_serial": 4,
+              "round_no": 3,
+              "round_id": "bc341038627846edb60c575fafbffccb",
+              "kind": "video"
+            },
+            {
+              "session": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46",
+              "file": "merged_3edd2974cdc44a9d91fed66574c6291b.mp4",
+              "origin": "media",
+              "label": "R7 A合并 #05",
+              "merge_serial": 5,
+              "round_no": 7,
+              "round_id": "",
+              "kind": "video"
+            }
+          ]
+        },
+        "ad_h3_active_tab": "video",
+        "Node name for S&R": "AidenH3VideoPreview",
+        "ad_task_id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+        "ue_properties": {
+          "widget_ue_connectable": {},
+          "input_ue_unconnectable": {},
+          "version": "8.0.1"
+        },
+        "ad_h3_round_no": 7,
+        "ad_h3_hidden_strips": [
+          "segment:session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_36c49bbd.mp4",
+          "segmentB:session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_36c49bbd.mp4",
+          "merged:session/AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46/segment_0001_36c49bbd.mp4"
+        ],
+        "ad_h3_merge_serial": 5
+      },
+      "widgets_values": [
+        "{}",
+        "{\"dir\":\"\",\"template\":\"\",\"only_b\":false}"
+      ],
+      "widgets_values_named": {
+        "video_oasis_ui": "{}",
+        "save_config": "{\"dir\":\"\",\"template\":\"\",\"only_b\":false}"
+      },
+      "color": "#414957",
+      "bgcolor": "#2b303b",
+      "boxcolor": "#6b8ec6"
+    },
+    {
+      "id": 48,
+      "type": "MarkdownNote",
+      "pos": [
+        -220,
+        -2520
+      ],
+      "size": [
+        550,
+        410
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "资料",
+      "properties": {
+        "ue_properties": {
+          "widget_ue_connectable": {},
+          "version": "7.8",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        "# ****B站****：[Aiden_0](https://space.bilibili.com/339978043?spm_id_from=333.1007.0.0)\n# ****YOUTUBE****:[Aiden_0](https://www.youtube.com/channel/UCTU0bGEl07Mem_jYugx4qWA)\n# ****常用模型下载****：\n# [COMFYUI免费资料分享](https://pan.quark.cn/s/ba992dddc7c2)\n\n\n\n\n\n\n"
+      ],
+      "widgets_values_named": {
+        "text": "# ****B站****：[Aiden_0](https://space.bilibili.com/339978043?spm_id_from=333.1007.0.0)\n# ****YOUTUBE****:[Aiden_0](https://www.youtube.com/channel/UCTU0bGEl07Mem_jYugx4qWA)\n# ****常用模型下载****：\n# [COMFYUI免费资料分享](https://pan.quark.cn/s/ba992dddc7c2)\n\n\n\n\n\n\n"
+      },
+      "color": "#702222FF",
+      "bgcolor": "#8F2B2BFF"
+    },
+    {
+      "id": 49,
+      "type": "MarkdownNote",
+      "pos": [
+        390,
+        -2570
+      ],
+      "size": [
+        1170,
+        510
+      ],
+      "flags": {
+        "allow_interaction": true
+      },
+      "order": 12,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "ue_properties": {
+          "version": "7.8"
+        }
+      },
+      "color": "#fff0",
+      "bgcolor": "transparent",
+      "widgets_values": [
+        "Aiden的插件"
+      ]
+    },
+    {
+      "id": 53,
+      "type": "MarkdownNote",
+      "pos": [
+        1620,
+        -2570
+      ],
+      "size": [
+        1210,
+        510
+      ],
+      "flags": {
+        "allow_interaction": true
+      },
+      "order": 13,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "ue_properties": {
+          "version": "7.8"
+        }
+      },
+      "color": "#fff0",
+      "bgcolor": "transparent",
+      "widgets_values": [
+        "viggle_remak\n角色替换（单）"
+      ]
+    },
+    {
+      "id": 54,
+      "type": "PrimitiveInt",
+      "pos": [
+        1320,
+        -580
+      ],
+      "size": [
+        420,
+        90
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            68
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "PrimitiveInt",
+        "ue_properties": {
+          "version": "8.0.1",
+          "widget_ue_connectable": {},
+          "input_ue_unconnectable": {},
+          "title_regex": null,
+          "input_regex": null,
+          "group_regex": null,
+          "title_regex_invert": false,
+          "input_regex_invert": false,
+          "group_regex_invert": false,
+          "apply_to_unrepeated": 0,
+          "send_to_any": 0,
+          "string_to_combo": 0,
+          "repeated_type_rule": 0,
+          "group_restricted": 0,
+          "color_restricted": 0
+        }
+      },
+      "widgets_values": [
+        480,
+        "fixed"
+      ],
+      "widgets_values_named": {
+        "value": 480,
+        "control_after_generate": "fixed"
+      },
+      "color": "#232",
+      "bgcolor": "#353"
+    },
+    {
+      "id": 55,
+      "type": "GoohaiDisplayAny",
+      "pos": [
+        2060,
+        -1380
+      ],
+      "size": [
+        320,
+        260
+      ],
+      "flags": {},
+      "order": 22,
+      "mode": 0,
+      "inputs": [
+        {
+          "label": "整数",
+          "name": "Any",
+          "shape": 7,
+          "type": "INT",
+          "link": 69
+        }
+      ],
+      "outputs": [
+        {
+          "label": "整数",
+          "name": "Any",
+          "type": "INT",
+          "links": null
+        }
+      ],
+      "properties": {
+        "aux_id": "goohai/Goohaitools-comfyui",
+        "ver": "3beedd4d4bab28d941a1bdb0113d7800081455a8",
+        "Node name for S&R": "GoohaiDisplayAny",
+        "gh_font_size": 16,
+        "gh_font_color": "#B2B7BD",
+        "gh_text_style_customized": false,
+        "ue_properties": {
+          "version": "8.0.1",
+          "widget_ue_connectable": {},
+          "input_ue_unconnectable": {},
+          "title_regex": null,
+          "input_regex": null,
+          "group_regex": null,
+          "title_regex_invert": false,
+          "input_regex_invert": false,
+          "group_regex_invert": false,
+          "apply_to_unrepeated": 0,
+          "send_to_any": 0,
+          "string_to_combo": 0,
+          "repeated_type_rule": 0,
+          "group_restricted": 0,
+          "color_restricted": 0
+        },
+        "gh_display_preview": {
+          "type": "INT",
+          "text": "124",
+          "images": [],
+          "audio": [],
+          "video": []
+        }
+      },
+      "widgets_values": [
+        "INT"
+      ],
+      "widgets_values_named": {
+        "gh_input_type": "INT"
+      }
+    },
+    {
+      "id": 56,
+      "type": "MarkdownNote",
+      "pos": [
+        -1180,
+        -20
+      ],
+      "size": [
+        460,
+        720
+      ],
+      "flags": {
+        "disabled": false
+      },
+      "order": 15,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "Note: Size Settings Reference",
+      "properties": {
+        "ue_properties": {
+          "widget_ue_connectable": {},
+          "version": "7.8",
+          "input_ue_unconnectable": {}
+        }
+      },
+      "widgets_values": [
+        "| megapixels | Aspect | Output (multiple=32) |\n|---|---|---|\n| 0.2 | 16:9 | 608 x 352 |\n| 0.3 | 16:9 | 736 x 416 |\n| 0.4 | 16:9 | 864 x 480 |\n| 0.5 | 16:9 | 960 x 544 |\n| 0.6 | 16:9 | 1056 x 608 |\n| 0.7 | 16:9 | 1152 x 640 |\n| 0.8 | 16:9 | 1216 x 672 |\n| 0.9 | 16:9 | 1280 x 736 |\n| 0.98 | 16:9 | 1344 x 768 |\n| 1.0 | 16:9 | 1376 x 768 |\n| 1.2 | 16:9 | 1504 x 832 |\n| 1.5 | 16:9 | 1664 x 928 |\n| 1.8 | 16:9 | 1824 x 1024 |\n| 2.0 | 16:9 | 1920 x 1088 |\n"
+      ],
+      "widgets_values_named": {
+        "text": "| megapixels | Aspect | Output (multiple=32) |\n|---|---|---|\n| 0.2 | 16:9 | 608 x 352 |\n| 0.3 | 16:9 | 736 x 416 |\n| 0.4 | 16:9 | 864 x 480 |\n| 0.5 | 16:9 | 960 x 544 |\n| 0.6 | 16:9 | 1056 x 608 |\n| 0.7 | 16:9 | 1152 x 640 |\n| 0.8 | 16:9 | 1216 x 672 |\n| 0.9 | 16:9 | 1280 x 736 |\n| 0.98 | 16:9 | 1344 x 768 |\n| 1.0 | 16:9 | 1376 x 768 |\n| 1.2 | 16:9 | 1504 x 832 |\n| 1.5 | 16:9 | 1664 x 928 |\n| 1.8 | 16:9 | 1824 x 1024 |\n| 2.0 | 16:9 | 1920 x 1088 |\n"
+      },
+      "color": "#203E11FF",
+      "bgcolor": "#305D1AFF"
+    },
+    {
+      "id": 57,
+      "type": "GoohaiDisplayAny",
+      "pos": [
+        2060,
+        -1700
+      ],
+      "size": [
+        320,
+        260
+      ],
+      "flags": {},
+      "order": 23,
+      "mode": 0,
+      "inputs": [
+        {
+          "label": "浮点",
+          "name": "Any",
+          "shape": 7,
+          "type": "FLOAT",
+          "link": 77
+        }
+      ],
+      "outputs": [
+        {
+          "label": "浮点",
+          "name": "Any",
+          "type": "FLOAT",
+          "links": null
+        }
+      ],
+      "properties": {
+        "aux_id": "goohai/Goohaitools-comfyui",
+        "ver": "3beedd4d4bab28d941a1bdb0113d7800081455a8",
+        "Node name for S&R": "GoohaiDisplayAny",
+        "gh_font_size": 16,
+        "gh_font_color": "#B2B7BD",
+        "gh_text_style_customized": false,
+        "ue_properties": {
+          "version": "8.0.1",
+          "widget_ue_connectable": {},
+          "input_ue_unconnectable": {},
+          "title_regex": null,
+          "input_regex": null,
+          "group_regex": null,
+          "title_regex_invert": false,
+          "input_regex_invert": false,
+          "group_regex_invert": false,
+          "apply_to_unrepeated": 0,
+          "send_to_any": 0,
+          "string_to_combo": 0,
+          "repeated_type_rule": 0,
+          "group_restricted": 0,
+          "color_restricted": 0
+        },
+        "gh_display_preview": {
+          "type": "FLOAT",
+          "text": "24.0",
+          "images": [],
+          "audio": [],
+          "video": []
+        }
+      },
+      "widgets_values": [
+        "FLOAT"
+      ],
+      "widgets_values_named": {
+        "gh_input_type": "FLOAT"
+      }
+    },
+    {
+      "id": 58,
+      "type": "GetImageSize",
+      "pos": [
+        1770,
+        -1380
+      ],
+      "size": [
+        210,
+        210
+      ],
+      "flags": {},
+      "order": 24,
+      "mode": 0,
+      "inputs": [
+        {
+          "label": "图像",
+          "name": "image",
+          "type": "IMAGE",
+          "link": 119
+        }
+      ],
+      "outputs": [
+        {
+          "label": "宽度",
+          "name": "width",
+          "type": "INT",
+          "links": null
+        },
+        {
+          "label": "高度",
+          "name": "height",
+          "type": "INT",
+          "links": null
+        },
+        {
+          "name": "batch_size",
+          "type": "INT",
+          "links": [
+            81
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.44.0",
+        "Node name for S&R": "GetImageSize",
+        "ue_properties": {
+          "version": "8.0.1",
+          "widget_ue_connectable": {},
+          "input_ue_unconnectable": {},
+          "title_regex": null,
+          "input_regex": null,
+          "group_regex": null,
+          "title_regex_invert": false,
+          "input_regex_invert": false,
+          "group_regex_invert": false,
+          "apply_to_unrepeated": 0,
+          "send_to_any": 0,
+          "string_to_combo": 0,
+          "repeated_type_rule": 0,
+          "group_restricted": 0,
+          "color_restricted": 0
+        }
+      }
+    },
+    {
+      "id": 59,
+      "type": "GoohaiDisplayAny",
+      "pos": [
+        2060,
+        -1050
+      ],
+      "size": [
+        320,
+        260
+      ],
+      "flags": {},
+      "order": 27,
+      "mode": 0,
+      "inputs": [
+        {
+          "label": "整数",
+          "name": "Any",
+          "shape": 7,
+          "type": "INT",
+          "link": 81
+        }
+      ],
+      "outputs": [
+        {
+          "label": "整数",
+          "name": "Any",
+          "type": "INT",
+          "links": null
+        }
+      ],
+      "properties": {
+        "aux_id": "goohai/Goohaitools-comfyui",
+        "ver": "3beedd4d4bab28d941a1bdb0113d7800081455a8",
+        "Node name for S&R": "GoohaiDisplayAny",
+        "gh_font_size": 16,
+        "gh_font_color": "#B2B7BD",
+        "gh_text_style_customized": false,
+        "ue_properties": {
+          "version": "8.0.1",
+          "widget_ue_connectable": {},
+          "input_ue_unconnectable": {},
+          "title_regex": null,
+          "input_regex": null,
+          "group_regex": null,
+          "title_regex_invert": false,
+          "input_regex_invert": false,
+          "group_regex_invert": false,
+          "apply_to_unrepeated": 0,
+          "send_to_any": 0,
+          "string_to_combo": 0,
+          "repeated_type_rule": 0,
+          "group_restricted": 0,
+          "color_restricted": 0
+        },
+        "gh_display_preview": {
+          "type": "INT",
+          "text": "124",
+          "images": [],
+          "audio": [],
+          "video": []
+        }
+      },
+      "widgets_values": [
+        "INT"
+      ],
+      "widgets_values_named": {
+        "gh_input_type": "INT"
+      }
+    },
+    {
+      "id": 61,
+      "type": "MarkdownNote",
+      "pos": [
+        2890,
+        -2550
+      ],
+      "size": [
+        1880,
+        310
+      ],
+      "flags": {
+        "allow_interaction": true
+      },
+      "order": 16,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "ue_properties": {
+          "version": "7.8"
+        }
+      },
+      "color": "#fff0",
+      "bgcolor": "transparent",
+      "widgets_values": [
+        "官方提示词规则：https://huggingface.co/Viggle/Viggle-Remake/blob/main/PROMPTING.md\n1-尽量去做首帧人物的匹配，识别更精准\n2-多人参考，如果视频内提取出某一帧，需要分别重绘，送进ref\n3-pin是钉住构图所用的，或者理解为这个人出现在第几帧那个画面"
+      ]
+    }
+  ],
+  "links": [
+    [
+      1,
+      24,
+      0,
+      3,
+      0,
+      "MODEL"
+    ],
+    [
+      11,
+      3,
+      0,
+      13,
+      0,
+      "MODEL"
+    ],
+    [
+      13,
+      12,
+      0,
+      16,
+      0,
+      "NOISE"
+    ],
+    [
+      14,
+      13,
+      0,
+      16,
+      1,
+      "GUIDER"
+    ],
+    [
+      15,
+      14,
+      0,
+      16,
+      2,
+      "SAMPLER"
+    ],
+    [
+      16,
+      15,
+      0,
+      16,
+      3,
+      "SIGMAS"
+    ],
+    [
+      18,
+      16,
+      0,
+      17,
+      0,
+      "LATENT"
+    ],
+    [
+      19,
+      5,
+      0,
+      17,
+      1,
+      "VAE"
+    ],
+    [
+      20,
+      16,
+      0,
+      18,
+      0,
+      "LATENT"
+    ],
+    [
+      21,
+      6,
+      0,
+      18,
+      1,
+      "VAE"
+    ],
+    [
+      22,
+      17,
+      0,
+      19,
+      0,
+      "IMAGE"
+    ],
+    [
+      23,
+      18,
+      0,
+      19,
+      1,
+      "AUDIO"
+    ],
+    [
+      25,
+      1,
+      0,
+      21,
+      0,
+      "MODEL"
+    ],
+    [
+      26,
+      21,
+      0,
+      22,
+      0,
+      "MODEL"
+    ],
+    [
+      27,
+      22,
+      0,
+      23,
+      0,
+      "MODEL"
+    ],
+    [
+      29,
+      9,
+      0,
+      36,
+      0,
+      "IMAGE"
+    ],
+    [
+      30,
+      34,
+      0,
+      37,
+      0,
+      "STRING"
+    ],
+    [
+      31,
+      36,
+      0,
+      37,
+      2,
+      "STRING"
+    ],
+    [
+      33,
+      37,
+      0,
+      39,
+      0,
+      "STRING"
+    ],
+    [
+      38,
+      4,
+      0,
+      42,
+      0,
+      "CLIP"
+    ],
+    [
+      39,
+      5,
+      0,
+      42,
+      1,
+      "VAE"
+    ],
+    [
+      40,
+      6,
+      0,
+      42,
+      2,
+      "VAE"
+    ],
+    [
+      44,
+      39,
+      0,
+      42,
+      9,
+      "STRING"
+    ],
+    [
+      45,
+      42,
+      0,
+      12,
+      0,
+      "CONDITIONING"
+    ],
+    [
+      46,
+      42,
+      0,
+      13,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      47,
+      42,
+      1,
+      16,
+      4,
+      "LATENT"
+    ],
+    [
+      68,
+      54,
+      0,
+      42,
+      11,
+      "INT"
+    ],
+    [
+      81,
+      58,
+      2,
+      59,
+      0,
+      "INT"
+    ],
+    [
+      28,
+      23,
+      0,
+      24,
+      0,
+      "MODEL"
+    ],
+    [
+      50,
+      45,
+      0,
+      46,
+      0,
+      "H3_AUDIO_QUEUE"
+    ],
+    [
+      53,
+      46,
+      3,
+      42,
+      10,
+      "INT"
+    ],
+    [
+      69,
+      46,
+      3,
+      55,
+      0,
+      "INT"
+    ],
+    [
+      77,
+      46,
+      4,
+      57,
+      0,
+      "FLOAT"
+    ],
+    [
+      117,
+      46,
+      14,
+      42,
+      4,
+      "IMAGE"
+    ],
+    [
+      118,
+      46,
+      15,
+      42,
+      3,
+      "IMAGE"
+    ],
+    [
+      119,
+      46,
+      15,
+      58,
+      0,
+      "IMAGE"
+    ],
+    [
+      120,
+      46,
+      17,
+      42,
+      5,
+      "AUDIO"
+    ],
+    [
+      51,
+      46,
+      0,
+      47,
+      0,
+      "H3_LOOP_CONTEXT"
+    ],
+    [
+      60,
+      19,
+      0,
+      47,
+      1,
+      "VIDEO"
+    ],
+    [
+      61,
+      46,
+      11,
+      47,
+      2,
+      "VIDEO"
+    ]
+  ],
+  "groups": [
+    {
+      "id": 1,
+      "title": "Group",
+      "bounding": [
+        -610,
+        -30,
+        3720,
+        730
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    }
+  ],
+  "config": {},
+  "extra": {
+    "ue_links": [],
+    "ds": {
+      "scale": 0.19290607526719777,
+      "offset": [
+        4610.214299822345,
+        3330.8093589010414
+      ]
+    },
+    "links_added_by_ue": [],
+    "ad_segmented_task": {
+      "id": "8c28cbe067d74f7fb4aeee471d4a86a3",
+      "workflow_id": "17c2da0b-ad9b-4946-92ca-b29c48b2f236",
+      "path": "workflows/Aiden-viggle-rmake人物替换！单人版本.json",
+      "sessions": {
+        "46": "AD-Task-8c28cbe067d74f7fb4aeee471d4a86a3-46"
+      },
+      "legacy_sessions": {}
+    },
+    "frontendVersion": "1.58.5",
+    "VHS_latentpreview": true,
+    "VHS_latentpreviewrate": 0,
+    "VHS_MetadataImage": true,
+    "VHS_KeepIntermediate": true
+  },
+  "version": 0.4,
+  "seed_widgets": {
+    "12": 0,
+    "36": 6
+  }
+}

@@ -1,0 +1,270 @@
+{
+  "1": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "boogu",
+      "device": "default"
+    }
+  },
+  "2": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "boogu_Anything2RealCharactersV1int8.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "4": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "flux1_vae_bf16.safetensors"
+    }
+  },
+  "7": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "image_7de602ce-9039-4056-b956-35e35540919e.png",
+      "upload": "image"
+    }
+  },
+  "12": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "24",
+        0
+      ],
+      "vae": [
+        "4",
+        0
+      ]
+    }
+  },
+  "17": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "12",
+        0
+      ],
+      "filename_prefix": "ComfyUI"
+    }
+  },
+  "18": {
+    "class_type": "GetImageSize",
+    "inputs": {
+      "image": [
+        "44",
+        0
+      ]
+    }
+  },
+  "23": {
+    "class_type": "BasicScheduler",
+    "inputs": {
+      "model": [
+        "2",
+        0
+      ],
+      "scheduler": "sgm_uniform",
+      "steps": 8,
+      "denoise": 1
+    }
+  },
+  "24": {
+    "class_type": "SamplerCustom",
+    "inputs": {
+      "model": [
+        "2",
+        0
+      ],
+      "positive": [
+        "31",
+        0
+      ],
+      "negative": [
+        "31",
+        1
+      ],
+      "sampler": [
+        "25",
+        0
+      ],
+      "sigmas": [
+        "23",
+        0
+      ],
+      "latent_image": [
+        "47",
+        0
+      ],
+      "add_noise": true,
+      "noise_seed": 884207156113468,
+      "cfg": 1
+    }
+  },
+  "25": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "euler"
+    }
+  },
+  "31": {
+    "class_type": "TextEncodeBooguEdit",
+    "inputs": {
+      "clip": [
+        "1",
+        0
+      ],
+      "vae": [
+        "4",
+        0
+      ],
+      "images.image_1": [
+        "44",
+        0
+      ],
+      "prompt": [
+        "60",
+        0
+      ],
+      "negative_prompt": "4-view split screen,realistic photograph,1.close-up face,2.front view full body,3.side view full body,4.back view full body."
+    }
+  },
+  "44": {
+    "class_type": "ColorCorrect",
+    "inputs": {
+      "image": [
+        "45",
+        0
+      ],
+      "temperature": 0,
+      "hue": 0,
+      "brightness": 0,
+      "contrast": 0,
+      "saturation": -20,
+      "gamma": 1
+    }
+  },
+  "45": {
+    "class_type": "LayerUtility: ImageScaleByAspectRatio V2",
+    "inputs": {
+      "image": [
+        "7",
+        0
+      ],
+      "aspect_ratio": "original",
+      "proportional_width": 1,
+      "proportional_height": 1,
+      "fit": "crop",
+      "method": "nearest",
+      "round_to_multiple": "None",
+      "scale_to_side": "longest",
+      "scale_to_length": 2048,
+      "background_color": "#000000"
+    }
+  },
+  "47": {
+    "class_type": "EmptyLatentImage",
+    "inputs": {
+      "width": [
+        "18",
+        0
+      ],
+      "height": [
+        "18",
+        1
+      ],
+      "batch_size": [
+        "18",
+        2
+      ]
+    }
+  },
+  "53": {
+    "class_type": "Text",
+    "inputs": {
+      "text": "transform the image to realistic photograph\n"
+    }
+  },
+  "55": {
+    "class_type": "llama_cpp_parameters",
+    "inputs": {
+      "max_tokens": 1024,
+      "top_k": 30,
+      "top_p": 0.9,
+      "min_p": 0.05,
+      "typical_p": 1,
+      "temperature": 0.8,
+      "repeat_penalty": 1,
+      "frequency_penalty": 0,
+      "present_penalty": 1,
+      "mirostat_mode": 0,
+      "mirostat_eta": 0.1,
+      "mirostat_tau": 5,
+      "state_uid": -1
+    }
+  },
+  "56": {
+    "class_type": "llama_cpp_model_loader",
+    "inputs": {
+      "model": "Qwen3.5-9B-Uncensored-HauhauCS-Aggressive-Q8_0.gguf",
+      "mmproj": "Qwen3.5-9B-mmproj-F16.gguf",
+      "chat_handler": "Qwen3.5",
+      "n_ctx": 8192,
+      "vram_limit": -1,
+      "image_min_tokens": 0,
+      "image_max_tokens": 0,
+      "load_mtp": false
+    }
+  },
+  "57": {
+    "class_type": "llama_cpp_instruct_adv",
+    "inputs": {
+      "llama_model": [
+        "56",
+        0
+      ],
+      "parameters": [
+        "55",
+        0
+      ],
+      "images": [
+        "45",
+        0
+      ],
+      "preset_prompt": "Prompt Style - Tags",
+      "custom_prompt": "",
+      "system_prompt": "请描述图片内容，详细描述人物表情，服饰细节，性别，外貌。不要描述任何风格，少于200字，请不要以'这张图包含''这画面''画面中'等内容开头，而是直接返回图片内容",
+      "inference_mode": "one by one",
+      "max_frames": 24,
+      "max_size": 256,
+      "seed": 600138121031253,
+      "force_offload": false,
+      "save_states": false
+    }
+  },
+  "58": {
+    "class_type": "JoinStrings",
+    "inputs": {
+      "string1": [
+        "53",
+        0
+      ],
+      "string2": [
+        "57",
+        0
+      ],
+      "delimiter": ","
+    }
+  },
+  "60": {
+    "class_type": "ShowText|pysssss",
+    "inputs": {
+      "text": [
+        "58",
+        0
+      ]
+    }
+  }
+}

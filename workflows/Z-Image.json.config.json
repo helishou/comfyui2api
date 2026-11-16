@@ -1,0 +1,62 @@
+{
+ "title": "Z-Image ����ͼ",
+ "backend": "",
+ "operation": "",
+ "description": "Z-Image ����ͼ������",
+ "fields": [
+  {
+   "id": "prompt",
+   "node": "23",
+   "input": "text",
+   "name": "提示词",
+   "type": "text",
+   "default": "",
+   "isPrompt": true,
+   "role": "prompt"
+  },
+  {
+   "id": "width",
+   "node": "144",
+   "input": "width",
+   "name": "宽度",
+   "type": "number",
+   "default": 1024,
+   "role": "width"
+  },
+  {
+   "id": "height",
+   "node": "144",
+   "input": "height",
+   "name": "高度",
+   "type": "number",
+   "default": 1024,
+   "role": "height"
+  },
+  {
+   "id": "std_seed",
+   "node": "22",
+   "input": "seed",
+   "name": "随机种子",
+   "type": "number",
+   "role": "seed"
+  },
+  {
+   "id": "std_steps",
+   "node": "22",
+   "input": "steps",
+   "name": "步数",
+   "type": "number",
+   "role": "steps"
+  },
+  {
+   "id": "std_cfg",
+   "node": "22",
+   "input": "cfg",
+   "name": "CFG",
+   "type": "number",
+   "role": "cfg"
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {}
+}

@@ -1,7 +1,7 @@
 {
   "1": {
     "inputs": {
-      "unet_name": "H3\\minimax_h3_fl2va_int8_convrot.safetensors",
+      "unet_name": "H3\\minimax_h3_fl2va_pruned_int8_convrot.safetensors",
       "weight_dtype": "default"
     },
     "class_type": "UNETLoader",
@@ -40,7 +40,7 @@
   },
   "6": {
     "inputs": {
-      "value": 864
+      "value": 768
     },
     "class_type": "PrimitiveInt",
     "_meta": {
@@ -49,7 +49,7 @@
   },
   "7": {
     "inputs": {
-      "value": 1152
+      "value": 1024
     },
     "class_type": "PrimitiveInt",
     "_meta": {
@@ -198,42 +198,6 @@
       "title": "VAE Decode"
     }
   },
-  "62": {
-    "inputs": {
-      "any_1": "beta"
-    },
-    "class_type": "Any Switch (rgthree)",
-    "_meta": {
-      "title": "[VAR]Scheduler"
-    }
-  },
-  "71": {
-    "inputs": {
-      "image": [
-        "17",
-        0
-      ],
-      "batch_index": 0,
-      "length": 1
-    },
-    "class_type": "ImageFromBatch",
-    "_meta": {
-      "title": "Select First Frame"
-    }
-  },
-  "70": {
-    "inputs": {
-      "images": [
-        "71",
-        0
-      ],
-      "filename_prefix": "H3_T2I/first_frame"
-    },
-    "class_type": "SaveImage",
-    "_meta": {
-      "title": "[OUTPUT:image] H3 T2I First Frame"
-    }
-  },
   "20": {
     "class_type": "MiniMaxH3ImageToVideo",
     "inputs": {
@@ -264,6 +228,42 @@
     },
     "_meta": {
       "title": "MiniMax H3 Text to Image (FL2VA)"
+    }
+  },
+  "62": {
+    "inputs": {
+      "any_1": "beta"
+    },
+    "class_type": "Any Switch (rgthree)",
+    "_meta": {
+      "title": "[VAR]Scheduler"
+    }
+  },
+  "70": {
+    "inputs": {
+      "images": [
+        "71",
+        0
+      ],
+      "filename_prefix": "H3_T2I/first_frame"
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "[OUTPUT:image] H3 T2I First Frame"
+    }
+  },
+  "71": {
+    "inputs": {
+      "image": [
+        "17",
+        0
+      ],
+      "batch_index": 0,
+      "length": 1
+    },
+    "class_type": "ImageFromBatch",
+    "_meta": {
+      "title": "Select First Frame"
     }
   }
 }

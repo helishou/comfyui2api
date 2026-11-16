@@ -1,0 +1,160 @@
+{
+ "title": "H3+影视武打无限流1101++无限接续长视频无劣化无色差+_+复杂高速大动态+_++宏大场景（工作版）",
+ "backend": "",
+ "operation": "",
+ "description": "",
+ "fields": [
+  {
+   "id": "prompt",
+   "node": "1",
+   "input": "value",
+   "name": "提示词",
+   "type": "text",
+   "required": true,
+   "isPrompt": true,
+   "default": "",
+   "role": "prompt"
+  },
+  {
+   "id": "reference_image_1",
+   "node": "1431",
+   "input": "image",
+   "name": "参考图 1",
+   "type": "image",
+   "required": false,
+   "role": "input_image"
+  },
+  {
+   "id": "reference_image_2",
+   "node": "1432",
+   "input": "image",
+   "name": "参考图 2",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_image_3",
+   "node": "1106",
+   "input": "image",
+   "name": "参考图 3",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_image_4",
+   "node": "1381",
+   "input": "image",
+   "name": "参考图 4",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_image_5",
+   "node": "1108",
+   "input": "image",
+   "name": "参考图 5",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_image_6",
+   "node": "1109",
+   "input": "image",
+   "name": "参考图 6",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_image_7",
+   "node": "1110",
+   "input": "image",
+   "name": "参考图 7",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_image_8",
+   "node": "471",
+   "input": "image",
+   "name": "参考图 8",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_image_9",
+   "node": "472",
+   "input": "image",
+   "name": "参考图 9",
+   "type": "image",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_video_1",
+   "node": "473",
+   "input": "video",
+   "name": "参考视频 1",
+   "type": "video",
+   "required": false,
+   "role": "input_video"
+  },
+  {
+   "id": "reference_video_2",
+   "node": "474",
+   "input": "video",
+   "name": "参考视频 2",
+   "type": "video",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_audio_1",
+   "node": "475",
+   "input": "audio",
+   "name": "参考音频 1",
+   "type": "audio",
+   "required": false,
+   "role": "input_audio"
+  },
+  {
+   "id": "reference_audio_2",
+   "node": "476",
+   "input": "audio",
+   "name": "参考音频 2",
+   "type": "audio",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "reference_audio_3",
+   "node": "477",
+   "input": "audio",
+   "name": "参考音频 3",
+   "type": "audio",
+   "required": false,
+   "role": null
+  },
+  {
+   "id": "std_size_option",
+   "node": "115",
+   "input": "aspect_ratio",
+   "name": "画面比例",
+   "type": "dropdown",
+   "required": false,
+   "role": "size_option"
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {},
+ "outputNodes": [
+  "748"
+ ],
+ "previewNodeId": "141"
+}

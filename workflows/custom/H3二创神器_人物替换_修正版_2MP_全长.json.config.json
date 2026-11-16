@@ -1,0 +1,18 @@
+{
+ "title": "H3二创神器_人物替换_修正版_2MP_全长",
+ "backend": "",
+ "operation": "",
+ "description": "",
+ "fields": [
+  {
+   "id": "std_prompt",
+   "node": "138",
+   "input": "value",
+   "name": "提示词",
+   "type": "text",
+   "role": "prompt"
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {}
+}

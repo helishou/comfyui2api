@@ -1,0 +1,69 @@
+{
+  "1": {
+    "inputs": {
+      "image": "05首帧.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "加载图像"
+    }
+  },
+  "2": {
+    "inputs": {
+      "amount": 9,
+      "image": [
+        "1",
+        0
+      ]
+    },
+    "class_type": "RepeatImageBatch",
+    "_meta": {
+      "title": "① 复制成 9 帧（引擎不吃单帧）"
+    }
+  },
+  "3": {
+    "inputs": {
+      "模型": "星光 2.6",
+      "显存上限": 16,
+      "放大倍数": 2,
+      "帧率": 24,
+      "增强强度": 1,
+      "输入质量": 8,
+      "图像": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "TopazStarlight",
+    "_meta": {
+      "title": "Topaz 星光2.6 超分"
+    }
+  },
+  "4": {
+    "inputs": {
+      "batch_index": 0,
+      "length": 1,
+      "image": [
+        "3",
+        0
+      ]
+    },
+    "class_type": "ImageFromBatch",
+    "_meta": {
+      "title": "② 取回第 1 帧"
+    }
+  },
+  "5": {
+    "inputs": {
+      "filename_prefix": "TopazStarlight/img",
+      "images": [
+        "4",
+        0
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "保存图像"
+    }
+  }
+}

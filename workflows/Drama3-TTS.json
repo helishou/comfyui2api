@@ -18,7 +18,7 @@
  "20": {
   "class_type": "T8DramaLoadSession",
   "inputs": {
-   "session_file": "达妮娅.safetensors"
+   "session_file": "dania_lecture_00001.safetensors"
   },
   "_meta": {
    "title": "音色（session 文件）"

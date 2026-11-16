@@ -1,0 +1,77 @@
+{
+ "title": "IndexTTS 2.5 配音",
+ "backend": "comfyui",
+ "operation": "tts",
+ "description": "使用参考音频克隆音色，并通过本地 IndexTTS 2.5 生成语音。",
+ "fields": [
+  {
+   "id": "reference_audio",
+   "node": "20",
+   "input": "audio",
+   "name": "参考音频",
+   "type": "audio",
+   "required": true,
+   "role": "input_audio"
+  },
+  {
+   "id": "text",
+   "node": "30",
+   "input": "text",
+   "name": "配音文本",
+   "type": "text",
+   "required": true,
+   "default": "",
+   "isPrompt": true,
+   "role": "prompt"
+  },
+  {
+   "id": "language",
+   "node": "30",
+   "input": "language",
+   "name": "语言",
+   "type": "dropdown",
+   "default": "ZH",
+   "options": [
+    "ZH",
+    "EN",
+    "JA",
+    "ES",
+    "AR"
+   ],
+   "role": "language"
+  },
+  {
+   "id": "duration_factor",
+   "node": "30",
+   "input": "duration_factor",
+   "name": "时长系数（越小越快）",
+   "type": "slider",
+   "default": 1,
+   "min": 0.5,
+   "max": 2,
+   "step": 0.05,
+   "role": "duration"
+  },
+  {
+   "id": "seed",
+   "node": "30",
+   "input": "seed",
+   "name": "随机种子",
+   "type": "number",
+   "default": 0,
+   "randomEnabled": true,
+   "role": "seed"
+  },
+  {
+   "id": "filename_prefix",
+   "node": "40",
+   "input": "filename_prefix",
+   "name": "输出文件前缀",
+   "type": "text",
+   "default": "tts_audio/IndexTTS_2_5",
+   "role": null
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {}
+}

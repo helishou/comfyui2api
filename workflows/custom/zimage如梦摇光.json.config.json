@@ -1,0 +1,78 @@
+{
+ "title": "zimage如梦摇光",
+ "backend": "",
+ "operation": "",
+ "description": "",
+ "fields": [
+  {
+   "id": "f_1789122524699_xt6k",
+   "node": "49",
+   "input": "text",
+   "name": "Text",
+   "type": "text",
+   "default": "一个女孩，细闪珠光感，光影层次感，电影质感，梦幻光影，肌理反光，折射光影，光影弥散，抽象表达，艺术氛围，极简艺术海报，穆夏风格的插画立绘+天野喜孝画风，细致笔触，极繁主义，超多细节，极繁风格",
+   "isPrompt": true,
+   "role": "prompt"
+  },
+  {
+   "id": "f_1789193656856_3cqx",
+   "node": "60",
+   "input": "value",
+   "name": "宽",
+   "type": "number",
+   "default": 1280,
+   "min": 0,
+   "max": 2560,
+   "step": 1,
+   "randomEnabled": false,
+   "role": "width"
+  },
+  {
+   "id": "f_1789193664504_38x6",
+   "node": "61",
+   "input": "value",
+   "name": "高",
+   "type": "number",
+   "default": 1920,
+   "min": 0,
+   "max": 3840,
+   "step": 1,
+   "randomEnabled": false,
+   "role": "height"
+  },
+  {
+   "id": "std_negative_prompt",
+   "node": "16",
+   "input": "text",
+   "name": "负面提示词",
+   "type": "text",
+   "role": "negative_prompt"
+  },
+  {
+   "id": "std_seed",
+   "node": "22",
+   "input": "seed",
+   "name": "随机种子",
+   "type": "number",
+   "role": "seed"
+  },
+  {
+   "id": "std_steps",
+   "node": "22",
+   "input": "steps",
+   "name": "步数",
+   "type": "number",
+   "role": "steps"
+  },
+  {
+   "id": "std_cfg",
+   "node": "22",
+   "input": "cfg",
+   "name": "CFG",
+   "type": "number",
+   "role": "cfg"
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {}
+}

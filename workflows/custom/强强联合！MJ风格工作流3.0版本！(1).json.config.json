@@ -1,0 +1,177 @@
+{
+ "title": "强强联合！MJ风格工作流3.0版本！(1)",
+ "backend": "",
+ "operation": "",
+ "description": "",
+ "fields": [
+  {
+   "id": "f_1793424872257_bz2z",
+   "node": "817",
+   "input": "text",
+   "name": "Text",
+   "type": "text",
+   "default": "{\"summary\":{\"meta\":[\"winter fashion portrait\",\"soft-focus editorial\"],\"canvas\":\"single\",\"caption\":\"A dreamy winter fashion portrait of a young woman sitting in a snow-covered woodland, wearing an oversized ivory-white fluffy faux-fur coat over a pale pink lace dress, with long straight dark hair and fluffy white earmuffs decorated with a pale pink satin ribbon bow. Soft diffused daylight, gentle falling snowflakes, muted pastel palette with charcoal hair contrast, serene introspective mood, dark tree trunks in distant background, snow-covered ground.\"},\"items\":[{\"label\":\"character\",\"caption\":\"Young woman seated or kneeling in snow, head tilted downward with eyes closed, long straight dark hair with straight bangs, wearing oversized ivory-white fluffy faux-fur coat with wide sleeves and fur-trimmed collar, pale pink lace dress with decorative bows visible at chest and waist, fluffy white earmuffs with pale pink satin ribbon bow on right side, peaceful contemplative expression, snowflakes resting on hair and shoulders, subtle pink makeup.\",\"bbox\":[-208,-172,272,168]},{\"label\":\"text\",\"caption\":\"Small thin white uppercase watermark lettering, widely spaced, subtle against snowy background.\",\"text\":\"KOOK-MOSS SFT-观澜\",\"bbox\":[-268,-132,-238,128]},{\"label\":\"text\",\"caption\":\"Extremely small thin white uppercase copyright notice, widely spaced, along bottom edge.\",\"text\":\"COPYRIGHT © 2025 KOOK-MOSS SFT-观澜 ALL RIGHTS RESERVED\",\"bbox\":[252,-412,277,408]}],\"bbox_coord_space\":\"abs_centralized\",\"bbox_format\":\"yxyx\"}\n",
+   "isPrompt": true,
+   "role": "prompt"
+  },
+  {
+   "id": "f_1793426961775_6s43",
+   "node": "809",
+   "input": "start_at_step",
+   "name": "Start at step",
+   "type": "number",
+   "default": 6,
+   "min": 0,
+   "max": 12,
+   "step": 1,
+   "randomEnabled": false,
+   "role": "steps"
+  },
+  {
+   "id": "f_1793427055810_xgux",
+   "node": "515",
+   "input": "megapixels",
+   "name": "Megapixels",
+   "type": "number",
+   "default": 2,
+   "min": 0,
+   "max": 10,
+   "step": 0.1,
+   "randomEnabled": false,
+   "role": null
+  },
+  {
+   "id": "f_1793427057797_avqb",
+   "node": "515",
+   "input": "aspect_ratio",
+   "name": "Aspect ratio",
+   "type": "dropdown",
+   "default": "9:16 (Portrait Widescreen)",
+   "options": [
+    "1:1 (Square)",
+    "2:3 (Portrait Photo)",
+    "3:2 (Photo)",
+    "3:4 (Portrait Standard)",
+    "4:3 (Standard)",
+    "9:16 (Portrait Widescreen)",
+    "16:9 (Widescreen)",
+    "21:9 (Ultrawide)"
+   ],
+   "role": "aspect_ratio"
+  },
+  {
+   "id": "f_1793427083196_nvcg",
+   "node": "820",
+   "input": "text",
+   "name": "Text",
+   "type": "text",
+   "default": "",
+   "role": null
+  },
+  {
+   "id": "f_1793427086777_o075",
+   "node": "819",
+   "input": "text",
+   "name": "Text",
+   "type": "text",
+   "default": "mjfilm, 胸部略微隆起，身材高挑，",
+   "role": null
+  },
+  {
+   "id": "f_1793427201463_oizz",
+   "node": "211",
+   "input": "strength_model",
+   "name": "grainscape（数值越大颗粒越粗）",
+   "type": "slider",
+   "default": 0.7,
+   "min": 0,
+   "max": 10,
+   "step": 0.1,
+   "role": null
+  },
+  {
+   "id": "f_1793427422767_6z3u",
+   "node": "235",
+   "input": "steps",
+   "name": "MOSS Steps",
+   "type": "number",
+   "default": 35,
+   "min": 0,
+   "max": 70,
+   "step": 1,
+   "randomEnabled": true,
+   "role": null
+  },
+  {
+   "id": "f_1793973813979_fypp",
+   "node": "821",
+   "input": "strength_model",
+   "name": "失眠熊",
+   "type": "slider",
+   "default": 0,
+   "min": 0,
+   "max": 10,
+   "step": 0.1,
+   "role": null
+  },
+  {
+   "id": "f_1794294317167_u389",
+   "node": "799",
+   "input": "strength_model",
+   "name": "moss脸红强度",
+   "type": "slider",
+   "default": 0.4,
+   "min": 0,
+   "max": 10,
+   "step": 0.1,
+   "role": null
+  },
+  {
+   "id": "f_1794294330612_unox",
+   "node": "807",
+   "input": "strength_model",
+   "name": "MJ lora",
+   "type": "slider",
+   "default": 0.8,
+   "min": 0,
+   "max": 10,
+   "step": 0.1,
+   "role": null
+  },
+  {
+   "id": "f_1794367337106_57bn",
+   "node": "235",
+   "input": "seed",
+   "name": "Seed",
+   "type": "number",
+   "default": 42,
+   "min": 0,
+   "max": 84,
+   "step": 1,
+   "randomEnabled": false,
+   "role": "seed"
+  },
+  {
+   "id": "std_negative_prompt",
+   "node": "232",
+   "input": "text",
+   "name": "负面提示词",
+   "type": "text",
+   "role": "negative_prompt"
+  },
+  {
+   "id": "std_cfg",
+   "node": "235",
+   "input": "cfg",
+   "name": "CFG",
+   "type": "number",
+   "role": "cfg"
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {},
+ "outputNodes": [
+  "237",
+  "812"
+ ]
+}

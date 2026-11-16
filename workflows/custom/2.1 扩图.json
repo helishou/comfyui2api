@@ -1,0 +1,422 @@
+{
+  "251": {
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "qwen_image",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "加载CLIP"
+    }
+  },
+  "252": {
+    "inputs": {
+      "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "加载VAE"
+    }
+  },
+  "420": {
+    "inputs": {
+      "image": "393f6fd1fe72aff02a5f7d1ec260a471b13d28f20d5f7b8821e6a6f71583ee2a.jpg"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "加载图像"
+    }
+  },
+  "458": {
+    "inputs": {
+      "left": [
+        "958",
+        0
+      ],
+      "top": [
+        "959",
+        0
+      ],
+      "right": [
+        "960",
+        0
+      ],
+      "bottom": [
+        "961",
+        0
+      ],
+      "feathering": 10,
+      "image": [
+        "420",
+        0
+      ]
+    },
+    "class_type": "ImagePadForOutpaint",
+    "_meta": {
+      "title": "外补画板"
+    }
+  },
+  "811": {
+    "inputs": {
+      "width": [
+        "814",
+        0
+      ],
+      "height": [
+        "814",
+        1
+      ],
+      "batch_size": 1
+    },
+    "class_type": "EmptyFlux2LatentImage",
+    "_meta": {
+      "title": "空Latent图像（Flux2）"
+    }
+  },
+  "814": {
+    "inputs": {
+      "image": [
+        "816",
+        0
+      ]
+    },
+    "class_type": "GetImageSize",
+    "_meta": {
+      "title": "获取图像尺寸"
+    }
+  },
+  "816": {
+    "inputs": {
+      "upscale_method": "lanczos",
+      "megapixels": 2.0000000000000004,
+      "resolution_steps": 1,
+      "image": [
+        "826",
+        0
+      ]
+    },
+    "class_type": "ImageScaleToTotalPixels",
+    "_meta": {
+      "title": "缩放图像（像素）"
+    }
+  },
+  "817": {
+    "inputs": {
+      "image": [
+        "458",
+        0
+      ]
+    },
+    "class_type": "GetImageSize",
+    "_meta": {
+      "title": "获取图像尺寸"
+    }
+  },
+  "818": {
+    "inputs": {
+      "width": [
+        "817",
+        0
+      ],
+      "height": [
+        "817",
+        1
+      ],
+      "color": [
+        "932",
+        1
+      ]
+    },
+    "class_type": "LayerUtility: ColorImage",
+    "_meta": {
+      "title": "图层工具：纯色图像"
+    }
+  },
+  "826": {
+    "inputs": {
+      "x": 0,
+      "y": 0,
+      "resize_source": false,
+      "destination": [
+        "458",
+        0
+      ],
+      "source": [
+        "818",
+        0
+      ],
+      "mask": [
+        "458",
+        1
+      ]
+    },
+    "class_type": "ImageCompositeMasked",
+    "_meta": {
+      "title": "合成图像（遮罩）"
+    }
+  },
+  "932": {
+    "inputs": {
+      "颜色": "#002aff",
+      "模式": "HEX"
+    },
+    "class_type": "取色器_孤海",
+    "_meta": {
+      "title": "孤海🎨 取色器"
+    }
+  },
+  "947": {
+    "inputs": {
+      "lora_name": "qwen-image-2.1-outpaint-v2.safetensors",
+      "strength_model": 1,
+      "model": [
+        "976",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）"
+    }
+  },
+  "949": {
+    "inputs": {
+      "prompt": "移除蓝色的区域 ",
+      "negative_prompt": "worst quality, low quality, normal quality, jpeg artifacts, blurry, ugly,deformed, bad anatomy, disfigured, poorly drawn face, mutated, extra limbs, bad proportions,oversaturated, sepia, bad lighting",
+      "resolution": 1536,
+      "images.image_1": [
+        "816",
+        0
+      ],
+      "clip": [
+        "251",
+        0
+      ],
+      "vae": [
+        "252",
+        0
+      ]
+    },
+    "class_type": "TextEncodeQwenImage21",
+    "_meta": {
+      "title": "文本编码 Qwen 图像 2.1"
+    }
+  },
+  "958": {
+    "inputs": {
+      "Number": 0
+    },
+    "class_type": "Int",
+    "_meta": {
+      "title": "Int"
+    }
+  },
+  "959": {
+    "inputs": {
+      "Number": 0
+    },
+    "class_type": "Int",
+    "_meta": {
+      "title": "Int"
+    }
+  },
+  "960": {
+    "inputs": {
+      "Number": 0
+    },
+    "class_type": "Int",
+    "_meta": {
+      "title": "Int"
+    }
+  },
+  "961": {
+    "inputs": {
+      "Number": 0
+    },
+    "class_type": "Int",
+    "_meta": {
+      "title": "Int"
+    }
+  },
+  "963": {
+    "inputs": {
+      "sigmas": "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0.0"
+    },
+    "class_type": "ManualSigmas",
+    "_meta": {
+      "title": "自定义Sigmas"
+    }
+  },
+  "964": {
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": "K采样器选择"
+    }
+  },
+  "966": {
+    "inputs": {
+      "samples": [
+        "969",
+        0
+      ],
+      "vae": [
+        "252",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE解码"
+    }
+  },
+  "967": {
+    "inputs": {
+      "filename_prefix": "ComfyUI",
+      "images": [
+        "966",
+        0
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "保存图像"
+    }
+  },
+  "969": {
+    "inputs": {
+      "add_noise": true,
+      "noise_seed": 465354752053311,
+      "cfg": 1.51,
+      "positive": [
+        "949",
+        0
+      ],
+      "negative": [
+        "949",
+        1
+      ],
+      "sampler": [
+        "964",
+        0
+      ],
+      "sigmas": [
+        "978",
+        0
+      ],
+      "latent_image": [
+        "811",
+        0
+      ],
+      "model": [
+        "970",
+        0
+      ]
+    },
+    "class_type": "SamplerCustom",
+    "_meta": {
+      "title": "自定义采样器"
+    }
+  },
+  "970": {
+    "inputs": {
+      "sage_attention": "auto",
+      "allow_compile": false,
+      "model": [
+        "947",
+        0
+      ]
+    },
+    "class_type": "PathchSageAttentionKJ",
+    "_meta": {
+      "title": "Patch Sage Attention KJ"
+    }
+  },
+  "971": {
+    "inputs": {
+      "backend_mode": "sage_kitchen",
+      "model": [
+        "977",
+        0
+      ]
+    },
+    "class_type": "QwenImage21SageAttentionT8",
+    "_meta": {
+      "title": "Qwen Image 2.1 Sage Attention (T8)"
+    }
+  },
+  "975": {
+    "inputs": {
+      "residual_diff_threshold": 0.08,
+      "start_percent": 0.1,
+      "end_percent": 0.85,
+      "max_consecutive_hits": 2,
+      "cache_device": "cpu",
+      "metric_stride": 8,
+      "max_cache_mb": 1024,
+      "threshold_mode": "constant",
+      "split_ratio": 0.5,
+      "late_threshold": 0.03,
+      "model": [
+        "971",
+        0
+      ]
+    },
+    "class_type": "QwenImage21BlockCacheT8",
+    "_meta": {
+      "title": "Qwen Image 2.1 Block Cache (T8)"
+    }
+  },
+  "976": {
+    "inputs": {
+      "history": 4,
+      "degree": 2,
+      "ridge": 0.01,
+      "guard_threshold": 0.25,
+      "start_percent": 0.15,
+      "end_percent": 0.85,
+      "max_consecutive_hits": 1,
+      "cache_device": "cpu",
+      "max_cache_mb": 1024,
+      "threshold_mode": "constant",
+      "split_ratio": 0.5,
+      "late_threshold": 0.08,
+      "model": [
+        "975",
+        0
+      ]
+    },
+    "class_type": "QwenImage21SpectrumT8",
+    "_meta": {
+      "title": "Qwen Image 2.1 Spectrum (T8)"
+    }
+  },
+  "977": {
+    "inputs": {
+      "unet_name": "qwen_image_2.1_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "UNet加载器"
+    }
+  },
+  "978": {
+    "inputs": {
+      "scheduler": "simple",
+      "steps": 30,
+      "denoise": 1,
+      "model": [
+        "970",
+        0
+      ]
+    },
+    "class_type": "BasicScheduler",
+    "_meta": {
+      "title": "基本调度器"
+    }
+  }
+}

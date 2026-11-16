@@ -1,0 +1,752 @@
+{
+  "14": {
+    "inputs": {
+      "image": "QQ20261018-181252.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "380": {
+    "inputs": {
+      "images": [
+        "718",
+        0
+      ]
+    },
+    "class_type": "PreviewImage",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "445": {
+    "inputs": {
+      "images": [
+        "725",
+        0
+      ]
+    },
+    "class_type": "PreviewImage",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "669": {
+    "inputs": {
+      "image": "canvas-image-GeKtZrfjhIBBNer8LE2GY.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "682": {
+    "inputs": {
+      "top": 0,
+      "measurement": "Percentage",
+      "bottom": 0,
+      "image": [
+        "445",
+        0
+      ],
+      "left": [
+        "765",
+        0
+      ],
+      "right": [
+        "765",
+        0
+      ]
+    },
+    "class_type": "easy imageInsetCrop",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "684": {
+    "inputs": {
+      "max_width": 0,
+      "spacing_width": 0,
+      "stitch_mode": "right",
+      "upscale_method": "lanczos",
+      "megapixels": 0,
+      "max_height": 0,
+      "match_image_size": true,
+      "background_color": "#FFFFFF",
+      "image1": [
+        "764",
+        0
+      ],
+      "image2": [
+        "757",
+        0
+      ]
+    },
+    "class_type": "AILab_ImageStitch",
+    "_meta": {
+      "title": "三格横向拼版"
+    }
+  },
+  "700": {
+    "inputs": {
+      "value": "Create a new head-neck-and-shoulders portrait of the character in <image1>, keeping their face, hair, skin tone, and any visible outfit at the neckline and shoulders. The camera is at eye level. The view is strictly and perfectly frontal: the head, neck, and shoulders face directly toward the camera, straight-on, with absolutely no turn, no tilt, no three-quarter angle, and no profile. This must be a fully front-facing, en face view. Both eyes are visible and look straight into the lens. The head is upright, with a neutral expression and the mouth closed.\n\nFraming: head, neck, and shoulders only. Both shoulders must be fully visible, centered, symmetrical, and completely inside the frame; the shoulder line should be straight and horizontal. Do not crop, cut off, or hide either shoulder. Crop just below the shoulder line, not at the base of the neck. Do not include the chest, arms, or torso beyond the upper shoulder area. Include the entire top of the head and all hair completely inside the frame, with clear headroom above the crown; do not crop or cut off any part of the top of the head. The frame runs from clearly above the top of the head to just below the shoulders, with the head and both shoulders centered horizontally.\n\nBackground: plain, seamless, light gray background, clearly light gray but still very light, approximately #E8E8E8, not white, not off-white, uniform across the entire frame; soft even studio lighting, no shadows, no gradient, no vignette. Take only the character's identity from <image1> and create a new pose, camera angle, and lighting; use the specified unified light gray background. A single character, no text.\n\nNegative prompt: cropped shoulders, missing shoulders, shoulder cut off, crop at neck base, head-and-neck only, no shoulders, three-quarter view, profile, head turned, head tilted, asymmetric shoulders, cropped top of head, cropped hair, chest visible, arms visible, shadows, pure white background, white background, near-white background, off-white background, too-light background, #F5F5F5 background, background reads as white, background too dark, medium gray background, dark gray background, gradient background, vignette, inconsistent background color, saturated colored background, dramatic lighting, text, watermark, extra character."
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "提示词 · 头肩特写"
+    }
+  },
+  "701": {
+    "inputs": {
+      "value": "Create one character turnaround sheet showing exactly two full-body views of the same character side by side: left = full-body front view, right = full-body true back view. One character design only, no other characters, no text.\n\nUse <Image1> ONLY for the facial identity of the front view. Do not copy <Image1>’s head angle, crop, close-up framing, pose, background, or lighting. Use <Image2> ONLY to confirm the character’s hair, outfit, body proportions, colors, and details; do not copy <Image2>’s pose, camera angle, framing, background, or lighting.\n\nConsistency requirements: both views must show the exact same character with identical height, body proportions, outfit design and colors, hair length/volume/silhouette, shoes, and accessory details. Same scale, same ground line, same framing, same unified light gray background, same soft even studio lighting, no shadows. Both figures centered and aligned on the same ground line. No overlap, no extra views.\n\nComposition requirements: make the two full-body figures large and fill the frame as much as possible. Use a tight two-view layout with minimal but safe margins above the head and below the feet; the top of the head and the soles of the shoes should sit close to the top and bottom edges without being cropped. The two figures should stand close together side by side with only a narrow, clear gap between them, roughly half a shoulder width, while still not overlapping. Avoid excessive empty space, avoid zooming out, and avoid making the characters small in the frame. Each figure should occupy nearly half of the canvas width. Keep the whole body visible from top of head to soles of shoes in both views.\n\nFront view: character stands upright, head and face turned squarely toward the camera, shoulders/hips/feet pointed straight at the lens, symmetrical face with both eyes and both sides of the jaw equally visible, eyes looking into the camera, neutral expression, arms relaxed at the sides, weight on both feet, feet shoulder-width apart. Camera at chest height, straight on, far enough back to fit the entire figure but close enough that the figure fills the frame.\n\nBack view: true 180-degree back view, character faces directly away from the camera, face not visible, back of the head covered by hair, back of the body, back of the outfit, and backs of the legs visible. Head facing straight ahead, not turned over either shoulder, arms relaxed at the sides, feet shoulder-width apart, same scale and framing as the front view, whole body visible head to feet.\n\nBackground: plain, seamless, light gray background, clearly light gray but still very light, approximately #E8E8E8, not white, not off-white, uniform across the entire frame; soft even studio lighting, no shadows, no gradient, no vignette. Vertical composition optimized for a 3:4 or 4:5 aspect ratio.\n\nNegative prompt: text, watermark, logo, extra characters, extra limbs, duplicate body, cropped head, cropped feet, close-up, portrait crop, profile view, three-quarter view, head turned, face visible in back view, asymmetric face, inconsistent outfit, inconsistent hair, shadows, pure white background, white background, near-white background, off-white background, too-light background, #F5F5F5 background, background reads as white, background too dark, medium gray background, dark gray background, gradient background, vignette, inconsistent background color, saturated colored background, dramatic lighting, perspective distortion, small figures, tiny characters, zoomed out, excessive empty space, too much headroom, too much footroom, wide gap between figures, figures far apart, characters not filling the frame, horizontal layout with large side margins."
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "提示词 · 正面全身"
+    }
+  },
+  "713": {
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "714": {
+    "inputs": {
+      "value": 1
+    },
+    "class_type": "PrimitiveFloat",
+    "_meta": {
+      "title": "CFG 值 · 共用"
+    }
+  },
+  "715": {
+    "inputs": {
+      "aspect_ratio": "1:1 (Square)",
+      "multiple": 32,
+      "megapixels": [
+        "745",
+        0
+      ]
+    },
+    "class_type": "ResolutionSelector",
+    "_meta": {
+      "title": "分辨率 · 头肩"
+    }
+  },
+  "716": {
+    "inputs": {
+      "resolution": 992,
+      "negative_prompt": "碎发，飞扬的头发，extra limbs, missing limbs, floating limbs, mutated hands, badly drawn hands, wrong number of fingers, missing fingers, extra digits，deformed, distorted, disproportionate, bad anatomy, asymmetrical",
+      "images.image_1": [
+        "14",
+        0
+      ],
+      "images.image_2": [
+        "669",
+        0
+      ],
+      "prompt": [
+        "768",
+        0
+      ],
+      "clip": [
+        "736",
+        0
+      ],
+      "vae": [
+        "737",
+        0
+      ]
+    },
+    "class_type": "TextEncodeQwenImage21",
+    "_meta": {
+      "title": "文本编码 · 头肩"
+    }
+  },
+  "717": {
+    "inputs": {
+      "batch_size": 1,
+      "width": [
+        "715",
+        0
+      ],
+      "height": [
+        "715",
+        1
+      ]
+    },
+    "class_type": "EmptyLatentImage",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "718": {
+    "inputs": {
+      "samples": [
+        "719",
+        0
+      ],
+      "vae": [
+        "737",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "719": {
+    "inputs": {
+      "noise": [
+        "720",
+        0
+      ],
+      "guider": [
+        "721",
+        0
+      ],
+      "sampler": [
+        "713",
+        0
+      ],
+      "sigmas": [
+        "781",
+        0
+      ],
+      "latent_image": [
+        "717",
+        0
+      ]
+    },
+    "class_type": "SamplerCustomAdvanced",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "720": {
+    "inputs": {
+      "noise_seed": 0
+    },
+    "class_type": "RandomNoise",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "721": {
+    "inputs": {
+      "positive": [
+        "716",
+        0
+      ],
+      "negative": [
+        "716",
+        1
+      ],
+      "cfg": [
+        "714",
+        0
+      ],
+      "model": [
+        "778",
+        0
+      ]
+    },
+    "class_type": "CFGGuider",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "722": {
+    "inputs": {
+      "aspect_ratio": "2:3 (Portrait Photo)",
+      "multiple": 32,
+      "megapixels": [
+        "745",
+        0
+      ]
+    },
+    "class_type": "ResolutionSelector",
+    "_meta": {
+      "title": "分辨率 · 全身"
+    }
+  },
+  "723": {
+    "inputs": {
+      "resolution": 992,
+      "negative_prompt": "碎发，飞扬的头发，extra limbs, missing limbs, floating limbs, mutated hands, badly drawn hands, wrong number of fingers, missing fingers, extra digits，deformed, distorted, disproportionate, bad anatomy, asymmetrical",
+      "images.image_1": [
+        "14",
+        0
+      ],
+      "images.image_2": [
+        "669",
+        0
+      ],
+      "prompt": [
+        "770",
+        0
+      ],
+      "clip": [
+        "736",
+        0
+      ],
+      "vae": [
+        "737",
+        0
+      ]
+    },
+    "class_type": "TextEncodeQwenImage21",
+    "_meta": {
+      "title": "文本编码 · 全身"
+    }
+  },
+  "724": {
+    "inputs": {
+      "batch_size": 1,
+      "width": [
+        "722",
+        0
+      ],
+      "height": [
+        "722",
+        1
+      ]
+    },
+    "class_type": "EmptyLatentImage",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "725": {
+    "inputs": {
+      "samples": [
+        "726",
+        0
+      ],
+      "vae": [
+        "737",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "726": {
+    "inputs": {
+      "noise": [
+        "727",
+        0
+      ],
+      "guider": [
+        "728",
+        0
+      ],
+      "sampler": [
+        "713",
+        0
+      ],
+      "sigmas": [
+        "781",
+        0
+      ],
+      "latent_image": [
+        "724",
+        0
+      ]
+    },
+    "class_type": "SamplerCustomAdvanced",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "727": {
+    "inputs": {
+      "noise_seed": 0
+    },
+    "class_type": "RandomNoise",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "728": {
+    "inputs": {
+      "positive": [
+        "723",
+        0
+      ],
+      "negative": [
+        "723",
+        1
+      ],
+      "cfg": [
+        "714",
+        0
+      ],
+      "model": [
+        "778",
+        0
+      ]
+    },
+    "class_type": "CFGGuider",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "736": {
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "qwen_image",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "737": {
+    "inputs": {
+      "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "738": {
+    "inputs": {
+      "anything": [
+        "778",
+        0
+      ]
+    },
+    "class_type": "Anything Everywhere",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "743": {
+    "inputs": {
+      "filename_prefix": "ComfyUI",
+      "images": [
+        "684",
+        0
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "745": {
+    "inputs": {
+      "value": 4
+    },
+    "class_type": "ImpactFloat",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "750": {
+    "inputs": {
+      "ckpt_name": "sam3.1_multiplex_fp16.safetensors"
+    },
+    "class_type": "CheckpointLoaderSimple",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "751": {
+    "inputs": {
+      "text": "face:2",
+      "clip": [
+        "750",
+        1
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "752": {
+    "inputs": {
+      "threshold": 0.5,
+      "refine_iterations": 2,
+      "individual_masks": false,
+      "model": [
+        "750",
+        0
+      ],
+      "image": [
+        "682",
+        0
+      ],
+      "conditioning": [
+        "751",
+        0
+      ]
+    },
+    "class_type": "SAM3_Detect",
+    "_meta": {
+      "title": "找脸 · 正面"
+    }
+  },
+  "753": {
+    "inputs": {
+      "tapered_corners": true,
+      "expand": -5,
+      "mask": [
+        "752",
+        0
+      ]
+    },
+    "class_type": "GrowMask",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "754": {
+    "inputs": {
+      "image": [
+        "682",
+        0
+      ]
+    },
+    "class_type": "GetImageSize",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "755": {
+    "inputs": {
+      "value": 0.9000000000000001,
+      "width": [
+        "754",
+        0
+      ],
+      "height": [
+        "754",
+        1
+      ]
+    },
+    "class_type": "SolidMask",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "756": {
+    "inputs": {
+      "mask": [
+        "755",
+        0
+      ]
+    },
+    "class_type": "MaskToImage",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "757": {
+    "inputs": {
+      "resize_source": false,
+      "x": 0,
+      "y": 0,
+      "destination": [
+        "682",
+        0
+      ],
+      "source": [
+        "756",
+        0
+      ],
+      "mask": [
+        "753",
+        0
+      ]
+    },
+    "class_type": "ImageCompositeMasked",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "764": {
+    "inputs": {
+      "top": 0,
+      "measurement": "Percentage",
+      "bottom": 20,
+      "image": [
+        "380",
+        0
+      ],
+      "left": [
+        "782",
+        0
+      ],
+      "right": [
+        "782",
+        0
+      ]
+    },
+    "class_type": "easy imageInsetCrop",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "765": {
+    "inputs": {
+      "Number": "0"
+    },
+    "class_type": "Int",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "768": {
+    "inputs": {
+      "action": "append",
+      "tidy_tags": "yes",
+      "text_c": "保持原图的高一致性，皮肤感，",
+      "text_a": [
+        "773",
+        0
+      ],
+      "text_b": [
+        "700",
+        0
+      ]
+    },
+    "class_type": "StringFunction|pysssss",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "770": {
+    "inputs": {
+      "action": "append",
+      "tidy_tags": "yes",
+      "text_c": "保持原图的高一致性，皮肤感，",
+      "text_a": [
+        "773",
+        0
+      ],
+      "text_b": [
+        "701",
+        0
+      ]
+    },
+    "class_type": "StringFunction|pysssss",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "773": {
+    "inputs": {
+      "text": ""
+    },
+    "class_type": "JjkText",
+    "_meta": {
+      "title": "风格词 · 共用"
+    }
+  },
+  "777": {
+    "inputs": {
+      "metric_stride": 8,
+      "start_percent": 0.1,
+      "max_consecutive_hits": 2,
+      "threshold_mode": "constant",
+      "cache_device": "cpu",
+      "end_percent": 0.85,
+      "split_ratio": 0.5,
+      "max_cache_mb": 1024,
+      "residual_diff_threshold": 0.08,
+      "late_threshold": 0.03,
+      "model": [
+        "780",
+        0
+      ]
+    },
+    "class_type": "QwenImage21BlockCacheT8",
+    "_meta": {
+      "title": "BlockCache 缓存"
+    }
+  },
+  "778": {
+    "inputs": {
+      "start_percent": 0.15,
+      "max_consecutive_hits": 1,
+      "threshold_mode": "constant",
+      "end_percent": 0.85,
+      "degree": 2,
+      "cache_device": "cpu",
+      "max_cache_mb": 1024,
+      "split_ratio": 0.5,
+      "late_threshold": 0.08,
+      "history": 4,
+      "ridge": 0.01,
+      "guard_threshold": 0.25,
+      "model": [
+        "777",
+        0
+      ]
+    },
+    "class_type": "QwenImage21SpectrumT8",
+    "_meta": {
+      "title": "Spectrum 采样"
+    }
+  },
+  "779": {
+    "inputs": {
+      "weight_dtype": "default",
+      "unet_name": "qwen_image_2.1_int8_convrot.safetensors"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "780": {
+    "inputs": {
+      "backend_mode": "sage_kitchen",
+      "model": [
+        "779",
+        0
+      ]
+    },
+    "class_type": "QwenImage21SageAttentionT8",
+    "_meta": {
+      "title": "SageAttention 加速"
+    }
+  },
+  "781": {
+    "inputs": {
+      "steps": 30,
+      "denoise": 1,
+      "scheduler": "simple",
+      "model": [
+        "778",
+        0
+      ]
+    },
+    "class_type": "BasicScheduler",
+    "_meta": {
+      "title": ""
+    }
+  },
+  "782": {
+    "inputs": {
+      "Number": "10"
+    },
+    "class_type": "Int",
+    "_meta": {
+      "title": ""
+    }
+  }
+}

@@ -1,0 +1,112 @@
+{
+ "title": "Krea2 文生图",
+ "backend": "comfyui",
+ "operation": "text-to-image",
+ "description": "基于本地 Krea2 Turbo 文生图分支，支持画布提示词、宽高与随机种子。",
+ "fields": [
+  {
+   "id": "prompt",
+   "node": "311",
+   "input": "text",
+   "name": "提示词",
+   "type": "text",
+   "required": true,
+   "default": "",
+   "isPrompt": true,
+   "role": "prompt"
+  },
+  {
+   "id": "width",
+   "node": "301",
+   "input": "width",
+   "name": "宽",
+   "type": "number",
+   "default": 1920,
+   "min": 256,
+   "max": 4096,
+   "step": 64,
+   "role": "width"
+  },
+  {
+   "id": "height",
+   "node": "301",
+   "input": "height",
+   "name": "高",
+   "type": "number",
+   "default": 1024,
+   "min": 256,
+   "max": 4096,
+   "step": 64,
+   "role": "height"
+  },
+  {
+   "id": "seed",
+   "node": "307",
+   "input": "seed",
+   "name": "随机种子",
+   "type": "number",
+   "default": -1,
+   "randomEnabled": true,
+   "role": "seed"
+  },
+  {
+   "id": "f_1790694438351_whbv",
+   "node": "318",
+   "input": "strength_model",
+   "name": "风格",
+   "type": "slider",
+   "default": 1,
+   "min": 0,
+   "max": 10,
+   "step": 0.1,
+   "role": null
+  },
+  {
+   "id": "f_1790694451161_bbsw",
+   "node": "317",
+   "input": "unet_name",
+   "name": "Unet name",
+   "type": "dropdown",
+   "default": "krea2_turbo_fp8_scaled.safetensors",
+   "options": [
+    "Moody Krea 2 Mix v6.0 INT8 - Krea2 - eulera+beta,8-12steps.safetensors",
+    "krea2_turbo_bf16.safetensors",
+    "krea2_turbo_fp8_scaled.safetensors",
+    "moodyKrea2Mix_v50.safetensors",
+    "redcraft23INT8INT4FP8_30Krea2.safetensors"
+   ],
+   "role": null
+  },
+  {
+   "id": "f_1790694468418_ug71",
+   "node": "319",
+   "input": "strength_model",
+   "name": "身材",
+   "type": "slider",
+   "default": 1,
+   "min": 0,
+   "max": 10,
+   "step": 0.1,
+   "role": null
+  },
+  {
+   "id": "std_steps",
+   "node": "307",
+   "input": "steps",
+   "name": "步数",
+   "type": "number",
+   "role": "steps"
+  },
+  {
+   "id": "std_cfg",
+   "node": "307",
+   "input": "cfg",
+   "name": "CFG",
+   "type": "number",
+   "role": "cfg"
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {},
+ "outputNodes": []
+}

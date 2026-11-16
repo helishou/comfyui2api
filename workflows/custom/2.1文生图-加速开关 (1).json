@@ -1,0 +1,363 @@
+{
+  "2": {
+    "inputs": {
+      "filename_prefix": "QW21-20260929173224",
+      "images": [
+        "9",
+        0
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "保存图像"
+    }
+  },
+  "4": {
+    "inputs": {
+      "text": "这是一幅竖向现代韩系韩漫风格的电影感场景插画，描绘将军府墙边逃婚男女主相遇的瞬间，背景为朱红高墙与淡雅冷暖交织的古典庭院。  \n画面背景位于古代府邸后院，朱红色高墙覆盖大部分空间，墙角一株盛开的红梅伸展出深红花枝，空气中弥漫柔和雾感。  \n在画面上方区域，高空俯瞰视角展现墙顶与庭院布局，远处留有明亮过曝的冷白光晕，形成梦幻空间感。  \n在画面右下方墙角位置，摄政王站在红梅旁，身姿挺拔，身穿玄色暗金龙纹锦袍，腰间束玉带，长发高束，面容冷峻。  \n在中央区域，女子紧张地向后院方向张望，鼻尖带有细微汗意，咬住下唇，眼神中同时流露不舍与决绝。  \n在画面中部动态区域，女子脚下一滑，身体失去平衡，裙摆被风扬起，双手在空中慌乱挥动，表情从惊讶转为惊恐。  \n在墙边下方位置，摄政王伸出手臂精准托住她的腰身，力量感与优雅姿态同时呈现，避免她跌落地面。  \n在中央近景中，两人靠得极近，女子被稳稳抱入怀中，额头和鼻尖靠近他的衣襟，呈现突然相遇的暧昧张力。  \n在近距离人物区域，女子双手抵在男子胸前，耳尖微红，脸颊泛起柔和暖色，眼神躲闪又带着湿润水汽。  \n在右侧人物特写中，男子原本冰冷的眉眼逐渐柔和，嘴角浮现极淡笑意，眼神中流露克制而深沉的温柔。  \n在双人怼脸特写区域，男子轻轻握住女子的手腕，拇指停留在她掌心附近，两人的呼吸距离极近。  \n在画面中央偏上位置，男子微微俯身，额头轻抵女子额头，两人鼻尖相触，形成强烈的情侣氛围与细腻情绪交流。  \n在女子面部细节处，长长睫毛剧烈颤动，在眼下投出柔和阴影，眼眶微红，神情带着羞涩、慌乱与不服气。  \n在男子面部细节处，深邃眼神直视女子，五官轮廓清晰，冷峻外表与温柔情绪形成鲜明对比。  \n在画面边缘位置，古典庭院的石墙、红梅花瓣与柔化背景共同构成浅景深效果，远处景物呈现自然虚化。  \n整体人物皮肤呈现光滑水润质感，面容具有偶像气质，衣物纹理、发丝和肌肤细节被柔和胶片感包裹。  \nThe lighting is 来自高亮过曝的冷白窗光与微暖日光交织，光线方向柔和自然，在人物轮廓、衣料褶皱和红梅花瓣上留下细腻高光与淡淡阴影。  \n整体构图具有电影抓拍般的动态平衡，融合浅景深、大光圈梦幻模糊感、低对比度柔焦雾面效果与淡雅清新的冷暖色调，呈现温柔、性感又带有禁欲系高级感的古风浪漫氛围。",
+      "use_edited_text": false,
+      "input_text": [
+        "5",
+        0
+      ]
+    },
+    "class_type": "TE_text_display",
+    "_meta": {
+      "title": "TE MAN TEXT文本展示"
+    }
+  },
+  "5": {
+    "inputs": {
+      "输入提示词": "subject_definitions:\n<Subject 1> is 菲比. visual identity defined by reference(s) <Picture 1>.\n<Audio 1> is the voice-timbre reference for <Subject 1> (S1). Use its timbre and pronunciation characteristics without copying the source signal.\n\nsummary:\n[reference generation + audio reference] PANEL MODE: SOFT REFERENCE. A 10-second live-action first-person date opening outside Ragunna's church at sunset. Phoebe descends the steps, recognizes the silent Rover, then invites the Rover toward the harbor. The character card defines <Subject 1>'s identity and costume without fixing a target frame, and <Audio 1> guides her new dialogue. Preserve the action order and physical continuity rather than cloning any reference frame.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - preserve only the identity, appearance, and costume attributes defined above; shot-specific actions, blocking, and settings follow the shot description.\n<Audio 1>: reference - use its voice characteristics for new dialogue by 菲比; do not copy the source signal.\n\ndetailed_description:\nDo not reproduce the character-card panels, labels, borders, or turnaround poses from <Picture 1>; use it only to keep Phoebe's appearance and costume consistent in this new live-action scene.\nNatural live-action cinematography with realistic fabric and stone textures. The entire clip stays at the silent Rover's eye-level first-person POV. Only the Rover's right hand may enter the frame; never show the Rover's face or an external reverse shot.\n\nVisual style: smooth dewy luminous skin with an idol-like beauty; long-lens candid dynamic framing with shallow depth of field; high-key bright exposure; pale, fresh, delicate color palette. Modern Korean webtoon / Korean-manhwa aesthetic, low-contrast soft-focus matte filter with diffusion glow, low-saturation color grading mixing cool and warm tones. The background is bright overexposed cool white window light; the character carries a faint warm daylight and natural skin tone, producing a soft, delicate film texture. For atmosphere, use a wide-aperture shallow depth of field with dreamy blurred falloff, shaping a sun-drenched, gently tipsy mood that is tensioned yet gentle, feminine and restrained.\n\nFacial performance rules for 菲比 (highest-priority rules for this clip):\n- She does not smile. At no point does she smile, grin, smirk, or form any raised-mouth-corner expression. Her mouth corners stay level or very slightly relaxed downward; they are never pulled upward.\n- No teeth are visible at any moment in the clip, including while she speaks. The mouth never opens into a gap, never shows upper or lower teeth, no tongue, no dark mouth interior.\n- While speaking, her lips stay almost closed: the two lips barely separate, the lower lip draws slightly inward, and the sound is carried by a narrow lip seam and gentle breath. The articulation is minimal and restrained, closer to a soft murmur than an open-mouthed delivery. Her mouth is never wide, never stretched, never rounded open.\n- Whenever she is not speaking, her lips are fully closed and relaxed.\n- Keep her cheeks loose and uncontracted, with no cheek raise, no squinting, no crinkled outer eye corners.\n- Keep the nasolabial area smooth and subtle: soft skin from the nose side to the mouth corner, no deep crease, no shadowed fold, no upward-and-outward pull of the mouth corner.\n- Loose jaw, loose lower lip, no chin bunching, no pressed-hard mouth corner.\n- Shyness is carried by breathing, gaze, and posture, not by the mouth: quiet exhales, a slight drop of the shoulder nearest the Rover, a soft settle of her weight, a brief swallow, a natural blink.\n- Gaze is never locked on the camera: it breaks to the daisy, to the ground, to the harbor, then returns. Her eyes follow slightly after the head turns and slightly before it when she looks down.\n- Small believable micro-actions only: fingers brushing the hat ribbon, a thumb grazing the locket edge, a strand of hair lifting in the breeze. Avoid large expressions, repeated fidgeting, or theatrical shyness.\n\nWithout a cut, the first-person camera eases closer. Phoebe closes the last half-step and stops within arm's reach on the Rover's right, weight on her back foot, hands still together, head slightly lowered, lips closed. Her eyes drop to the daisy for a beat; her lips part by a hairless, almost imperceptible seam as if to say nothing, then press closed. She lifts her gaze to the Rover's face, holds it about a second, glances down once more, and returns — steadier this time. Her throat swallows once and she inhales. She speaks with almost closed lips, a narrow seam between them, the lower lip drawn slightly inward, no teeth visible and no open mouth shape at any point: (S1) <d>[Chinese] 抱歉，让你久等了。今晚，陪我走走，好吗？</d> The first clause is quiet and slightly faster; she pauses briefly before the invitation, which is gentler and a little warmer. Her lips close fully on the last syllable. She takes a small breath, her gaze dropping briefly to the daisy and returning, while her expression stays calm and neutral. She then turns her head slightly toward the harbor, her shoulders following a fraction later; the hand nearest the Rover opens palm-up and makes a small, low inviting sweep, then settles back down. Her eyes flick once toward the Rover before turning to the harbor.\n\nFinal composition: Phoebe remains on the right, beginning to turn toward the harbor, lips closed and expression neutral. The daisy stays upright between the Rover's right fingers; it is not dropped, exchanged, or touched by Phoebe. The locket remains closed. Beni has not appeared.\n\noverall_soundscape:\nSoft sea wind, distant harbor waves, Phoebe's measured footsteps on stone, and a light rustle of fabric. No other human voice is heard.\n\nnon_diegetic_music:\nA sparse slow piano motif begins quietly under the harbor ambience, without vocals.",
+      "任务模式": "文生图",
+      "输出语言": "中文",
+      "增强方式": "API",
+      "api_key": "chatgpt2api",
+      "api_base_url": "http://localhost:8000/v1",
+      "model": "gpt-5-6",
+      "文生图PE模型": "qwen3.5_9b_qwen_image_2.1_pe_t2i.int8_convrot.safetensors",
+      "图生图PE模型": "qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors",
+      "主模型": "Qwen3.5-4B-UD-Q4_K_XL.gguf",
+      "mmproj": "mmproj-Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-BF16.gguf",
+      "最大生成token": 4096,
+      "上下文长度": 8192,
+      "seed": 666,
+      "生成后自动卸载模型": true,
+      "启用思考": false
+    },
+    "class_type": "TE_Qwen_Image_2_1_Prompt_Enhancer",
+    "_meta": {
+      "title": "TE MAN Qwen Image 2.1 AI提示词增强(本地orAPI)"
+    }
+  },
+  "6": {
+    "inputs": {
+      "seed": [
+        "17",
+        0
+      ],
+      "steps": [
+        "33",
+        0
+      ],
+      "cfg": [
+        "34",
+        0
+      ],
+      "sampler_name": "res_2s",
+      "scheduler": "simple",
+      "denoise": 1,
+      "model": [
+        "23",
+        0
+      ],
+      "positive": [
+        "10",
+        0
+      ],
+      "negative": [
+        "10",
+        1
+      ],
+      "latent_image": [
+        "8",
+        0
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "K采样器"
+    }
+  },
+  "7": {
+    "inputs": {
+      "value": "A cinematic still shows a young East Asian woman and man in ornate historical Chinese costume pressed face-to-face beside a deep red palace wall. The composition is a tight romantic close-up, with the woman on the left leaning over the wall and the man on the right bending toward her at almost the same height. She appears to be a young adult with fair skin, a slim build, long black hair styled partly up with delicate gold floral hair ornaments, dangling bead chains, and loose strands falling across her cheek. Her expression is anxious, vulnerable, and slightly tearful, with parted lips, wide eyes, subtle eyeliner, defined lashes, soft blush, and natural pink lips. She wears layered pale pink and cream hanfu-style clothing: a translucent beige outer robe with gauzy sleeves, a pink bodice or inner dress, and embroidered floral patterns in muted red, green, and gold. One hand grips the rough stone edge of the wall while the other rests against the man’s dark chest, creating a tense but intimate physical connection. The man appears to be a young adult East Asian man with a lean build, fair-to-medium skin, sharp facial features, thick eyebrows, and long black hair tied high with an ornate crown-like hairpiece. He wears a black robe richly decorated with gold dragon embroidery, patterned trim, and a pale jade-like belt ornament visible near the lower center. His face is angled downward toward the woman, his gaze focused and intense, with restrained tenderness rather than aggression. The background consists of a weathered red wooden or plaster wall with vertical panels, dark seams, worn paint, and aged texture. At the lower left, a blooming plum blossom branch rises from a dark planter or garden bed, its brown branches carrying clusters of small pink flowers that echo the woman’s dress. The lighting is warm, low, and directional, casting golden highlights on faces, fabric, embroidery, and the stone ledge while leaving parts of the scene in soft shadow. The image has shallow depth of field, realistic skin texture, dramatic chiaroscuro, and a period-drama romance atmosphere, with the two figures occupying most of the frame and the architectural wall forming a strong vertical backdrop.皮肤光滑水润，偶像气质。长焦动态抓拍浅景深，高调明亮，色彩淡雅清新，强空气感。现代韩系韩漫风、低对比度柔焦雾面滤镜(Diffusion/Glow\nFilter)，搭配低饱和度冷暖交织色调;背景为高亮过曝的冷白窗光，人物主体叠加了微暖的日光与自然肤色，呈现淡雅柔和的胶片质感。\n氛围感:利用大光圈浅景深拉满梦幻模糊感，塑造出既带有张力又兼具温柔、性感与禁欲系高级感的阳光微醺氛围。"
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "提示词"
+    }
+  },
+  "8": {
+    "inputs": {
+      "width": [
+        "11",
+        0
+      ],
+      "height": [
+        "11",
+        1
+      ],
+      "batch_size": 1
+    },
+    "class_type": "EmptyLatentImage",
+    "_meta": {
+      "title": "空Latent图像"
+    }
+  },
+  "9": {
+    "inputs": {
+      "samples": [
+        "6",
+        0
+      ],
+      "vae": [
+        "12",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE解码"
+    }
+  },
+  "10": {
+    "inputs": {
+      "prompt": [
+        "25",
+        0
+      ],
+      "negative_prompt": "娃娃脸，塑料皮肤，过度磨皮的皮肤，变形的脸，改变\n身份，无法辨认的脸，错误的发型，糟糕的解剖结构",
+      "resolution": 0,
+      "clip": [
+        "14",
+        0
+      ]
+    },
+    "class_type": "TextEncodeQwenImage21",
+    "_meta": {
+      "title": "Text Encode Qwen Image 2.1"
+    }
+  },
+  "11": {
+    "inputs": {
+      "aspect_ratio": "9:16 (Portrait Widescreen)",
+      "megapixels": 1.5,
+      "multiple": 32
+    },
+    "class_type": "ResolutionSelector",
+    "_meta": {
+      "title": "分辨率选择器"
+    }
+  },
+  "12": {
+    "inputs": {
+      "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "加载VAE"
+    }
+  },
+  "14": {
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "qwen_image",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "加载CLIP"
+    }
+  },
+  "17": {
+    "inputs": {
+      "seed": -1
+    },
+    "class_type": "Seed (rgthree)",
+    "_meta": {
+      "title": "Seed (rgthree)"
+    }
+  },
+  "19": {
+    "inputs": {
+      "unet_name": "qwen_image_2.1_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "UNet加载器"
+    }
+  },
+  "23": {
+    "inputs": {
+      "lora_name": "qwen2.1\\RadianceChromeVoluptuous_QwenImage2.1_v1.0.safetensors",
+      "strength_model": 0.55,
+      "model": [
+        "24",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）"
+    }
+  },
+  "24": {
+    "inputs": {
+      "lora_name": "qwen2.1\\step-600～100000.safetensors",
+      "strength_model": 0.65,
+      "model": [
+        "32",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）"
+    }
+  },
+  "25": {
+    "inputs": {
+      "text": [
+        "4",
+        0
+      ],
+      "template": "柔光",
+      "管理模板…": null
+    },
+    "class_type": "PromptTemplateSuffix",
+    "_meta": {
+      "title": "提示词模板追加"
+    }
+  },
+  "26": {
+    "inputs": {
+      "lora_name": "Qwen-Image-2.1-viggle-turbo-4step-lora-r64.safetensors",
+      "strength_model": 1,
+      "model": [
+        "19",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "Qwen 2.1 4步加速 LoRA"
+    }
+  },
+  "27": {
+    "inputs": {
+      "value": false
+    },
+    "class_type": "PrimitiveBoolean",
+    "_meta": {
+      "title": "加速模式开关（开=加速）"
+    }
+  },
+  "28": {
+    "inputs": {
+      "value": 30
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "KSampler 步数"
+    }
+  },
+  "29": {
+    "inputs": {
+      "value": 6
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "KSampler 步数"
+    }
+  },
+  "30": {
+    "inputs": {
+      "value": 3
+    },
+    "class_type": "PrimitiveFloat",
+    "_meta": {
+      "title": "KSampler 步数"
+    }
+  },
+  "31": {
+    "inputs": {
+      "value": 1
+    },
+    "class_type": "PrimitiveFloat",
+    "_meta": {
+      "title": "KSampler 步数"
+    }
+  },
+  "32": {
+    "inputs": {
+      "switch": [
+        "27",
+        0
+      ],
+      "on_false": [
+        "19",
+        0
+      ],
+      "on_true": [
+        "26",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "切换"
+    }
+  },
+  "33": {
+    "inputs": {
+      "switch": [
+        "27",
+        0
+      ],
+      "on_false": [
+        "28",
+        0
+      ],
+      "on_true": [
+        "29",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "切换"
+    }
+  },
+  "34": {
+    "inputs": {
+      "switch": [
+        "27",
+        0
+      ],
+      "on_false": [
+        "30",
+        0
+      ],
+      "on_true": [
+        "31",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "切换"
+    }
+  }
+}

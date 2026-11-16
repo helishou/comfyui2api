@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** 引擎数据目录：宿主显式注入；独立服务走 COMFYUI2API_* 环境变量或默认目录。 */
 export type EngineDirs = {
     dataDir: string;
     mediaDir: string;
+    /** 工作流目录：默认用仓库自带的 workflows/（可版本化维护），否则回落数据目录。 */
+    workflowsDir?: string;
     /** ffmpeg / ffprobe 所在目录；空串表示走 PATH。 */
     mediaToolsDir: string;
 };
@@ -37,6 +40,24 @@ function defaultDataDir(): string {
     return current;
 }
 
+/**
+ * 工作流目录默认值：
+ *   1. COMFYUI2API_WORKFLOWS_DIR（显式指定）
+ *   2. 仓库自带的 workflows/（与代码同仓，工作流随引擎仓库版本化维护）
+ *   3. <dataDir>/workflows（旧行为，安装包没有仓库目录时用）
+ */
+function defaultWorkflowsDir(dataDir: string): string {
+    const fromEnv = envAny("COMFYUI2API_WORKFLOWS_DIR", "MEDIA_ENGINE_WORKFLOWS_DIR");
+    if (fromEnv) return path.resolve(fromEnv);
+    // 只有引擎服务进程（或显式 opt-in）才把仓库 workflows/ 当主目录：
+    // 测试与嵌入式宿主随手指一个 dataDir 时，写到仓库里会污染版本库。
+    const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "workflows");
+    const servedByCli = process.argv.some((arg) => /(^|[\/])serve(?:\.js|\.mjs|\.ts)?$/.test(arg));
+    const optedIn = process.env.COMFYUI2API_REPO_WORKFLOWS === "1";
+    if ((servedByCli || optedIn) && fs.existsSync(repoDir)) return repoDir;
+    return path.join(dataDir, "workflows");
+}
+
 export function resolveEngineDirs(override?: Partial<EngineDirs>): EngineDirs {
     const env = process.env;
     const dataDir = path.resolve(
@@ -52,7 +73,14 @@ export function resolveEngineDirs(override?: Partial<EngineDirs>): EngineDirs {
         ?? path.join(dataDir, "runtime-media"),
     );
     const mediaToolsDir = override?.mediaToolsDir ?? envAny("COMFYUI2API_MEDIA_TOOLS_DIR", "MEDIA_ENGINE_MEDIA_TOOLS_DIR") ?? "";
-    return { dataDir, mediaDir, mediaToolsDir };
+    // 宿主显式注入了 dataDir（测试/多实例）时，工作流跟着它走；
+    // 只有完全默认启动才优先用仓库自带的 workflows/。
+    const workflowsDir = path.resolve(
+        override?.workflowsDir
+        ?? envAny("COMFYUI2API_WORKFLOWS_DIR", "MEDIA_ENGINE_WORKFLOWS_DIR")
+        ?? (override?.dataDir ? path.join(dataDir, "workflows") : defaultWorkflowsDir(dataDir)),
+    );
+    return { dataDir, mediaDir, mediaToolsDir, workflowsDir };
 }
 
 let current: EngineDirs | null = null;

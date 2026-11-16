@@ -1,0 +1,92 @@
+{
+ "title": "DLSS_Standalone",
+ "backend": "",
+ "operation": "",
+ "description": "",
+ "fields": [
+  {
+   "id": "f_1792228453693_cink",
+   "node": "4",
+   "input": "DLSS超分模式",
+   "name": " D L S S超分模式",
+   "type": "dropdown",
+   "default": "关闭",
+   "options": [
+    "关闭",
+    "图像批次超分",
+    "视频超分"
+   ],
+   "role": null
+  },
+  {
+   "id": "f_1792228464074_nhx8",
+   "node": "4",
+   "input": "启用DLSS补帧",
+   "name": "启用 D L S S补帧",
+   "type": "boolean",
+   "default": false,
+   "role": null
+  },
+  {
+   "id": "f_1792228469953_a8aa",
+   "node": "4",
+   "input": "DLSS_video_upscale_mode",
+   "name": " D L S S video upscale mode",
+   "type": "dropdown",
+   "default": "1.5× (Quality)",
+   "options": [
+    "1× (DLAA / native)",
+    "1.5× (Quality)",
+    "1.724× (Balanced)",
+    "2× (Performance)",
+    "3× (Ultra Performance)"
+   ],
+   "role": null
+  },
+  {
+   "id": "f_1792228542480_ygu2",
+   "node": "3",
+   "input": "quality",
+   "name": "Quality",
+   "type": "dropdown",
+   "default": "ULTRA",
+   "options": [
+    "LOW",
+    "MEDIUM",
+    "HIGH",
+    "ULTRA"
+   ],
+   "role": "quality"
+  },
+  {
+   "id": "f_1792228561623_ydpj",
+   "node": "3",
+   "input": "scale",
+   "name": "Scale",
+   "type": "slider",
+   "default": 2,
+   "min": 0,
+   "max": 10,
+   "step": 0.1,
+   "role": null
+  },
+  {
+   "id": "f_1792228615939_1f5c",
+   "node": "1",
+   "input": "file",
+   "name": "File",
+   "type": "video",
+   "role": null
+  },
+  {
+   "id": "std_fps",
+   "node": "5",
+   "input": "frame_rate",
+   "name": "帧率",
+   "type": "number",
+   "role": "fps"
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {}
+}

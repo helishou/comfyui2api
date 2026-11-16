@@ -1,0 +1,60 @@
+{
+ "title": "krea2改图",
+ "backend": "",
+ "operation": "",
+ "description": "",
+ "fields": [
+  {
+   "id": "f_1788680709431_8buh",
+   "node": "8",
+   "input": "image",
+   "name": "Image",
+   "type": "image",
+   "role": "input_image"
+  },
+  {
+   "id": "f_1788682989727_8of4",
+   "node": "17",
+   "input": "value",
+   "name": "Value",
+   "type": "text",
+   "default": "keep everything unchanged,\nonly improve cinematic texture\nsoft diffusion,\nfilm color,\nnatural skin,\ncinematic lighting\n",
+   "isPrompt": true,
+   "role": null
+  },
+  {
+   "id": "std_prompt",
+   "node": "15",
+   "input": "system_prompt",
+   "name": "提示词",
+   "type": "text",
+   "role": "prompt"
+  },
+  {
+   "id": "std_negative_prompt",
+   "node": "16",
+   "input": "prompt",
+   "name": "负面提示词",
+   "type": "text",
+   "role": "negative_prompt"
+  },
+  {
+   "id": "std_steps",
+   "node": "14",
+   "input": "steps",
+   "name": "步数",
+   "type": "number",
+   "role": "steps"
+  },
+  {
+   "id": "std_cfg",
+   "node": "14",
+   "input": "cfg",
+   "name": "CFG",
+   "type": "number",
+   "role": "cfg"
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {}
+}

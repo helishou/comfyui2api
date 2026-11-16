@@ -47,7 +47,7 @@
   },
   "23": {
     "inputs": {
-      "text": "",
+      "text": "a cinematic portrait of a young woman in soft golden light, shallow depth of field, film grain, ultra detailed skin texture, 85mm lens",
       "clip": [
         "34",
         0
@@ -72,7 +72,7 @@
   },
   "27": {
     "inputs": {
-      "vae_name": "flux ultra vae.safetensors"
+      "vae_name": "z_image_turbo-vae.safetensors"
     },
     "class_type": "VAELoader",
     "_meta": {
@@ -81,29 +81,23 @@
   },
   "33": {
     "inputs": {
-      "model_name": "z_image_turbo_bf16.safetensors",
-      "weight_dtype": "default",
-      "key_opt": "",
-      "mode": "Auto"
+      "unet_name": "z_image_turbo_bf16.safetensors",
+      "weight_dtype": "default"
     },
-    "class_type": "LoadDiffusionModelShared //Inspire",
+    "class_type": "UNETLoader",
     "_meta": {
-      "title": "Shared Diffusion Model Loader (Inspire)"
+      "title": "Load Diffusion Model"
     }
   },
   "34": {
     "inputs": {
-      "model_name1": "qwen_3_4b.safetensors",
-      "model_name2": "None",
-      "model_name3": "None",
-      "type": "stable_diffusion",
-      "key_opt": "",
-      "mode": "Auto",
+      "clip_name": "qwen_3_4b.safetensors",
+      "type": "qwen_image",
       "device": "default"
     },
-    "class_type": "LoadTextEncoderShared //Inspire",
+    "class_type": "CLIPLoader",
     "_meta": {
-      "title": "Shared Text Encoder Loader (Inspire)"
+      "title": "加载CLIP"
     }
   },
   "89": {
@@ -144,18 +138,6 @@
       "title": "预览图像"
     }
   },
-  "142": {
-    "inputs": {
-      "vae": [
-        "27",
-        0
-      ]
-    },
-    "class_type": "VAEEncode",
-    "_meta": {
-      "title": "VAE编码"
-    }
-  },
   "144": {
     "inputs": {
       "width": 512,
@@ -165,6 +147,19 @@
     "class_type": "EmptyLatentImage",
     "_meta": {
       "title": "空Latent"
+    }
+  },
+  "150": {
+    "inputs": {
+      "filename_prefix": "z_image",
+      "images": [
+        "20",
+        0
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "保存图像"
     }
   }
 }

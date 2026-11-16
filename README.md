@@ -13,7 +13,7 @@
 | `src/workflows/` | WorkflowExecutor（UI→API 转换、字段默认与迁移、媒体上传、参数注入、图裁剪校验、执行与产物抢救）、工作流库、8 个纯图变换 |
 | `src/canvas/` | 两个无状态契约（H3 执行合同、生成设置快照） |
 | `src/vendor/` | 从画布侧复制过来的契约：RunningHub zod 契约、H3 参数归一化/画幅档位/节点默认值、`<channel>::<model>` 解析。逐字复制、不共享代码；H3 参数归一是**引擎侧唯一权威** |
-| `workflows/` | 内置工作流 JSON（首启会被复制到数据目录） |
+| `workflows/` | 工作流 JSON 主目录（随仓库版本化）；每个工作流旁边的 `*.config.json` 是字段/角色/输出节点等配置旁挂 |
 
 导出面见 `package.json` 的 `exports`，全部是子路径（`./comfyui/bridge`、`./runtime/runninghub`、`./workflows/executor` …）。
 
@@ -23,6 +23,8 @@
 
 - `TaskStore` / `MediaStore` / `SettingStore` / `EnginePersistence`（`src/contracts.ts`）
 - `setEngineDirs({ dataDir, mediaDir, mediaToolsDir })`（`src/dirs.ts`），或走 `COMFYUI2API_*` 环境变量（兼容 `INFINITE_CANVAS_*`），默认 `~/.comfyui2api`
+- 工作流目录优先级：`COMFYUI2API_WORKFLOWS_DIR` > 仓库自带 `workflows/`（引擎 `serve` 进程或 `COMFYUI2API_REPO_WORKFLOWS=1` 时）> `<dataDir>/workflows`。测试与嵌入式宿主显式注入 `dataDir` 时永远用后者，避免写进版本库
+- 配置持久化：SQLite 是运行时主存储，同时把配置写一份 `<workflow>.json.config.json` 旁挂文件；DB 里没有记录时（新机器/新克隆）从旁挂读回来
 - 可选 `onTaskTerminal` 回写钩子；不传即无宿主回写
 
 ## 模型目录（多对多）

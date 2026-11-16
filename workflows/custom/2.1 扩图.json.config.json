@@ -1,0 +1,80 @@
+{
+ "title": "2.1 扩图",
+ "backend": "",
+ "operation": "",
+ "description": "Qwen Image 2.1 扩图：用 outpaint LoRA 把画面向四周扩展。",
+ "fields": [
+  {
+   "id": "f_1792382160380_ovi2",
+   "node": "420",
+   "input": "image",
+   "name": "图片",
+   "type": "image",
+   "role": "input_image"
+  },
+  {
+   "id": "prompt",
+   "node": "949",
+   "input": "prompt",
+   "name": "提示词",
+   "type": "text",
+   "isPrompt": true,
+   "default": "移除蓝色的区域 ",
+   "role": "prompt"
+  },
+  {
+   "id": "f_1792382160381_tros",
+   "node": "958",
+   "input": "Number",
+   "name": "左扩边",
+   "type": "number",
+   "default": 0,
+   "min": 0,
+   "max": 2048,
+   "step": 1,
+   "role": null
+  },
+  {
+   "id": "f_1792382160382_hebl",
+   "node": "959",
+   "input": "Number",
+   "name": "上扩边",
+   "type": "number",
+   "default": 0,
+   "min": 0,
+   "max": 2048,
+   "step": 1,
+   "role": null
+  },
+  {
+   "id": "f_1792382160383_m83l",
+   "node": "960",
+   "input": "Number",
+   "name": "右扩边",
+   "type": "number",
+   "default": 0,
+   "min": 0,
+   "max": 2048,
+   "step": 1,
+   "role": null
+  },
+  {
+   "id": "f_1792382160384_ofbl",
+   "node": "961",
+   "input": "Number",
+   "name": "下扩边",
+   "type": "number",
+   "default": 0,
+   "min": 0,
+   "max": 2048,
+   "step": 1,
+   "role": null
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {},
+ "runningHubProfileId": "b93c9290-3a19-4a7c-a813-aa7fe1b8cf4e",
+ "outputNodes": [
+  "967"
+ ]
+}

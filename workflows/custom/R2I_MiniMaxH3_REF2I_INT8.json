@@ -1,0 +1,582 @@
+{
+  "1": {
+    "inputs": {
+      "unet_name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "Load Diffusion Model"
+    }
+  },
+  "2": {
+    "inputs": {
+      "clip_name": "qwen3vl_32b_minimax_h3_fp8.safetensors",
+      "type": "minimax",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "Load CLIP"
+    }
+  },
+  "3": {
+    "inputs": {
+      "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Video VAE"
+    }
+  },
+  "4": {
+    "inputs": {
+      "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Audio VAE"
+    }
+  },
+  "5": {
+    "inputs": {
+      "value": "subject_definitions:\n<Subject 1> is the young woman in <Picture 1>, with shoulder-length black hair, a red leather jacket, and a small silver earring.\n<Subject 2> is the neon-lit alley environment in <Picture 2>, featuring wet pavement, pink and cyan neon signs, and steam rising from a street vent.\n\nsummary:\n[reference generation] The target video shows <Subject 1> walking through <Subject 2> at night and glancing back toward the camera, in a two-shot sequence.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1], [Shot 2]): fully_preserved - the shoulder-length black hair, red leather jacket, and silver earring are retained.\n<Subject 2> (appears in [Shot 1], [Shot 2]): fully_preserved - the wet pavement, pink and cyan neon palette, and rising steam are retained.\n\ndetailed_description:\nThe target video uses a cinematic neo-noir style with high-contrast neon lighting and a slightly desaturated base palette.\n[Shot 1] A medium-wide shot establishes <Subject 2>, the neon-lit alley with wet pavement reflecting pink and cyan signs. <Subject 1>, the young woman with shoulder-length black hair in a red leather jacket, walks away from the camera down the alley while steam drifts around her boots. The camera tracks behind her with small amplitude at slow speed.\n[Shot 2] At 00:03.000, the shot cuts to a medium close-up as <Subject 1> glances back over her shoulder toward the lens, neon light catching her silver earring. She holds the look for a beat, then turns forward and continues walking.\n\noverall_soundscape:\nDistant traffic and a low electrical hum fill the alley, with steady footsteps on wet pavement and the soft hiss of a steam vent.\n\nnon_diegetic_music:\nA slow synth pad with a sparse pulse, fading out at the end."
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "[VAR]PositivePrompt"
+    }
+  },
+  "6": {
+    "inputs": {
+      "value": 768
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "[VAR]Width"
+    }
+  },
+  "7": {
+    "inputs": {
+      "value": 1024
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "[VAR]Height"
+    }
+  },
+  "8": {
+    "inputs": {
+      "value": 0.9
+    },
+    "class_type": "PrimitiveFloat",
+    "_meta": {
+      "title": "[VAR]DurationSeconds"
+    }
+  },
+  "9": {
+    "inputs": {
+      "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17",
+      "values.a": [
+        "8",
+        0
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "Duration -> 17k+5 frame grid @24fps"
+    }
+  },
+  "10": {
+    "inputs": {
+      "value": 21
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "[VAR]Seed"
+    }
+  },
+  "11": {
+    "inputs": {
+      "value": 20
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "[VAR]Steps"
+    }
+  },
+  "12": {
+    "inputs": {
+      "noise_seed": [
+        "10",
+        0
+      ]
+    },
+    "class_type": "RandomNoise",
+    "_meta": {
+      "title": "RandomNoise"
+    }
+  },
+  "13": {
+    "inputs": {
+      "sampler_name": "res_multistep"
+    },
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": "KSamplerSelect"
+    }
+  },
+  "14": {
+    "inputs": {
+      "scheduler": [
+        "62",
+        0
+      ],
+      "steps": [
+        "11",
+        0
+      ],
+      "denoise": 1,
+      "model": [
+        "1",
+        0
+      ]
+    },
+    "class_type": "BasicScheduler",
+    "_meta": {
+      "title": "BasicScheduler"
+    }
+  },
+  "15": {
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "conditioning": [
+        "20",
+        0
+      ]
+    },
+    "class_type": "BasicGuider",
+    "_meta": {
+      "title": "Basic Guider"
+    }
+  },
+  "16": {
+    "inputs": {
+      "noise": [
+        "12",
+        0
+      ],
+      "guider": [
+        "15",
+        0
+      ],
+      "sampler": [
+        "13",
+        0
+      ],
+      "sigmas": [
+        "14",
+        0
+      ],
+      "latent_image": [
+        "20",
+        1
+      ]
+    },
+    "class_type": "SamplerCustomAdvanced",
+    "_meta": {
+      "title": "SamplerCustomAdvanced"
+    }
+  },
+  "17": {
+    "inputs": {
+      "samples": [
+        "16",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "18": {
+    "inputs": {
+      "samples": [
+        "16",
+        0
+      ],
+      "vae": [
+        "4",
+        0
+      ]
+    },
+    "class_type": "VAEDecodeAudio",
+    "_meta": {
+      "title": "VAE Decode Audio"
+    }
+  },
+  "19": {
+    "inputs": {
+      "fps": 24,
+      "bit_depth": 8,
+      "images": [
+        "17",
+        0
+      ],
+      "audio": [
+        "18",
+        0
+      ]
+    },
+    "class_type": "CreateVideo",
+    "_meta": {
+      "title": "Create Video"
+    }
+  },
+  "20": {
+    "inputs": {
+      "prompt": [
+        "5",
+        0
+      ],
+      "width": [
+        "6",
+        0
+      ],
+      "height": [
+        "7",
+        0
+      ],
+      "length": [
+        "9",
+        1
+      ],
+      "ref_image_size": [
+        "63",
+        0
+      ],
+      "clip": [
+        "2",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ],
+      "audio_vae": [
+        "4",
+        0
+      ],
+      "ref_images.ref_image_0": [
+        "40",
+        0
+      ],
+      "ref_images.ref_image_1": [
+        "41",
+        0
+      ],
+      "ref_images.ref_image_2": [
+        "42",
+        0
+      ],
+      "ref_images.ref_image_3": [
+        "50",
+        0
+      ],
+      "ref_images.ref_image_4": [
+        "51",
+        0
+      ],
+      "ref_images.ref_image_5": [
+        "52",
+        0
+      ],
+      "ref_images.ref_image_6": [
+        "53",
+        0
+      ],
+      "ref_images.ref_image_7": [
+        "54",
+        0
+      ],
+      "ref_images.ref_image_8": [
+        "55",
+        0
+      ],
+      "ref_videos.ref_video_0": [
+        "49",
+        0
+      ],
+      "ref_videos.ref_video_1": [
+        "57",
+        0
+      ],
+      "ref_videos.ref_video_2": [
+        "61",
+        0
+      ],
+      "ref_video_audios.ref_video_audio_0": [
+        "49",
+        1
+      ],
+      "ref_video_audios.ref_video_audio_1": [
+        "57",
+        1
+      ],
+      "ref_video_audios.ref_video_audio_2": [
+        "61",
+        1
+      ],
+      "ref_audios.ref_audio_0": [
+        "45",
+        0
+      ],
+      "ref_audios.ref_audio_1": [
+        "59",
+        0
+      ],
+      "ref_audios.ref_audio_2": [
+        "60",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3ReferenceToVideo",
+    "_meta": {
+      "title": "MiniMax H3 Reference to Video"
+    }
+  },
+  "21": {
+    "inputs": {
+      "filename_prefix": "video/minimax_h3_ref2va",
+      "format": "auto",
+      "codec": "auto",
+      "video": [
+        "19",
+        0
+      ]
+    },
+    "class_type": "SaveVideo",
+    "_meta": {
+      "title": "[OUTPUT:video] Save Video"
+    }
+  },
+  "30": {
+    "inputs": {
+      "value": "**MiniMax H3 REF2I — ref2va weights as a gacha-style IMAGE EDITOR (INT8, stock nodes).** Generates a short static 24fps \"video\" of your edit, then saves EVERY decoded frame as PNG. Derived from V2VA_MiniMaxH3_REF2VA_INT8_FULL_V3 (same graph + [VAR]Scheduler/[VAR]RefImageSize); prompting grammar is identical to ref2va — this note only covers the image-editing deltas. For the full six-section prompt spec read the V3 note first.\n\n**Outputs:** node 70 SaveImage dumps the FULL frame batch (5/22/39... frames depending on DurationSeconds). Every run lands in its OWN auto-created folder — paint scopes all save-node prefixes to `paint/<jobId>/`, so frames land at ComfyUI output dir `paint/<jobId>/R2I/h3_ref2i_00001..N_.png`, and paint also downloads every frame into the local job dir. (Do NOT use %date% variables in the prefix — they are a frontend-side substitution and stay literal in API submissions.) Node 21 keeps the mp4 in parallel — useful for spotting blink/motion frames before picking a still.\n\n**Slots by input_files:** same 15-slot layout as ref2va (9 images / 3 videos / 3 audios, all optional, per-type filling, `{path, slot}` pins). For image work you almost always want 1-2 images only — fewer refs = noticeably faster and fewer identity conflicts.\n\n**Frame budget (17k+5 grid, DurationSeconds snaps UP):**\n- **22f (DurationSeconds 0.9) = default** — best cost/candidate ratio; all 22 frames usable when the shot is static\n- 5f (0.2) = minimum, pure gacha\n- 39f (1.63) only if you want a slow micro-motion (blink/breath) baked in\n- ⚠️ Seed is a RANDOM input by default — paint passes a fresh random seed on every run. Pin [VAR]Seed to a fixed value only for controlled-variable comparisons (控制变量). Iterate variations via the prompt, not seed-chasing.\n\n**Defaults:** 768x1024 @ beta/20/match. Match W/H to your source aspect (mult of 32, short edge ≤768 recommended for speed; 768x1344 cap). [VAR]RefImageSize: match (fast) / max (stronger identity, much slower). beta scheduler validated better than simple for reference-heavy work (independently confirmed twice: our t2 experiments + astropuzzo's Image-Studio tests).\n\n**RETENTION MARKERS = EDIT DIRECTIVES.** The six-section structure stays the same; retention_analysis is where you declare the edit:\n- `fully_preserved` — keep everything (rarely useful for edits)\n- `partially_preserved` — the workhorse: enumerate EXACTLY what stays (\"face, hairstyle, eyes, body proportions, skin tone retained exactly\") and what changes (\"uniform replaced by X\"). Vague stays-lists = model freelances.\n- `attribute_transfer` — move traits to a different target (cross-character outfit swap)\n- Static shot + no camera movement keeps every frame usable; write framing explicitly (\"entire body from head to toes visible, headroom above, floor space below\") or the model drifts to tighter crops.\n\n**RECIPES (field-tested):**\n- **Outfit swap / undress (same character):** partially_preserved + static shot + seamless pure white background. Explicit anatomical wording rendered as-is; no censorship observed.\n- **Cross-character outfit swap:** Subject 1 = identity from Picture A, Subject 2 = outfit from Picture B, attribute_transfer on the outfit. Clean transfers incl. small accessories.\n- **Body modification:** partially_preserved with SPLIT body zones (\"upper body retained, lower body modified\"). Proportion anchors beat adverbs: \"thighs nearly as wide as her shoulders\" > \"very wide\". Intensity scales: slightly < noticeably < substantially.\n- **Medium conversion (3D/anime → photoreal) — COSPLAYER REFRAME (2026-08-07):** identity retention fights realism transfer — if \"facial features\" are in the stays-list, the anime face gets locked. Instead redefine the subject as \"a real human cosplayer portraying the character in <Picture 1>\": stays = wearable items ONLY (wig, contact lenses, costume, accessories, pose, framing); changes = \"the person underneath — anime face and rendered skin NOT retained, replaced by a real human with natural facial features, realistic eye proportions, real skin texture\". Verified: clean photoreal conversion with costume/palette/composition intact.\n- **White background is ~90% reliable** — occasional runs render black backdrop or nested white-window; re-roll with a new random seed.\n\n**Cost model @768x1344, 20 steps:** ~45s fixed + ~6.5s/frame + ~15s/ref image (5f≈75s, 22f≈125-155s; scales down with resolution). \n\n**OPEN QUESTIONS (vs astropuzzo/ComfyUI-MiniMax-H3-Image-Studio):** they recommend 5f packets and report frame 0 as the useful still for REF2VA edits; our gacha practice extracts mid-batch frames (eq 11) from 22f runs. Systematic 5f-vs-22f / frame-0-vs-mid comparison not yet done.\n\n**Delivery caveat (hitch/WeChat):** explicit nudity gets silently dropped by the channel; keep NSFW results as local files.\nFull prompt grammar: V2VA_MiniMaxH3_REF2VA_INT8_FULL_V3 [NOTE] → official guide huggingface.co/MiniMaxAI/MiniMax-H3 docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md"
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "[NOTE]"
+    }
+  },
+  "40": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "[FILE:image:1:optional] Reference Image 1"
+    }
+  },
+  "41": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "[FILE:image:2:optional] Reference Image 2"
+    }
+  },
+  "42": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "[FILE:image:3:optional] Reference Image 3"
+    }
+  },
+  "43": {
+    "inputs": {
+      "file": ""
+    },
+    "class_type": "LoadVideo",
+    "_meta": {
+      "title": "[FILE:video:10:optional] Reference Video 1"
+    }
+  },
+  "45": {
+    "inputs": {
+      "audio": ""
+    },
+    "class_type": "LoadAudio",
+    "_meta": {
+      "title": "[FILE:audio:13:optional] Reference Audio 1"
+    }
+  },
+  "49": {
+    "inputs": {
+      "video": [
+        "43",
+        0
+      ]
+    },
+    "class_type": "GetVideoComponents",
+    "_meta": {
+      "title": "Get Video Components"
+    }
+  },
+  "50": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "[FILE:image:4:optional] Reference Image 4"
+    }
+  },
+  "51": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "[FILE:image:5:optional] Reference Image 5"
+    }
+  },
+  "52": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "[FILE:image:6:optional] Reference Image 6"
+    }
+  },
+  "53": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "[FILE:image:7:optional] Reference Image 7"
+    }
+  },
+  "54": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "[FILE:image:8:optional] Reference Image 8"
+    }
+  },
+  "55": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "[FILE:image:9:optional] Reference Image 9"
+    }
+  },
+  "56": {
+    "inputs": {
+      "file": ""
+    },
+    "class_type": "LoadVideo",
+    "_meta": {
+      "title": "[FILE:video:11:optional] Reference Video 2"
+    }
+  },
+  "57": {
+    "inputs": {
+      "video": [
+        "56",
+        0
+      ]
+    },
+    "class_type": "GetVideoComponents",
+    "_meta": {
+      "title": "Get Video Components"
+    }
+  },
+  "58": {
+    "inputs": {
+      "file": ""
+    },
+    "class_type": "LoadVideo",
+    "_meta": {
+      "title": "[FILE:video:12:optional] Reference Video 3"
+    }
+  },
+  "59": {
+    "inputs": {
+      "audio": ""
+    },
+    "class_type": "LoadAudio",
+    "_meta": {
+      "title": "[FILE:audio:14:optional] Reference Audio 2"
+    }
+  },
+  "60": {
+    "inputs": {
+      "audio": ""
+    },
+    "class_type": "LoadAudio",
+    "_meta": {
+      "title": "[FILE:audio:15:optional] Reference Audio 3"
+    }
+  },
+  "61": {
+    "inputs": {
+      "video": [
+        "58",
+        0
+      ]
+    },
+    "class_type": "GetVideoComponents",
+    "_meta": {
+      "title": "Get Video Components"
+    }
+  },
+  "62": {
+    "inputs": {
+      "any_1": "beta"
+    },
+    "class_type": "Any Switch (rgthree)",
+    "_meta": {
+      "title": "[VAR]Scheduler"
+    }
+  },
+  "63": {
+    "inputs": {
+      "any_1": "match"
+    },
+    "class_type": "Any Switch (rgthree)",
+    "_meta": {
+      "title": "[VAR]RefImageSize"
+    }
+  },
+  "70": {
+    "inputs": {
+      "images": [
+        "17",
+        0
+      ],
+      "filename_prefix": "R2I/h3_ref2i"
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "[OUTPUT:image] Save All Frames"
+    }
+  }
+}

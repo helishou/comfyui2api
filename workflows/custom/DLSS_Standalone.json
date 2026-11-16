@@ -1,0 +1,40 @@
+{
+  "1": {
+    "class_type": "LoadVideo",
+    "inputs": { "file": "example.mp4" },
+    "_meta": { "title": "输入视频" }
+  },
+  "2": {
+    "class_type": "GetVideoComponents",
+    "inputs": { "video": ["1", 0] },
+    "_meta": { "title": "拆分视频（帧+音频）" }
+  },
+  "3": {
+    "class_type": "NanFengH3RTXVideoSuperResolutionV15",
+    "inputs": { "images": ["2", 0], "resize_mode": "scale by multiplier", "scale": 1.0, "width": 1920, "height": 1080, "quality": "ULTRA" },
+    "_meta": { "title": "RTX 视频超分（开关：scale=1.0 为关闭）" }
+  },
+  "4": {
+    "class_type": "NanFengV15DLSSOutput",
+    "inputs": {
+      "images": ["3", 0], "audio": ["2", 1],
+      "DLSS超分模式": "关闭",
+      "启用DLSS补帧": false,
+      "DLSS_video_upscale_mode": "1.5× (Quality)", "DLSS_video_require_neural_upscaling": false,
+      "DLSS_video_nr_preset": "Default", "DLSS_video_nr_style": "Default", "DLSS_video_nr_intensity": 1,
+      "DLSS_video_local_tone_strength": 1, "DLSS_video_local_structure_strength": 1, "DLSS_video_skin_structure_strength": -1,
+      "DLSS_video_automatic_mask": false, "DLSS_video_dlss_model_preset": "Default", "DLSS_video_encoding_quality": "Max",
+      "DLSS_video_video_codec": "H.264", "DLSS_video_container": "MP4", "DLSS_video_rename": "Auto",
+      "DLSS_video_custom_suffix": "_DLSS5", "DLSS_video_hdr_mode": false, "DLSS_video_output_detail_strength": 1,
+      "DLSS_fg_output_fps": "60", "DLSS_fg_dlss_engine": "Auto", "DLSS_fg_encoding_quality": "Max",
+      "DLSS_fg_video_codec": "H.264", "DLSS_fg_container": "MP4", "DLSS_fg_rename": "Auto",
+      "DLSS_fg_custom_suffix": "_DLSSFG", "DLSS_fg_hdr_mode": false
+    },
+    "_meta": { "title": "DLSS 超分+补帧（开关：超分模式/启用补帧）" }
+  },
+  "5": {
+    "class_type": "VHS_VideoCombine",
+    "inputs": { "images": ["4", 0], "audio": ["4", 1], "filename_prefix": "DLSS_Standalone", "frame_rate": 24, "format": "video/h264-mp4", "loop_count": 0, "pingpong": false, "save_output": true },
+    "_meta": { "title": "输出视频" }
+  }
+}

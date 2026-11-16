@@ -1,0 +1,180 @@
+{
+ "title": "krea2田园风格MJ感工作流",
+ "backend": "",
+ "operation": "",
+ "description": "",
+ "fields": [
+  {
+   "id": "f_1790605722429_v9q8",
+   "node": "13",
+   "input": "unet_name",
+   "name": "Unet name",
+   "type": "dropdown",
+   "default": "moodyKrea2Mix_v50.safetensors",
+   "options": [
+    "Moody Krea 2 Mix v6.0 INT8 - Krea2 - eulera+beta,8-12steps.safetensors",
+    "krea2_turbo_bf16.safetensors",
+    "krea2_turbo_fp8_scaled.safetensors",
+    "moodyKrea2Mix_v50.safetensors"
+   ],
+   "role": null
+  },
+  {
+   "id": "f_1790605750935_2fei",
+   "node": "105",
+   "input": "strength_model",
+   "name": "肌理滑块",
+   "type": "slider",
+   "default": 0.6000000000000001,
+   "min": 0,
+   "max": 10,
+   "step": 0.1,
+   "role": null
+  },
+  {
+   "id": "f_1790605765195_sosj",
+   "node": "108",
+   "input": "strength_model",
+   "name": "mj风格滤镜",
+   "type": "slider",
+   "default": 0.4,
+   "min": 0,
+   "max": 10,
+   "step": 0.1,
+   "role": null
+  },
+  {
+   "id": "f_1790605774879_twzv",
+   "node": "102",
+   "input": "prompt",
+   "name": "Prompt",
+   "type": "text",
+   "default": "鸣潮菲比的coser图",
+   "isPrompt": true,
+   "role": "prompt"
+  },
+  {
+   "id": "f_1790605778151_ry3n",
+   "node": "106",
+   "input": "strength_model",
+   "name": "美学增强",
+   "type": "slider",
+   "default": 0.4,
+   "min": 0,
+   "max": 10,
+   "step": 0.1,
+   "role": null
+  },
+  {
+   "id": "f_1790605784642_tkdl",
+   "node": "107",
+   "input": "strength_model",
+   "name": "柔光",
+   "type": "slider",
+   "default": 1,
+   "min": 0,
+   "max": 10,
+   "step": 0.1,
+   "role": null
+  },
+  {
+   "id": "f_1790746139752_4ibf",
+   "node": "10",
+   "input": "resolution",
+   "name": "Resolution",
+   "type": "dropdown",
+   "default": "1920x1080 (16:9) (横屏)",
+   "options": [
+    "3072x2048 (横屏)",
+    "2048x3072 (竖屏)",
+    "640x960 (2:3) (竖屏)",
+    "960x640 (3:2) (横屏)",
+    "832x1216 (13:19) (竖屏)",
+    "1216x832 (19:13) (横屏)",
+    "1024x1536 (2:3) (竖屏)",
+    "1536x1024 (3:2) (横屏)",
+    "1280x720 (16:9) (横屏)",
+    "1920x1080 (16:9) (横屏)",
+    "720x1280 (9:16) (竖屏)",
+    "1080x1920 (9:16) (竖屏)",
+    "1344x768 (7:4) (横屏)",
+    "768x1344 (4:7) (竖屏)",
+    "1152x896 (9:7) (横屏)",
+    "896x1152 (7:9) (竖屏)",
+    "480x832 (3:5.2) (竖屏)",
+    "832x480 (5.2:3) (横屏)",
+    "480x854 (9:16) (竖屏)",
+    "854x480 (16:9) (横屏)",
+    "512x512 (1:1) (方形)",
+    "768x768 (1:1) (方形)",
+    "1024x1024 (1:1) (方形)",
+    "512x768 (2:3) (竖屏)",
+    "768x512 (3:2) (横屏)",
+    "512x896 (4:7) (竖屏)",
+    "896x512 (7:4) (横屏)"
+   ],
+   "role": "size_option"
+  },
+  {
+   "id": "f_1790746149216_oi1v",
+   "node": "10",
+   "input": "use_custom_resolution",
+   "name": "Use custom resolution",
+   "type": "boolean",
+   "default": false,
+   "role": null
+  },
+  {
+   "id": "f_1790746150846_0160",
+   "node": "10",
+   "input": "custom_width",
+   "name": "Custom width",
+   "type": "number",
+   "default": 2016,
+   "min": 0,
+   "max": 4032,
+   "step": 1,
+   "randomEnabled": false,
+   "role": "width"
+  },
+  {
+   "id": "f_1790746153030_ycp1",
+   "node": "10",
+   "input": "custom_height",
+   "name": "Custom height",
+   "type": "number",
+   "default": 864,
+   "min": 0,
+   "max": 1728,
+   "step": 1,
+   "randomEnabled": false,
+   "role": "height"
+  },
+  {
+   "id": "std_seed",
+   "node": "97",
+   "input": "seed",
+   "name": "随机种子",
+   "type": "number",
+   "role": "seed"
+  },
+  {
+   "id": "std_steps",
+   "node": "97",
+   "input": "steps",
+   "name": "步数",
+   "type": "number",
+   "role": "steps"
+  },
+  {
+   "id": "std_cfg",
+   "node": "97",
+   "input": "cfg",
+   "name": "CFG",
+   "type": "number",
+   "role": "cfg"
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {}
+}

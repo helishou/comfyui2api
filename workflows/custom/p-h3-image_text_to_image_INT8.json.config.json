@@ -1,0 +1,41 @@
+{
+ "title": "p-h3-image_text_to_image_INT8",
+ "backend": "",
+ "operation": "",
+ "description": "",
+ "fields": [
+  {
+   "id": "f_1793779871316_dtwx",
+   "node": "16",
+   "input": "value",
+   "name": "提示词",
+   "type": "text",
+   "default": "A neon sign that says \"OPEN 24/7\" above a ramen shop at night in the rain, cinematic photo",
+   "isPrompt": true,
+   "role": "prompt"
+  },
+  {
+   "id": "std_size_option",
+   "node": "20",
+   "input": "aspect_ratio",
+   "name": "尺寸",
+   "type": "dropdown",
+   "role": "size_option",
+   "options": [
+    "1:1 (Square)",
+    "2:3 (Portrait Photo)",
+    "3:2 (Photo)",
+    "3:4 (Portrait Standard)",
+    "4:3 (Standard)",
+    "9:16 (Portrait Widescreen)",
+    "16:9 (Widescreen)",
+    "21:9 (Ultrawide)"
+   ]
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {},
+ "outputNodes": [
+  "12"
+ ]
+}

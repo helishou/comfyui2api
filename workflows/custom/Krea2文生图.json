@@ -1,0 +1,183 @@
+{
+  "301": {
+    "inputs": {
+      "width": 1920,
+      "height": 1024,
+      "batch_size": 1
+    },
+    "class_type": "EmptyLatentImage",
+    "_meta": {
+      "title": "Krea2 空 Latent"
+    }
+  },
+  "302": {
+    "inputs": {
+      "shift": 3,
+      "sampling": "flow",
+      "model": [
+        "320",
+        0
+      ]
+    },
+    "class_type": "ModelSamplingAuraFlow",
+    "_meta": {
+      "title": "Krea2 采样配置"
+    }
+  },
+  "303": {
+    "inputs": {
+      "conditioning": [
+        "311",
+        0
+      ]
+    },
+    "class_type": "ConditioningZeroOut",
+    "_meta": {
+      "title": "负面条件"
+    }
+  },
+  "304": {
+    "inputs": {
+      "samples": [
+        "307",
+        0
+      ],
+      "vae": [
+        "306",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE 解码"
+    }
+  },
+  "305": {
+    "inputs": {
+      "clip_name": "qwen3vl_4b_bf16.safetensors",
+      "type": "krea2",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "Krea2 文本编码器"
+    }
+  },
+  "306": {
+    "inputs": {
+      "vae_name": "qwen_image_vae.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Krea2 VAE"
+    }
+  },
+  "307": {
+    "inputs": {
+      "seed": 0,
+      "steps": 4,
+      "cfg": 1,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1,
+      "model": [
+        "302",
+        0
+      ],
+      "positive": [
+        "311",
+        0
+      ],
+      "negative": [
+        "303",
+        0
+      ],
+      "latent_image": [
+        "301",
+        0
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "Krea2 Turbo 采样"
+    }
+  },
+  "308": {
+    "inputs": {
+      "filename_prefix": "infinite-canvas/krea2-t2i",
+      "images": [
+        "304",
+        0
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "保存图片"
+    }
+  },
+  "311": {
+    "inputs": {
+      "text": "cinematic image",
+      "clip": [
+        "305",
+        0
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "提示词"
+    }
+  },
+  "317": {
+    "inputs": {
+      "unet_name": "krea2_turbo_fp8_scaled.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "Krea2 Turbo 模型"
+    }
+  },
+  "318": {
+    "inputs": {
+      "lora_name": "krea2\\krea2-Cc风情万种-风格.safetensors",
+      "strength_model": 1,
+      "model": [
+        "317",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）"
+    }
+  },
+  "319": {
+    "inputs": {
+      "lora_name": "krea2\\krea2-Cc-天魔-身材.safetensors",
+      "strength_model": 1,
+      "model": [
+        "318",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）"
+    }
+  },
+  "320": {
+    "inputs": {
+      "lora_name": "krea2\\krea2-Cc风情万种-人像.safetensors",
+      "strength_model": 0,
+      "model": [
+        "319",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）"
+    }
+  }
+}

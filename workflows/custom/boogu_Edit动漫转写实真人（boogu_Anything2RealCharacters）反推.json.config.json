@@ -1,0 +1,45 @@
+{
+ "title": "boogu_Edit动漫转写实真人（boogu_Anything2RealCharacters）反推",
+ "backend": "",
+ "operation": "",
+ "description": "",
+ "fields": [
+  {
+   "id": "f_1793238211098_0j7q",
+   "node": "7",
+   "input": "image",
+   "name": "Image",
+   "type": "image",
+   "role": "input_image"
+  },
+  {
+   "id": "std_prompt",
+   "node": "53",
+   "input": "text",
+   "name": "提示词",
+   "type": "text",
+   "role": "prompt"
+  },
+  {
+   "id": "std_seed",
+   "node": "24",
+   "input": "noise_seed",
+   "name": "随机种子",
+   "type": "number",
+   "role": "seed"
+  },
+  {
+   "id": "std_cfg",
+   "node": "24",
+   "input": "cfg",
+   "name": "CFG",
+   "type": "number",
+   "role": "cfg"
+  }
+ ],
+ "mediaInputs": {},
+ "miniCards": {},
+ "outputNodes": [
+  "17"
+ ]
+}

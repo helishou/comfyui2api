@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { engineDirs } from "../dirs.js";
@@ -165,11 +166,17 @@ export type WorkflowPackage = {
 };
 
 function workflowDir(): string {
-    return path.join(engineDirs().dataDir, "workflows");
+    const dirs = engineDirs();
+    return dirs.workflowsDir ?? path.join(dirs.dataDir, "workflows");
 }
 
 function bundledWorkflowDir(): string {
     return path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.."), "workflows");
+}
+
+/** 配置旁挂文件：和工作流 JSON 放在一起，随仓库版本化（DB 仍是运行时主存储）。 */
+function configSidecarPath(name: string): string {
+    return `${workflowFilePath(name)}.config.json`;
 }
 
 function workflowFilePath(name: string): string {
@@ -206,6 +213,8 @@ export class WorkflowStore {
 
     private async ensureBundledWorkflows() {
         await fs.mkdir(workflowDir(), { recursive: true, mode: 0o700 });
+        // 主目录就是仓库 workflows/ 时，内置工作流本来就在那儿，不需要再复制。
+        if (path.resolve(workflowDir()) === path.resolve(bundledWorkflowDir())) return;
         for (const name of BUNDLED_WORKFLOWS) {
             const target = path.join(workflowDir(), name);
             try { await fs.access(target); continue; } catch { /* install missing bundled workflow */ }
@@ -408,6 +417,9 @@ export class WorkflowStore {
                 ? undefined
                 : config.durationTarget ? JSON.stringify(config.durationTarget) : "",
         });
+        // 旁挂一份：工作流 JSON 在仓库里，字段映射也跟着它走，才能在新机器上开箱可用。
+        await fs.writeFile(configSidecarPath(name), `${JSON.stringify(config, null, 2)}
+`, "utf8").catch(() => undefined);
         return { config };
     }
 
@@ -431,9 +443,25 @@ export class WorkflowStore {
         return withLiveVoiceOptions(this.readConfig(name), name);
     }
 
+    private readConfigSidecar(name: string): WorkflowConfig | null {
+        try {
+            const raw = readFileSync(configSidecarPath(name), "utf8");
+            const parsed = JSON.parse(raw) as WorkflowConfig;
+            if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.fields)) return null;
+            return parsed;
+        } catch {
+            return null;
+        }
+    }
+
     private readConfig(name: string): WorkflowConfig | null {
         const row = this.db.getWorkflowConfig(name);
-        if (!row) return BUILTIN_CONFIGS[name] ? structuredClone(BUILTIN_CONFIGS[name]) : null;
+        if (!row) {
+            // 仓库里跟着工作流一起维护的配置（新克隆/换机时直接生效，不依赖旧 DB）
+            const sidecar = this.readConfigSidecar(name);
+            if (sidecar) return withLiveVoiceOptions(sidecar, name);
+            return BUILTIN_CONFIGS[name] ? structuredClone(BUILTIN_CONFIGS[name]) : null;
+        }
         try {
             const config: WorkflowConfig = {
                 title: row.title,
@@ -465,6 +493,8 @@ export class WorkflowStore {
         try { await fs.access(filePath); } catch { throw new Error("Workflow not found"); }
         await fs.unlink(filePath);
         await fs.unlink(workflowSourcePath(name)).catch(() => undefined);
+        // 仓库里跟着工作流走的配置旁挂也要一起删，否则下次列表还会读回旧字段
+        await fs.unlink(configSidecarPath(name)).catch(() => undefined);
         this.db.deleteWorkflowConfig(name);
         return { ok: true };
     }
