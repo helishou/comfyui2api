@@ -106,7 +106,7 @@ function asEntry(value: unknown): EngineModelEntry | null {
     };
 }
 
-function readRegistry(settings: SettingStore): EngineModelEntry[] {
+export function readRegistry(settings: SettingStore): EngineModelEntry[] {
     const stored = settings.get(REGISTRY_KEY);
     if (!Array.isArray(stored)) return [];
     return stored.map(asEntry).filter((entry): entry is EngineModelEntry => Boolean(entry));

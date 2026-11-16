@@ -12,7 +12,7 @@ import { roleCoverage } from "../workflows/standard-fields.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { handleControlApi } from "./control-api.js";
-import { buildModelViews, listModelEntries, publicModel, resolveModel } from "../models/registry.js";
+import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel } from "../models/registry.js";
 import { CONSOLE_HTML } from "./console.js";
 
 /** 前端构建产物：`npm run build:web` 生成 `<包>/dist/web`，serve 直接托管。 */
@@ -183,6 +183,16 @@ function contentDispositionOf(filename: string | null | undefined, fallback = "d
         ascii += code >= 0x20 && code <= 0x7e ? ch : "_";
     }
     return `attachment; filename="${ascii || fallback}"; filename*=UTF-8''${encodeURIComponent(stripped)}`;
+}
+
+/**
+ * JSON 请求体里的 images/image 也要算参考图。
+ * 只数 multipart 上传会让「JSON + data URL/媒体 URL」这种标准 OpenAI 调用被误判成 text 场景，
+ * 于是只登记了 multi 路由的图生图模型会直接报「没有带输入素材」。
+ */
+function jsonReferenceCount(json: Record<string, unknown>): number {
+    const list = ([] as unknown[]).concat(json.images ?? json.image ?? []);
+    return list.filter((value) => typeof value === "string" && value.trim()).length;
 }
 
 function baseUrlOf(req: http.IncomingMessage) {
@@ -441,14 +451,24 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         const modelMatch = /^\/v1\/models\/(.+)$/.exec(path);
         if (modelMatch && method === "GET") {
             const id = decodeURIComponent(modelMatch[1]);
-            const { detail } = await resolveWorkflow(engine, id);
+            // 模型详情必须与"带几张参考图"无关：图生图模型在 0 张图的场景里是 __unsupported__，
+            // 但那只是路由限制，不是模型不存在。这里直接按模型登记的第一个工作流取详情。
+            let detail: Awaited<ReturnType<typeof resolveWorkflow>>["detail"];
+            try {
+                detail = (await resolveWorkflow(engine, id)).detail;
+            } catch (error) {
+                const name = id.includes("::") ? id.split("::").slice(1).join("::") : id;
+                const entry = readRegistry(engine.settings).find((item) => item.name === name || item.alias === name);
+                if (!entry || !entry.workflows.length) throw error;
+                detail = await engine.workflows.get(entry.workflows[0]);
+            }
             return send(res, 200, modelDetailOf(detail));
         }
 
         if ((path === "/v1/images/generations" || path === "/v1/images/edits") && method === "POST") {
             const { json, uploads } = await parseRequest(req);
 
-            const resolved = await resolveWorkflow(engine, json.model, uploads.length);
+            const resolved = await resolveWorkflow(engine, json.model, uploads.length + jsonReferenceCount(json));
             const detail = resolved.detail;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
             const values = mergeModelParams(resolved.params, mapped.values);
@@ -501,7 +521,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         if (path === "/v1/videos" && method === "POST") {
             const { json, uploads } = await parseRequest(req);
             
-            const resolved = await resolveWorkflow(engine, json.model, uploads.length);
+            const resolved = await resolveWorkflow(engine, json.model, uploads.length + jsonReferenceCount(json));
             const detail = resolved.detail;
             const clientId = `comfyui2api-${crypto.randomUUID()}`;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
@@ -562,7 +582,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         if (path === "/v1/audio/speech" && method === "POST") {
             const { json, uploads } = await parseRequest(req);
 
-            const resolved = await resolveWorkflow(engine, json.model, uploads.length);
+            const resolved = await resolveWorkflow(engine, json.model, uploads.length + jsonReferenceCount(json));
             const detail = resolved.detail;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
             if (json.dry_run === true) {

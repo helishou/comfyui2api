@@ -244,9 +244,12 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             return { status: 200, body: await engine.workflows.saveWorkflow(name, payload.workflow as Record<string, unknown>) };
         }
         if (suffix?.[1] === "config" && method === "PUT") {
+            // 配置是手工映射的资产（参考图槽位、提示词节点），被谁覆盖必须能查：
+            // 之前武戏 16 个字段被清成 2 个，日志里完全找不到写入方。
             const payload = await body();
             const incoming = (payload.config ?? payload) as Partial<WorkflowConfig>;
             if (!incoming || typeof incoming !== "object" || !Array.isArray(incoming.fields)) return error(400, "config.fields 必须是数组");
+            console.log(`[workflows:config] PUT ${name} fields=${incoming.fields.length}`);
             // 与已存配置合并：客户端没带上的键（mediaInputs / miniCards / runningHubProfileId …）
             // 一律保留。画布与引擎共用同一份配置，任何一侧漏字段都不能把另一侧的配置清空。
             const existing = await engine.workflows.get(name);
