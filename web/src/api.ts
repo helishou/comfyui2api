@@ -52,6 +52,8 @@ export function mediaUrl(url: string): string {
     return `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
 }
 
+export type ExposedModel = { id: string; title?: string; capability?: string; driver?: string; channel?: string };
+
 export type TextChannel = {
     id: string;
     name: string;
@@ -300,6 +302,8 @@ export const api = {
         if (!response.ok) throw new ApiError(parsed?.error?.message ?? `HTTP ${response.status}`, response.status);
         return parsed as { storageKey: string; url: string; filename: string; mimeType: string; bytes: number };
     },
+    /** 试用页要用「客户端看到的」模型列表，所以直接打 /v1/models，不走 /api/models。 */
+    exposedModels: () => call<{ object: string; data: ExposedModel[] }>("/v1/models"),
     textChannels: () => call<{ data: TextChannel[] }>("/api/text-channels"),
     createTextChannel: (payload: { name: string; baseUrl: string; apiKey?: string; models?: string[] }) =>
         call<{ channel: TextChannel; modelsError: string | null }>("/api/text-channels", { method: "POST", body: JSON.stringify(payload) }),

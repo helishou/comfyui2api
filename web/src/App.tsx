@@ -7,6 +7,7 @@ import {
     CloudServerOutlined,
     ClusterOutlined,
     DatabaseOutlined,
+    ExperimentOutlined,
     HistoryOutlined,
     MessageOutlined,
     ReloadOutlined,
@@ -20,6 +21,7 @@ import { WorkflowPage } from "./pages/WorkflowPage";
 import { TasksPage } from "./pages/TasksPage";
 import { RunningHubPage } from "./pages/RunningHubPage";
 import { DebugPage } from "./pages/DebugPage";
+import { PlaygroundPage } from "./pages/PlaygroundPage";
 import { TextModelsPage } from "./pages/TextModelsPage";
 import { InstancesPage } from "./pages/InstancesPage";
 import { LogsPage } from "./pages/LogsPage";
@@ -27,6 +29,7 @@ import { ModelsPage } from "./pages/ModelsPage";
 
 const NAV = [
     { key: "library", path: "/", icon: <DatabaseOutlined />, label: "工作流库" },
+    { key: "try", path: "/try", icon: <ExperimentOutlined />, label: "试用" },
     { key: "models", path: "/models", icon: <ClusterOutlined />, label: "模型" },
     { key: "tasks", path: "/tasks", icon: <ThunderboltOutlined />, label: "任务" },
     { key: "runninghub", path: "/runninghub", icon: <CloudServerOutlined />, label: "RunningHub" },
@@ -147,6 +150,7 @@ export function App() {
                     <Routes>
                         <Route path="/" element={<LibraryPage key={nonce} />} />
                         <Route path="/w/:name" element={<WorkflowPage key={nonce} />} />
+                        <Route path="/try" element={<PlaygroundPage key={nonce} />} />
                         <Route path="/models" element={<ModelsPage key={nonce} />} />
                         <Route path="/tasks" element={<TasksPage key={nonce} />} />
                         <Route path="/runninghub" element={<RunningHubPage key={nonce} />} />
