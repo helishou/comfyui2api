@@ -15,7 +15,7 @@ import type { MediaFile } from "../contracts.js";
 import type { Engine } from "./engine.js";
 import { mediaToolPath } from "../runtime/media-tools.js";
 
-export type MockKind = "image" | "video" | "audio";
+export type MockKind = "image" | "video" | "audio" | "text";
 
 export type DebugState = {
     /** 打开后 /v1 生成类请求一律回 mock，不提交 ComfyUI */

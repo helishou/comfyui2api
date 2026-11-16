@@ -8,6 +8,7 @@ import {
     ClusterOutlined,
     DatabaseOutlined,
     HistoryOutlined,
+    MessageOutlined,
     ReloadOutlined,
     SettingOutlined,
     ThunderboltOutlined,
@@ -19,6 +20,7 @@ import { WorkflowPage } from "./pages/WorkflowPage";
 import { TasksPage } from "./pages/TasksPage";
 import { RunningHubPage } from "./pages/RunningHubPage";
 import { DebugPage } from "./pages/DebugPage";
+import { TextModelsPage } from "./pages/TextModelsPage";
 import { InstancesPage } from "./pages/InstancesPage";
 import { LogsPage } from "./pages/LogsPage";
 import { ModelsPage } from "./pages/ModelsPage";
@@ -30,6 +32,7 @@ const NAV = [
     { key: "runninghub", path: "/runninghub", icon: <CloudServerOutlined />, label: "RunningHub" },
     { key: "instances", path: "/instances", icon: <ApiOutlined />, label: "实例" },
     { key: "logs", path: "/logs", icon: <HistoryOutlined />, label: "生成日志" },
+    { key: "text", path: "/text", icon: <MessageOutlined />, label: "文字模型" },
     { key: "debug", path: "/debug", icon: <BugOutlined />, label: "调试" },
 ];
 
@@ -149,6 +152,7 @@ export function App() {
                         <Route path="/runninghub" element={<RunningHubPage key={nonce} />} />
                         <Route path="/instances" element={<InstancesPage key={nonce} />} />
                         <Route path="/logs" element={<LogsPage key={nonce} />} />
+                        <Route path="/text" element={<TextModelsPage key={nonce} />} />
                         <Route path="/debug" element={<DebugPage key={nonce} />} />
                     </Routes>
                 </Layout.Content>

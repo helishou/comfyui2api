@@ -12,6 +12,7 @@ const siteOf = (value: unknown): RunningHubSiteValue | undefined =>
     value === "ai" || value === "cn" || value === "default" ? value : undefined;
 import { handleWorkflowApi, type ApiResult } from "./workflow-api.js";
 import { clearMockLog, debugState, mockMediaFile, readMockLog, setDebugState, type MockKind } from "./debug-mode.js";
+import { channelById, deleteTextChannel, fetchChannelModels, listTextChannels, publicTextChannel, saveTextChannel, testChannel } from "./text-channels.js";
 
 /**
  * 控制面里"非工作流"的三组接口：ComfyUI 实例、生成日志、RunningHub。
@@ -459,8 +460,119 @@ async function handleDebug(engine: Engine, method: string, path: string, url: UR
     return null;
 }
 
+/**
+ * 文字模型渠道（OpenAI 兼容上游）。
+ *
+ * GET    /api/text-channels                 → 渠道列表（apiKey 掩码）
+ * POST   /api/text-channels                 → 新建（没给 models 就顺手拉一次上游 /models）
+ * PUT    /api/text-channels/{id}            → 改（apiKey 传 "" 表示清空，不传表示保持）
+ * DELETE /api/text-channels/{id}
+ * POST   /api/text-channels/{id}/models     → 从上游重新拉模型列表并保存
+ * POST   /api/text-channels/{id}/test       → { model?, message? } 发一句试通
+ */
+async function handleTextChannels(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
+    if (!path.startsWith("/api/text-channels")) return null;
+
+    const match = /^\/api\/text-channels\/([^/]+)(\/models|\/test)?$/.exec(path);
+
+    if (path === "/api/text-channels" && method === "GET") {
+        return { status: 200, body: { data: listTextChannels(engine).map(publicTextChannel) } };
+    }
+
+    if (path === "/api/text-channels" && method === "POST") {
+        const payload = await body();
+        let channel;
+        try {
+            channel = saveTextChannel(engine, {
+                name: typeof payload.name === "string" ? payload.name : undefined,
+                baseUrl: String(payload.baseUrl ?? ""),
+                apiKey: typeof payload.apiKey === "string" ? payload.apiKey : undefined,
+                models: Array.isArray(payload.models) ? payload.models.map(String).filter(Boolean) : [],
+                enabled: payload.enabled !== false,
+                note: typeof payload.note === "string" ? payload.note : undefined,
+            });
+        } catch (error) {
+            return err(400, (error as Error).message);
+        }
+        // 拉一次上游模型当候选；暴露哪些仍以用户挑的 models 为准（100 个模型全塞给画布没法用）
+        let modelsError: string | null = null;
+        try {
+            const available = await fetchChannelModels(channel);
+            channel = saveTextChannel(engine, {
+                id: channel.id,
+                availableModels: available,
+                models: channel.models.length ? channel.models : available,
+            });
+        } catch (error) {
+            modelsError = (error as Error).message;
+        }
+        return { status: 201, body: { channel: publicTextChannel(channel), modelsError } };
+    }
+
+    if (match && match[2] === undefined && method === "PUT") {
+        const payload = await body();
+        const existing = channelById(engine, decodeURIComponent(match[1]));
+        if (!existing) return err(404, "渠道不存在");
+        try {
+            const channel = saveTextChannel(engine, {
+                id: existing.id,
+                name: typeof payload.name === "string" ? payload.name : undefined,
+                baseUrl: typeof payload.baseUrl === "string" ? payload.baseUrl : undefined,
+                apiKey: payload.apiKey === undefined ? undefined : payload.apiKey === null ? null : String(payload.apiKey),
+                models: Array.isArray(payload.models) ? payload.models.map(String).filter(Boolean) : undefined,
+                availableModels: Array.isArray(payload.availableModels) ? payload.availableModels.map(String).filter(Boolean) : undefined,
+                enabled: typeof payload.enabled === "boolean" ? payload.enabled : undefined,
+                note: payload.note === undefined ? undefined : payload.note === null ? null : String(payload.note),
+            });
+            return { status: 200, body: { channel: publicTextChannel(channel) } };
+        } catch (error) {
+            return err(400, (error as Error).message);
+        }
+    }
+
+    if (match && match[2] === undefined && method === "DELETE") {
+        const existing = channelById(engine, decodeURIComponent(match[1]));
+        if (!existing) return err(404, "渠道不存在");
+        deleteTextChannel(engine, existing.id);
+        return { status: 200, body: { ok: true } };
+    }
+
+    if (match && match[2] === "/models" && method === "POST") {
+        const channel = channelById(engine, decodeURIComponent(match[1]));
+        if (!channel) return err(404, "渠道不存在");
+        try {
+            const available = await fetchChannelModels(channel);
+            const saved = saveTextChannel(engine, {
+                id: channel.id,
+                availableModels: available,
+                // 已经挑过的保留（过滤掉上游消失的），全新渠道才默认全选
+                models: channel.models.length ? channel.models.filter((model) => available.includes(model)) : available,
+            });
+            return { status: 200, body: { channel: publicTextChannel(saved), models: available } };
+        } catch (error) {
+            return err(502, (error as Error).message);
+        }
+    }
+
+    if (match && match[2] === "/test" && method === "POST") {
+        const channel = channelById(engine, decodeURIComponent(match[1]));
+        if (!channel) return err(404, "渠道不存在");
+        const payload = await body();
+        const model = typeof payload.model === "string" && payload.model ? payload.model : channel.models[0];
+        if (!model) return err(400, "这个渠道还没有模型：先拉取模型列表或手填一个");
+        try {
+            const result = await testChannel(channel, model, typeof payload.message === "string" ? payload.message : undefined);
+            return { status: 200, body: result };
+        } catch (error) {
+            return err(502, (error as Error).message);
+        }
+    }
+
+    return null;
+}
+
 export async function handleControlApi(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
-    for (const handler of [handleDebug, handleInstances, handleComfyImport, handleLogs, handleRunningHub, handleModels]) {
+    for (const handler of [handleDebug, handleTextChannels, handleInstances, handleComfyImport, handleLogs, handleRunningHub, handleModels]) {
         const result = await handler(engine, method, path, url, body);
         if (result) return result;
     }

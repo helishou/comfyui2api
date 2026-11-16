@@ -1,0 +1,272 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+    Alert, App as AntApp, Button, Card, Empty, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography,
+} from "antd";
+import type { ColumnsType } from "antd/es/table";
+import { api, type TextChannel } from "../api";
+
+type FormValues = { name: string; baseUrl: string; apiKey?: string; models?: string[] };
+
+/**
+ * 文字模型：把 OpenAI 兼容上游接进引擎，统一从 `/v1/chat/completions` 出。
+ * 引擎只做转发与记账，不存对话内容（任务里只留 prompt 摘要与 usage）。
+ */
+export function TextModelsPage() {
+    const { message } = AntApp.useApp();
+    const [channels, setChannels] = useState<TextChannel[]>([]);
+    const [loading, setLoading] = useState(false);
+    const [editing, setEditing] = useState<TextChannel | null>(null);
+    const [modalOpen, setModalOpen] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [busyId, setBusyId] = useState("");
+    const [form] = Form.useForm<FormValues>();
+    const watchedModels = Form.useWatch("models", form) as string[] | undefined;
+    // 候选 = 上游拉到的 ∪ 当前已选（手填的也要能看见）
+    const candidateOptions = editing
+        ? Array.from(new Set([...(editing.availableModels ?? []), ...(editing.models ?? []), ...(watchedModels ?? [])])).sort()
+        : Array.from(new Set(watchedModels ?? []));
+
+    const refresh = useCallback(() => {
+        setLoading(true);
+        api.textChannels()
+            .then((value) => setChannels(value.data))
+            .catch((error: Error) => message.error(error.message))
+            .finally(() => setLoading(false));
+    }, [message]);
+
+    useEffect(() => { refresh(); }, [refresh]);
+
+    const openCreate = () => {
+        setEditing(null);
+        form.setFieldsValue({ name: "", baseUrl: "http://127.0.0.1:8000/v1", apiKey: "", models: [] });
+        setModalOpen(true);
+    };
+
+    const openEdit = (channel: TextChannel) => {
+        setEditing(channel);
+        form.setFieldsValue({ name: channel.name, baseUrl: channel.baseUrl, apiKey: "", models: channel.models });
+        setModalOpen(true);
+    };
+
+    const submit = () => {
+        form.validateFields()
+            .then((values) => {
+                setSaving(true);
+                const payload = {
+                    name: values.name.trim(),
+                    baseUrl: values.baseUrl.trim(),
+                    models: values.models ?? [],
+                    ...(values.apiKey ? { apiKey: values.apiKey } : {}),
+                };
+                const task = editing
+                    ? api.updateTextChannel(editing.id, payload)
+                    : api.createTextChannel(payload);
+                return task.then((value) => {
+                    const modelsError = (value as { modelsError?: string | null }).modelsError;
+                    if (modelsError) message.warning(`渠道已保存，但拉模型失败：${modelsError}`);
+                    else message.success(editing ? "渠道已更新" : "渠道已接入");
+                    setModalOpen(false);
+                    refresh();
+                });
+            })
+            .catch((error: Error) => {
+                if (error instanceof Error && error.message) message.error(error.message);
+            })
+            .finally(() => setSaving(false));
+    };
+
+    const pullModels = (channel: TextChannel) => {
+        setBusyId(channel.id);
+        api.refreshTextChannelModels(channel.id)
+            .then((value) => {
+                message.success(`上游有 ${value.models.length} 个模型，挑要暴露的`);
+                // 直接打开编辑面板：100 个模型全暴露给画布没法用，必须让用户挑
+                openEdit({ ...value.channel });
+            })
+            .catch((error: Error) => message.error(error.message))
+            .finally(() => setBusyId(""));
+    };
+
+    const test = (channel: TextChannel) => {
+        setBusyId(channel.id);
+        api.testTextChannel(channel.id, {})
+            .then((result) => {
+                Modal.success({
+                    title: `通了（${result.ms}ms，模型 ${result.model}）`,
+                    content: <Typography.Paragraph style={{ whiteSpace: "pre-wrap", marginBottom: 0 }}>{result.reply || "（上游返回空内容）"}</Typography.Paragraph>,
+                });
+            })
+            .catch((error: Error) => message.error(error.message))
+            .finally(() => setBusyId(""));
+    };
+
+    const toggle = (channel: TextChannel, enabled: boolean) => {
+        api.updateTextChannel(channel.id, { enabled })
+            .then(() => { message.success(enabled ? "已启用" : "已停用"); refresh(); })
+            .catch((error: Error) => message.error(error.message));
+    };
+
+    const remove = (channel: TextChannel) => {
+        api.deleteTextChannel(channel.id)
+            .then(() => { message.success("已移除"); refresh(); })
+            .catch((error: Error) => message.error(error.message));
+    };
+
+    const columns: ColumnsType<TextChannel> = [
+        {
+            title: "名称",
+            dataIndex: "name",
+            width: 150,
+            render: (value: string, row) => (
+                <Space direction="vertical" size={0}>
+                    <Typography.Text strong>{value}</Typography.Text>
+                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>{row.apiKeyMasked ?? "无 key"}</Typography.Text>
+                </Space>
+            ),
+        },
+        {
+            title: "上游地址",
+            dataIndex: "baseUrl",
+            width: 240,
+            render: (value: string) => <Typography.Text code style={{ fontSize: 12 }}>{value}</Typography.Text>,
+        },
+        {
+            title: "暴露的模型",
+            dataIndex: "models",
+            render: (models: string[], row) => (
+                <Space direction="vertical" size={2}>
+                    {models.length
+                        ? <Space size={[4, 4]} wrap>{models.map((model) => (
+                            <Tag key={model} style={{ marginInlineEnd: 0 }}>{model}</Tag>
+                        ))}</Space>
+                        : <Typography.Text type="secondary" style={{ fontSize: 12 }}>还没挑模型：点「拉模型」后勾选</Typography.Text>}
+                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                        候选 {row.availableModels?.length ?? 0} 个{models.length > 12 ? `（已暴露 ${models.length} 个，可能太吵，建议只留常用的）` : ""}
+                    </Typography.Text>
+                </Space>
+            ),
+        },
+        {
+            title: "启用",
+            dataIndex: "enabled",
+            width: 70,
+            render: (value: boolean, row) => <Switch size="small" checked={value} onChange={(next) => toggle(row, next)} />,
+        },
+        {
+            title: "操作",
+            width: 210,
+            render: (_: unknown, row) => (
+                <Space size={4} wrap>
+                    <Button size="small" loading={busyId === row.id} onClick={() => pullModels(row)}>拉模型</Button>
+                    <Tooltip title="用第一个模型发一句测试请求">
+                        <Button size="small" loading={busyId === row.id} onClick={() => test(row)}>测试</Button>
+                    </Tooltip>
+                    <Button size="small" type="link" onClick={() => openEdit(row)}>编辑</Button>
+                    <Popconfirm title="移除这个渠道？" onConfirm={() => remove(row)}>
+                        <Button size="small" type="link" danger>移除</Button>
+                    </Popconfirm>
+                </Space>
+            ),
+        },
+    ];
+
+    return (
+        <Space direction="vertical" size={16} style={{ width: "100%" }}>
+            <Card
+                size="small"
+                title="文字模型渠道（OpenAI 兼容）"
+                extra={<Button type="primary" size="small" onClick={openCreate}>接入渠道</Button>}
+            >
+                <Space direction="vertical" size={8} style={{ width: "100%" }}>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        填一个 OpenAI 兼容的 baseUrl（带不带 <Typography.Text code>/v1</Typography.Text> 都行）和 key，
+                        引擎会把它挂成 <Typography.Text code>capability:"text"</Typography.Text> 的模型，统一从
+                        <Typography.Text code>POST /v1/chat/completions</Typography.Text> 出（支持 <Typography.Text code>stream</Typography.Text> 直通）。
+                        同名模型出现在多个渠道时，用 <Typography.Text code>渠道名::模型名</Typography.Text> 指定。
+                    </Typography.Text>
+                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                        注意：这里只做转发，不缓存对话内容；请求会在「任务」页留一条 kind=chat 的记录（含 usage）。
+                    </Typography.Text>
+                </Space>
+            </Card>
+
+            {channels.length ? (
+                <Card size="small" title={`已接入 ${channels.length} 个渠道`}>
+                    <Table
+                        size="small"
+                        rowKey="id"
+                        loading={loading}
+                        columns={columns}
+                        dataSource={channels}
+                        pagination={false}
+                        scroll={{ x: 980 }}
+                    />
+                </Card>
+            ) : (
+                <Card size="small">
+                    <Empty description={loading ? "加载中…" : "还没有文字模型渠道：点右上角「接入渠道」，例如 http://127.0.0.1:8000/v1"}>
+                        <Button type="primary" onClick={openCreate}>接入渠道</Button>
+                    </Empty>
+                </Card>
+            )}
+
+            <Alert
+                type="info"
+                showIcon
+                message="怎么用"
+                description={(
+                    <Typography.Paragraph style={{ marginBottom: 0, fontSize: 12 }} copyable={{ text: `curl ${window.location.origin}/v1/chat/completions -H 'content-type: application/json' -d '{"model":"<模型名>","messages":[{"role":"user","content":"你好"}]}'` }}>
+                        接好后直接：<Typography.Text code>POST /v1/chat/completions</Typography.Text>，model 填上面「模型」列里的名字（点这里复制 curl）。
+                        「调试」页打开 mock 时，这里也会回假回复，不会打到上游。
+                    </Typography.Paragraph>
+                )}
+            />
+
+            <Modal
+                title={editing ? "编辑渠道" : "接入文字模型渠道"}
+                open={modalOpen}
+                onCancel={() => setModalOpen(false)}
+                onOk={submit}
+                confirmLoading={saving}
+                okText="保存"
+                destroyOnClose
+            >
+                <Form form={form} layout="vertical" requiredMark={false}>
+                    <Form.Item name="name" label="渠道名" rules={[{ required: true, message: "给个名字，模型归属会显示它" }]}>
+                        <Input placeholder="例如 chatgpt2api / 公司网关" />
+                    </Form.Item>
+                    <Form.Item
+                        name="baseUrl"
+                        label="上游 baseUrl"
+                        rules={[{ required: true, message: "填 http(s):// 开头的地址" }]}
+                        extra="OpenAI 兼容根地址，带不带 /v1 都行"
+                    >
+                        <Input placeholder="http://127.0.0.1:8000/v1" />
+                    </Form.Item>
+                    <Form.Item
+                        name="apiKey"
+                        label="API Key"
+                        extra={editing?.apiKeyMasked ? `已保存 ${editing.apiKeyMasked}，留空表示不修改` : "上游不需要 key 就留空"}
+                    >
+                        <Input.Password placeholder={editing?.apiKeyMasked ? "留空=保持原值" : "sk-..."} autoComplete="new-password" />
+                    </Form.Item>
+                    <Form.Item
+                        name="models"
+                        label="对外暴露的模型"
+                        extra={candidateOptions.length
+                            ? `候选 ${candidateOptions.length} 个，只勾常用的（画布/客户端的模型列表就按这个出）`
+                            : "还没候选：先点「拉模型」，也可以直接回车手填"}
+                    >
+                        <Select
+                            mode="tags"
+                            tokenSeparators={[",", " "]}
+                            placeholder="gpt-5-thinking、deepseek-v4.1-flash …"
+                            options={candidateOptions.map((model) => ({ value: model, label: model }))}
+                            maxTagCount="responsive"
+                        />
+                    </Form.Item>
+                </Form>
+            </Modal>
+        </Space>
+    );
+}

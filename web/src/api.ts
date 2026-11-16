@@ -52,10 +52,25 @@ export function mediaUrl(url: string): string {
     return `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
 }
 
+export type TextChannel = {
+    id: string;
+    name: string;
+    baseUrl: string;
+    models: string[];
+    availableModels: string[];
+    enabled: boolean;
+    note: string | null;
+    apiKeyMasked: string | null;
+    createdAt: string;
+    updatedAt: string;
+};
+
+export type TextChannelTestResult = { ok: boolean; reply: string; ms: number; model: string };
+
 export type DebugState = { enabled: boolean; delayMs: number; updatedAt: string | null };
 export type DebugLogEntry = {
     at: string;
-    kind: "image" | "video" | "audio" | "other";
+    kind: "image" | "video" | "audio" | "text" | "other";
     path: string;
     model: string | null;
     taskId: string | null;
@@ -285,6 +300,16 @@ export const api = {
         if (!response.ok) throw new ApiError(parsed?.error?.message ?? `HTTP ${response.status}`, response.status);
         return parsed as { storageKey: string; url: string; filename: string; mimeType: string; bytes: number };
     },
+    textChannels: () => call<{ data: TextChannel[] }>("/api/text-channels"),
+    createTextChannel: (payload: { name: string; baseUrl: string; apiKey?: string; models?: string[] }) =>
+        call<{ channel: TextChannel; modelsError: string | null }>("/api/text-channels", { method: "POST", body: JSON.stringify(payload) }),
+    updateTextChannel: (id: string, payload: Partial<{ name: string; baseUrl: string; apiKey: string; models: string[]; availableModels: string[]; enabled: boolean }>) =>
+        call<{ channel: TextChannel }>(`/api/text-channels/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(payload) }),
+    deleteTextChannel: (id: string) => call<{ ok: true }>(`/api/text-channels/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    refreshTextChannelModels: (id: string) =>
+        call<{ channel: TextChannel; models: string[] }>(`/api/text-channels/${encodeURIComponent(id)}/models`, { method: "POST" }),
+    testTextChannel: (id: string, payload: { model?: string; message?: string }) =>
+        call<TextChannelTestResult>(`/api/text-channels/${encodeURIComponent(id)}/test`, { method: "POST", body: JSON.stringify(payload) }),
     debugState: () => call<DebugState & { logPath: string; total: number; recent: DebugLogEntry[] }>("/api/debug"),
     setDebug: (patch: { enabled?: boolean; delayMs?: number }) => call<DebugState>("/api/debug", { method: "PUT", body: JSON.stringify(patch) }),
     debugLogs: (limit = 200) => call<{ data: DebugLogEntry[]; total: number; path: string }>(`/api/debug/logs?limit=${limit}`),

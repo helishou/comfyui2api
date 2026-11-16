@@ -7,6 +7,7 @@ const KIND_LABEL: Record<DebugLogEntry["kind"], string> = {
     image: "图片",
     video: "视频",
     audio: "音频",
+    text: "文字",
     other: "开关",
 };
 
@@ -14,6 +15,7 @@ const KIND_COLOR: Record<DebugLogEntry["kind"], string> = {
     image: "blue",
     video: "purple",
     audio: "cyan",
+    text: "green",
     other: "default",
 };
 

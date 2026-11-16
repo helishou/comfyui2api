@@ -186,6 +186,8 @@ POST /v1/images/generations  { "model": "2.1", "prompt": "猫", "dry_run": true,
 |---|---|---|
 | 库增删改查 / 导出 / 导入 / 跑一次 / 任务 | `/api/workflows*`、`/api/tasks/:id` | 一致 |
 | 调试模式开关 / 命中日志 | `GET|PUT /api/debug`、`GET|DELETE /api/debug/logs`、`POST /api/debug/preview` | 引擎独有 |
+| 文字模型渠道 | `GET|POST /api/text-channels`、`PUT|DELETE /api/text-channels/{id}`、`POST /api/text-channels/{id}/models|test` | 引擎独有 |
+| 文字模型转发 | `POST /v1/chat/completions`（支持 `stream`） | OpenAI 兼容 |
 | 从 ComfyUI 导入 | `POST /api/workflows/import-comfyui` | 会记 `source{instance, relativePath, syncedSha256}`，同一来源重复导入复用条目 |
 | 来源状态 | `GET /api/workflows/{name}` 的 `source.syncState` | `current / changed / missing`，现场比 sha256 |
 | 从 ComfyUI 同步 | `POST /api/workflows/{name}/sync-comfyui` | 重新读原图，保留字段配置与模型绑定 |
@@ -658,3 +660,31 @@ curl http://127.0.0.1:8300/api/debug/logs?limit=50
 - 每次命中按行写 `<dataDir>/debug-mock.log`（JSONL，>8MB 自动只留最后 5000 行），开关切换本身也记一行
 - mock 不写 `generation_logs`，所以「生成日志」页看不到；命中记录只在「调试」页/`/api/debug/logs`
 - 关掉即恢复真实链路，无需重启
+
+## 文字模型渠道（OpenAI 兼容）
+
+引擎本职是把 ComfyUI 工作流包成 OpenAI 接口；文字模型不需要显卡，所以这里只登记上游渠道并转发。
+
+```bash
+# 接入（baseUrl 带不带 /v1 都行；不填 models 会自动拉上游 /v1/models 当候选）
+curl -X POST http://127.0.0.1:8300/api/text-channels -H 'content-type: application/json' \
+  -d '{"name":"cc-proxy","baseUrl":"http://127.0.0.1:3050/v1","apiKey":"sk-..."}'
+
+# 只暴露要用的模型（候选池再大也只暴露这些，否则客户端模型列表会被刷屏）
+curl -X PUT http://127.0.0.1:8300/api/text-channels/<id> -H 'content-type: application/json' \
+  -d '{"models":["deepseek/deepseek-v4.1-flash"]}'
+
+# 发请求
+curl http://127.0.0.1:8300/v1/chat/completions -H 'content-type: application/json' \
+  -d '{"model":"deepseek/deepseek-v4.1-flash","messages":[{"role":"user","content":"你好"}]}'
+```
+
+要点：
+
+- `/v1/models` 里文字模型带 `capability:"text"`、`driver:"openai-chat"`、`channel`（工作流模型优先，同名不覆盖）
+- 同名模型在多个渠道时用 `渠道名::模型名` 指定
+- `stream:true` 时 SSE 原样直通（含 `[DONE]`），引擎不解析内容
+- 每次调用在「任务」页留一条 `kind=chat`：`input.prompt` 是最后一条 user 文本，`result.usage` 是上游 usage，`result.preview` 是回复前 200 字
+- 上游 401/403 折成 502（避免客户端以为自己 key 错）；上游不可达 → 502 `upstream_unreachable`
+- 「调试」页打开 mock 时 `/v1/chat/completions` 也回假回复，不会打到上游
+- apiKey 只存 `runtime_settings.text.channels`，对外一律 `sk-…1234` 形式掩码

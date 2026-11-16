@@ -13,6 +13,7 @@ import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-convers
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { handleControlApi } from "./control-api.js";
 import { isMocked, mockDelay, mockMediaFile, recordMock } from "./debug-mode.js";
+import { channelById, forwardChat, resolveTextModel, textModelViews } from "./text-channels.js";
 import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel } from "../models/registry.js";
 import { CONSOLE_HTML } from "./console.js";
 
@@ -269,6 +270,25 @@ function videoFileName(filename: string | undefined, mimeType: string | undefine
     return `video.${ext}`;
 }
 
+/** OpenAI message.content 可能是字符串，也可能是 [{type:"text",text:"…"}] 数组。 */
+function contentToText(content: unknown): string {
+    if (typeof content === "string") return content;
+    if (Array.isArray(content)) {
+        return content
+            .map((part) => {
+                if (typeof part === "string") return part;
+                if (part && typeof part === "object") {
+                    const record = part as { text?: unknown; content?: unknown };
+                    if (typeof record.text === "string") return record.text;
+                    if (typeof record.content === "string") return record.content;
+                }
+                return "";
+            })
+            .join(" ");
+    }
+    return "";
+}
+
 function mediaOf(task: RuntimeTask, baseUrl: string) {
     const result = task.result as { media?: Array<{ url?: string; storageKey?: string; mimeType?: string; filename?: string }> } | null;
     return (result?.media ?? []).map((item) => ({
@@ -446,12 +466,53 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         if (path === "/v1/models" && method === "GET") {
             // 只列对外暴露的模型（模型层可以在控制台里关掉某一个）
             const models = (await buildModelViews(engine)).filter((model) => model.exposed);
-            return send(res, 200, { object: "list", data: models.map((model) => publicModel(model)) });
+            const data: unknown[] = models.map((model) => publicModel(model));
+            // 文字模型来自 OpenAI 兼容渠道，不绑工作流：单列出来，capability=text。
+            const workflowIds = new Set(data.map((item) => String((item as { id?: unknown }).id ?? "")));
+            for (const text of textModelViews(engine)) {
+                if (workflowIds.has(text.id)) continue; // 工作流模型优先，避免同名遮蔽
+                data.push({
+                    id: text.id,
+                    object: "model",
+                    created: 0,
+                    owned_by: "comfyui2api",
+                    title: text.id,
+                    capability: "text",
+                    driver: "openai-chat",
+                    channel: text.channelName,
+                    media_inputs: [],
+                    routing: {},
+                    workflows: [],
+                    tags: ["text"],
+                    field_count: 0,
+                    duration: null,
+                });
+            }
+            return send(res, 200, { object: "list", data });
         }
 
         const modelMatch = /^\/v1\/models\/(.+)$/.exec(path);
         if (modelMatch && method === "GET") {
             const id = decodeURIComponent(modelMatch[1]);
+            const textModel = resolveTextModel(engine, id);
+            if (textModel) {
+                return send(res, 200, {
+                    id,
+                    object: "model",
+                    created: 0,
+                    owned_by: "comfyui2api",
+                    title: id,
+                    capability: "text",
+                    driver: "openai-chat",
+                    channel: textModel.channelName,
+                    upstream_model: textModel.upstreamModel,
+                    chat_endpoint: "/v1/chat/completions",
+                    media_inputs: [],
+                    routing: {},
+                    workflows: [],
+                    field_count: 0,
+                });
+            }
             // 模型详情必须与"带几张参考图"无关：图生图模型在 0 张图的场景里是 __unsupported__，
             // 但那只是路由限制，不是模型不存在。这里直接按模型登记的第一个工作流取详情。
             let detail: Awaited<ReturnType<typeof resolveWorkflow>>["detail"];
@@ -623,6 +684,121 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 urls: media.map((item) => item.url),
                 media,
             });
+        }
+
+        // 文字模型：OpenAI 兼容上游原样转发（流式直通）。引擎不解析内容，只做鉴权/路由/记账。
+        if (path === "/v1/chat/completions" && method === "POST") {
+            const { json } = await parseRequest(req);
+            const requested = typeof json.model === "string" ? json.model.trim() : "";
+            if (!requested) throw new HttpError(400, "缺少 model 字段", { code: "model_required" });
+            const messages = Array.isArray(json.messages) ? (json.messages as Array<{ role?: unknown; content?: unknown }>) : [];
+            const lastUser = [...messages].reverse().find((item) => item?.role === "user");
+            const promptText = contentToText(lastUser?.content);
+            const stream = json.stream === true;
+
+            if (isMocked(engine)) {
+                await mockDelay(engine);
+                const reply = `【调试模式】收到 ${messages.length} 条消息。回声：${promptText.slice(0, 120) || "（无内容）"}`;
+                const mockId = `chatcmpl-mock-${crypto.randomUUID()}`;
+                recordMock(engine, { kind: "text", path, model: requested, taskId: mockId, bytes: Buffer.byteLength(reply), prompt: promptText });
+                if (!stream) {
+                    return send(res, 200, {
+                        id: mockId, object: "chat.completion", created: Math.floor(Date.now() / 1000), model: requested,
+                        choices: [{ index: 0, message: { role: "assistant", content: reply }, finish_reason: "stop" }],
+                        usage: { prompt_tokens: promptText.length, completion_tokens: reply.length, total_tokens: promptText.length + reply.length },
+                        mock: true,
+                    });
+                }
+                res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", connection: "keep-alive", "x-mock": "1" });
+                const head = { id: mockId, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: requested };
+                res.write(`data: ${JSON.stringify({ ...head, choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: null }] })}\n\n`);
+                for (const piece of reply.match(/[\s\S]{1,8}/g) ?? []) {
+                    res.write(`data: ${JSON.stringify({ ...head, choices: [{ index: 0, delta: { content: piece }, finish_reason: null }] })}\n\n`);
+                }
+                res.write(`data: ${JSON.stringify({ ...head, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+                res.write("data: [DONE]\n\n");
+                return res.end();
+            }
+
+            const target = resolveTextModel(engine, requested);
+            if (!target) {
+                throw new HttpError(404, `文字模型不存在：${requested}（在控制台「文字模型」里接入 OpenAI 兼容渠道）`, { code: "model_not_found" });
+            }
+            const channel = channelById(engine, target.channelId);
+            if (!channel) throw new HttpError(409, "渠道已被删除，请重新接入", { code: "channel_missing" });
+
+            const task = engine.tasks.create("chat", { prompt: promptText, stream }, { model: requested, channel: channel.name, upstream_model: target.upstreamModel });
+            let upstream: Response;
+            try {
+                upstream = await forwardChat(channel, { ...json, model: target.upstreamModel }, { timeoutMs: stream ? 600_000 : 180_000 });
+            } catch (error) {
+                const message = (error as Error).message;
+                engine.tasks.update(task.id, { status: "failed", model: requested, error: `上游不可达：${message}` });
+                throw new HttpError(502, `上游不可达（${channel.name}）：${message}`, { code: "upstream_unreachable" });
+            }
+
+            if (!upstream.ok) {
+                const detail = (await upstream.text()).slice(0, 400);
+                engine.tasks.update(task.id, { status: "failed", model: requested, error: `上游 ${upstream.status}：${detail}` });
+                // 上游的鉴权失败不能原样回给客户端，否则画布会以为自己 key 错了
+                const status = upstream.status === 401 || upstream.status === 403 ? 502 : upstream.status;
+                throw new HttpError(status, `上游 ${channel.name} 返回 ${upstream.status}：${detail}`, { code: "upstream_error" });
+            }
+
+            const channelHeader = encodeURIComponent(channel.name);
+            if (stream) {
+                res.writeHead(200, {
+                    "content-type": upstream.headers.get("content-type") ?? "text/event-stream; charset=utf-8",
+                    "cache-control": "no-cache",
+                    connection: "keep-alive",
+                    "x-channel": channelHeader,
+                    "x-task-id": task.id,
+                });
+                if (!upstream.body) {
+                    res.end();
+                    engine.tasks.update(task.id, { status: "succeeded", model: requested, result: { stream: true, bytes: 0 } });
+                    return;
+                }
+                let bytes = 0;
+                const reader = upstream.body.getReader();
+                try {
+                    for (;;) {
+                        const { done, value } = await reader.read();
+                        if (done) break;
+                        if (value) {
+                            bytes += value.byteLength;
+                            res.write(Buffer.from(value));
+                        }
+                    }
+                } catch (error) {
+                    engine.tasks.update(task.id, { status: "failed", model: requested, error: `流式转发中断：${(error as Error).message}` });
+                    res.end();
+                    return;
+                }
+                res.end();
+                engine.tasks.update(task.id, { status: "succeeded", model: requested, result: { stream: true, bytes } });
+                return;
+            }
+
+            const text = await upstream.text();
+            res.writeHead(200, {
+                "content-type": upstream.headers.get("content-type") ?? "application/json; charset=utf-8",
+                "content-length": String(Buffer.byteLength(text)),
+                "x-channel": channelHeader,
+                "x-task-id": task.id,
+            });
+            res.end(text);
+            let usage: unknown = null;
+            let preview = "";
+            try {
+                const parsed = JSON.parse(text) as { usage?: unknown; choices?: Array<{ message?: { content?: unknown } }> };
+                usage = parsed.usage ?? null;
+                preview = contentToText(parsed.choices?.[0]?.message?.content).slice(0, 200);
+            } catch {
+                preview = text.slice(0, 200);
+            }
+            engine.tasks.update(task.id, { status: "succeeded", model: requested, result: { usage, preview, bytes: Buffer.byteLength(text), channel: channel.name } });
+            return;
         }
 
         if (path === "/v1/audio/speech" && method === "POST") {
