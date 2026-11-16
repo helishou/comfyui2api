@@ -72,6 +72,8 @@ const MEDIA_PARAM_LABEL: Record<string, { label: string; type: "number" | "text"
 
 const SIZE_OPTIONS = ["", "1024x1024", "1536x1024", "1024x1536", "1792x1024", "1024x1792", "1280x720", "720x1280", "1920x1080", "1080x1920"];
 const MEDIA_PARAMS = new Set(["image", "images", "video", "videos", "audio", "audios", "mask"]);
+// 图片模型不存在时长/音色这些维度，哪怕 roles 全表里有也不该摊出来
+const IMAGE_IRRELEVANT_PARAMS = new Set(["seconds", "voice", "speed", "frames", "fps"]);
 
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
     const token = getToken();
@@ -191,14 +193,29 @@ export function PlaygroundPage() {
         return showAllFields ? all : all.filter((spec) => !coveredFields.has(spec.id));
     }, [detail, coveredFields, showAllFields]);
 
-    const standardParams = useMemo(() => (detail
-        ? Array.from(new Set(
-            roles
-                .filter((role) => role.openai_param && role.role !== "prompt")
-                .map((role) => String(role.openai_param))
-                .filter((param) => !MEDIA_PARAMS.has(param)),
-        ))
-        : []), [detail, roles]);
+    const standardParams = useMemo(() => {
+        if (!detail) return [];
+        const usable = roles.filter((role) => {
+            if (!role.openai_param || role.role === "prompt") return false;
+            const param = String(role.openai_param);
+            if (MEDIA_PARAMS.has(param)) return false;
+            if (cap === "image" && IMAGE_IRRELEVANT_PARAMS.has(param)) return false;
+            return showAllFields || Boolean(role.bound);
+        });
+        return Array.from(new Set(usable.map((role) => String(role.openai_param))));
+    }, [detail, roles, cap, showAllFields]);
+
+    /** 全表里跟能力相关、但没绑到字段上的参数个数 —— 用来解释「为什么少了几个」 */
+    const unboundParamCount = useMemo(() => {
+        if (!detail) return 0;
+        const relevant = roles.filter((role) => {
+            if (!role.openai_param || role.role === "prompt" || role.bound) return false;
+            const param = String(role.openai_param);
+            if (MEDIA_PARAMS.has(param)) return false;
+            return !(cap === "image" && IMAGE_IRRELEVANT_PARAMS.has(param));
+        });
+        return new Set(relevant.map((role) => String(role.openai_param))).size;
+    }, [detail, roles, cap]);
 
     const slotHint = useMemo(() => {
         if (cap === "text") return "文字模型会把参考图作为 vision 输入（不支持视觉的上游会报错）";
@@ -787,27 +804,37 @@ export function PlaygroundPage() {
                     ) : (
                         <Spin spinning={detailLoading}>
                             <Space direction="vertical" size={12} style={{ width: "100%" }}>
-                                {detail?.standard_params?.supported?.length ? (
-                                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                                        已支持：{detail.standard_params.supported.join(" / ")}
-                                    </Typography.Text>
-                                ) : null}
+                                <Space size={10} wrap>
+                                    {detail?.standard_params?.supported?.length ? (
+                                        <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                                            已支持：{detail.standard_params.supported.join(" / ")}
+                                        </Typography.Text>
+                                    ) : null}
+                                    {unboundParamCount ? (
+                                        <Space size={4}>
+                                            <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                                                还有 {unboundParamCount} 个标准参数没绑定字段（显示全部）
+                                            </Typography.Text>
+                                            <Switch size="small" checked={showAllFields} onChange={setShowAllFields} />
+                                        </Space>
+                                    ) : null}
+                                </Space>
                                 {standardParams.length ? (
                                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))", gap: 10 }}>
                                         {standardParams.map((param) => renderStandardInput(param))}
                                     </div>
-                                ) : null}
+                                ) : (
+                                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                                        这个模型没绑定任何标准参数，下面直接填模型字段或用原始 JSON。
+                                    </Typography.Text>
+                                )}
 
                                 {customFields.length ? (
                                     <>
                                         <Divider style={{ margin: "2px 0" }} />
-                                        <Space size={8}>
-                                            <Typography.Text type="secondary" style={{ fontSize: 11 }}>模型字段（进 params 对象，点名到具体字段优先级最高）</Typography.Text>
-                                            <Space size={4}>
-                                                <Typography.Text type="secondary" style={{ fontSize: 11 }}>显示全部</Typography.Text>
-                                                <Switch size="small" checked={showAllFields} onChange={setShowAllFields} />
-                                            </Space>
-                                        </Space>
+                                        <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                                            模型字段（进 params 对象，点名到具体字段优先级最高）
+                                        </Typography.Text>
                                         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 10 }}>
                                             {customFields.map((spec) => (
                                                 <div key={spec.id}>
