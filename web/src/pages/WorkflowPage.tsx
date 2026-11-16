@@ -7,7 +7,7 @@ import {
     Card,
     Checkbox,
     Descriptions,
-    Drawer,
+    Empty,
     Input,
     InputNumber,
     Progress,
@@ -26,7 +26,6 @@ import { ArrowLeftOutlined, ExportOutlined, PlayCircleOutlined, ReloadOutlined, 
 import { api, mediaUrl, type FlatNode, type GenerationLog, type RunningHubProfile, type TaskSummary, type WorkflowDetail, type WorkflowFieldCfg } from "../api";
 import { Upload } from "antd";
 import { GraphView } from "../components/GraphView";
-import { NodeFieldsPanel } from "../components/NodeFieldsPanel";
 import { derivedConfigDefaults } from "../lib/output-nodes";
 import { moveMediaId, reorderMediaFields } from "../lib/run-fields";
 import { ROLE_OPTIONS, coverageText } from "../lib/roles";
@@ -301,11 +300,140 @@ export function WorkflowPage() {
     if (!detail || !config) return <Alert type="info" message="读取中…" />;
 
     const activeNode = nodes.find((node) => node.id === selectedNode) ?? null;
-    const activeMapped = activeNode
-        ? Object.fromEntries(
-              activeNode.inputs.map((input) => [input.name, mappedInputs[`${activeNode.id}::${input.name}`]] as const).filter((entry): entry is readonly [string, string] => Boolean(entry[1])),
-          )
-        : {};
+
+    /**
+     * 图里点中节点 → 就地配字段：直接改值、类型、标准角色，不用再切到「字段」页签。
+     * 画布那套「点节点改字段」的等价物。
+     */
+    const nodePanel = activeNode ? (
+        <Card
+            size="small"
+            title={
+                <Space size={6} wrap>
+                    <Tag>{activeNode.id}</Tag>
+                    <Typography.Text strong>{activeNode.classType}</Typography.Text>
+                    {activeNode.outputLike ? <Tag color="green">输出</Tag> : null}
+                </Space>
+            }
+            extra={
+                <Button size="small" type="text" onClick={() => setSelectedNode(null)}>
+                    收起
+                </Button>
+            }
+            style={{ position: "sticky", top: 12, maxHeight: "calc(100vh - 220px)", overflow: "auto" }}
+        >
+            {(() => {
+                const editable = activeNode.inputs.filter((input) => input.type !== "link");
+                if (!editable.length) {
+                    return <Empty description="这个节点的输入都来自连线，没有可覆写的常量" image={Empty.PRESENTED_IMAGE_SIMPLE} />;
+                }
+                return (
+                    <Space direction="vertical" size={10} style={{ width: "100%" }}>
+                        {editable.map((input) => {
+                            const index = config.fields.findIndex((field) => field.node === activeNode.id && field.input === input.name);
+                            const field = index >= 0 ? config.fields[index] : null;
+                            if (!field) {
+                                return (
+                                    <div key={input.name} style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
+                                        <Space size={6} style={{ minWidth: 0 }}>
+                                            <Typography.Text code>{input.name}</Typography.Text>
+                                            <Typography.Text type="secondary" style={{ fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 210 }} title={String(input.value ?? "")}>
+                                                {input.type}
+                                                {input.value !== undefined ? ` = ${String(input.value)}` : ""}
+                                            </Typography.Text>
+                                        </Space>
+                                        <Button size="small" onClick={() => addField(activeNode, input)}>
+                                            设为字段
+                                        </Button>
+                                    </div>
+                                );
+                            }
+                            return (
+                                <div key={input.name} style={{ border: "1px solid var(--ant-color-border, #303030)", borderRadius: 6, padding: 8 }}>
+                                    <Space size={6} style={{ width: "100%", justifyContent: "space-between" }}>
+                                        <Space size={6}>
+                                            <Typography.Text code>{input.name}</Typography.Text>
+                                            <Tag color="blue">字段</Tag>
+                                            {field.isPrompt ? <Tag color="gold">提示词</Tag> : null}
+                                        </Space>
+                                        <Button size="small" type="text" danger onClick={() => removeFieldOf(field.id)}>
+                                            移除
+                                        </Button>
+                                    </Space>
+                                    <Space direction="vertical" size={4} style={{ width: "100%", marginTop: 6 }}>
+                                        <Input
+                                            size="small"
+                                            addonBefore="名称"
+                                            placeholder="显示名"
+                                            value={field.name ?? ""}
+                                            onChange={(event) => updateField(index, { name: event.target.value })}
+                                        />
+                                        <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                                            类型 / 标准角色（OpenAI 参数映射）
+                                        </Typography.Text>
+                                        <Space.Compact style={{ width: "100%" }}>
+                                            <Select
+                                                size="small"
+                                                style={{ width: 120 }}
+                                                value={field.type}
+                                                onChange={(type) => updateField(index, { type })}
+                                                options={FIELD_TYPES.map((value) => ({ value, label: value }))}
+                                            />
+                                            <Select
+                                                size="small"
+                                                allowClear
+                                                style={{ flex: 1 }}
+                                                placeholder="标准角色（OpenAI 参数）"
+                                                value={field.role}
+                                                onChange={(role: string | undefined) => updateField(index, { role })}
+                                                options={ROLE_OPTIONS.map((option) => ({ value: option.value, label: option.param ? `${option.label} · ${option.param}` : option.label }))}
+                                            />
+                                        </Space.Compact>
+                                        {field.type === "boolean" ? (
+                                            <Space size={6}>
+                                                <Typography.Text type="secondary" style={{ fontSize: 12 }}>默认值</Typography.Text>
+                                                <Switch size="small" checked={field.default === true} onChange={(checked) => updateField(index, { default: checked })} />
+                                            </Space>
+                                        ) : field.type === "image" || field.type === "video" || field.type === "audio" ? (
+                                            <MediaPicker kind={field.type} value={typeof field.default === "string" ? field.default : undefined} onChange={(value) => updateField(index, { default: value })} />
+                                        ) : field.type === "dropdown" && (field.options ?? []).length ? (
+                                            <Select
+                                                size="small"
+                                                style={{ width: "100%" }}
+                                                allowClear
+                                                placeholder="默认选项"
+                                                value={field.default === undefined || field.default === null ? undefined : String(field.default)}
+                                                onChange={(value) => updateField(index, { default: value })}
+                                                options={field.options!.map((value) => ({ value, label: value }))}
+                                            />
+                                        ) : (
+                                            <Input
+                                                size="small"
+                                                placeholder="默认值（留空则用工作流里的值）"
+                                                value={field.default === undefined || field.default === null ? "" : String(field.default)}
+                                                onChange={(event) => updateField(index, { default: field.type === "number" ? Number(event.target.value) : event.target.value })}
+                                            />
+                                        )}
+                                        <Space size={12} wrap>
+                                            <Checkbox checked={field.isPrompt === true} onChange={(event) => updateField(index, { isPrompt: event.target.checked })}>
+                                                作为提示词
+                                            </Checkbox>
+                                            <Checkbox checked={field.required === true} onChange={(event) => updateField(index, { required: event.target.checked })}>
+                                                必填
+                                            </Checkbox>
+                                            <Checkbox checked={field.optionalWhenEmpty === true} onChange={(event) => updateField(index, { optionalWhenEmpty: event.target.checked })}>
+                                                空则剪枝
+                                            </Checkbox>
+                                        </Space>
+                                    </Space>
+                                </div>
+                            );
+                        })}
+                    </Space>
+                );
+            })()}
+        </Card>
+    ) : null;
 
     // 扫描加载节点补媒体字段（画布同款）：本地导入的流常常没配字段，运行页签就是空的。
     // 注意节点图两种格式：UI 图（nodes 数组）要先经 /convert-graph 转成 API 图才能按 class_type 扫。
@@ -859,13 +987,16 @@ export function WorkflowPage() {
                             label: `节点图（${nodes.length}）`,
                             children: (
                                 <Space direction="vertical" size={10} style={{ width: "100%" }}>
-                                    <GraphView
-                                        workflow={detail.workflow}
-                                        fieldNodes={config.fields.flatMap((field) => String(field.node).split(",").map((id) => id.trim()))}
-                                        outputNodes={config.outputNodes ?? []}
-                                        onSelect={(nodeId) => setSelectedNode(nodeId)}
-                                        activeId={selectedNode}
-                                    />
+                                    <div style={{ display: "grid", gridTemplateColumns: activeNode ? "minmax(0, 1fr) 400px" : "minmax(0, 1fr)", gap: 12, alignItems: "start" }}>
+                                        <GraphView
+                                            workflow={detail.workflow}
+                                            fieldNodes={config.fields.flatMap((field) => String(field.node).split(",").map((id) => id.trim()))}
+                                            outputNodes={config.outputNodes ?? []}
+                                            onSelect={(nodeId) => setSelectedNode(nodeId)}
+                                            activeId={selectedNode}
+                                        />
+                                        {activeNode ? nodePanel : null}
+                                    </div>
                                     <Descriptions column={1} size="small" bordered title="节点输入一览">
                                         {nodes.map((node) => (
                                             <Descriptions.Item
@@ -875,6 +1006,9 @@ export function WorkflowPage() {
                                                         <Tag>{node.id}</Tag>
                                                         <Typography.Text>{node.classType}</Typography.Text>
                                                         {node.outputLike ? <Tag color="green">输出</Tag> : null}
+                                                        <Button size="small" type="link" onClick={() => setSelectedNode(node.id)}>
+                                                            配字段
+                                                        </Button>
                                                     </Space>
                                                 }
                                             >
@@ -950,29 +1084,6 @@ export function WorkflowPage() {
                 />
             </Card>
 
-            <Drawer width={520} open={Boolean(activeNode)} title={activeNode ? `节点 ${activeNode.id} · ${activeNode.classType}` : ""} onClose={() => setSelectedNode(null)}>
-                {activeNode ? (
-                    <NodeFieldsPanel
-                        node={activeNode}
-                        mappedInputs={activeMapped}
-                        onToggleField={(input, mapped) => {
-                            const fieldId = mappedInputs[`${activeNode.id}::${input.name}`];
-                            if (mapped && fieldId) removeFieldOf(fieldId);
-                            else addField(activeNode, input);
-                        }}
-                        onTogglePrompt={(inputName) => {
-                            const fieldId = mappedInputs[`${activeNode.id}::${inputName}`];
-                            if (!fieldId || !config) return;
-                            const target = config.fields.find((field) => field.id === fieldId);
-                            update({
-                                fields: config.fields.map((field) =>
-                                    field.id === fieldId ? { ...field, isPrompt: true } : target?.isPrompt ? { ...field, isPrompt: false } : field,
-                                ),
-                            });
-                        }}
-                    />
-                ) : null}
-            </Drawer>
         </Space>
     );
 }
