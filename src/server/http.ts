@@ -24,6 +24,19 @@ const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../w
 /** 进程启动时刻：早于磁盘上 dist 的 mtime 就说明跑的是旧构建（前端新、服务端旧会白屏）。 */
 const STARTED_AT = Date.now();
 
+/**
+ * 「旧构建」判定的基准时间。
+ *
+ * 默认是进程启动时刻；但开发启动器会在起服务前自己构建一次（tsc + vite），
+ * 构建收尾与进程启动常常只差几秒，于是刚构建完就自我提示「服务端在跑旧构建」。
+ * 启动器可以把构建完成的时间点通过 COMFYUI2API_DIST_BASELINE 传进来，
+ * 之后人工再改代码重建仍然会照常告警。
+ */
+const DIST_BASELINE = (() => {
+    const raw = Number(process.env.COMFYUI2API_DIST_BASELINE);
+    return Number.isFinite(raw) && raw > 0 ? Math.max(STARTED_AT, raw) : STARTED_AT;
+})();
+
 /** dist 目录里最新的构建产物时间（server 代码 + 前端入口）。 */
 function distStamp(): number {
     const distDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -458,7 +471,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 started_at: new Date(STARTED_AT).toISOString(),
                 dist_mtime: dist_mtime ? new Date(dist_mtime).toISOString() : null,
                 // true = 磁盘上的 dist 比本进程新，说明这个进程还在跑旧代码，重启后前后端才对得上
-                stale: dist_mtime > STARTED_AT + 1000,
+                stale: dist_mtime > DIST_BASELINE + 1000,
             });
         }
 

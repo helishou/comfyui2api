@@ -1,11 +1,112 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-    Alert, App as AntApp, Button, Card, Empty, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography,
+    Alert, App as AntApp, Button, Card, Checkbox, Empty, Form, Input, Modal, Popconfirm, Space, Switch, Table, Tag, Tooltip, Typography,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { api, type TextChannel } from "../api";
 
 type FormValues = { name: string; baseUrl: string; apiKey?: string; models?: string[] };
+
+/**
+ * 模型勾选面板。
+ *
+ * 之前是一个 `mode="tags"` 的 Select：渠道一多，已选标签在窄弹窗里被折叠成「+2 …」，
+ * 既看不到是哪两个、也没法单独删掉——用户只能整条渠道重来。这里换成：
+ * 上面搜索/全选/清空，中间可滚动的候选勾选列表，下面平铺已选标签（每项带 ×）。
+ */
+function ModelPicker({
+    value,
+    onChange,
+    candidates,
+}: {
+    value?: string[];
+    onChange?: (next: string[]) => void;
+    candidates: string[];
+}) {
+    const [query, setQuery] = useState("");
+    const selected = value ?? [];
+
+    const filtered = useMemo(() => {
+        const keyword = query.trim().toLowerCase();
+        return keyword ? candidates.filter((item) => item.toLowerCase().includes(keyword)) : candidates;
+    }, [candidates, query]);
+
+    const toggle = (model: string) =>
+        onChange?.(selected.includes(model) ? selected.filter((item) => item !== model) : [...selected, model]);
+
+    const addTyped = () => {
+        const name = query.trim();
+        if (!name) return;
+        if (!selected.includes(name)) onChange?.([...selected, name]);
+        setQuery("");
+    };
+
+    const allVisiblePicked = filtered.length > 0 && filtered.every((item) => selected.includes(item));
+
+    return (
+        <Space direction="vertical" size={8} style={{ width: "100%" }}>
+            <Space size={6} wrap>
+                <Input
+                    size="small"
+                    style={{ width: 240 }}
+                    allowClear
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    onPressEnter={addTyped}
+                    placeholder="搜索候选，回车可手填"
+                />
+                <Button
+                    size="small"
+                    disabled={!filtered.length}
+                    onClick={() =>
+                        onChange?.(allVisiblePicked
+                            ? selected.filter((item) => !filtered.includes(item))
+                            : Array.from(new Set([...selected, ...filtered])))
+                    }
+                >
+                    {allVisiblePicked ? "取消当前筛选项" : `全选当前 ${filtered.length} 个`}
+                </Button>
+                <Button size="small" disabled={!selected.length} onClick={() => onChange?.([])}>清空已选</Button>
+                <Typography.Text type="secondary" style={{ fontSize: 11 }}>已选 {selected.length} 个</Typography.Text>
+            </Space>
+
+            <div
+                style={{
+                    maxHeight: 210,
+                    overflow: "auto",
+                    border: "1px solid var(--ant-color-border, #303030)",
+                    borderRadius: 6,
+                    padding: "6px 10px",
+                }}
+            >
+                {filtered.length ? filtered.map((model) => (
+                    <div key={model} style={{ padding: "1px 0" }}>
+                        <Checkbox checked={selected.includes(model)} onChange={() => toggle(model)}>
+                            <span style={{ fontSize: 12 }}>{model}</span>
+                        </Checkbox>
+                    </div>
+                )) : (
+                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                        {query.trim() ? `没有匹配的候选，按回车把「${query.trim()}」加进来` : "还没有候选，先点「拉模型」"}
+                    </Typography.Text>
+                )}
+            </div>
+
+            <div>
+                <Typography.Text type="secondary" style={{ fontSize: 11 }}>已暴露（点 × 移除）</Typography.Text>
+                <div style={{ marginTop: 4 }}>
+                    <Space size={4} wrap>
+                        {selected.length ? selected.map((model) => (
+                            <Tag key={model} closable onClose={() => toggle(model)} style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                                {model}
+                            </Tag>
+                        )) : <Typography.Text type="secondary" style={{ fontSize: 11 }}>还没选任何模型</Typography.Text>}
+                    </Space>
+                </div>
+            </div>
+        </Space>
+    );
+}
 
 /**
  * 文字模型：把 OpenAI 兼容上游接进引擎，统一从 `/v1/chat/completions` 出。
@@ -257,13 +358,7 @@ export function TextModelsPage() {
                             ? `候选 ${candidateOptions.length} 个，只勾常用的（画布/客户端的模型列表就按这个出）`
                             : "还没候选：先点「拉模型」，也可以直接回车手填"}
                     >
-                        <Select
-                            mode="tags"
-                            tokenSeparators={[",", " "]}
-                            placeholder="gpt-5-thinking、deepseek-v4.1-flash …"
-                            options={candidateOptions.map((model) => ({ value: model, label: model }))}
-                            maxTagCount="responsive"
-                        />
+                        <ModelPicker candidates={candidateOptions} />
                     </Form.Item>
                 </Form>
             </Modal>
