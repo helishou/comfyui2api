@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
-import { extractJson, sanitizeParams } from "./llm.js";
+import { extractJson, sanitizeParams, stripLoraTriggers } from "./llm.js";
 
 /**
  * LLM 前置解析：假文字上游按 system 提示词回固定 JSON，
@@ -156,6 +156,35 @@ test("sanitizeParams：丢掉不存在的字段，数字/选项按字段约束�
     ];
     assert.deepEqual(sanitizeParams(fields, { seed: 42, 不存在: 1, mode: "FAST" }), { seed: 42, mode: "fast" });
     assert.deepEqual(sanitizeParams(fields, { seed: 999 }), {}, "超范围要丢");
+});
+
+test("LoRA：触发词从提示词摘掉，强度收进 0~1（模型爱写 7）", () => {
+    const fields = [
+        { id: "f_lora", node: "821", input: "strength_model", name: "失眠熊", type: "slider" as const, default: 0 },
+        { id: "f_grain", node: "211", input: "strength_model", name: "grainscape（数值越大颗粒越粗）", type: "slider" as const },
+        { id: "prompt", node: "817", input: "text", name: "提示词", type: "text" as const, isPrompt: true },
+        { id: "步数", node: "235", input: "steps", name: "步数", type: "number" as const, min: 1, max: 60 },
+    ];
+
+    // 强度：7/-3 这种跑飞的值一律回到常规 0.8；0~1 内的原样保留
+    assert.deepEqual(sanitizeParams(fields, { 失眠熊: 7 }), { f_lora: 0.8 });
+    assert.deepEqual(sanitizeParams(fields, { 失眠熊: 0.65 }), { f_lora: 0.65 });
+    assert.deepEqual(sanitizeParams(fields, { 失眠熊: 0 }), { f_lora: 0 }, "关掉 LoRA 的 0 要保留");
+
+    // 触发词：出现在提示词里就当开关，摘掉
+    const stripped = stripLoraTriggers("失眠熊，一个女孩站在雪地里，侧逆光，胶片颗粒", fields);
+    assert.deepEqual(stripped.removed, ["失眠熊"]);
+    assert.equal(stripped.prompt.includes("失眠熊"), false);
+    assert.match(stripped.prompt, /一个女孩站在雪地里/);
+
+    // 带 .safetensors 的写法也认
+    const withExt = stripLoraTriggers("失眠熊.safetensors，一个女孩站在雪地里", fields);
+    assert.equal(withExt.prompt.includes("失眠熊"), false);
+
+    // 没提到触发词时不动提示词
+    const plain = stripLoraTriggers("一个女孩站在雪地里，侧逆光", fields);
+    assert.deepEqual(plain.removed, []);
+    assert.equal(plain.prompt, "一个女孩站在雪地里，侧逆光");
 });
 
 test("开启 LLM：生成请求带优化提示词与字段值，dry_run 能预览", async () => {

@@ -10,6 +10,7 @@ import { redactInlineMedia } from "../runtime/redact-inline-media.js";
 import { workflowGenerationSettingsSnapshot } from "../canvas/generation-settings.js";
 import { convertComfyWorkflowToApi, removeUiNotes } from "./comfyui-workflow-conversion.js";
 import { applyWorkflowDuration } from "./duration.js";
+import { isLoraStrengthField, normalizeLoraStrength } from "./lora-fields.js";
 import { applyVideoContinuation, type VideoContinuationSummary } from "./video-continuation.js";
 import { findH3ContinuationLatent, h3ContinuationFolder, normalizeH3ContinuationSlot, type H3ContinuationIdentity } from "../comfyui/continuation-seed.js";
 import {
@@ -139,7 +140,8 @@ export function migrateStaleFieldValues(fields: WorkflowField[], values: FieldVa
  * 将用户字段值转换为 {node_id: {input_name: value}} 格式
  * 对应 Python run_workflow() L15690-15711
  */
-function buildParams(fields: WorkflowField[], values: FieldValues, workflow: Record<string, unknown>): RunParams {
+/** 导出给测试用：字段值 → {node_id: {input: value}} 的归一化（LoRA 强度、slider 小数都在这里收敛）。 */
+export function buildParams(fields: WorkflowField[], values: FieldValues, workflow: Record<string, unknown>): RunParams {
     const params: RunParams = {};
     for (const field of fields) {
         if (!field.input) continue;
@@ -152,7 +154,15 @@ function buildParams(fields: WorkflowField[], values: FieldValues, workflow: Rec
         } else if (field.type === "number" || field.type === "slider") {
             const num = typeof value === "number" ? value : Number(value);
             if (!Number.isNaN(num)) {
-                value = field.step && field.step < 1 ? num : Math.round(num);
+                // LoRA 强度是小数：既不能被 Math.round 抹成整数（0.7 → 1 就是"强度过高"），
+                // 也不能把 7 这种跑飞的值直接塞进图里。统一走 0~1 的收敛逻辑。
+                if (isLoraStrengthField(field)) {
+                    const normalized = normalizeLoraStrength(field, num);
+                    if (normalized !== null) value = normalized;
+                } else {
+                    // slider 本身是连续的（加速 1.3 / 颗粒 0.7 这类），只有 number 才取整
+                    value = field.type === "slider" || (field.step !== undefined && field.step < 1) ? num : Math.round(num);
+                }
             }
         } else if (field.type === "boolean") {
             value = Boolean(value);

@@ -531,12 +531,19 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         if (path === "/v1/models" && method === "GET") {
             // 只列对外暴露的模型（模型层可以在控制台里关掉某一个）
             const models = (await buildModelViews(engine)).filter((model) => model.exposed);
-            const data: unknown[] = models.map((model) => publicModel(model));
+            // model_type 是 NewAPI 风格的目录字段：外部客户端（影策的自定义渠道等）按它自动给
+            // 每个模型分配协议（image→openai-image、video→newapi、audio→openai-audio、text→chat-completion），
+            // 少一个字段整条渠道就只剩渠道级协议。capability 保持原样，老客户端不受影响。
+            const withModelType = (item: Record<string, unknown>) => {
+                const capability = String(item.capability ?? "");
+                return capability ? { ...item, model_type: capability } : item;
+            };
+            const data: unknown[] = models.map((model) => withModelType(publicModel(model) as Record<string, unknown>));
             // 文字模型来自 OpenAI 兼容渠道，不绑工作流：单列出来，capability=text。
             const workflowIds = new Set(data.map((item) => String((item as { id?: unknown }).id ?? "")));
             for (const text of textModelViews(engine)) {
                 if (workflowIds.has(text.id)) continue; // 工作流模型优先，避免同名遮蔽
-                data.push({
+                data.push(withModelType({
                     id: text.id,
                     object: "model",
                     created: 0,
@@ -553,7 +560,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     tags: ["text"],
                     field_count: 0,
                     duration: null,
-                });
+                }));
             }
             return send(res, 200, { object: "list", data });
         }
@@ -966,12 +973,29 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         }
 
         const mediaMatch = /^\/media\/(.+)$/.exec(path);
+        // 产物要能被别的本地前端（如影策）在浏览器里直接 fetch：/media 只读、无鉴权副作用，
+        // 按请求 Origin 回显 CORS；控制面（/api、/v1）不放跨源，避免任意网页读本机任务与工作流。
+        if (mediaMatch && method === "OPTIONS") {
+            res.setHeader("access-control-allow-origin", String(req.headers.origin ?? "*"));
+            res.setHeader("access-control-allow-methods", "GET, HEAD, OPTIONS");
+            res.setHeader("access-control-allow-headers", String(req.headers["access-control-request-headers"] ?? "*"));
+            res.setHeader("access-control-max-age", "600");
+            res.setHeader("vary", "Origin");
+            res.writeHead(204);
+            return res.end();
+        }
         if (mediaMatch && method === "GET") {
             const storageKey = decodeURIComponent(mediaMatch[1]);
             const file = engine.media.meta(storageKey);
             if (!file) throw new HttpError(404, "媒体不存在");
             const bytes = await engine.media.read(storageKey);
-            res.writeHead(200, { "content-type": file.mimeType, "content-length": String(bytes.length), "cache-control": "private, max-age=31536000, immutable" });
+            const origin = String(req.headers.origin ?? "");
+            res.writeHead(200, {
+                "content-type": file.mimeType,
+                "content-length": String(bytes.length),
+                "cache-control": "private, max-age=31536000, immutable",
+                ...(origin ? { "access-control-allow-origin": origin, "access-control-allow-credentials": "true", vary: "Origin" } : {}),
+            });
             return res.end(bytes);
         }
 

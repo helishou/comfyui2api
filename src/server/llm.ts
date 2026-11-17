@@ -15,6 +15,10 @@ import type { Engine } from "./engine.js";
 import type { WorkflowConfig, WorkflowField, WorkflowLlmConfig } from "../contracts.js";
 import { STANDARD_ROLES } from "../workflows/standard-fields.js";
 import { resolveTextModel, forwardChat, textModelViews } from "./text-channels.js";
+import { isLoraStrengthField, LORA_DEFAULT_STRENGTH, stripLoraTriggers } from "../workflows/lora-fields.js";
+
+// 测试与调用方从 llm 侧拿同一套语义（实现在 workflows/lora-fields，执行器也要用）
+export { stripLoraTriggers };
 
 export type LlmSettings = {
     /** 不指定模型时用哪个（`模型名` 或 `渠道名::模型名`） */
@@ -176,6 +180,8 @@ function fieldLine(field: WorkflowField): string {
         field.options?.length ? `options=[${field.options.slice(0, 24).join(" | ")}]` : "",
         field.default !== undefined ? `default=${JSON.stringify(field.default).slice(0, 60)}` : "",
         field.min !== undefined && field.max !== undefined ? `range=${field.min}~${field.max}` : "",
+        // LoRA 强度：告诉模型这是开关量，提示词里的同名触发词要摘掉
+        isLoraStrengthField(field) ? `kind=loraStrength range=0~1 default=${field.default ?? LORA_DEFAULT_STRENGTH}（名字是 LoRA 触发词：用户提到它就把该词从 prompt 里删掉，只调这个强度）` : "",
     ].filter(Boolean);
     return `- ${bits.join(" ")}`;
 }
@@ -187,7 +193,9 @@ const COMPILE_SYSTEM = `你是提示词编译器，把用户的自然语言请�
 1. prompt 是可直接送进模型的最终描述：补全主体/动作/风格/光线/镜头等缺失要素，保留用户的语言与意图；不要出现"优化后""根据你的要求"之类的话；控制在 300 字以内（越短越快）。
 2. params 里只能用下面列出的字段；值类型必须匹配（number 就写数字，boolean 写 true/false，dropdown 只能取 options 里的值）。不确定就不要填，别编造。
 3. 用户已明确给出的参数不要改写。
-4. 只输出 JSON。`;
+4. 标了 kind=loraStrength 的字段是 LoRA 强度：值必须落在 0~1（常规 0.6~0.9，默认 0.8），绝不要写 2、7 这种数。
+5. 当 kind=loraStrength 字段的名字出现在用户输入里，那是触发词（用来开关这个 LoRA）：把它从 prompt 里删掉，只通过该字段的强度表达，prompt 里不要残留这个名称。
+6. 只输出 JSON。`;
 
 /** 生成前调用：拿到优化提示词 + 字段值。失败就返回原提示词（不抛）。 */
 export async function compilePrompt(
@@ -234,9 +242,14 @@ export async function compilePrompt(
             timeoutMs: options.llm.timeoutMs ?? 12_000,
             maxOutputTokens: options.llm.maxOutputTokens ?? 600,
         });
-        const prompt = typeof json.prompt === "string" && json.prompt.trim() ? json.prompt.trim() : original;
+        const compiled = typeof json.prompt === "string" && json.prompt.trim() ? json.prompt.trim() : original;
+        const stripped = stripLoraTriggers(compiled, fields);
+        const prompt = stripped.prompt;
         const params = sanitizeParams(fields, json.params);
-        const notes = typeof json.notes === "string" ? json.notes.slice(0, 200) : "";
+        const notes = [
+            typeof json.notes === "string" ? json.notes.slice(0, 200) : "",
+            stripped.removed.length ? `已把触发词「${stripped.removed.join("、")}」从提示词移到 LoRA 强度` : "",
+        ].filter(Boolean).join("；");
         const result: PromptCompileResult = { prompt, params, notes, llm: call };
         cache.set(signature, { value: result, at: Date.now() });
         if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value as string);
@@ -264,6 +277,13 @@ export function sanitizeParams(fields: WorkflowField[], raw: unknown): Record<st
         if (field.type === "number" || field.type === "slider") {
             const numeric = Number(value);
             if (!Number.isFinite(numeric)) continue;
+            // LoRA 强度：模型爱往 6、7 上写，一律收进 0~1；明显跑飞的回退到常规 0.8
+            if (isLoraStrengthField(field)) {
+                const low = field.min ?? 0;
+                const high = field.max ?? 1;
+                out[field.id] = numeric < low || numeric > high ? LORA_DEFAULT_STRENGTH : numeric;
+                continue;
+            }
             if (field.min !== undefined && numeric < field.min) continue;
             if (field.max !== undefined && numeric > field.max) continue;
             out[field.id] = numeric;
