@@ -195,5 +195,9 @@
     "nf_output"
   ],
   "previewNodeId": "",
-  "durationTarget": null
+  "durationTarget": {
+    "nodeId": "nf_ref_condition",
+    "input": "length",
+    "unit": "frames"
+  }
 }
