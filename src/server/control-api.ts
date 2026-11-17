@@ -12,7 +12,7 @@ const siteOf = (value: unknown): RunningHubSiteValue | undefined =>
     value === "ai" || value === "cn" || value === "default" ? value : undefined;
 import { handleWorkflowApi, type ApiResult } from "./workflow-api.js";
 import { clearMockLog, debugState, mockMediaFile, readMockLog, setDebugState, type MockKind } from "./debug-mode.js";
-import { channelById, deleteTextChannel, fetchChannelModels, listTextChannels, publicTextChannel, saveTextChannel, testChannel, textModelViews } from "./text-channels.js";
+import { channelById, deleteTextChannel, fetchChannelModels, listTextChannels, normalizeHeaders, publicTextChannel, saveTextChannel, testChannel, textModelViews } from "./text-channels.js";
 import { analyzeWorkflowFields, compilePrompt, readLlmSettings, workflowLlmOf, writeLlmSettings } from "./llm.js";
 
 /**
@@ -490,9 +490,11 @@ async function handleTextChannels(engine: Engine, method: string, path: string, 
                 apiKey: typeof payload.apiKey === "string" ? payload.apiKey : undefined,
                 models: Array.isArray(payload.models) ? payload.models.map(String).filter(Boolean) : [],
                 reasoningEffort: typeof payload.reasoningEffort === "string" ? payload.reasoningEffort : undefined,
+                reasoningOffStyle: typeof payload.reasoningOffStyle === "string" ? payload.reasoningOffStyle : undefined,
                 modelReasoning: payload.modelReasoning && typeof payload.modelReasoning === "object"
                     ? payload.modelReasoning as Record<string, string>
                     : undefined,
+                headers: normalizeHeaders(payload.headers) ?? undefined,
                 enabled: payload.enabled !== false,
                 note: typeof payload.note === "string" ? payload.note : undefined,
             });
@@ -530,9 +532,17 @@ async function handleTextChannels(engine: Engine, method: string, path: string, 
                 reasoningEffort: payload.reasoningEffort === undefined
                     ? undefined
                     : payload.reasoningEffort === null ? null : String(payload.reasoningEffort),
+                // 关闭思考的写法：字符串 = 设定，null = 回默认（none），不传 = 保持
+                reasoningOffStyle: payload.reasoningOffStyle === undefined
+                    ? undefined
+                    : payload.reasoningOffStyle === null ? null : String(payload.reasoningOffStyle),
                 modelReasoning: payload.modelReasoning === undefined
                     ? undefined
                     : payload.modelReasoning === null ? null : payload.modelReasoning as Record<string, string>,
+                // 自定义请求头：对象 = 设定，null/{} = 清空，不传 = 保持
+                headers: payload.headers === undefined
+                    ? undefined
+                    : normalizeHeaders(payload.headers) ?? null,
                 enabled: typeof payload.enabled === "boolean" ? payload.enabled : undefined,
                 note: payload.note === undefined ? undefined : payload.note === null ? null : String(payload.note),
             });

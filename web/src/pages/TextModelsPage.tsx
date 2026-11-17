@@ -5,16 +5,42 @@ import {
 import type { ColumnsType } from "antd/es/table";
 import { api, type TextChannel } from "../api";
 
-/** 思考等级：空 = 不干预（不发 reasoning_effort） */
+/** 思考等级：空 = 不干预（不发 reasoning_effort），off = 关闭思考模式 */
 const EFFORT_OPTIONS = [
     { value: "", label: "不干预" },
+    { value: "off", label: "off · 关闭思考" },
     { value: "minimal", label: "minimal · 最省" },
     { value: "low", label: "low · 低" },
     { value: "medium", label: "medium · 中" },
     { value: "high", label: "high · 高" },
 ];
 
-type FormValues = { name: string; baseUrl: string; apiKey?: string; models?: string[]; reasoningEffort?: string; modelReasoning?: Record<string, string> };
+/** 关闭思考的发出写法：上游字段各家不同，渠道选一种 */
+const OFF_STYLE_OPTIONS = [
+    { value: "none", label: 'none · reasoning_effort="none"' },
+    { value: "thinking-disabled", label: "thinking-disabled · thinking:{type:disabled}" },
+    { value: "enable-thinking-false", label: "enable-thinking-false · enable_thinking:false" },
+    { value: "budget-zero", label: "budget-zero · thinking_budget:0" },
+];
+
+/** 自定义请求头：一行一个 `名字=值`；空行与不含 `=` 的行忽略。内置 authorization / content-type 优先。 */
+function parseHeaders(text: string | undefined): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const line of (text ?? "").split(/\r?\n/)) {
+        const at = line.indexOf("=");
+        if (at < 0) continue;
+        const key = line.slice(0, at).trim();
+        const value = line.slice(at + 1).trim();
+        if (key && value) out[key] = value;
+    }
+    return out;
+}
+
+function headersToText(headers: Record<string, string> | undefined): string {
+    return Object.entries(headers ?? {}).map(([key, value]) => `${key}=${value}`).join("\n");
+}
+
+type FormValues = { name: string; baseUrl: string; apiKey?: string; models?: string[]; reasoningEffort?: string; reasoningOffStyle?: string; modelReasoning?: Record<string, string>; headersText?: string };
 
 /**
  * 模型勾选面板。
@@ -193,7 +219,7 @@ export function TextModelsPage() {
 
     const openCreate = () => {
         setEditing(null);
-        form.setFieldsValue({ name: "", baseUrl: "http://127.0.0.1:8000/v1", apiKey: "", models: [], reasoningEffort: "", modelReasoning: {} });
+        form.setFieldsValue({ name: "", baseUrl: "http://127.0.0.1:8000/v1", apiKey: "", models: [], reasoningEffort: "", reasoningOffStyle: "none", modelReasoning: {}, headersText: "" });
         setModalOpen(true);
     };
 
@@ -205,7 +231,9 @@ export function TextModelsPage() {
             apiKey: "",
             models: channel.models,
             reasoningEffort: channel.reasoningEffort ?? "",
+            reasoningOffStyle: channel.reasoningOffStyle ?? "none",
             modelReasoning: channel.modelReasoning ?? {},
+            headersText: headersToText(channel.headers),
         });
         setModalOpen(true);
     };
@@ -220,7 +248,10 @@ export function TextModelsPage() {
                     models: values.models ?? [],
                     // 思考等级：空串要显式发 null，才能把「曾经设过」清掉；不传等于保持原值
                     reasoningEffort: values.reasoningEffort ? values.reasoningEffort : null,
+                    // 关闭写法：默认写法（none）不必存，清掉就回默认
+                    reasoningOffStyle: values.reasoningOffStyle && values.reasoningOffStyle !== "none" ? values.reasoningOffStyle : null,
                     modelReasoning: values.modelReasoning && Object.keys(values.modelReasoning).length ? values.modelReasoning : null,
+                    headers: Object.keys(parseHeaders(values.headersText)).length ? parseHeaders(values.headersText) : null,
                     ...(values.apiKey ? { apiKey: values.apiKey } : {}),
                 };
                 const task = editing
@@ -416,6 +447,13 @@ export function TextModelsPage() {
                         <Input.Password placeholder={editing?.apiKeyMasked ? "留空=保持原值" : "sk-..."} autoComplete="new-password" />
                     </Form.Item>
                     <Form.Item
+                        name="headersText"
+                        label="自定义请求头"
+                        extra="一行一个 `名字=值`，例如 `x-opencode-session=my-session`；OpenCode Go 不带会被上游拒（400 MissingSessionID）。内置 authorization / content-type 优先，写了也不覆盖"
+                    >
+                        <Input.TextArea rows={2} placeholder={"x-opencode-session=my-session"} />
+                    </Form.Item>
+                    <Form.Item
                         name="models"
                         label="对外暴露的模型"
                         extra={candidateOptions.length
@@ -427,9 +465,16 @@ export function TextModelsPage() {
                     <Form.Item
                         name="reasoningEffort"
                         label="默认思考等级"
-                        extra="客户端没带思考等级时由引擎补一个 reasoning_effort；客户端自己带了就听客户端的"
+                        extra="客户端没带思考等级时由引擎补一个 reasoning_effort；选「off · 关闭思考」就不让它思考；客户端自己带了就听客户端的"
                     >
                         <Select allowClear placeholder="不干预" options={EFFORT_OPTIONS.map((option) => ({ value: option.value, label: option.label }))} />
+                    </Form.Item>
+                    <Form.Item
+                        name="reasoningOffStyle"
+                        label="关闭思考的写法"
+                        extra="上游各家字段不一样：OpenAI 风格网关用 none，DeepSeek/Anthropic 用 thinking:{type:disabled}，Qwen/vLLM 用 enable_thinking:false。选错上游会回 400 或直接忽略。"
+                    >
+                        <Select options={OFF_STYLE_OPTIONS} />
                     </Form.Item>
                     <Form.Item noStyle shouldUpdate={(prev, next) => prev.models !== next.models}>
                         {({ getFieldValue, setFieldValue }) => (

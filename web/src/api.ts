@@ -102,8 +102,12 @@ export type TextChannel = {
     availableModels: string[];
     /** 渠道默认思考等级；null = 不干预 */
     reasoningEffort?: string | null;
+    /** 关闭思考时的发出写法：none / thinking-disabled / enable-thinking-false / budget-zero */
+    reasoningOffStyle?: string | null;
     /** 按模型覆盖的思考等级（键 = 模型名） */
     modelReasoning?: Record<string, string>;
+    /** 渠道自定义请求头（如 OpenCode Go 的 x-opencode-session）；内置鉴权头优先 */
+    headers?: Record<string, string>;
     enabled: boolean;
     note: string | null;
     apiKeyMasked: string | null;
@@ -389,9 +393,9 @@ export const api = {
             { method: "POST", body: JSON.stringify(payload) },
         ),
     textChannels: () => call<{ data: TextChannel[] }>("/api/text-channels"),
-    createTextChannel: (payload: { name: string; baseUrl: string; apiKey?: string; models?: string[] }) =>
+    createTextChannel: (payload: { name: string; baseUrl: string; apiKey?: string; models?: string[]; reasoningEffort?: string | null; reasoningOffStyle?: string | null; modelReasoning?: Record<string, string> | null; headers?: Record<string, string> | null }) =>
         call<{ channel: TextChannel; modelsError: string | null }>("/api/text-channels", { method: "POST", body: JSON.stringify(payload) }),
-    updateTextChannel: (id: string, payload: Partial<{ name: string; baseUrl: string; apiKey: string; models: string[]; availableModels: string[]; enabled: boolean }>) =>
+    updateTextChannel: (id: string, payload: Partial<{ name: string; baseUrl: string; apiKey?: string | null; models: string[]; availableModels: string[]; reasoningEffort: string | null; reasoningOffStyle: string | null; modelReasoning: Record<string, string> | null; headers: Record<string, string> | null; enabled: boolean }>) =>
         call<{ channel: TextChannel }>(`/api/text-channels/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(payload) }),
     deleteTextChannel: (id: string) => call<{ ok: true }>(`/api/text-channels/${encodeURIComponent(id)}`, { method: "DELETE" }),
     refreshTextChannelModels: (id: string) =>

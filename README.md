@@ -683,8 +683,17 @@ curl http://127.0.0.1:8300/v1/chat/completions -H 'content-type: application/jso
 
 要点：
 
-- `/v1/models` 里文字模型带 `capability:"text"`、`driver:"openai-chat"`、`channel`、`reasoning_effort`（该模型配置的默认思考等级，null = 不干预）
-- 思考等级：渠道级 `reasoningEffort` + 按模型覆盖 `modelReasoning`（如 `{"gpt-6-thinking":"high"}`）；客户端没带 `reasoning_effort` / `reasoning` / `thinking` 时引擎补一个 `reasoning_effort`，带了就完全听客户端的
+- `/v1/models` 里文字模型带 `capability:"text"`、`driver:"openai-chat"`、`channel`、`reasoning_effort`（该模型配置的默认思考等级：`off` = 关闭思考，null = 不干预）、`reasoning_off_style`
+- 思考等级：渠道级 `reasoningEffort` + 按模型覆盖 `modelReasoning`（如 `{"gpt-6-thinking":"high"}`）；客户端没带 `reasoning_effort` / `reasoning` / `thinking` 时引擎补一个，带了就完全听客户端的
+- **关闭思考模式**：`reasoningEffort` 填 `off`（`none` / `disabled` / `false` 都归一成 `off`）。上游字段各家不同，所以渠道级还有一个 `reasoningOffStyle` 决定怎么写：
+  | 写法 | 请求体 | 适用 |
+  |---|---|---|
+  | `none`（默认） | `reasoning_effort: "none"` | OpenAI 风格网关 |
+  | `thinking-disabled` | `thinking: { type: "disabled" }` | DeepSeek / Anthropic 风格 |
+  | `enable-thinking-false` | `enable_thinking: false` | Qwen / vLLM |
+  | `budget-zero` | `thinking_budget: 0` | 只认预算的上游 |
+  客户端自己写 `reasoning_effort: "none"`（或 `false`）时，引擎也会换成渠道选定的写法，客户端不必知道上游是哪家。
+- 工作流的 LLM 前置解析也吃这套配置：把那个文字模型设成 `off`，提示词编译就不产生思考 token，更快
 - 同名模型在多个渠道时用 `渠道名::模型名` 指定
 - `stream:true` 时 SSE 原样直通（含 `[DONE]`），引擎不解析内容
 - 每次调用在「任务」页留一条 `kind=chat`：`input.prompt` 是最后一条 user 文本，`result.usage` 是上游 usage，`result.preview` 是回复前 200 字

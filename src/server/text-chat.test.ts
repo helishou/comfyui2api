@@ -13,7 +13,7 @@ import { createEngineServer } from "./http.js";
  * 不碰 ComfyUI，也不联网。
  */
 async function startFakeUpstream() {
-    const seen: Array<{ path: string; auth: string | undefined; body: unknown }> = [];
+    const seen: Array<{ path: string; auth: string | undefined; session: string | string[] | undefined; body: unknown }> = [];
     const server = http.createServer((req, res) => {
         const url = new URL(req.url ?? "/", "http://127.0.0.1");
         const chunks: Buffer[] = [];
@@ -21,7 +21,7 @@ async function startFakeUpstream() {
         req.on("end", () => {
             const raw = Buffer.concat(chunks).toString("utf8");
             const body = raw ? JSON.parse(raw) : {};
-            seen.push({ path: url.pathname, auth: req.headers.authorization, body });
+            seen.push({ path: url.pathname, auth: req.headers.authorization, session: req.headers["x-session"], body });
 
             if (url.pathname === "/v1/models") {
                 const text = JSON.stringify({ object: "list", data: [{ id: "mock-text-1" }, { id: "mock-vision-1" }] });
@@ -116,6 +116,42 @@ test("文字模型：接入渠道、拉模型、/v1/models 暴露 capability=tex
         assert.ok(text, "/v1/models 里要出现文字模型");
         assert.equal(text.capability, "text");
         assert.equal(text.driver, "openai-chat");
+    } finally {
+        ctx.server.close();
+        await ctx.upstream.close();
+    }
+});
+
+test("文字模型渠道：自定义请求头透传给上游，内置鉴权头不被覆盖", async () => {
+    const ctx = await boot();
+    try {
+        const created = (await (await ctx.call("/api/text-channels", {
+            method: "POST",
+            body: JSON.stringify({
+                name: "带头上游",
+                baseUrl: ctx.upstream.url,
+                apiKey: "sk-head-1",
+                models: ["mock-text-1"],
+                headers: { "x-session": "probe", authorization: "spoofed", "x-empty": "  " },
+            }),
+        })).json()) as { channel: { id: string; headers: Record<string, string> } };
+        assert.deepEqual(created.channel.headers, { "x-session": "probe" }, "空值与 authorization/content-type 不进自定义头");
+
+        const response = await ctx.call("/v1/chat/completions", {
+            method: "POST",
+            body: JSON.stringify({ model: "mock-text-1", messages: [{ role: "user", content: "hi" }] }),
+        });
+        assert.equal(response.status, 200);
+
+        const hit = ctx.upstream.seen.find((item) => item.path === "/v1/chat/completions");
+        assert.equal(String(hit?.session), "probe", "自定义头要发到上游");
+        assert.equal(hit?.auth, "Bearer sk-head-1", "渠道 key 的 authorization 优先于自定义同名头");
+
+        const cleared = (await (await ctx.call(`/api/text-channels/${created.channel.id}`, {
+            method: "PUT",
+            body: JSON.stringify({ headers: null }),
+        })).json()) as { channel: { headers: Record<string, string> } };
+        assert.deepEqual(cleared.channel.headers, {}, "headers: null 清空自定义头");
     } finally {
         ctx.server.close();
         await ctx.upstream.close();
@@ -261,6 +297,108 @@ test("文字模型：渠道禁用后模型从 /v1/models 消失；删除后请�
             body: JSON.stringify({ model: "mock-text-1", messages: [{ role: "user", content: "hi" }] }),
         });
         assert.equal(response.status, 404);
+    } finally {
+        ctx.server.close();
+        await ctx.upstream.close();
+    }
+});
+
+type UpstreamBody = Record<string, unknown>;
+
+async function chat(ctx: Awaited<ReturnType<typeof boot>>, payload: Record<string, unknown>): Promise<UpstreamBody> {
+    const response = await ctx.call("/v1/chat/completions", { method: "POST", body: JSON.stringify(payload) });
+    if (!response.ok) throw new Error(`chat 返回 ${response.status}：${await response.text()}`);
+    await response.text();
+    const seen = ctx.upstream.seen.filter((item) => item.path === "/v1/chat/completions");
+    return seen[seen.length - 1]!.body as UpstreamBody;
+}
+
+test("关闭思考：渠道默认 off 按渠道写法发出，模型级可覆盖回等级", async () => {
+    const ctx = await boot();
+    try {
+        const created = (await (await ctx.call("/api/text-channels", {
+            method: "POST",
+            body: JSON.stringify({
+                name: "关思考上游",
+                baseUrl: ctx.upstream.url,
+                apiKey: "***",
+                models: ["mock-text-1", "mock-vision-1"],
+                reasoningEffort: "off",
+                reasoningOffStyle: "enable-thinking-false",
+                modelReasoning: { "mock-vision-1": "low" },
+            }),
+        })).json()) as { channel: { reasoningEffort: string | null; reasoningOffStyle: string } };
+        assert.equal(created.channel.reasoningEffort, "off");
+        assert.equal(created.channel.reasoningOffStyle, "enable-thinking-false");
+
+        const off = await chat(ctx, { model: "mock-text-1", messages: [{ role: "user", content: "hi" }] });
+        assert.deepEqual(off.enable_thinking, false, "off 要按渠道写法发 enable_thinking:false");
+        assert.equal(off.reasoning_effort, undefined, "关闭时不该再发 reasoning_effort");
+
+        const low = await chat(ctx, { model: "mock-vision-1", messages: [{ role: "user", content: "hi" }] });
+        assert.equal(low.reasoning_effort, "low", "模型级覆盖回等级");
+        assert.equal(low.enable_thinking, undefined);
+
+        const models = (await (await ctx.call("/v1/models")).json()) as { data: Array<{ id: string; reasoning_effort?: string | null; reasoning_off_style?: string }> };
+        const text = models.data.find((item) => item.id === "mock-text-1")!;
+        assert.equal(text.reasoning_effort, "off", "/v1/models 要报告这个模型默认是关闭思考");
+        assert.equal(text.reasoning_off_style, "enable-thinking-false");
+    } finally {
+        ctx.server.close();
+        await ctx.upstream.close();
+    }
+});
+
+test("关闭思考：客户端自己写 off 也按渠道写法改写，写了别的等级就完全听客户端", async () => {
+    const ctx = await boot();
+    try {
+        await ctx.call("/api/text-channels", {
+            method: "POST",
+            body: JSON.stringify({
+                name: "深上游",
+                baseUrl: ctx.upstream.url,
+                apiKey: "***",
+                models: ["mock-text-1"],
+                reasoningEffort: "high",
+                reasoningOffStyle: "thinking-disabled",
+            }),
+        });
+
+        const clientOff = await chat(ctx, { model: "mock-text-1", messages: [{ role: "user", content: "hi" }], reasoning_effort: "none" });
+        assert.deepEqual(clientOff.thinking, { type: "disabled" }, "客户端的 none/off 要换成渠道写法（这里是 thinking:{type:disabled}）");
+        assert.equal(clientOff.reasoning_effort, undefined);
+
+        const clientLow = await chat(ctx, { model: "mock-text-1", messages: [{ role: "user", content: "hi" }], reasoning_effort: "low" });
+        assert.equal(clientLow.reasoning_effort, "low", "客户端带了等级就不被渠道默认顶掉");
+
+        const canvasStyle = await chat(ctx, { model: "mock-text-1", messages: [{ role: "user", content: "hi" }], reasoning: { effort: "minimal" } });
+        assert.deepEqual(canvasStyle.reasoning, { effort: "minimal" });
+        assert.equal(canvasStyle.reasoning_effort, undefined, "画布走 reasoning:{effort}，引擎不该再补 reasoning_effort");
+        assert.equal(canvasStyle.thinking, undefined);
+
+        const defaulted = await chat(ctx, { model: "mock-text-1", messages: [{ role: "user", content: "hi" }] });
+        assert.equal(defaulted.reasoning_effort, "high", "什么都没带才用渠道默认");
+    } finally {
+        ctx.server.close();
+        await ctx.upstream.close();
+    }
+});
+
+test("关闭思考：off 的别名（disabled / false）都归一成 off，清空回不干预", async () => {
+    const ctx = await boot();
+    try {
+        const created = (await (await ctx.call("/api/text-channels", {
+            method: "POST",
+            body: JSON.stringify({ name: "别名上游", baseUrl: ctx.upstream.url, apiKey: "***", models: ["mock-text-1"], reasoningEffort: "disabled" }),
+        })).json()) as { channel: { id: string; reasoningEffort: string | null } };
+        assert.equal(created.channel.reasoningEffort, "off", "disabled 归一成 off");
+
+        const offDefault = await chat(ctx, { model: "mock-text-1", messages: [{ role: "user", content: "hi" }] });
+        assert.equal(offDefault.reasoning_effort, "none", "没选写法时用默认写法 reasoning_effort:none");
+
+        await ctx.call(`/api/text-channels/${created.channel.id}`, { method: "PUT", body: JSON.stringify({ reasoningEffort: null }) });
+        const cleared = await chat(ctx, { model: "mock-text-1", messages: [{ role: "user", content: "hi" }] });
+        assert.equal(cleared.reasoning_effort, undefined, "清空 = 不干预，什么也不发");
     } finally {
         ctx.server.close();
         await ctx.upstream.close();

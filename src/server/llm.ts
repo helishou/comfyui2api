@@ -14,7 +14,7 @@ import crypto from "node:crypto";
 import type { Engine } from "./engine.js";
 import type { WorkflowConfig, WorkflowField, WorkflowLlmConfig } from "../contracts.js";
 import { STANDARD_ROLES } from "../workflows/standard-fields.js";
-import { resolveTextModel, forwardChat, textModelViews } from "./text-channels.js";
+import { resolveTextModel, forwardChat, textModelViews, applyReasoningEffort } from "./text-channels.js";
 import { isLoraStrengthField, LORA_DEFAULT_STRENGTH, stripLoraTriggers } from "../workflows/lora-fields.js";
 
 // 测试与调用方从 llm 侧拿同一套语义（实现在 workflows/lora-fields，执行器也要用）
@@ -137,7 +137,9 @@ async function chatJson(engine: Engine, options: {
     // resolveTextModel 只回 id/channelId，拿不到 apiKey 的渠道对象；用 channelId 反查
     const channelEntity = (await import("./text-channels.js")).channelById(engine, target.channelId);
     if (!channelEntity) throw new Error("文字模型渠道已被删除");
-    const response = await forwardChat(channelEntity, {
+    // 前置解析要快：这个模型在「文字模型」页配的默认思考等级照样生效，
+    // 配成 "off"（关闭思考）时按渠道写法发出，省掉思考 token 与耗时。
+    const response = await forwardChat(channelEntity, applyReasoningEffort({
         model: target.upstreamModel,
         messages: [
             { role: "system", content: options.system },
@@ -147,7 +149,7 @@ async function chatJson(engine: Engine, options: {
         max_tokens: options.maxOutputTokens,
         stream: false,
         response_format: { type: "json_object" },
-    }, { timeoutMs: options.timeoutMs });
+    }, target.reasoningEffort, channelEntity.reasoningOffStyle), { timeoutMs: options.timeoutMs });
     const text = await response.text();
     const ms = Date.now() - started;
     if (!response.ok) throw new Error(`上游 ${response.status}：${text.slice(0, 200)}`);

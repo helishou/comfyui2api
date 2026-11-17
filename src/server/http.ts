@@ -552,8 +552,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     capability: "text",
                     driver: "openai-chat",
                     channel: text.channelName,
-                    // 这个模型默认用哪个思考等级（渠道/模型级配置），null = 不干预
+                    // 这个模型默认用哪个思考等级（渠道/模型级配置），"off" = 关闭，null = 不干预
                     reasoning_effort: text.reasoningEffort || null,
+                    reasoning_off_style: text.reasoningOffStyle,
                     media_inputs: [],
                     routing: {},
                     workflows: [],
@@ -581,6 +582,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     channel: textModel.channelName,
                     upstream_model: textModel.upstreamModel,
                     reasoning_effort: textModel.reasoningEffort || null,
+                    reasoning_off_style: textModel.reasoningOffStyle,
                     chat_endpoint: "/v1/chat/completions",
                     media_inputs: [],
                     routing: {},
@@ -812,8 +814,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (!channel) throw new HttpError(409, "渠道已被删除，请重新接入", { code: "channel_missing" });
 
             // 思考等级：客户端自己带了就听客户端的；没带才用渠道/模型级默认。
+            // 思考等级：客户端自己写了「关闭」就按渠道写法改写；带了别的就听客户端；都没带才用默认
             const effort = target.reasoningEffort;
-            const body = applyReasoningEffort({ ...json, model: target.upstreamModel }, effort);
+            const body = applyReasoningEffort({ ...json, model: target.upstreamModel }, effort, channel.reasoningOffStyle);
             const task = engine.tasks.create(
                 "chat",
                 { prompt: promptText, stream },

@@ -50,7 +50,7 @@ const CHAT_PARAMS: Array<{ key: string; label: string; type: "number" | "text" |
     { key: "frequency_penalty", label: "frequency_penalty", type: "number", placeholder: "-2–2" },
     { key: "stop", label: "stop", type: "text", placeholder: "多个用 | 分隔" },
     { key: "response_format", label: "response_format", type: "select", options: ["", "text", "json_object"] },
-    { key: "reasoning_effort", label: "reasoning_effort", type: "select", options: ["", "minimal", "low", "medium", "high"] },
+    { key: "reasoning_effort", label: "reasoning_effort", type: "select", options: ["", "off", "minimal", "low", "medium", "high"] },
 ];
 
 const MEDIA_PARAM_LABEL: Record<string, { label: string; type: "number" | "text" | "size" }> = {

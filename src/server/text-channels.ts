@@ -26,8 +26,18 @@ export type TextChannel = {
      * 客户端没带思考等级时由引擎补一个 `reasoning_effort`；空 = 不干预。
      */
     reasoningEffort?: string;
-    /** 按模型覆盖思考等级（键是暴露的模型名），优先级高于渠道默认 */
+    /** 按模型覆盖思考等级（键是暴露的模型名），优先级高于渠道默认；值可以是 "off"（关闭思考） */
     modelReasoning?: Record<string, string>;
+    /**
+     * 「关闭思考」在请求体里怎么写。各家字段不一样，渠道级选一个：
+     * none（reasoning_effort="none"，默认）/ thinking-disabled / enable-thinking-false / budget-zero
+     */
+    reasoningOffStyle?: string;
+    /**
+     * 渠道自定义请求头（例如 OpenCode Go 必须带 `x-opencode-session`，缺了上游回 400 `MissingSessionID`）。
+     * 内置的 `content-type` 与 `authorization` 优先，自定义头不得覆盖它们。
+     */
+    headers?: Record<string, string>;
     enabled: boolean;
     note?: string;
     createdAt: string;
@@ -41,8 +51,10 @@ export type TextModelView = {
     upstreamModel: string;
     /** 同名模型出现在多个渠道时，用 `渠道名::模型名` 指定 */
     qualifiedId: string;
-    /** 这个模型配置的默认思考等级（空串 = 不干预） */
+    /** 这个模型配置的默认思考等级（"off" = 关闭思考；空串 = 不干预） */
     reasoningEffort: string;
+    /** 关闭思考时用什么写法发出（见 REASONING_OFF_STYLES） */
+    reasoningOffStyle: string;
 };
 
 const SETTING_KEY = "text.channels";
@@ -51,12 +63,42 @@ function nowIso(): string {
     return new Date().toISOString();
 }
 
-/** 合法的思考等级；"auto"/空 都表示「不干预」。 */
-export const REASONING_EFFORTS = ["minimal", "low", "medium", "high"] as const;
+/** 合法的思考等级；"off" = 明确关闭思考模式，"auto"/空 表示「不干预」。 */
+export const REASONING_EFFORTS = ["off", "minimal", "low", "medium", "high"] as const;
 
-function normalizeEffort(value: unknown): string {
+/**
+ * 「关闭思考」的写法。上游没有统一的字段，所以渠道自己选一种：
+ * - none：`reasoning_effort: "none"`（OpenAI 风格网关常见）
+ * - thinking-disabled：`thinking: { type: "disabled" }`（DeepSeek / Anthropic 风格）
+ * - enable-thinking-false：`enable_thinking: false`（Qwen / vLLM 风格）
+ * - budget-zero：`thinking_budget: 0`
+ */
+export const REASONING_OFF_STYLES = ["none", "thinking-disabled", "enable-thinking-false", "budget-zero"] as const;
+
+const OFF_ALIASES = new Set(["off", "none", "disabled", "disable", "false", "no", "0", "关闭"]);
+
+/** 归一成合法等级；把 none/disabled/false 这类写法统一收成 "off"。 */
+export function normalizeEffort(value: unknown): string {
+    if (value === false) return "off";
     const text = String(value ?? "").trim().toLowerCase();
+    if (OFF_ALIASES.has(text)) return "off";
     return (REASONING_EFFORTS as readonly string[]).includes(text) ? text : "";
+}
+
+/** 关闭写法归一；非法值回退 "none"（最通用的写法）。 */
+export function normalizeOffStyle(value: unknown): string {
+    const text = String(value ?? "").trim().toLowerCase();
+    return (REASONING_OFF_STYLES as readonly string[]).includes(text) ? text : "none";
+}
+
+/** 按渠道选定的写法生成「关闭思考」的请求体片段。 */
+export function reasoningOffPayload(style: unknown): Record<string, unknown> {
+    switch (normalizeOffStyle(style)) {
+        case "thinking-disabled": return { thinking: { type: "disabled" } };
+        case "enable-thinking-false": return { enable_thinking: false };
+        case "budget-zero": return { thinking_budget: 0 };
+        default: return { reasoning_effort: "none" };
+    }
 }
 
 function normalizeModelReasoning(value: unknown): Record<string, string> | null {
@@ -65,6 +107,19 @@ function normalizeModelReasoning(value: unknown): Record<string, string> | null 
     for (const [model, effort] of Object.entries(value as Record<string, unknown>)) {
         const normalized = normalizeEffort(effort);
         if (model && normalized) out[model] = normalized;
+    }
+    return Object.keys(out).length ? out : null;
+}
+
+/** 渠道自定义请求头：丢掉空名/空值，`authorization` 与 `content-type` 由内置头接管，不收自定义覆盖。 */
+export function normalizeHeaders(value: unknown): Record<string, string> | null {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const out: Record<string, string> = {};
+    for (const [name, raw] of Object.entries(value as Record<string, unknown>)) {
+        const key = name.trim();
+        const text = typeof raw === "string" ? raw.trim() : "";
+        if (!key || !text || key.toLowerCase() === "authorization" || key.toLowerCase() === "content-type") continue;
+        out[key] = text;
     }
     return Object.keys(out).length ? out : null;
 }
@@ -82,6 +137,10 @@ function asChannel(value: unknown): TextChannel | null {
         availableModels: Array.isArray(record.availableModels) ? record.availableModels.map(String).filter(Boolean) : [],
         ...(normalizeEffort(record.reasoningEffort) ? { reasoningEffort: normalizeEffort(record.reasoningEffort) } : {}),
         ...(normalizeModelReasoning(record.modelReasoning) ? { modelReasoning: normalizeModelReasoning(record.modelReasoning) as Record<string, string> } : {}),
+        ...(normalizeOffStyle(record.reasoningOffStyle) !== "none" || record.reasoningOffStyle !== undefined
+            ? { reasoningOffStyle: normalizeOffStyle(record.reasoningOffStyle) }
+            : {}),
+        ...(normalizeHeaders(record.headers) ? { headers: normalizeHeaders(record.headers) as Record<string, string> } : {}),
         enabled: record.enabled !== false,
         ...(typeof record.note === "string" && record.note ? { note: record.note } : {}),
         createdAt: typeof record.createdAt === "string" ? record.createdAt : nowIso(),
@@ -108,7 +167,10 @@ export function publicTextChannel(channel: TextChannel) {
         models: channel.models,
         availableModels: channel.availableModels,
         reasoningEffort: channel.reasoningEffort ?? null,
+        /** 关闭思考时的发出写法 */
+        reasoningOffStyle: normalizeOffStyle(channel.reasoningOffStyle),
         modelReasoning: channel.modelReasoning ?? {},
+        headers: channel.headers ?? {},
         enabled: channel.enabled,
         note: channel.note ?? null,
         apiKeyMasked: channel.apiKey ? `${channel.apiKey.slice(0, 3)}…${channel.apiKey.slice(-4)}` : null,
@@ -127,7 +189,9 @@ export function saveTextChannel(
         models?: string[];
         availableModels?: string[];
         reasoningEffort?: string | null;
+        reasoningOffStyle?: string | null;
         modelReasoning?: Record<string, string> | null;
+        headers?: Record<string, string> | null;
         enabled?: boolean;
         note?: string | null;
     },
@@ -151,9 +215,18 @@ export function saveTextChannel(
         reasoningEffort: patch.reasoningEffort === null
             ? undefined
             : normalizeEffort(patch.reasoningEffort) || existing?.reasoningEffort,
+        // 关闭写法：字符串 = 设定，null = 回到默认写法（none），不传 = 保持
+        ...(patch.reasoningOffStyle === null
+            ? {}
+            : patch.reasoningOffStyle === undefined
+                ? (existing?.reasoningOffStyle ? { reasoningOffStyle: existing.reasoningOffStyle } : {})
+                : { reasoningOffStyle: normalizeOffStyle(patch.reasoningOffStyle) }),
         modelReasoning: patch.modelReasoning === null
             ? undefined
             : (normalizeModelReasoning(patch.modelReasoning) ?? existing?.modelReasoning) ?? undefined,
+        headers: patch.headers === null
+            ? undefined
+            : (normalizeHeaders(patch.headers) ?? existing?.headers) ?? undefined,
         enabled: patch.enabled ?? existing?.enabled ?? true,
         ...(patch.note === null ? {} : { note: patch.note ?? existing?.note }),
         createdAt: existing?.createdAt ?? at,
@@ -176,7 +249,8 @@ export function normalizeBaseUrl(baseUrl: string): string {
 }
 
 function authHeaders(channel: TextChannel): Record<string, string> {
-    const headers: Record<string, string> = { "content-type": "application/json" };
+    // 自定义头先落，内置 content-type / authorization 覆盖它们
+    const headers: Record<string, string> = { ...(channel.headers ?? {}), "content-type": "application/json" };
     if (channel.apiKey) headers.authorization = `Bearer ${channel.apiKey}`;
     return headers;
 }
@@ -216,6 +290,7 @@ export function textModelViews(engine: Engine): TextModelView[] {
                 upstreamModel: model,
                 qualifiedId: `${channel.name}::${model}`,
                 reasoningEffort: reasoningEffortFor(channel, model),
+                reasoningOffStyle: normalizeOffStyle(channel.reasoningOffStyle),
             });
         }
     }
@@ -238,12 +313,12 @@ export function resolveTextModel(engine: Engine, requested: string): TextModelVi
         const model = requestedName.slice(index + 2);
         const channel = channels.find((item) => item.name === channelKey || item.id === channelKey);
         if (!channel || !model) return null;
-        return { id: model, channelId: channel.id, channelName: channel.name, upstreamModel: model, qualifiedId: `${channel.name}::${model}`, reasoningEffort: reasoningEffortFor(channel, model) };
+        return { id: model, channelId: channel.id, channelName: channel.name, upstreamModel: model, qualifiedId: `${channel.name}::${model}`, reasoningEffort: reasoningEffortFor(channel, model), reasoningOffStyle: normalizeOffStyle(channel.reasoningOffStyle) };
     }
 
     for (const channel of channels) {
         if (channel.models.includes(requestedName)) {
-            return { id: requestedName, channelId: channel.id, channelName: channel.name, upstreamModel: requestedName, qualifiedId: `${channel.name}::${requestedName}`, reasoningEffort: reasoningEffortFor(channel, requestedName) };
+            return { id: requestedName, channelId: channel.id, channelName: channel.name, upstreamModel: requestedName, qualifiedId: `${channel.name}::${requestedName}`, reasoningEffort: reasoningEffortFor(channel, requestedName), reasoningOffStyle: normalizeOffStyle(channel.reasoningOffStyle) };
         }
     }
     return null;
@@ -262,15 +337,31 @@ export function reasoningEffortFor(channel: TextChannel, model: string): string 
 }
 
 /**
- * 把思考等级写进请求体。
+ * 把思考等级写进请求体。`effort` 可以是 "off"（关闭思考模式）。
  *
- * 客户端自己带了 `reasoning_effort` / `reasoning` / `thinking` 就完全听它的——
- * 画布走的是 `reasoning: { effort }`，不能被渠道默认值覆盖。
+ * 三条规则：
+ * 1. 客户端自己写了「关闭」（`reasoning_effort: "off"|"none"|"disabled"` 或 `false`）
+ *    → 换成这个渠道选定的写法，客户端不需要知道上游是 Qwen 还是 DeepSeek
+ * 2. 客户端带了 `reasoning_effort` / `reasoning` / `thinking` → 完全听客户端
+ *    （画布走的是 `reasoning: { effort }`，不能被渠道默认值覆盖）
+ * 3. 客户端没带 → 用渠道/模型级默认；"off" 按渠道写法发出，其它等级发 `reasoning_effort`
  */
-export function applyReasoningEffort(body: Record<string, unknown>, effort: string): Record<string, unknown> {
-    if (!effort) return body;
+export function applyReasoningEffort(
+    body: Record<string, unknown>,
+    effort: string,
+    offStyle: unknown = "none",
+): Record<string, unknown> {
+    const clientWantsOff = body.reasoning_effort === false || normalizeEffort(body.reasoning_effort) === "off";
+    if (clientWantsOff) {
+        const { reasoning_effort: dropped, ...rest } = body;
+        void dropped;
+        return { ...rest, ...reasoningOffPayload(offStyle) };
+    }
+    const normalized = normalizeEffort(effort);
+    if (!normalized) return body;
     if (body.reasoning_effort !== undefined || body.reasoning !== undefined || body.thinking !== undefined) return body;
-    return { ...body, reasoning_effort: effort };
+    if (normalized === "off") return { ...body, ...reasoningOffPayload(offStyle) };
+    return { ...body, reasoning_effort: normalized };
 }
 
 /** 转发 chat 请求给上游；调用方负责把 body/headers 写回客户端。 */
@@ -295,7 +386,7 @@ export async function testChannel(channel: TextChannel, model: string, message =
         messages: [{ role: "user", content: message }],
         stream: false,
         max_tokens: 128,
-    }, reasoningEffortFor(channel, model)));
+    }, reasoningEffortFor(channel, model), channel.reasoningOffStyle));
     const text = await response.text();
     const ms = Date.now() - started;
     if (!response.ok) throw new Error(`上游 ${response.status}：${text.slice(0, 200)}`);
