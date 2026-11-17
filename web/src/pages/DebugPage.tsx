@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
+import { PrefTable } from "../components/PrefTable";
 import { Alert, App as AntApp, Button, Card, Empty, InputNumber, Space, Switch, Table, Tag, Tooltip, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { api, type DebugLogEntry, type DebugState } from "../api";
+import { formatLocalTime } from "../lib/local-time";
 
 const KIND_LABEL: Record<DebugLogEntry["kind"], string> = {
     image: "图片",
@@ -69,7 +71,7 @@ export function DebugPage() {
             title: "时间",
             dataIndex: "at",
             width: 150,
-            render: (value: string) => <Typography.Text style={{ fontSize: 12 }}>{value.replace("T", " ").replace(/\..*/, "")}</Typography.Text>,
+            render: (value: string) => <Typography.Text style={{ fontSize: 12 }}>{formatLocalTime(value)}</Typography.Text>,
         },
         {
             title: "类型",
@@ -180,14 +182,14 @@ export function DebugPage() {
 
             <Card size="small" title={`命中记录（最近 ${rows.length} 条）`}>
                 {rows.length ? (
-                    <Table
+                    <PrefTable tableKey="debugpage-1"
                         size="small"
                         rowKey={(row) => `${row.at}-${row.path}-${row.taskId ?? ""}-${row.bytes}`}
                         columns={columns}
                         dataSource={rows}
                         loading={loading}
                         pagination={{ pageSize: 20, size: "small", showSizeChanger: false }}
-                        scroll={{ x: 980 }}
+                        scroll={{ x: "max-content" }}
                     />
                 ) : (
                     <Empty description={loading ? "加载中…" : "还没有命中：打开开关后发一次生成请求"} />

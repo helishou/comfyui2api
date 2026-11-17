@@ -16,6 +16,28 @@ import type { Engine } from "../server/engine.js";
 export type ModelCapability = "image" | "video" | "audio" | "text" | "workflow";
 export type InputScenario = "text" | "single" | "multi";
 
+/** 全能模型：候选工作流 + 触发词 + LLM 索引提示词，跑图时由解析结果二次选路。 */
+export type OmniCandidate = {
+    workflow: string;
+    /** 这个工作流可被索引到的触发词/描述关键词，可手动改。 */
+    triggers: string[];
+    /** 是否参与 LLM 索引（用户勾选）。 */
+    enabled: boolean;
+    /** LLM 推荐理由（仅展示）。 */
+    reason?: string;
+};
+
+export type OmniConfig = {
+    enabled: boolean;
+    /** LLM 解析时用的模型；空=跟随全局默认解析模型。 */
+    model?: string;
+    /** 给 LLM 的索引提示词：可从一键分析生成，也可手改。 */
+    indexPrompt: string;
+    candidates: OmniCandidate[];
+    /** 各入参场景（text/single/multi）的默认工作流；留空回落到 model.routing。 */
+    defaultByScenario?: Partial<Record<InputScenario, string>>;
+};
+
 /** 场景路由里"这个场景不支持"的哨兵值，与画布 `WORKFLOW_ROUTE_UNSUPPORTED` 同义。 */
 export const ROUTE_UNSUPPORTED = "__unsupported__";
 
@@ -38,7 +60,9 @@ export type EngineModelEntry = {
     tags?: string[];
     description?: string;
     /** 迁移来源：`workflow-seed` 表示从工作流自动建出来的默认模型。 */
-    origin?: "workflow-seed" | "manual" | "canvas-sync";
+    origin?: "workflow-seed" | "manual" | "canvas-sync" | "omni";
+    /** 全能模型配置：LLM 解析 + 入参数量二次索引到候选工作流。 */
+    omni?: OmniConfig;
     createdAt: string;
     updatedAt: string;
 };
@@ -53,6 +77,33 @@ const SEEDED_KEY = "models.seededAt";
 
 export function scenarioFromReferenceCount(count: number): InputScenario {
     return count <= 0 ? "text" : count === 1 ? "single" : "multi";
+}
+
+function asOmni(value: unknown): OmniConfig | undefined {
+    if (!value || typeof value !== "object") return undefined;
+    const record = value as Record<string, unknown>;
+    const candidates = Array.isArray(record.candidates)
+        ? record.candidates.flatMap((item) => {
+              const row = item as Record<string, unknown>;
+              const workflow = String(row.workflow ?? "").trim();
+              if (!workflow) return [];
+              return [{
+                  workflow,
+                  triggers: Array.isArray(row.triggers) ? row.triggers.map(String) : [],
+                  enabled: row.enabled !== false,
+                  ...(typeof row.reason === "string" ? { reason: row.reason } : {}),
+              }];
+          })
+        : [];
+    return {
+        enabled: Boolean(record.enabled),
+        ...(typeof record.model === "string" && record.model ? { model: record.model } : {}),
+        indexPrompt: String(record.indexPrompt ?? ""),
+        candidates,
+        ...(record.defaultByScenario && typeof record.defaultByScenario === "object"
+            ? { defaultByScenario: record.defaultByScenario as OmniConfig["defaultByScenario"] }
+            : {}),
+    };
 }
 
 function asEntry(value: unknown): EngineModelEntry | null {
@@ -79,9 +130,10 @@ function asEntry(value: unknown): EngineModelEntry | null {
         ...(record.exposed === false ? { exposed: false } : {}),
         ...(Array.isArray(record.tags) ? { tags: record.tags.map(String) } : {}),
         ...(typeof record.description === "string" ? { description: record.description } : {}),
-        ...(record.origin === "workflow-seed" || record.origin === "manual" || record.origin === "canvas-sync"
+        ...(record.origin === "workflow-seed" || record.origin === "manual" || record.origin === "canvas-sync" || record.origin === "omni"
             ? { origin: record.origin }
             : {}),
+        ...(asOmni(record.omni) ? { omni: asOmni(record.omni) } : {}),
         ...(driver === "openai"
             ? {
                   driver: "openai" as const,
@@ -171,7 +223,7 @@ export function createModel(engine: Engine, payload: ModelPatch & { name?: strin
         name,
         workflows,
         routing: payload.routing ?? (workflows[0] ? { text: workflows[0], single: workflows[0], multi: workflows[0] } : {}),
-        origin: "manual",
+        origin: payload.origin ?? "manual",
         createdAt: now,
         updatedAt: now,
         ...(payload.alias ? { alias: payload.alias } : {}),
@@ -180,6 +232,7 @@ export function createModel(engine: Engine, payload: ModelPatch & { name?: strin
         ...(payload.params ? { params: payload.params } : {}),
         ...(payload.tags ? { tags: payload.tags } : {}),
         ...(payload.description ? { description: payload.description } : {}),
+        ...(payload.omni ? { omni: payload.omni } : {}),
         ...(payload.exposed === false ? { exposed: false } : {}),
     };
     writeRegistry(engine.settings, [...existing, entry]);

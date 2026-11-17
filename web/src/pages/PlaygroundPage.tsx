@@ -3,32 +3,13 @@ import {
     Alert, App as AntApp, Button, Card, Collapse, Divider, Empty, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography,
 } from "antd";
 import { api, getToken, type ExposedModel, type ExposedModelDetail, type ModelFieldSpec } from "../api";
-
-type Cap = "text" | "image" | "video" | "audio";
+import { AttemptCard, type Attempt, type Cap } from "../components/AttemptCard";
+import { JsonBlock } from "../lib/prompt-display";
 type ParamValue = string | number | boolean | undefined;
 type RefKind = "images" | "audios" | "videos";
 
 type RefFile = { uid: string; kind: RefKind; file: File; url: string; name: string; isImage: boolean };
 
-type Attempt = {
-    key: string;
-    at: string;
-    cap: Cap;
-    model: string;
-    prompt: string;
-    ms: number;
-    status: number;
-    ok: boolean;
-    text?: string;
-    mediaUrls?: string[];
-    taskId?: string;
-    channel?: string;
-    raw?: string;
-    error?: string;
-    streaming?: boolean;
-    request?: string;
-    refCount?: number;
-};
 
 const CAP_LABEL: Record<Cap, string> = { text: "文字", image: "图片", video: "视频", audio: "音频" };
 const CAP_COLOR: Record<Cap, string> = { text: "green", image: "blue", video: "purple", audio: "cyan" };
@@ -81,7 +62,6 @@ function authHeaders(extra: Record<string, string> = {}): Record<string, string>
     return { ...(token ? { authorization: `Bearer ${token}` } : {}), ...extra };
 }
 
-const toSeconds = (ms: number) => (ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
 
 const isMediaField = (spec: ModelFieldSpec) => spec.type === "image" || spec.type === "video" || spec.type === "audio";
 
@@ -226,7 +206,7 @@ export function PlaygroundPage() {
         if (!total) {
             return refs.length
                 ? "已带素材：引擎会按图生图 / 图生视频路由（模型需要有 single/multi 路由，否则会报错）"
-                : "这个模型没声明媒体输入槽；带素材时会按图生图路由";
+                : "未声明媒体槽；带素材时按图生图路由";
         }
         return `媒体槽：图 ${slots.images?.length ?? 0} / 视频 ${slots.videos?.length ?? 0} / 音频 ${slots.audios?.length ?? 0}${counts.length ? `（可接受张数 ${counts.join("/")}）` : ""}`;
     }, [cap, detail, refs.length]);
@@ -379,7 +359,13 @@ export function PlaygroundPage() {
         const response = await fetch("/v1/chat/completions", { ...init, signal: controller.signal });
         if (!response.ok) {
             const body = await response.text();
-            patchAttempt(key, { ok: false, status: response.status, ms: Date.now() - started, error: body.slice(0, 400), raw: body.slice(0, 4000) });
+            let readable = body.slice(0, 400);
+            try {
+                const parsed = JSON.parse(body) as { error?: { message?: string } | string; message?: string };
+                const detail = typeof parsed.error === "string" ? parsed.error : parsed.error?.message ?? parsed.message;
+                if (detail) readable = String(detail).slice(0, 400);
+            } catch { /* 非 JSON 响应保留原文 */ }
+            patchAttempt(key, { ok: false, status: response.status, ms: Date.now() - started, error: readable, raw: body.slice(0, 4000) });
             return;
         }
         if (!stream) {
@@ -878,65 +864,12 @@ export function PlaygroundPage() {
             </Typography.Text>
 
             {attempts.length ? attempts.map((attempt) => (
-                <Card
+                <AttemptCard
                     key={attempt.key}
-                    size="small"
-                    title={(
-                        <Space size={8} wrap>
-                            <Tag color={CAP_COLOR[attempt.cap]} style={{ marginInlineEnd: 0 }}>{CAP_LABEL[attempt.cap]}</Tag>
-                            <Typography.Text style={{ fontSize: 12 }}>{attempt.model}</Typography.Text>
-                            {(() => {
-                                const pending = attempt.status === 0 && !attempt.error && !attempt.mediaUrls?.length && !attempt.text;
-                                if (pending) return <Tag color="processing" style={{ marginInlineEnd: 0 }}>等待响应</Tag>;
-                                if (attempt.streaming) return <Tag color="processing" style={{ marginInlineEnd: 0 }}>streaming</Tag>;
-                                return <Tag color={attempt.ok ? "success" : "error"} style={{ marginInlineEnd: 0 }}>{attempt.ok ? "OK" : `失败 ${attempt.status || ""}`}</Tag>;
-                            })()}
-                            {attempt.ms > 0 ? <Typography.Text type="secondary" style={{ fontSize: 11 }}>{toSeconds(attempt.ms)}</Typography.Text> : null}
-                            {attempt.channel ? <Tag style={{ marginInlineEnd: 0 }}>{attempt.channel}</Tag> : null}
-                            {attempt.refCount ? <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>参考 {attempt.refCount}</Tag> : null}
-                            {attempt.taskId ? <Typography.Text type="secondary" copyable={{ text: attempt.taskId }} style={{ fontSize: 11 }}>{attempt.taskId.slice(0, 8)}…</Typography.Text> : null}
-                        </Space>
-                    )}
-                >
-                    <Space direction="vertical" size={8} style={{ width: "100%" }}>
-                        <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis={{ tooltip: attempt.prompt }}>{attempt.prompt}</Typography.Text>
-                        {attempt.error ? <Alert type="error" showIcon message={attempt.error} /> : null}
-                        {attempt.text ? (
-                            <Typography.Paragraph style={{ whiteSpace: "pre-wrap", marginBottom: 0, fontSize: 13 }}>
-                                {attempt.text}{attempt.streaming ? <Spin size="small" style={{ marginLeft: 8 }} /> : null}
-                            </Typography.Paragraph>
-                        ) : null}
-                        {attempt.mediaUrls?.length ? (
-                            <Space size={8} wrap>
-                                {attempt.mediaUrls.map((url) => (
-                                    attempt.cap === "image"
-                                        ? <img key={url} src={url} alt="产物" style={{ maxWidth: 320, borderRadius: 6, border: "1px solid var(--ant-color-border)" }} />
-                                        : attempt.cap === "video"
-                                            ? <video key={url} src={url} controls style={{ width: 320, borderRadius: 6 }} />
-                                            : <audio key={url} src={url} controls style={{ width: 320 }} />
-                                ))}
-                            </Space>
-                        ) : null}
-                        {attempt.request || attempt.raw ? (
-                            <Collapse
-                                size="small"
-                                ghost
-                                items={[
-                                    ...(attempt.request ? [{
-                                        key: "req",
-                                        label: <Typography.Text type="secondary" style={{ fontSize: 11 }}>请求体</Typography.Text>,
-                                        children: <Typography.Paragraph style={{ fontSize: 11, whiteSpace: "pre-wrap", marginBottom: 0, maxHeight: 200, overflow: "auto" }}>{attempt.request}</Typography.Paragraph>,
-                                    }] : []),
-                                    ...(attempt.raw ? [{
-                                        key: "raw",
-                                        label: <Typography.Text type="secondary" style={{ fontSize: 11 }}>原始响应</Typography.Text>,
-                                        children: <Typography.Paragraph style={{ fontSize: 11, whiteSpace: "pre-wrap", marginBottom: 0, maxHeight: 220, overflow: "auto" }}>{attempt.raw}</Typography.Paragraph>,
-                                    }] : []),
-                                ]}
-                            />
-                        ) : null}
-                    </Space>
-                </Card>
+                    attempt={attempt}
+                    capLabel={CAP_LABEL[attempt.cap]}
+                    capColor={CAP_COLOR[attempt.cap]}
+                />
             )) : (
                 <Card size="small">
                     <Empty description="还没有请求：选个模型，写点内容，点发送（或 Ctrl+Enter）" />

@@ -163,6 +163,8 @@ export type WorkflowLlmConfig = {
     instructions?: string;
     timeoutMs?: number;
     maxOutputTokens?: number;
+    /** 解析专用思考等级（off/minimal/low/medium/high）；留空跟随全局/渠道默认 */
+    reasoningEffort?: string;
 };
 
 export type WorkflowConfig = {

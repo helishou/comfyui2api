@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { createEngine } from "../server/engine.js";
 import { createEngineServer } from "../server/http.js";
-import { buildModelViews, capabilityOf, syncModels } from "./registry.js";
+import { buildModelViews, capabilityOf, createModel, listModelEntries, syncModels } from "./registry.js";
 
 test("能力从输出节点派生，不认工作流名", () => {
     assert.equal(capabilityOf([{ id: "9", classType: "SaveImage" }]), "image");
@@ -139,4 +139,32 @@ test("画布同步：整表覆盖、清理播种模型、__unsupported__ 路由�
         engine.close();
         fs.rmSync(root, { recursive: true, force: true });
     }
+});
+
+test("全能模型：omni 配置随模型持久化读回", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "engine-omni-"));
+    const engine = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: "http://127.0.0.1:8199" });
+    const created = createModel(engine, {
+        name: "全能模型测试",
+        workflows: ["a.json", "b.json"],
+        routing: { text: "a.json", single: "a.json", multi: "a.json" },
+        origin: "omni",
+        omni: {
+            enabled: true,
+            model: "opencode-go::deepseek-v4.1-flash",
+            indexPrompt: "按触发词选择",
+            candidates: [
+                { workflow: "a.json", triggers: ["扩图"], enabled: true },
+                { workflow: "b.json", triggers: ["四视图"], enabled: false },
+            ],
+            defaultByScenario: { text: "a.json", single: "b.json" },
+        },
+    });
+    const entry = listModelEntries(engine).find((item) => item.id === created.id);
+    assert.ok(entry, "新模型要能读回");
+    assert.equal(entry.origin, "omni");
+    assert.equal(entry.omni?.enabled, true);
+    assert.equal(entry.omni?.candidates.length, 2);
+    assert.deepEqual(entry.omni?.candidates[0].triggers, ["扩图"]);
+    assert.equal(entry.omni?.defaultByScenario?.single, "b.json");
 });

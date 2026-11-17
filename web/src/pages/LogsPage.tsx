@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { PrefTable } from "../components/PrefTable";
 import {
     App as AntApp,
     Button,
@@ -22,6 +23,8 @@ import { CopyOutlined, DownloadOutlined, ReloadOutlined } from "@ant-design/icon
 import dayjs, { type Dayjs } from "dayjs";
 
 import { api, mediaUrl, type GenerationLog, type LogSummary } from "../api";
+import { formatLocalTime } from "../lib/local-time";
+import { PromptBlock } from "../lib/prompt-display";
 
 const STATUS = ["success", "failed", "cancelled", "running", "queued"] as const;
 
@@ -52,11 +55,82 @@ function formatDuration(ms?: number) {
     return `${minutes} 分 ${seconds} 秒`;
 }
 
-type OutputLike = { url: string; mimeType?: string; storageKey?: string };
+/** 参数区只留运行字段：解析报告与耗时已有独立区块，长提示词截断避免整屏重复。 */
+function compactParams(params?: Record<string, unknown>) {
+    if (!params) return {};
+    const out = { ...params } as Record<string, unknown>;
+    delete out.llm;
+    delete out.timing;
+    const fields = out.fields;
+    if (fields && typeof fields === "object") {
+        out.fields = Object.fromEntries(
+            Object.entries(fields as Record<string, unknown>).map(([key, value]) => [
+                key,
+                typeof value === "string" && value.length > 120 ? `${value.slice(0, 80)}…（见提示词区块）` : value,
+            ]),
+        );
+    }
+    return out;
+}
+
+type OutputLike = { url: string; mimeType?: string; storageKey?: string; name?: string };
 
 function isImage(output: OutputLike) {
     if (output.mimeType) return output.mimeType.startsWith("image/");
     return /image|(png|jpe?g|webp|gif|avif)/i.test(`${output.storageKey ?? ""}${output.url}`);
+}
+
+function isVideo(output: OutputLike) {
+    if (output.mimeType) return output.mimeType.startsWith("video/");
+    return /video|(mp4|webm|mov|mkv)/i.test(`${output.storageKey ?? ""}${output.url}${output.name ?? ""}`);
+}
+
+function isAudio(output: OutputLike) {
+    if (output.mimeType) return output.mimeType.startsWith("audio/");
+    return /audio|(wav|mp3|flac|m4a|ogg)/i.test(`${output.storageKey ?? ""}${output.url}${output.name ?? ""}`);
+}
+
+/** 视频缩略图：先试服务端首帧 PNG，404/抽帧失败再退回 <video> 元数据首帧。 */
+function VideoThumb({ href, className, label }: { href: string; className: string; label: string }) {
+    const [failed, setFailed] = useState(false);
+    if (failed) return <video className={className} src={href} muted playsInline preload="metadata" />;
+    return <img className={className} src={`${href}/poster`} alt={label} loading="lazy" onError={() => setFailed(true)} />;
+}
+
+/** 产物预览：图片出缩略图、视频出首帧（带播放角标）、音频出图标；点开原文件。 */
+function OutputPreview({ output, index, className }: { output: OutputLike; index: number; className?: string }) {
+    const href = mediaUrl(output.url);
+    const thumbClass = className ?? "log-thumb";
+    const label = output.name || `产物 ${index + 1}`;
+    if (isImage(output)) {
+        return (
+            <a href={href} target="_blank" rel="noreferrer" title={label}>
+                <img className={thumbClass} src={href} alt={label} loading="lazy" />
+            </a>
+        );
+    }
+    if (isVideo(output)) {
+        // 优先用服务端抽的首帧 PNG（/media/<key>/poster）：任何浏览器都能显示，
+        // 不依赖 <video> 的解码/seek 能力；抽帧失败才退回 <video> 元数据首帧。
+        return (
+            <a className="log-thumb-video" href={href} target="_blank" rel="noreferrer" title={label}>
+                <VideoThumb href={href} className={thumbClass} label={label} />
+                <span className="log-thumb-badge" aria-hidden="true">▶</span>
+            </a>
+        );
+    }
+    if (isAudio(output)) {
+        return (
+            <a className={`${thumbClass} log-thumb-audio`} href={href} target="_blank" rel="noreferrer" title={label}>
+                ♪
+            </a>
+        );
+    }
+    return (
+        <a key={index} href={href} target="_blank" rel="noreferrer" title={label}>
+            #{index + 1}
+        </a>
+    );
 }
 
 /** 生成日志：筛选、分页、产物预览。 */
@@ -74,6 +148,10 @@ export function LogsPage() {
     const [summary, setSummary] = useState<LogSummary[]>([]);
     const [paging, setPaging] = useState({ page: 1, size: 20 });
     const [auto, setAuto] = useState(false);
+
+    // 前置解析报告与耗时拆分由执行器写进日志 params（老日志没有这两块，自动隐藏）
+    const llmReport = (opened?.params?.llm ?? null) as Record<string, unknown> | null;
+    const timing = (opened?.params?.timing ?? null) as Record<string, unknown> | null;
 
     const query = useMemo<Record<string, string | number | undefined>>(
         () => ({
@@ -238,7 +316,7 @@ export function LogsPage() {
                 </div>
             </div>
 
-            <div className="toolbar-card">
+            <div className="toolbar-card logs-toolbar">
                 <Segmented
                     value={view}
                     onChange={(value) => setView(value as "detail" | "workflow")}
@@ -251,7 +329,7 @@ export function LogsPage() {
                     <Space wrap size={8}>
                         <Select
                             allowClear
-                            style={{ width: 120 }}
+                            style={{ width: 100 }}
                             placeholder="状态"
                             value={filter.status}
                             onChange={(status) => {
@@ -263,7 +341,7 @@ export function LogsPage() {
                         <Select
                             allowClear
                             showSearch
-                            style={{ width: 240 }}
+                            style={{ width: 180 }}
                             placeholder="工作流 / 模型"
                             value={filter.model}
                             onChange={(workflow) => {
@@ -274,7 +352,7 @@ export function LogsPage() {
                         />
                         <Select
                             allowClear
-                            style={{ width: 140 }}
+                            style={{ width: 100 }}
                             placeholder="平台"
                             value={filter.platform}
                             onChange={(platform) => {
@@ -286,7 +364,7 @@ export function LogsPage() {
                         <DatePicker.RangePicker
                             showTime
                             allowClear
-                            style={{ width: 320 }}
+                            style={{ width: 220 }}
                             value={(range as never) ?? null}
                             onChange={(value) => {
                                 setRange(value as never);
@@ -300,7 +378,7 @@ export function LogsPage() {
                         />
                         <Input.Search
                             allowClear
-                            style={{ width: 240 }}
+                            style={{ width: 180 }}
                             placeholder="提示词 / 错误关键词"
                             value={keyword}
                             onChange={(event) => setKeyword(event.target.value)}
@@ -316,11 +394,12 @@ export function LogsPage() {
             </div>
 
             {view === "detail" ? (
-                <Table<GenerationLog>
+                <PrefTable<GenerationLog> tableKey="logspage-1"
                     size="middle"
                     rowKey="id"
                     loading={loading}
                     dataSource={rows}
+                    scroll={{ x: "max-content" }}
                     locale={{ emptyText: <Empty description="没有匹配的日志" image={Empty.PRESENTED_IMAGE_SIMPLE} /> }}
                     rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys.map(String)) }}
                     pagination={{
@@ -340,7 +419,7 @@ export function LogsPage() {
                             render: (value: string) => (
                                 <Tooltip title={value}>
                                     <Typography.Text type="secondary" style={{ fontVariantNumeric: "tabular-nums" }}>
-                                        {value?.replace("T", " ").slice(0, 19)}
+                                        {formatLocalTime(value)}
                                     </Typography.Text>
                                 </Tooltip>
                             ),
@@ -393,17 +472,9 @@ export function LogsPage() {
                                 if (!outputs.length) return <Typography.Text type="secondary">—</Typography.Text>;
                                 return (
                                     <Space size={6} wrap>
-                                        {outputs.slice(0, 3).map((output, index) =>
-                                            isImage(output) ? (
-                                                <a key={`${row.id}-${index}`} href={mediaUrl(output.url)} target="_blank" rel="noreferrer">
-                                                    <img className="log-thumb" src={mediaUrl(output.url)} alt={`产物 ${index + 1}`} />
-                                                </a>
-                                            ) : (
-                                                <a key={`${row.id}-${index}`} href={mediaUrl(output.url)} target="_blank" rel="noreferrer">
-                                                    #{index + 1}
-                                                </a>
-                                            ),
-                                        )}
+                                        {outputs.slice(0, 3).map((output, index) => (
+                                            <OutputPreview key={`${row.id}-${index}`} output={output} index={index} />
+                                        ))}
                                         {outputs.length > 3 ? <Typography.Text type="secondary">+{outputs.length - 3}</Typography.Text> : null}
                                     </Space>
                                 );
@@ -429,10 +500,11 @@ export function LogsPage() {
                     ]}
                 />
             ) : (
-                <Table<LogSummary>
+                <PrefTable<LogSummary> tableKey="logspage-2"
                     size="middle"
                     rowKey="workflow"
                     dataSource={summary}
+                    scroll={{ x: "max-content" }}
                     locale={{ emptyText: <Empty description="还没有运行记录" image={Empty.PRESENTED_IMAGE_SIMPLE} /> }}
                     pagination={{ pageSize: 20, hideOnSinglePage: true }}
                     onRow={(row) => ({
@@ -460,7 +532,7 @@ export function LogsPage() {
                             width: 220,
                             render: (value: string, row) => (
                                 <Space size={6}>
-                                    <Typography.Text type="secondary">{value?.replace("T", " ").slice(0, 19)}</Typography.Text>
+                                    <Typography.Text type="secondary">{formatLocalTime(value)}</Typography.Text>
                                     <Tag color={STATUS_COLOR[row.lastStatus] ?? "blue"}>{STATUS_LABEL[row.lastStatus] ?? row.lastStatus}</Tag>
                                 </Space>
                             ),
@@ -477,32 +549,63 @@ export function LogsPage() {
                             <Tag bordered={false}>{opened.platform}</Tag>
                             {opened.model ? <Tag>{opened.model}</Tag> : null}
                             {opened.workflow && opened.workflow !== opened.model ? <Tag>{opened.workflow}</Tag> : null}
-                            <Typography.Text type="secondary">{opened.createdAt?.replace("T", " ").slice(0, 19)}</Typography.Text>
+                            <Typography.Text type="secondary">{formatLocalTime(opened.createdAt)}</Typography.Text>
                             <Typography.Text type="secondary">耗时 {formatDuration(opened.durationMs)}</Typography.Text>
                         </Space>
 
                         {(opened.outputs ?? []).length ? (
                             <div className="drawer-outputs">
-                                {(opened.outputs ?? []).map((output, index) =>
-                                    isImage(output) ? (
-                                        <a key={index} href={mediaUrl(output.url)} target="_blank" rel="noreferrer">
-                                            <img src={mediaUrl(output.url)} alt={`产物 ${index + 1}`} />
-                                        </a>
-                                    ) : (
-                                        <a key={index} href={mediaUrl(output.url)} target="_blank" rel="noreferrer">
-                                            产物 #{index + 1}
-                                        </a>
-                                    ),
-                                )}
+                                {(opened.outputs ?? []).map((output, index) => (
+                                    <OutputPreview key={index} output={output} index={index} className="drawer-output" />
+                                ))}
                             </div>
                         ) : null}
 
-                        {opened.prompt ? (
+                        {opened.prompt ? <PromptBlock text={opened.prompt} label="提示词" /> : null}
+
+                        {timing ? (
                             <div>
-                                <Typography.Text type="secondary">提示词</Typography.Text>
-                                <Typography.Paragraph copyable={{ text: opened.prompt }} style={{ marginBottom: 0 }}>
-                                    {opened.prompt}
-                                </Typography.Paragraph>
+                                <Typography.Text type="secondary">耗时明细</Typography.Text>
+                                <Space wrap size={12} style={{ marginTop: 4 }}>
+                                    <Tag bordered={false}>前置解析 {formatDuration(Number(timing.llmMs ?? 0))}</Tag>
+                                    <Tag bordered={false}>跑图 {formatDuration(Number(timing.generationMs ?? 0))}</Tag>
+                                    <Tag color="blue">合计 {formatDuration(Number(timing.totalMs ?? 0))}</Tag>
+                                </Space>
+                            </div>
+                        ) : null}
+
+                        {llmReport ? (
+                            <div>
+                                <Typography.Text type="secondary">前置 LLM 解析</Typography.Text>
+                                <Space wrap size={6} style={{ marginTop: 4 }}>
+                                    {llmReport.model ? <Tag>{String(llmReport.model)}</Tag> : null}
+                                    <Tag bordered={false}>{formatDuration(Number(llmReport.ms ?? 0))}</Tag>
+                                    {llmReport.cached ? <Tag color="green">缓存</Tag> : null}
+                                    {llmReport.error ? <Tag color="red">解析失败</Tag> : null}
+                                </Space>
+                                {typeof llmReport.notes === "string" && llmReport.notes ? (
+                                    <Typography.Paragraph type="secondary" style={{ marginBottom: 4 }}>
+                                        {String(llmReport.notes)}
+                                    </Typography.Paragraph>
+                                ) : null}
+                                {typeof llmReport.promptBefore === "string" ? (
+                                    <div style={{ marginTop: 6 }}>
+                                        <Typography.Text type="secondary">解析前提示词</Typography.Text>
+                                        <Typography.Paragraph copyable style={{ marginBottom: 0, whiteSpace: "pre-wrap" }}>
+                                            {String(llmReport.promptBefore)}
+                                        </Typography.Paragraph>
+                                    </div>
+                                ) : null}
+                                {typeof llmReport.promptAfter === "string" ? (
+                                    <div style={{ marginTop: 6 }}>
+                                        <PromptBlock text={String(llmReport.promptAfter)} label="解析后提示词" />
+                                    </div>
+                                ) : null}
+                                <div style={{ marginTop: 6 }}>
+                                    <Typography.Text type="secondary">解析写入的参数</Typography.Text>
+                                    <pre className="engine-json">{JSON.stringify(llmReport.parsedParams ?? llmReport.params ?? {}, null, 2)}</pre>
+                                </div>
+                                {llmReport.error ? <pre className="engine-json engine-json-error">{String(llmReport.error)}</pre> : null}
                             </div>
                         ) : null}
 
@@ -520,7 +623,17 @@ export function LogsPage() {
 
                         <div>
                             <Typography.Text type="secondary">参数</Typography.Text>
-                            <pre className="engine-json">{JSON.stringify(opened.params ?? {}, null, 2)}</pre>
+                            <pre className="engine-json" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 220, overflow: "auto" }}>
+                                {JSON.stringify(compactParams(opened.params), null, 2)}
+                            </pre>
+                            {llmReport || timing ? (
+                                <details style={{ marginTop: 6 }}>
+                                    <summary style={{ cursor: "pointer" }}>完整原始参数（含解析报告）</summary>
+                                    <pre className="engine-json" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 260, overflow: "auto" }}>
+                                        {JSON.stringify(opened.params ?? {}, null, 2)}
+                                    </pre>
+                                </details>
+                            ) : null}
                         </div>
                     </Space>
                 ) : null}

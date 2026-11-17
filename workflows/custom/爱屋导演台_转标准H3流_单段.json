@@ -1,0 +1,547 @@
+{
+  "1": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "H3\\minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "2": {
+    "class_type": "ModelAttentionBackend",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "attention": "comfy kitchen attention"
+    }
+  },
+  "3": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "2",
+        0
+      ],
+      "lora_name": "Minimax\\minimax_h3_dmad_full_dareties_v4_step600_comfy_fro.safetensors",
+      "strength_model": 0.8
+    }
+  },
+  "4": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "3",
+        0
+      ],
+      "lora_name": "Minimax\\MysticXXX_MMH3-V5-ref2va.safetensors",
+      "strength_model": 0.8
+    }
+  },
+  "5": {
+    "class_type": "MiniMaxH3SigmaShift",
+    "inputs": {
+      "model": [
+        "4",
+        0
+      ],
+      "shift_video": 12,
+      "shift_audio": 3
+    }
+  },
+  "6": {
+    "class_type": "BasicScheduler",
+    "inputs": {
+      "model": [
+        "5",
+        0
+      ],
+      "scheduler": "simple",
+      "steps": 7,
+      "denoise": 1
+    }
+  },
+  "7": {
+    "class_type": "H3SigmaRefiner",
+    "inputs": {
+      "sigmas": [
+        "6",
+        0
+      ],
+      "extra_steps": 1,
+      "start_at_sigma": 0.7,
+      "end_at_sigma": 0,
+      "spacing": "cosine"
+    }
+  },
+  "8": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "euler"
+    }
+  },
+  "10": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_32b_heretic_minimax_h3_nvfp4.safetensors",
+      "type": "minimax",
+      "device": "default"
+    }
+  },
+  "11": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "H3\\minimax_h3_video_vae_int8_convrot.safetensors"
+    }
+  },
+  "12": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "H3\\minimax_h3_audio_vae_fp32.safetensors"
+    }
+  },
+  "13": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "",
+      "upload": "image"
+    }
+  },
+  "14": {
+    "class_type": "LoadAudio",
+    "inputs": {
+      "audio": ""
+    }
+  },
+  "101": {
+    "class_type": "MiniMaxH3ReferenceToVideo",
+    "inputs": {
+      "clip": [
+        "10",
+        0
+      ],
+      "vae": [
+        "11",
+        0
+      ],
+      "audio_vae": [
+        "12",
+        0
+      ],
+      "ref_images.ref_image_0": [
+        "210",
+        0
+      ],
+      "ref_audios.ref_audio_0": [
+        "14",
+        0
+      ],
+      "prompt": "subject_definitions:\n<Subject 1> is Zhenzhen, the same adult woman from <Picture 1>. Preserve her face, natural fair skin, dark eyes, long dark-brown twin-tail hair with straight bangs, and her outfit: a distressed blue denim overall shorts with the sides completely open, revealing her bare skin underneath, and frayed edges at the thighs. She is barefoot. The setting is a cozy indoor room with a wooden cabinet, a woven basket, and a large green plant in the background. The adult boyfriend is unseen; the camera is his eye position acting as a dynamic, fast-moving camera lens.\n<Audio 1> provides the voice timbre, breathy tone, and daring emotional delivery for <Subject 1>.\n\nsummary:\n[reference generation] A 15-second, 16:9 human-eye POV cinematic scene with dynamic camera movements. The camera pushes in as she tugs her denim strap, orbits her body, and crashes into a close-up as she leans in to speak. <Picture 1> supplies her identity, facial features, and exact outfit. <Audio 1> supplies the voice performance.\n\nretention_analysis:\n<Subject 1> (appears throughout the shot): fully_preserved - face, twin-tail hair, and the open-sided denim overalls. The setting is retained. The performance is newly specified. The denim fabric shifts against her bare skin as she moves. \n<Audio 1>: reference - preserve voice timbre and emotional delivery; do not reuse the original spoken content. No source-video movement is claimed.\n\ndetailed_description:\nhigh angle, Fifteen seconds of cinematic, sensual indoor portraiture with fast-paced camera dynamics. Soft warm indoor lighting highlighting the texture of the denim and the smoothness of her skin. Shallow depth of field. No subtitles, captions, readable labels, title or watermark. \n\n[Shot 1] During 0-4 seconds, the camera performs a smooth but fast dolly in from a medium shot to a medium close-up. <Subject 1> (S1) stands by the wooden cabinet. She lifts her left hand, her slender fingers gently hooking and pulling the denim strap near her chest. The open side of the overalls perfectly frames the curve of her breast. She looks down at the camera with an innocent yet knowing gaze.\n\nDuring 4-8 seconds, the camera performs a rapid, sweeping 180-degree orbit around her waist and torso. The movement captures the open back and side of the denim overalls, fully exposing her bare side. Her twin tails swing slightly with the motion. The denim shorts tightly hug her hips and thighs.\n\nDuring 8-12 seconds, the orbit ends with the camera positioned right in front of her. She suddenly leans her upper body forward, closing the distance until her face fills the frame. The denim fabric stretches as she leans. Her dark eyes lock onto the lens. \n\nDuring 12-15 seconds, she tilts her head slightly, her bangs shifting. She parts her lips and speaks in a sharp, breathy whisper, <d>[Chinese] 你在看哪里？</d> End the shot with her face extremely close to the camera, waiting for a reaction.\n\noverall_soundscape:\nQuiet indoor ambience. The crisp rustle of the stiff denim fabric rubbing against her bare skin. Her soft, slightly quickened breathing. Zhenzhen's voice, driven by <Audio 1>, is a provocative whisper. Only she speaks. \n\nnon_diegetic_music:\nN/A",
+      "width": 768,
+      "height": 1376,
+      "length": 362,
+      "ref_image_size": "match",
+      "ref_images.ref_image_1": [
+        "211",
+        0
+      ],
+      "ref_images.ref_image_2": [
+        "212",
+        0
+      ],
+      "ref_images.ref_image_3": [
+        "213",
+        0
+      ],
+      "ref_images.ref_image_4": [
+        "214",
+        0
+      ],
+      "ref_images.ref_image_5": [
+        "215",
+        0
+      ],
+      "ref_images.ref_image_6": [
+        "216",
+        0
+      ],
+      "ref_images.ref_image_7": [
+        "217",
+        0
+      ],
+      "ref_images.ref_image_8": [
+        "218",
+        0
+      ],
+      "ref_videos.ref_video_0": [
+        "231",
+        0
+      ],
+      "ref_video_audios.ref_video_audio_0": [
+        "231",
+        1
+      ],
+      "ref_videos.ref_video_1": [
+        "232",
+        0
+      ],
+      "ref_video_audios.ref_video_audio_1": [
+        "232",
+        1
+      ],
+      "ref_audios.ref_audio_1": [
+        "241",
+        0
+      ]
+    }
+  },
+  "103": {
+    "class_type": "SelfLiftH3Sampler",
+    "inputs": {
+      "model": [
+        "5",
+        0
+      ],
+      "positive": [
+        "101",
+        0
+      ],
+      "negative": [
+        "108",
+        0
+      ],
+      "vae": [
+        "11",
+        0
+      ],
+      "latent_image": [
+        "101",
+        1
+      ],
+      "sampler": [
+        "8",
+        0
+      ],
+      "sigmas": [
+        "7",
+        0
+      ],
+      "seed": 700804579980762,
+      "cfg": 1,
+      "transition_step": 6,
+      "lowres_scale": 0.5,
+      "rho": 0,
+      "w_min": 0.5,
+      "w_max": 1,
+      "upscaler_model": "h3_upscaler_lms_v0.1.safetensors",
+      "highres_tiling": true,
+      "upscaler_unload": true
+    }
+  },
+  "104": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "103",
+        0
+      ],
+      "vae": [
+        "11",
+        0
+      ]
+    }
+  },
+  "105": {
+    "class_type": "VAEDecodeAudio",
+    "inputs": {
+      "samples": [
+        "103",
+        0
+      ],
+      "vae": [
+        "12",
+        0
+      ]
+    }
+  },
+  "106": {
+    "class_type": "CreateVideo",
+    "inputs": {
+      "images": [
+        "104",
+        0
+      ],
+      "audio": [
+        "105",
+        0
+      ],
+      "fps": 24,
+      "bit_depth": 8,
+      "color_space": "sRGB",
+      "chroma_subsampling": "auto",
+      "codec": "auto"
+    }
+  },
+  "107": {
+    "class_type": "SaveVideo",
+    "inputs": {
+      "video": [
+        "106",
+        0
+      ],
+      "filename_prefix": "大猫/爱屋_H3标准流/段1",
+      "format": "auto",
+      "format.codec": "auto",
+      "codec": "auto"
+    }
+  },
+  "108": {
+    "class_type": "ConditioningZeroOut",
+    "inputs": {
+      "conditioning": [
+        "101",
+        0
+      ]
+    }
+  },
+  "201": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "reference_image_2"
+    }
+  },
+  "202": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "reference_image_3"
+    }
+  },
+  "203": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "reference_image_4"
+    }
+  },
+  "204": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "reference_image_5"
+    }
+  },
+  "205": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "reference_image_6"
+    }
+  },
+  "206": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "reference_image_7"
+    }
+  },
+  "207": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "reference_image_8"
+    }
+  },
+  "208": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "reference_image_9"
+    }
+  },
+  "210": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "13",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "image_limit_1"
+    }
+  },
+  "211": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "201",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "image_limit_2"
+    }
+  },
+  "212": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "202",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "image_limit_3"
+    }
+  },
+  "213": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "203",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "image_limit_4"
+    }
+  },
+  "214": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "204",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "image_limit_5"
+    }
+  },
+  "215": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "205",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "image_limit_6"
+    }
+  },
+  "216": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "206",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "image_limit_7"
+    }
+  },
+  "217": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "207",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "image_limit_8"
+    }
+  },
+  "218": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "208",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "image_limit_9"
+    }
+  },
+  "221": {
+    "class_type": "LoadVideo",
+    "inputs": {
+      "file": ""
+    },
+    "_meta": {
+      "title": "reference_video_1"
+    }
+  },
+  "222": {
+    "class_type": "LoadVideo",
+    "inputs": {
+      "file": ""
+    },
+    "_meta": {
+      "title": "reference_video_2"
+    }
+  },
+  "231": {
+    "class_type": "GetVideoComponents",
+    "inputs": {
+      "video": [
+        "221",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "video_parts_1"
+    }
+  },
+  "232": {
+    "class_type": "GetVideoComponents",
+    "inputs": {
+      "video": [
+        "222",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "video_parts_2"
+    }
+  },
+  "241": {
+    "class_type": "LoadAudio",
+    "inputs": {
+      "audio": ""
+    },
+    "_meta": {
+      "title": "reference_audio_2"
+    }
+  }
+}

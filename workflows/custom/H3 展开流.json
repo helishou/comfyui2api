@@ -371,7 +371,7 @@
         0
       ],
       "sigmas": [
-        "nf_scheduler",
+        "nf_sigma_custom",
         0
       ],
       "latent_image": [
@@ -714,6 +714,19 @@
     },
     "_meta": {
       "title": "nf_audio_1"
+    }
+  },
+  "nf_sigma_custom": {
+    "class_type": "ManualSigmas",
+    "inputs": {
+      "sigmas": ""
+    },
+    "_meta": {
+      "title": "自定义 Sigma（留空自动）",
+      "fallbackSigmaLink": [
+        "nf_scheduler",
+        0
+      ]
     }
   }
 }

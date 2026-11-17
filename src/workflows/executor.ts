@@ -137,6 +137,44 @@ export function migrateStaleFieldValues(fields: WorkflowField[], values: FieldVa
 }
 
 /**
+ * 展开流的可选自定义 Sigma：图里 ManualSigmas 节点用 _meta.fallbackSigmaLink 指向默认调度器。
+ * 字段留空 → 把下游 sigmas 链接改回调度器并剪掉该节点（保持原有 steps/scheduler 行为）；
+ * 填写 → 校验序列（至少两个值、以 0 结尾）并归一化写回，让采样真正走手动 sigma。
+ * 这是画布合并流「H3完整Sigma序列」在展开流上的等价形态。
+ */
+export function resolveOptionalManualSigmas(workflow: Record<string, unknown>): void {
+    type Wf = { class_type?: string; inputs?: Record<string, unknown>; _meta?: { fallbackSigmaLink?: unknown } };
+    const nodes = workflow as Record<string, Wf>;
+    for (const [id, node] of Object.entries(nodes)) {
+        if (!node || node.class_type !== "ManualSigmas") continue;
+        const fallback = node._meta?.fallbackSigmaLink;
+        if (!Array.isArray(fallback) || fallback.length !== 2) continue;
+        const raw = node.inputs?.sigmas;
+        const text = typeof raw === "string" ? raw.trim() : "";
+        if (!text) {
+            for (const consumer of Object.values(nodes)) {
+                const inputs = consumer?.inputs;
+                if (!inputs || typeof inputs !== "object") continue;
+                for (const [input, link] of Object.entries(inputs)) {
+                    if (Array.isArray(link) && link[0] === id) inputs[input] = [...fallback];
+                }
+            }
+            delete nodes[id];
+            continue;
+        }
+        const tokens = text.match(/[-+]?(?:\d*\.)?\d+(?:[eE][-+]?\d+)?/g);
+        const values = tokens ? tokens.map(Number) : [];
+        if (values.length < 2 || values.some((value) => !Number.isFinite(value))) {
+            throw new Error(`自定义 Sigma 序列无效：至少要两个数值，收到「${text}」`);
+        }
+        if (values[values.length - 1] !== 0) {
+            throw new Error("自定义 Sigma 序列必须以 0 结尾");
+        }
+        node.inputs!.sigmas = values.join(", ");
+    }
+}
+
+/**
  * 将用户字段值转换为 {node_id: {input_name: value}} 格式
  * 对应 Python run_workflow() L15690-15711
  */
@@ -759,16 +797,23 @@ export class WorkflowExecutor {
         parentTaskId: string | undefined;
         /** V15 续写运行以 2 号槽保存；成功后需归一到 1 号槽供下一段取种子。 */
         latentV15SlotFolder?: string;
+        /** 前置 LLM 解析报告（提示词原文/结果/参数/耗时），写进任务事件与生成日志。 */
+        llmReport?: Record<string, unknown>;
     }> {
         // Compile the current authoritative source on every run, including UI graphs
         // saved before this version. Never write the derived prompt back to the store.
         if (Array.isArray(workflowJson.nodes)) workflowJson = convertComfyWorkflowToApi(workflowJson);
+        // __llm 是 http 层塞进 values 的内部报告：取出来后必须从字段副本里摘掉，
+        // 否则它会混进 persistedFieldValues → 任务/生成日志的 fields 里出现一份重复的长 JSON。
+        const incomingValues = { ...(fieldValues as Record<string, unknown>) };
+        const llmReport = incomingValues.__llm as Record<string, unknown> | undefined;
+        delete incomingValues.__llm;
         const controller = new AbortController();
         const url = comfyUrl ?? this.bridge.getUrl();
         // 先把工作流重新保存后失效的旧字段 ID 迁回当前字段定义，再铺默认值。
         // 顺序不能反：applyWorkflowFieldDefaults 会用 default 占位每个字段，
         // 之后再迁就会因为「目标 ID 已有值」而被跳过。
-        const resolvedFieldValues = migrateStaleFieldValues(config.fields || [], fieldValues);
+        const resolvedFieldValues = migrateStaleFieldValues(config.fields || [], incomingValues as FieldValues);
         const effectiveFieldValues = applyWorkflowFieldDefaults(config.fields || [], resolvedFieldValues);
         // 时长输入节点（与 isPrompt 同构）：声明过就以请求里的秒数为准，换算后直接写图，
         // 并把手填的时长字段从本次运行的配置副本里摘掉——否则 buildParams 的 Math.round
@@ -909,6 +954,8 @@ export class WorkflowExecutor {
             Object.assign(params[nodeId] as Record<string, unknown>, inputs);
         }
         const full = injectParams(workflowJson, params);
+        // 展开流可选自定义 Sigma：空序列回退默认调度器，填写则校验后生效（不改其它工作流）
+        resolveOptionalManualSigmas(full);
         // 关键修复「image_qwen_image_2_1_image_edit 传入所有图」：
         // 节点图里 LoadImage 写死了旧文件名（如 "jk美少女 (1).png"），getPresentLoadImages 仅靠
         // graph 真相判定“已提供”，会把这些写死文件名当成已提供 → 全部发到 ComfyUI。
@@ -974,9 +1021,10 @@ export class WorkflowExecutor {
         if (requestedPreviewNodeId && !previewNodeId) {
             this.tasks.addEvent(task.id, "preview_node_missing", { requestedNodeId: requestedPreviewNodeId });
         }
+        if (llmReport) this.tasks.addEvent(task.id, "llm_preparse", llmReport);
         this.controllers.set(task.id, controller);
         this.events?.publish({ type: "task.updated", entityId: task.id, payload: task });
-        return { task, prepared, url, controller, clientId, promptText, persistedFieldValues, projectId, nodeId, name, configTitle: config.title, outputNodes: Array.isArray(config.outputNodes) ? config.outputNodes : [], previewNodeId, parentTaskId, ...(latentV15SlotFolder ? { latentV15SlotFolder } : {}) };
+        return { task, prepared, url, controller, clientId, promptText, persistedFieldValues, projectId, nodeId, name, configTitle: config.title, outputNodes: Array.isArray(config.outputNodes) ? config.outputNodes : [], previewNodeId, parentTaskId, ...(latentV15SlotFolder ? { latentV15SlotFolder } : {}), llmReport };
     }
 
     /**
@@ -1004,8 +1052,11 @@ export class WorkflowExecutor {
         parentTaskId: string | undefined;
         /** V15 续写运行以 2 号槽保存；成功后需归一到 1 号槽供下一段取种子。 */
         latentV15SlotFolder?: string;
+        /** 前置 LLM 解析报告，写进任务事件与生成日志。 */
+        llmReport?: Record<string, unknown>;
     }): Promise<RunResult> {
-        const { task, prepared, url, controller, clientId, promptText, persistedFieldValues, projectId, nodeId, name, configTitle, outputNodes, previewNodeId, parentTaskId, latentV15SlotFolder } = ctx;
+        const { task, prepared, url, controller, clientId, promptText, persistedFieldValues, projectId, nodeId, name, configTitle, outputNodes, previewNodeId, parentTaskId, latentV15SlotFolder, llmReport } = ctx;
+        const runStartedAt = Date.now();
         // 画布任务（image/video/audio）已经写过一条更完整的生成日志时，这里不再重复写。
         // 否则同一次生图会在日志面板出现「生图」+「工作流」两条几乎一致的记录：
         // 同一 nodeId、同一 prompt、同一产物 storageKey，只有耗时和任务 ID 不同。
@@ -1027,6 +1078,15 @@ export class WorkflowExecutor {
                 }
             }
             await this.releaseAfterRun(url);
+            const llmMs = Number(llmReport?.ms ?? 0) || 0;
+            const genMs = Date.now() - runStartedAt;
+            const timing = {
+                llmMs,
+                generationMs: genMs,
+                totalMs: llmMs + genMs,
+                finishedAt: new Date().toISOString(),
+            };
+            if (llmReport) this.tasks.addEvent(task.id, "generation_timing", timing);
             this.tasks.update(task.id, { status: "succeeded", progress: 1, result: finalResult });
             this.events?.publish({ type: "task.completed", entityId: task.id, payload: finalResult });
             if (!skipLog) this.db?.createGenerationLog({
@@ -1038,15 +1098,21 @@ export class WorkflowExecutor {
                 prompt: promptText,
                 references: [],
                 inputCounts: {},
-                startedAt: new Date().toISOString(),
-                durationMs: 0,
+                startedAt: new Date(runStartedAt).toISOString(),
+                finishedAt: timing.finishedAt,
+                durationMs: timing.totalMs,
                 outputs: finalResult.media.map((m) => ({
                     url: m.url,
                     storageKey: m.storageKey,
                     mimeType: m.mimeType,
                     name: m.filename,
                 })),
-                params: { fields: persistedFieldValues, configTitle },
+                params: {
+                    fields: persistedFieldValues,
+                    configTitle,
+                    ...(llmReport ? { llm: llmReport } : {}),
+                    timing,
+                },
             });
             return { taskId: task.id, ...finalResult };
         } catch (error) {
@@ -1056,6 +1122,11 @@ export class WorkflowExecutor {
                 this.tasks.update(task.id, { status: "failed", error: message });
                 this.events?.publish({ type: "task.failed", entityId: task.id, payload: { error: message } });
             }
+            const failedAt = new Date().toISOString();
+            const llmMs = Number(llmReport?.ms ?? 0) || 0;
+            const generationMs = Date.now() - runStartedAt;
+            const failureTiming = { llmMs, generationMs, totalMs: llmMs + generationMs, finishedAt: failedAt };
+            if (llmReport) this.tasks.addEvent(task.id, "generation_timing", failureTiming);
             if (!skipLog) this.db?.createGenerationLog({
                 projectId: projectId || "workflow",
                 nodeId,
@@ -1065,11 +1136,17 @@ export class WorkflowExecutor {
                 prompt: promptText,
                 references: [],
                 inputCounts: {},
-                startedAt: new Date().toISOString(),
-                durationMs: 0,
+                startedAt: new Date(runStartedAt).toISOString(),
+                finishedAt: failedAt,
+                durationMs: failureTiming.totalMs,
                 outputs: [],
                 error: message,
-                params: { fields: persistedFieldValues, configTitle },
+                params: {
+                    fields: persistedFieldValues,
+                    configTitle,
+                    ...(llmReport ? { llm: llmReport } : {}),
+                    timing: failureTiming,
+                },
             });
             throw error;
         } finally {

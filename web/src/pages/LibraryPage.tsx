@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { PrefTable } from "../components/PrefTable";
 import { App as AntApp, Button, Checkbox, Dropdown, Input, Modal, Popconfirm, Segmented, Space, Table, Tabs, Tag, Tooltip, Typography, Upload } from "antd";
 import { CloudUploadOutlined, DownloadOutlined, ImportOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
 import { Link } from "react-router-dom";
@@ -139,11 +140,13 @@ export function LibraryPage() {
                 </Popconfirm>
             </Space>
 
-            <Table<WorkflowSummary>
+            <PrefTable<WorkflowSummary> tableKey="librarypage-1"
                 size="small"
                 rowKey="name"
                 loading={loading}
                 dataSource={filtered}
+                scroll={{ x: 1012 }}
+                tableLayout="fixed"
                 pagination={{ pageSize: 20, hideOnSinglePage: true }}
                 rowSelection={{
                     selectedRowKeys: selected,
@@ -154,6 +157,8 @@ export function LibraryPage() {
                     {
                         title: "标题",
                         dataIndex: "title",
+                        width: 180,
+                        ellipsis: true,
                         render: (title: string | undefined, row) => (
                             <Space size={6}>
                                 <Link to={`/w/${encodeURIComponent(row.name)}`}>{title || row.name}</Link>
@@ -161,13 +166,21 @@ export function LibraryPage() {
                             </Space>
                         ),
                     },
-                    { title: "文件名", dataIndex: "name", render: (name: string) => <Typography.Text type="secondary" copyable={{ text: name }}>{name}</Typography.Text> },
+                    {
+                        title: "文件名",
+                        dataIndex: "name",
+                        width: 300,
+                        ellipsis: true,
+                        render: (name: string) => <Typography.Text type="secondary" ellipsis={{ tooltip: name }} copyable={{ text: name }}>{name}</Typography.Text>,
+                    },
                     { title: "字段", dataIndex: "fieldCount", width: 80, render: (count: number | undefined) => (count === undefined ? "—" : `${count} 个`) },
                     { title: "运行位置", width: 100, render: (_, row) => row.config?.runTarget ?? "local" },
                     { title: "输出节点", width: 120, render: (_, row) => (row.config?.outputNodes?.length ? row.config.outputNodes.join(", ") : <Typography.Text type="secondary">叶子</Typography.Text>) },
                     {
                         title: "操作",
+                        dataIndex: "actions",
                         width: 200,
+                        fixed: "right",
                         render: (_, row) => (
                             <Space size={2}>
                                 <Button size="small" type="link" href={`/w/${encodeURIComponent(row.name)}`}>
@@ -242,11 +255,12 @@ export function LibraryPage() {
                                         </Button>
                                         <Typography.Text type="secondary">读的是实例根目录下 user/default/workflows</Typography.Text>
                                     </Space>
-                                    <Table<LocalFile>
+                                    <PrefTable<LocalFile> tableKey="librarypage-2"
                                         size="small"
                                         rowKey={(file) => `${file.instance}::${file.relativePath}`}
                                         loading={localLoading}
                                         dataSource={localFiles}
+                                        scroll={{ x: "max-content" }}
                                         pagination={{ pageSize: 8, hideOnSinglePage: true }}
                                         columns={[
                                             { title: "文件", dataIndex: "relativePath", render: (value: string, file) => <Space size={6}>{file.ui ? <Tag color="green">UI</Tag> : <Tag>API</Tag>}<Typography.Text>{value}</Typography.Text></Space> },

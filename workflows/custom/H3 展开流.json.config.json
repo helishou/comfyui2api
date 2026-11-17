@@ -66,7 +66,7 @@
       "name": "步数",
       "type": "number",
       "role": "steps",
-      "default": 20
+      "default": 8
     },
     {
       "id": "sampler",
@@ -187,6 +187,15 @@
       "required": false,
       "role": null,
       "optionalWhenEmpty": true
+    },
+    {
+      "id": "h3FullSigma",
+      "node": "nf_sigma_custom",
+      "input": "sigmas",
+      "name": "自定义 Sigma 序列（留空用调度器）",
+      "type": "text",
+      "required": false,
+      "default": "1, 0.988235, 0.972973, 0.952381, 0.923077, 0.878049, 0.8, 0.631579, 0.42, 0.18, 0"
     }
   ],
   "mediaInputs": {},

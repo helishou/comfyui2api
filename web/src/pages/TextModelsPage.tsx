@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { PrefTable } from "../components/PrefTable";
 import {
     Alert, App as AntApp, Button, Card, Checkbox, Empty, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography,
 } from "antd";
@@ -388,14 +389,14 @@ export function TextModelsPage() {
 
             {channels.length ? (
                 <Card size="small" title={`已接入 ${channels.length} 个渠道`}>
-                    <Table
+                    <PrefTable tableKey="textmodelspage-1"
                         size="small"
                         rowKey="id"
                         loading={loading}
                         columns={columns}
                         dataSource={channels}
                         pagination={false}
-                        scroll={{ x: 980 }}
+                        scroll={{ x: "max-content" }}
                     />
                 </Card>
             ) : (

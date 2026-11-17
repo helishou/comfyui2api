@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { PrefTable } from "../components/PrefTable";
 import { App as AntApp, Alert, Button, Card, Input, InputNumber, Popconfirm, Select, Space, Switch, Table, Tag, Typography } from "antd";
 import { CloudUploadOutlined, ReloadOutlined, SyncOutlined } from "@ant-design/icons";
 
@@ -230,10 +231,11 @@ export function RunningHubPage() {
                     </Space>
                 }
             >
-                <Table<RunningHubProfile>
+                <PrefTable<RunningHubProfile> tableKey="runninghubpage-1"
                     size="small"
                     rowKey="id"
                     dataSource={profiles}
+                    scroll={{ x: "max-content" }}
                     pagination={false}
                     expandable={{
                         expandedRowRender: (row) => <RunningHubFields profile={row} onSaved={load} />,

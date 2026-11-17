@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -41,9 +42,34 @@ function toMedia(row: MediaRow): MediaFile {
     };
 }
 
+/**
+ * 媒体记录里写死的是绝对路径。数据目录从 ~/.media-engine 改名后，旧行仍指向旧址，
+ * /media 读文件会 500。只在新位置已存在同名文件时改路径，不丢记录、不瞎猜。
+ */
+export function repairMediaFilePaths(db: EngineDatabase, legacyRoot: string, currentRoot: string): number {
+    if (path.resolve(legacyRoot) === path.resolve(currentRoot)) return 0;
+    const rows = db.prepare("SELECT storage_key, file_path FROM media_files").all() as Array<{ storage_key: string; file_path: string }>;
+    let fixed = 0;
+    for (const row of rows) {
+        const oldPath = row.file_path;
+        if (!oldPath || !oldPath.toLowerCase().startsWith(legacyRoot.toLowerCase())) continue;
+        const relative = path.relative(legacyRoot, oldPath);
+        if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) continue;
+        const next = path.join(currentRoot, relative);
+        if (!fs.existsSync(next)) continue;
+        db.prepare("UPDATE media_files SET file_path = ? WHERE storage_key = ?").run(next, row.storage_key);
+        fixed += 1;
+    }
+    if (fixed) console.warn(`[media-store] 已校正 ${fixed} 条旧媒体文件路径 → ${currentRoot}`);
+    return fixed;
+}
+
 /** 独立服务的媒体库：内容落在 mediaDir/<category>/，元数据落在 media_files 表。 */
 export function createEngineMediaStore(db: EngineDatabase): MediaStore {
     const mediaRoot = () => engineDirs().mediaDir;
+
+    // 老数据目录改名后，media_files.file_path 可能是旧址；初始化时校正一次。
+    repairMediaFilePaths(db, path.join(os.homedir(), ".media-engine", "runtime-media"), mediaRoot());
 
     function rowFor(storageKey: string) {
         return db.prepare("SELECT * FROM media_files WHERE storage_key = ?").get(storageKey) as MediaRow | undefined;

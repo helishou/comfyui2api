@@ -5,6 +5,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RuntimeTask } from "../contracts.js";
+import { resolveComfyOfflineGraceMs, resolveComfyOfflinePollMs } from "../comfyui/offline-recovery.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
 import { absoluteMediaUrl, fieldValuesFor, fieldValuesForDetailed, standardAliasMap, type ParamReport, type UploadedMedia } from "./openai-mapping.js";
@@ -12,10 +13,11 @@ import { roleCoverage } from "../workflows/standard-fields.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { handleControlApi } from "./control-api.js";
-import { isMocked, mockDelay, mockMediaFile, recordMock } from "./debug-mode.js";
-import { applyReasoningEffort, channelById, forwardChat, resolveTextModel, textModelViews } from "./text-channels.js";
-import { compilePrompt, workflowLlmOf } from "./llm.js";
-import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel } from "../models/registry.js";
+import { videoPoster } from "./media-poster.js";
+import { isMocked, mockDelay, mockImageSize, mockMediaFile, recordMock } from "./debug-mode.js";
+import { applyReasoningEffort, channelById, forwardChat, resolveTextModel, textModelViews, textModelsExposed } from "./text-channels.js";
+import { compilePrompt, routeOmniModel, workflowLlmOf } from "./llm.js";
+import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel, ROUTE_UNSUPPORTED } from "../models/registry.js";
 import { CONSOLE_HTML } from "./console.js";
 
 /** 前端构建产物：`npm run build:web` 生成 `<包>/dist/web`，serve 直接托管。 */
@@ -232,16 +234,40 @@ function baseUrlOf(req: http.IncomingMessage) {
  * 所以这里先按"模型名/别名 + 参考图数量"解析出工作流，再取实体。
  * 解析不到模型时，退一步按工作流名直调（兼容只传文件名的老调用方）。
  */
-async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 0): Promise<{ detail: WorkflowDetail; params: Record<string, unknown> }> {
+async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 0, prompt = ""): Promise<{
+    detail: WorkflowDetail;
+    params: Record<string, unknown>;
+    omni?: { workflow: string; matchedTriggers: string[]; reason: string; ms: number; model: string; error?: string };
+}> {
     const raw = String(model ?? "").trim();
     if (!raw) throw new HttpError(400, "缺少 model");
     const name = raw.includes("::") ? raw.split("::").slice(1).join("::") : raw;
 
     const resolved = resolveModel(engine, name, referenceCount);
     if (resolved.ok) {
+        let workflow = resolved.workflow;
+        let omniInfo: Awaited<ReturnType<typeof resolveWorkflow>>["omni"];
+        const omni = resolved.model.omni;
+        if (omni?.enabled) {
+            const fallback = omni.defaultByScenario?.[resolved.scenario];
+            if (fallback && fallback !== ROUTE_UNSUPPORTED) workflow = fallback;
+            if (prompt.trim()) {
+                const routed = await routeOmniModel(engine, {
+                    prompt,
+                    scenario: resolved.scenario,
+                    candidates: omni.candidates,
+                    indexPrompt: omni.indexPrompt,
+                    modelRef: omni.model,
+                });
+                if (routed.workflow) workflow = routed.workflow;
+                omniInfo = { workflow, matchedTriggers: routed.matchedTriggers, reason: routed.reason, ms: routed.llm.ms, model: routed.llm.model, ...(routed.llm.error ? { error: routed.llm.error } : {}) };
+            } else {
+                omniInfo = { workflow, matchedTriggers: [], reason: "本次没有提示词，使用场景默认工作流", ms: 0, model: "" };
+            }
+        }
         try {
-            const detail = await engine.workflows.get(resolved.workflow);
-            return { detail, params: resolved.params };
+            const detail = await engine.workflows.get(workflow);
+            return { detail, params: resolved.params, ...(omniInfo ? { omni: omniInfo } : {}) };
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             if (/not found/i.test(message)) {
@@ -257,6 +283,21 @@ async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 
         try { return { detail: await engine.workflows.get(candidate), params: {} }; } catch { /* 继续尝试下一个候选 */ }
     }
     throw new HttpError(404, `模型不存在：${name}`, { code: "model_not_found" });
+}
+
+/**
+ * 调试模式下只回假图，不该被「工作流没声明图片槽位」挡住：
+ * 造型/图生图链路（影策的 /v1/images/edits）在 mock 下也要能走通，
+ * 否则假数据永远只能覆盖文生图那一条。关掉 mock 仍按真实槽位严格路由。
+ */
+async function resolveWorkflowForRequest(engine: Engine, model: unknown, referenceCount: number, prompt = ""): Promise<{ detail: WorkflowDetail; params: Record<string, unknown>; omni?: Awaited<ReturnType<typeof resolveWorkflow>>["omni"] }> {
+    try {
+        return await resolveWorkflow(engine, model, referenceCount, prompt);
+    } catch (error) {
+        const code = error instanceof HttpError ? String(error.extra.code ?? "") : "";
+        if (!isMocked(engine) || code !== "route_unsupported" || referenceCount === 0) throw error;
+        return resolveWorkflow(engine, model, 0);
+    }
 }
 
 /** 模型自带的参数覆盖只作为默认值：请求里显式给的值优先。 */
@@ -410,13 +451,20 @@ async function applyLlmPrefetch(
     request: Record<string, unknown>,
 ): Promise<{ values: Record<string, unknown>; report: Record<string, unknown> | null }> {
     const llm = workflowLlmOf(engine, detail.config);
-    if (!llm.enabled) return { values, report: null };
+    // mock 的门在路由层，但解析在门之前：这里必须自己短路，否则调试模式仍打真实文字渠道、计费并拖慢返回。
+    if (!llm.enabled || isMocked(engine)) return { values, report: null };
     const promptField = (detail.config?.fields ?? []).find((field) => field.isPrompt)
         ?? (detail.config?.fields ?? []).find((field) => field.type === "text");
     const prompt = typeof request.prompt === "string" ? request.prompt : typeof request.input === "string" ? request.input : "";
     if (!prompt.trim()) return { values, report: null };
 
-    const compiled = await compilePrompt(engine, { config: detail.config, llm, prompt, provided: values });
+    const compiled = await compilePrompt(engine, {
+        config: detail.config,
+        llm,
+        prompt,
+        provided: values,
+        workflow: detail.name,
+    });
     const merged: Record<string, unknown> = { ...compiled.params, ...values };
     // 「优化提示词」是这个功能的全部意义：拿到就替换（request.prompt 就是喂给它的原料，
     // 不能拿它当「用户显式指定」的证据，字段 id 恰好也叫 prompt）。
@@ -432,6 +480,15 @@ async function applyLlmPrefetch(
         params: compiled.params,
         ...(compiled.notes ? { notes: compiled.notes } : {}),
         ...(compiled.llm?.error ? { error: compiled.llm.error } : {}),
+    };
+    // 内部随任务带走：执行器会把它写进任务事件与生成日志（提示词原文/结果、参数、耗时）。
+    // 下划线前缀保证不会命中任何工作流字段，也不会被注入到 ComfyUI 节点输入。
+    merged.__llm = {
+        ...report,
+        promptBefore: prompt,
+        promptAfter: compiled.prompt,
+        parsedParams: compiled.params,
+        at: new Date().toISOString(),
     };
     return { values: merged, report };
 }
@@ -472,6 +529,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 dist_mtime: dist_mtime ? new Date(dist_mtime).toISOString() : null,
                 // true = 磁盘上的 dist 比本进程新，说明这个进程还在跑旧代码，重启后前后端才对得上
                 stale: dist_mtime > DIST_BASELINE + 1000,
+                // ComfyUI 掉线观察窗口（可用 COMFY_OFFLINE_GRACE_MS / COMFY_OFFLINE_POLL_MS 覆盖）
+                comfy_offline_grace_ms: resolveComfyOfflineGraceMs(process.env.COMFY_OFFLINE_GRACE_MS),
+                comfy_offline_poll_ms: resolveComfyOfflinePollMs(process.env.COMFY_OFFLINE_POLL_MS),
             });
         }
 
@@ -539,29 +599,32 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 return capability ? { ...item, model_type: capability } : item;
             };
             const data: unknown[] = models.map((model) => withModelType(publicModel(model) as Record<string, unknown>));
-            // 文字模型来自 OpenAI 兼容渠道，不绑工作流：单列出来，capability=text。
-            const workflowIds = new Set(data.map((item) => String((item as { id?: unknown }).id ?? "")));
-            for (const text of textModelViews(engine)) {
-                if (workflowIds.has(text.id)) continue; // 工作流模型优先，避免同名遮蔽
-                data.push(withModelType({
-                    id: text.id,
-                    object: "model",
-                    created: 0,
-                    owned_by: "comfyui2api",
-                    title: text.id,
-                    capability: "text",
-                    driver: "openai-chat",
-                    channel: text.channelName,
-                    // 这个模型默认用哪个思考等级（渠道/模型级配置），"off" = 关闭，null = 不干预
-                    reasoning_effort: text.reasoningEffort || null,
-                    reasoning_off_style: text.reasoningOffStyle,
-                    media_inputs: [],
-                    routing: {},
-                    workflows: [],
-                    tags: ["text"],
-                    field_count: 0,
-                    duration: null,
-                }));
+            // 文字模型默认不对外暴露（text.exposeModels 开关）：引擎对外的目录只有生图/视频/音频工作流。
+            // 渠道本身仍保留在 text.channels 里，供引擎内部提示词编译与显式 /v1/chat/completions 使用。
+            if (textModelsExposed(engine)) {
+                const workflowIds = new Set(data.map((item) => String((item as { id?: unknown }).id ?? "")));
+                for (const text of textModelViews(engine)) {
+                    if (workflowIds.has(text.id)) continue; // 工作流模型优先，避免同名遮蔽
+                    data.push(withModelType({
+                        id: text.id,
+                        object: "model",
+                        created: 0,
+                        owned_by: "comfyui2api",
+                        title: text.id,
+                        capability: "text",
+                        driver: "openai-chat",
+                        channel: text.channelName,
+                        // 这个模型默认用哪个思考等级（渠道/模型级配置），"off" = 关闭，null = 不干预
+                        reasoning_effort: text.reasoningEffort || null,
+                        reasoning_off_style: text.reasoningOffStyle,
+                        media_inputs: [],
+                        routing: {},
+                        workflows: [],
+                        tags: ["text"],
+                        field_count: 0,
+                        duration: null,
+                    }));
+                }
             }
             return send(res, 200, { object: "list", data });
         }
@@ -569,7 +632,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         const modelMatch = /^\/v1\/models\/(.+)$/.exec(path);
         if (modelMatch && method === "GET") {
             const id = decodeURIComponent(modelMatch[1]);
-            const textModel = resolveTextModel(engine, id);
+            // 与 /v1/models 一致：不对外暴露时文字模型详情也不可达（显式 /v1/chat/completions 仍可用）。
+            const textModel = textModelsExposed(engine) ? resolveTextModel(engine, id) : null;
             if (textModel) {
                 return send(res, 200, {
                     id,
@@ -607,7 +671,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         if ((path === "/v1/images/generations" || path === "/v1/images/edits") && method === "POST") {
             const { json, uploads } = await parseRequest(req);
 
-            const resolved = await resolveWorkflow(engine, json.model, uploads.length + jsonReferenceCount(json));
+            const resolved = await resolveWorkflowForRequest(engine, json.model, uploads.length + jsonReferenceCount(json), String(json.prompt ?? ""));
             const detail = resolved.detail;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
             const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
@@ -626,11 +690,12 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             // 调试模式：不提交 ComfyUI，直接回可用的假图（开关在控制台「调试」页 / PUT /api/debug）
             if (isMocked(engine)) {
                 await mockDelay(engine);
+                const imageSize = mockImageSize(json as Record<string, unknown>);
                 const wanted = Math.max(1, Math.min(4, Math.floor(Number(json.n ?? 1)) || 1));
                 const data: Array<{ url?: string; b64_json?: string; revised_prompt: string | null }> = [];
                 let bytes = 0;
                 for (let index = 0; index < wanted; index += 1) {
-                    const file = await mockMediaFile(engine, "image", `${detail.name}|${typeof json.prompt === "string" ? json.prompt : ""}|${index}`);
+                    const file = await mockMediaFile(engine, "image", `${detail.name}|${typeof json.prompt === "string" ? json.prompt : ""}|${index}`, imageSize);
                     bytes += file.bytes;
                     if (json.response_format === "b64_json") {
                         data.push({ b64_json: (await engine.media.read(file.storageKey)).toString("base64"), revised_prompt: typeof json.prompt === "string" ? json.prompt : null });
@@ -640,7 +705,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     }
                 }
                 const mockTaskId = `mock-${crypto.randomUUID()}`;
-                recordMock(engine, { kind: "image", path, model: detail.name, taskId: mockTaskId, bytes, prompt: typeof json.prompt === "string" ? json.prompt : null });
+                recordMock(engine, { kind: "image", path, model: detail.name, taskId: mockTaskId, bytes, prompt: typeof json.prompt === "string" ? json.prompt : null }, `size=${imageSize.width}x${imageSize.height}`);
                 return send(res, 200, {
                     created: Math.floor(Date.now() / 1000),
                     data,
@@ -689,7 +754,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         if (path === "/v1/videos" && method === "POST") {
             const { json, uploads } = await parseRequest(req);
             
-            const resolved = await resolveWorkflow(engine, json.model, uploads.length + jsonReferenceCount(json));
+            const resolved = await resolveWorkflowForRequest(engine, json.model, uploads.length + jsonReferenceCount(json), String(json.prompt ?? ""));
             const detail = resolved.detail;
             const clientId = `comfyui2api-${crypto.randomUUID()}`;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
@@ -898,7 +963,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         if (path === "/v1/audio/speech" && method === "POST") {
             const { json, uploads } = await parseRequest(req);
 
-            const resolved = await resolveWorkflow(engine, json.model, uploads.length + jsonReferenceCount(json));
+            const resolved = await resolveWorkflowForRequest(engine, json.model, uploads.length + jsonReferenceCount(json), String(json.prompt ?? ""));
             const detail = resolved.detail;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
             const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
@@ -988,7 +1053,22 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             return res.end();
         }
         if (mediaMatch && method === "GET") {
-            const storageKey = decodeURIComponent(mediaMatch[1]);
+            const raw = decodeURIComponent(mediaMatch[1]);
+            // /media/<key>/poster：视频产物首帧 PNG（控制台日志页的产物预览用）。
+            if (raw.endsWith("/poster")) {
+                const storageKey = raw.slice(0, -"/poster".length);
+                const poster = await videoPoster(engine, storageKey);
+                if (!poster) throw new HttpError(404, "该媒体没有可用的首帧封面");
+                const origin = String(req.headers.origin ?? "");
+                res.writeHead(200, {
+                    "content-type": "image/png",
+                    "content-length": String(poster.length),
+                    "cache-control": "private, max-age=31536000, immutable",
+                    ...(origin ? { "access-control-allow-origin": origin, "access-control-allow-credentials": "true", vary: "Origin" } : {}),
+                });
+                return res.end(poster);
+            }
+            const storageKey = raw;
             const file = engine.media.meta(storageKey);
             if (!file) throw new HttpError(404, "媒体不存在");
             const bytes = await engine.media.read(storageKey);

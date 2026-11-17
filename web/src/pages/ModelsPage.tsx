@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { PrefTable } from "../components/PrefTable";
 import {
     App as AntApp,
     Button,
@@ -41,6 +42,7 @@ const ORIGIN_META: Record<string, { label: string; color?: string }> = {
     "canvas-sync": { label: "画布", color: "cyan" },
     "workflow-seed": { label: "默认" },
     manual: { label: "自建", color: "geekblue" },
+    omni: { label: "全能", color: "purple" },
 };
 const SCENARIOS: InputScenario[] = ["text", "single", "multi"];
 const SCENARIO_META: Record<InputScenario, { short: string; label: string }> = {
@@ -243,7 +245,7 @@ export function ModelsPage() {
                     )}
                 </div>
 
-                <Table<EngineModel>
+                <PrefTable<EngineModel> tableKey="modelspage-1"
                     size="small"
                     rowKey="id"
                     rowSelection={{
@@ -253,8 +255,8 @@ export function ModelsPage() {
                     }}
                     loading={loading}
                     dataSource={visible}
-                    tableLayout="fixed"
-                    scroll={{ x: 1120 }}
+                    tableLayout="auto"
+                    scroll={{ x: "max-content" }}
                     pagination={{ pageSize: 20, hideOnSinglePage: true, showSizeChanger: false }}
                     locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的模型" /> }}
                     onRow={(row) => ({
@@ -278,9 +280,10 @@ export function ModelsPage() {
                                             {row.alias}
                                         </Tag>
                                     ) : null}
-                                    <Tag className="mini-tag" color={ORIGIN_META[row.origin ?? "manual"].color}>
-                                        {ORIGIN_META[row.origin ?? "manual"].label}
-                                    </Tag>
+                                    {(() => {
+                                        const meta = ORIGIN_META[row.origin ?? "manual"] ?? { label: row.origin ?? "未知" };
+                                        return <Tag className="mini-tag" color={meta.color}>{meta.label}</Tag>;
+                                    })()}
                                     {row.driver === "openai" ? (
                                         <Tooltip title={row.endpoint ? `${row.endpoint.baseUrl} · ${row.endpoint.upstreamModel ?? row.name}` : "OpenAI 兼容上游"}>
                                             <Tag className="mini-tag" color="orange">

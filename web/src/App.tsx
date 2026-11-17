@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Alert, App as AntApp, Button, Input, Layout, Menu, Popover, Space, Typography } from "antd";
+import { Alert, App as AntApp, Button, Input, Layout, Menu, Popover, Space, Switch, Typography } from "antd";
 import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import {
     ApiOutlined,
+    AppstoreOutlined,
     BugOutlined,
     CloudServerOutlined,
     ClusterOutlined,
@@ -11,11 +12,14 @@ import {
     HistoryOutlined,
     MessageOutlined,
     ReloadOutlined,
+    SearchOutlined,
     SettingOutlined,
     ThunderboltOutlined,
 } from "@ant-design/icons";
 
 import { api, getToken, setToken } from "./api";
+import { CommandPalette } from "./components/CommandPalette";
+import { resetAllTableWidths } from "./hooks/use-table-preferences";
 import { LibraryPage } from "./pages/LibraryPage";
 import { WorkflowPage } from "./pages/WorkflowPage";
 import { TasksPage } from "./pages/TasksPage";
@@ -26,11 +30,13 @@ import { TextModelsPage } from "./pages/TextModelsPage";
 import { InstancesPage } from "./pages/InstancesPage";
 import { LogsPage } from "./pages/LogsPage";
 import { ModelsPage } from "./pages/ModelsPage";
+import { OmniPage } from "./pages/OmniPage";
 
 const NAV = [
     { key: "library", path: "/", icon: <DatabaseOutlined />, label: "工作流库" },
     { key: "try", path: "/try", icon: <ExperimentOutlined />, label: "试用" },
     { key: "models", path: "/models", icon: <ClusterOutlined />, label: "模型" },
+    { key: "omni", path: "/omni", icon: <AppstoreOutlined />, label: "全能模型" },
     { key: "tasks", path: "/tasks", icon: <ThunderboltOutlined />, label: "任务" },
     { key: "runninghub", path: "/runninghub", icon: <CloudServerOutlined />, label: "RunningHub" },
     { key: "instances", path: "/instances", icon: <ApiOutlined />, label: "实例" },
@@ -48,6 +54,24 @@ export function App() {
     const [healthError, setHealthError] = useState("");
     const [nonce, setNonce] = useState(0);
     const [settingsOpen, setSettingsOpen] = useState(false);
+    const [paletteOpen, setPaletteOpen] = useState(false);
+    const [compact, setCompact] = useState(() => localStorage.getItem("comfyui2api.ui.density") === "compact");
+
+    useEffect(() => {
+        document.documentElement.dataset.density = compact ? "compact" : "comfortable";
+        localStorage.setItem("comfyui2api.ui.density", compact ? "compact" : "comfortable");
+    }, [compact]);
+
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent) => {
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+                event.preventDefault();
+                setPaletteOpen(true);
+            }
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, []);
 
     const probe = () => {
         api.health()
@@ -82,6 +106,7 @@ export function App() {
                 </span>
                 <span className="grow" />
                 <Space size={6}>
+                    <Button type="text" icon={<SearchOutlined />} title="全局搜索（Ctrl/⌘+K）" onClick={() => setPaletteOpen(true)} />
                     <Popover
                         trigger="click"
                         open={settingsOpen}
@@ -102,6 +127,11 @@ export function App() {
                                         setSettingsOpen(false);
                                     }}
                                 />
+                                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                                    <Typography.Text style={{ fontSize: 12 }}>紧凑密度</Typography.Text>
+                                    <Switch size="small" checked={compact} onChange={setCompact} />
+                                </div>
+                                <Button size="small" onClick={resetAllTableWidths}>恢复所有表格列宽</Button>
                                 <Space size={8} wrap>
                                     <Button size="small" type="primary" onClick={() => { applyToken(); setSettingsOpen(false); }}>
                                         保存并重连
@@ -152,6 +182,7 @@ export function App() {
                         <Route path="/w/:name" element={<WorkflowPage key={nonce} />} />
                         <Route path="/try" element={<PlaygroundPage key={nonce} />} />
                         <Route path="/models" element={<ModelsPage key={nonce} />} />
+                        <Route path="/omni" element={<OmniPage key={nonce} />} />
                         <Route path="/tasks" element={<TasksPage key={nonce} />} />
                         <Route path="/runninghub" element={<RunningHubPage key={nonce} />} />
                         <Route path="/instances" element={<InstancesPage key={nonce} />} />
@@ -159,6 +190,11 @@ export function App() {
                         <Route path="/text" element={<TextModelsPage key={nonce} />} />
                         <Route path="/debug" element={<DebugPage key={nonce} />} />
                     </Routes>
+                    <CommandPalette
+                        open={paletteOpen}
+                        onClose={() => setPaletteOpen(false)}
+                        routes={NAV.map(({ key, path, label }) => ({ key, path, label }))}
+                    />
                 </Layout.Content>
             </Layout>
         </Layout>

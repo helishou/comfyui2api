@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { PrefTable } from "../components/PrefTable";
 import { App as AntApp, Button, Input, Popconfirm, Space, Switch, Table, Tag, Typography } from "antd";
 import { ApiOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
 
@@ -65,12 +66,13 @@ export function InstancesPage() {
                 </Button>
             </Space>
 
-            <Table<ComfyInstance>
+            <PrefTable<ComfyInstance> tableKey="instancespage-1"
                 size="small"
                 rowKey="url"
                 loading={loading}
                 dataSource={rows}
                 pagination={false}
+                scroll={{ x: "max-content" }}
                 columns={[
                     { title: "地址", dataIndex: "url", render: (url: string) => <Typography.Text code>{url}</Typography.Text> },
                     {

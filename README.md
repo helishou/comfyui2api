@@ -363,6 +363,8 @@ xcopy /E /I integrations\comfyui-node "D:\ComfyUIV16\ComfyUI\custom_nodes\comfyu
 | `COMFYUI2API_HOME` | `E:\无限画布\comfyui2api` | 引擎目录 |
 | `COMFYUI2API_PORT` | `8300` | 引擎端口 |
 | `COMFYUI2API_TOKEN` | 空 | 令牌（留空只建议本机用） |
+| `COMFY_OFFLINE_GRACE_MS` | `90000` | ComfyUI 掉线（重启/瞬断）时的观察窗口，最低 10000、最高 600000；窗口内能按 clientId 接回就继续等结果，超时才判失败 |
+| `COMFY_OFFLINE_POLL_MS` | `5000` | 掉线观察的复查间隔，最低 1000、最高 30000 |
 
 ### 2) 手动起停
 

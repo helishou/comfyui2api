@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PrefTable } from "../components/PrefTable";
 import { Link, useParams } from "react-router-dom";
 import {
     App as AntApp,
@@ -28,6 +29,10 @@ import { api, mediaUrl, type FlatNode, type GenerationLog, type RunningHubProfil
 import { Upload } from "antd";
 import { GraphView } from "../components/GraphView";
 import { derivedConfigDefaults } from "../lib/output-nodes";
+import { formatLocalTime } from "../lib/local-time";
+import { JsonBlock, PromptBlock } from "../lib/prompt-display";
+import { LlmSection } from "./workflow-sections/LlmSection";
+import { HistorySection } from "./workflow-sections/HistorySection";
 import { moveMediaId, reorderMediaFields } from "../lib/run-fields";
 import { ROLE_OPTIONS, coverageText } from "../lib/roles";
 import { groupRunFields } from "../lib/run-fields";
@@ -82,6 +87,9 @@ export function WorkflowPage() {
     const [config, setConfig] = useState<WorkflowDetail["config"] | null>(null);
     const [llmModels, setLlmModels] = useState<Array<{ id: string; qualifiedId: string; channel: string }>>([]);
     const [llmDefault, setLlmDefault] = useState("");
+    const [llmGlobalModel, setLlmGlobalModel] = useState("");
+    const [llmGlobalEffort, setLlmGlobalEffort] = useState("");
+    const [llmSavingGlobal, setLlmSavingGlobal] = useState(false);
     const [llmProbe, setLlmProbe] = useState("");
     const [llmPreview, setLlmPreview] = useState<{ prompt: string; params: Record<string, unknown>; notes: string; ms: number; error?: string } | null>(null);
     const [llmBusy, setLlmBusy] = useState<"" | "preview" | "fields">("");
@@ -179,9 +187,24 @@ export function WorkflowPage() {
             .then((value) => {
                 setLlmModels(value.models);
                 setLlmDefault(value.settings.defaultModel);
+                setLlmGlobalModel(value.settings.defaultModel);
+                setLlmGlobalEffort(value.settings.reasoningEffort ?? "");
             })
             .catch(() => undefined);
     }, []);
+
+    const saveGlobalLlm = () => {
+        setLlmSavingGlobal(true);
+        api.saveLlmSettings({ defaultModel: llmGlobalModel || undefined, reasoningEffort: llmGlobalEffort })
+            .then((value) => {
+                setLlmDefault(value.defaultModel);
+                setLlmGlobalModel(value.defaultModel);
+                setLlmGlobalEffort(value.reasoningEffort ?? "");
+                message.success("全局解析设置已保存");
+            })
+            .catch((error: unknown) => message.error(`保存失败：${(error as Error).message}`))
+            .finally(() => setLlmSavingGlobal(false));
+    };
 
     const update = (change: Partial<WorkflowDetail["config"]>) => {
         setConfig((current) => (current ? { ...current, ...change } : current));
@@ -193,9 +216,10 @@ export function WorkflowPage() {
         api.llmPreview(name, { prompt: llmProbe.trim(), ...(config?.llm?.model ? { model: config.llm.model } : {}) })
             .then((value) => {
                 const compiled = value.compiled;
+                const displayParams = value.paramsByDisplayName;
                 setLlmPreview({
                     prompt: compiled.prompt,
-                    params: compiled.params,
+                    params: displayParams && Object.keys(displayParams).length ? displayParams : compiled.params,
                     notes: compiled.notes,
                     ms: compiled.llm?.ms ?? 0,
                     ...(compiled.llm?.error ? { error: compiled.llm.error } : {}),
@@ -215,10 +239,11 @@ export function WorkflowPage() {
                     title: `LLM 建议 ${value.fields.length} 个字段（${value.llm?.ms ?? 0}ms）`,
                     width: 720,
                     content: (
-                        <Table
+                        <PrefTable tableKey="workflowpage-1"
                             size="small"
                             rowKey={(row) => `${row.node}.${row.input}`}
                             pagination={false}
+                            scroll={{ x: "max-content" }}
                             dataSource={value.fields}
                             columns={[
                                 { title: "节点", dataIndex: "node", width: 80 },
@@ -594,10 +619,11 @@ export function WorkflowPage() {
     };
 
     const fieldsTable = (
-        <Table<WorkflowFieldCfg>
+        <PrefTable<WorkflowFieldCfg> tableKey="workflowpage-2"
             size="small"
             rowKey={(field, index) => `${field.id}-${index}`}
             dataSource={config.fields}
+            scroll={{ x: "max-content" }}
             pagination={false}
             expandable={{
                 expandedRowRender: (field, index) => (
@@ -1018,87 +1044,29 @@ export function WorkflowPage() {
                 </Space>
             </Card>
 
-            <Card
-                size="small"
-                title={(
-                    <Space size={8}>
-                        <span>LLM 前置解析</span>
-                        <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                            开启后先让文字模型把输入编译成「优化提示词 + 字段值」再执行
-                        </Typography.Text>
-                    </Space>
-                )}
-                extra={(
-                    <Switch
-                        checked={Boolean(config.llm?.enabled)}
-                        onChange={(enabled) => update({
-                            llm: { ...(config.llm ?? {}), enabled, ...(config.llm?.model ? { model: config.llm.model } : {}) },
-                        })}
-                    />
-                )}
-            >
-                <Space direction="vertical" size={8} style={{ width: "100%" }}>
-                    <Space size={12} wrap>
-                        <Space size={4}>
-                            <Typography.Text type="secondary">模型</Typography.Text>
-                            <Select
-                                allowClear
-                                style={{ width: 260 }}
-                                placeholder={llmDefault ? `跟随全局默认（${llmDefault}）` : "先接入文字模型"}
-                                value={config.llm?.model}
-                                onChange={(model) => update({ llm: { ...(config.llm ?? { enabled: false }), enabled: Boolean(config.llm?.enabled), model: model ?? undefined } })}
-                                options={llmModels.map((item) => ({ value: item.qualifiedId, label: `${item.id}（${item.channel}）` }))}
-                            />
-                        </Space>
-                        <Space size={4}>
-                            <Typography.Text type="secondary">额外指令</Typography.Text>
-                            <Input
-                                style={{ width: 320 }}
-                                placeholder="例如：必须保留服装颜色，风格偏写实"
-                                value={config.llm?.instructions ?? ""}
-                                onChange={(event) => update({ llm: { ...(config.llm ?? { enabled: false }), enabled: Boolean(config.llm?.enabled), instructions: event.target.value } })}
-                            />
-                        </Space>
-                        <Button size="small" loading={llmBusy === "fields"} onClick={runLlmFields}>LLM 分析字段</Button>
-                    </Space>
-                    <Space size={8} wrap>
-                        <Input
-                            style={{ width: 460 }}
-                            placeholder="试跑：写一句用户会怎么说话"
-                            value={llmProbe}
-                            onChange={(event) => setLlmProbe(event.target.value)}
-                            onPressEnter={runLlmPreview}
-                        />
-                        <Button size="small" loading={llmBusy === "preview"} onClick={runLlmPreview}>试跑解析</Button>
-                        <Typography.Text type="secondary" style={{ fontSize: 11 }}>只跑解析，不执行工作流</Typography.Text>
-                    </Space>
-                    {llmPreview ? (
-                        <Alert
-                            type={llmPreview.error ? "warning" : "success"}
-                            showIcon
-                            message={llmPreview.error ? `降级：${llmPreview.error}` : `优化后（${llmPreview.ms}ms）`}
-                            description={(
-                                <Space direction="vertical" size={4} style={{ width: "100%" }}>
-                                    <Typography.Paragraph style={{ marginBottom: 0, fontSize: 12 }} copyable={{ text: llmPreview.prompt }}>
-                                        {llmPreview.prompt}
-                                    </Typography.Paragraph>
-                                    {Object.keys(llmPreview.params).length ? (
-                                        <Typography.Text code style={{ fontSize: 11 }}>
-                                            {JSON.stringify(llmPreview.params, null, 0)}
-                                        </Typography.Text>
-                                    ) : null}
-                                    {llmPreview.notes ? <Typography.Text type="secondary" style={{ fontSize: 11 }}>{llmPreview.notes}</Typography.Text> : null}
-                                </Space>
-                            )}
-                        />
-                    ) : null}
-                </Space>
-            </Card>
-
+            <LlmSection
+                config={config}
+                update={update}
+                llmGlobalModel={llmGlobalModel}
+                setLlmGlobalModel={setLlmGlobalModel}
+                llmGlobalEffort={llmGlobalEffort}
+                setLlmGlobalEffort={setLlmGlobalEffort}
+                llmSavingGlobal={llmSavingGlobal}
+                saveGlobalLlm={saveGlobalLlm}
+                llmModels={llmModels}
+                llmDefault={llmDefault}
+                llmBusy={llmBusy}
+                runLlmFields={runLlmFields}
+                llmProbe={llmProbe}
+                setLlmProbe={setLlmProbe}
+                runLlmPreview={runLlmPreview}
+                llmPreview={llmPreview}
+            />
             <Card size="small" styles={{ body: { paddingTop: 8 } }}>
                 <Tabs
                     activeKey={tab}
                     onChange={setTab}
+                    tabBarStyle={{ position: "sticky", top: -20, zIndex: 4, background: "var(--panel)" }}
                     items={[
                         {
                             key: "fields",
@@ -1207,57 +1175,8 @@ export function WorkflowPage() {
                         {
                             key: "history",
                             label: "历史",
-                            children: (
-                                <Space direction="vertical" size={8} style={{ width: "100%" }}>
-                                    <Space>
-                                        <Button size="small" icon={<ReloadOutlined />} onClick={loadHistory} loading={historyLoading}>
-                                            刷新
-                                        </Button>
-                                        <Typography.Text type="secondary">这个工作流的运行记录（来自生成日志）</Typography.Text>
-                                    </Space>
-                                    <Table<GenerationLog>
-                                        size="small"
-                                        rowKey="id"
-                                        loading={historyLoading}
-                                        dataSource={history}
-                                        pagination={{ pageSize: 10, hideOnSinglePage: true }}
-                                        columns={[
-                                            { title: "时间", dataIndex: "createdAt", width: 170, render: (value: string) => <Typography.Text type="secondary">{value?.replace("T", " ").slice(0, 19)}</Typography.Text> },
-                                            { title: "状态", dataIndex: "status", width: 100, render: (value: string) => <Tag color={value === "success" ? "green" : value === "failed" ? "red" : "blue"}>{value}</Tag> },
-                                            { title: "提示词", dataIndex: "prompt", ellipsis: true, render: (value: string | null) => value ?? "—" },
-                                            { title: "错误", dataIndex: "error", ellipsis: true, render: (value: string | null) => (value ? <Typography.Text type="danger">{value}</Typography.Text> : "—") },
-                                            {
-                                                title: "产物",
-                                                width: 140,
-                                                render: (_, row) => {
-                                                    const outputs = (row.outputs ?? []).filter((output) => output.url);
-                                                    if (!outputs.length) return "—";
-                                                    return (
-                                                        <Space size={6} wrap>
-                                                            {outputs.slice(0, 4).map((output, index) => {
-                                                                const url = mediaUrl(output.url);
-                                                                const video = /\.(mp4|webm|mov|m4v|mkv)$/i.test(output.url);
-                                                                return (
-                                                                    <a key={`${row.id}-${index}`} href={url} target="_blank" rel="noreferrer" title={output.url}>
-                                                                        {video ? (
-                                                                            <video src={url} className="cover-thumb" muted playsInline preload="metadata" />
-                                                                        ) : (
-                                                                            <img src={url} className="cover-thumb" loading="lazy" alt="" />
-                                                                        )}
-                                                                    </a>
-                                                                );
-                                                            })}
-                                                            {outputs.length > 4 ? <Typography.Text type="secondary">+{outputs.length - 4}</Typography.Text> : null}
-                                                        </Space>
-                                                    );
-                                                },
-                                            },
-                                        ]}
-                                    />
-                                </Space>
-                            ),
-                        },
-                    ]}
+                            children: <HistorySection history={history} historyLoading={historyLoading} loadHistory={loadHistory} />,
+                        },                    ]}
                 />
             </Card>
 

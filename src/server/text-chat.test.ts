@@ -94,10 +94,40 @@ async function boot() {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "comfyui2api-text-"));
     const upstream = await startFakeUpstream();
     const engine = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: upstream.url });
+    // 这些用例验的是「暴露时的行为」；默认不暴露，测试夹具显式打开。
+    engine.settings.set("text.exposeModels", true);
     const server = createEngineServer(engine, { token: "secret", syncTimeoutMs: 5_000 });
     const base = await listen(server);
     return { root, upstream, engine, server, base, call: api(base, "secret") };
 }
+
+test("文字模型默认不对外暴露；显式打开才进 /v1/models，内部转发不受影响", async () => {
+    const ctx = await boot();
+    try {
+        ctx.engine.settings.set("text.exposeModels", false);
+        const created = await ctx.call("/api/text-channels", {
+            method: "POST",
+            body: JSON.stringify({ name: "内部上游", baseUrl: ctx.upstream.url, apiKey: "sk-test-1234", models: ["mock-text-1"] }),
+        });
+        assert.equal(created.status, 201);
+
+        const models = (await (await ctx.call("/v1/models")).json()) as { data: Array<{ id: string }> };
+        assert.equal(models.data.some((item) => item.id === "mock-text-1"), false, "默认不该在 /v1/models 里出现文字模型");
+        const detail = await ctx.call("/v1/models/mock-text-1");
+        assert.equal(detail.status, 404, "默认也不该能查到文字模型详情");
+
+        const channels = (await (await ctx.call("/api/text-channels")).json()) as { data: Array<{ name: string; models: string[] }> };
+        assert.equal(channels.data[0]?.name, "内部上游", "配置仍在，只是不对外暴露");
+        const response = await ctx.call("/v1/chat/completions", {
+            method: "POST",
+            body: JSON.stringify({ model: "mock-text-1", messages: [{ role: "user", content: "hi" }] }),
+        });
+        assert.equal(response.status, 200, "显式调用仍可用（引擎内部提示词编译依赖它）");
+    } finally {
+        ctx.server.close();
+        await ctx.upstream.close();
+    }
+});
 
 test("文字模型：接入渠道、拉模型、/v1/models 暴露 capability=text", async () => {
     const ctx = await boot();

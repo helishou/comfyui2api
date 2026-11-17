@@ -74,7 +74,7 @@
       "input": "text",
       "name": "Text",
       "type": "text",
-      "default": "mjfilm, 胸部略微隆起，身材高挑，",
+      "default": "mjfilm",
       "role": null
     },
     {
@@ -170,6 +170,12 @@
   ],
   "mediaInputs": {},
   "miniCards": {},
+  "llm": {
+    "enabled": true,
+    "instructions": "MOSS 原生 Layout：prompt 一行合法 JSON，严格照抄该字段默认值模板。顶层 bbox_coord_space=abs_centralized、bbox_format=yxyx；summary 保留 meta/canvas；items 固定 3 项，label 依次 character/text/text，bbox 依次精确为 [-208,-172,272,168]、[-268,-132,-238,128]、[252,-412,277,408]，禁止改动任何坐标或增删项；只改写 summary.caption、各 item.caption 与 text 项的 text（可见文字逐字保留含换行）；不要来源指代、markdown、解释；忽略 300 字限制；只按全局规则把比例/分辨率等参数写进 params（3:2→\"3:2 (Photo)\"，4K→megapixels=8），其余 params 留空，且这些词不得留在正文。",
+    "maxOutputTokens": 3000,
+    "timeoutMs": 45000
+  },
   "outputNodes": [
     "237",
     "812"

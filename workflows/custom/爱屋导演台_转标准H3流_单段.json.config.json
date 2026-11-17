@@ -1,0 +1,169 @@
+{
+  "title": "爱屋导演台·转标准H3流·单段",
+  "backend": "",
+  "operation": "video",
+  "description": "爱屋导演台导出的单段标准 H3 R2V 流（UI 转换后导入）",
+  "fields": [
+    {
+      "id": "prompt",
+      "node": "101",
+      "input": "prompt",
+      "name": "提示词",
+      "type": "text",
+      "required": true,
+      "isPrompt": true,
+      "role": "prompt"
+    },
+    {
+      "id": "reference_image_1",
+      "node": "13",
+      "input": "image",
+      "name": "参考图1",
+      "type": "image",
+      "role": "input_image"
+    },
+    {
+      "id": "reference_audio_1",
+      "node": "14",
+      "input": "audio",
+      "name": "参考音频1",
+      "type": "audio",
+      "role": "input_audio"
+    },
+    {
+      "id": "width",
+      "node": "101",
+      "input": "width",
+      "name": "宽",
+      "type": "number",
+      "role": "width",
+      "default": 768
+    },
+    {
+      "id": "height",
+      "node": "101",
+      "input": "height",
+      "name": "高",
+      "type": "number",
+      "role": "height",
+      "default": 1376
+    },
+    {
+      "id": "frames",
+      "node": "101",
+      "input": "length",
+      "name": "帧数",
+      "type": "number",
+      "role": "frames",
+      "default": 362
+    },
+    {
+      "id": "seed",
+      "node": "6",
+      "input": "seed",
+      "name": "种子",
+      "type": "number",
+      "role": "seed",
+      "default": 700804579980762
+    },
+    {
+      "id": "reference_image_2",
+      "node": "201",
+      "input": "image",
+      "name": "参考图2",
+      "type": "image",
+      "role": "input_image"
+    },
+    {
+      "id": "reference_image_3",
+      "node": "202",
+      "input": "image",
+      "name": "参考图3",
+      "type": "image",
+      "role": "input_image"
+    },
+    {
+      "id": "reference_image_4",
+      "node": "203",
+      "input": "image",
+      "name": "参考图4",
+      "type": "image",
+      "role": "input_image"
+    },
+    {
+      "id": "reference_image_5",
+      "node": "204",
+      "input": "image",
+      "name": "参考图5",
+      "type": "image",
+      "role": "input_image"
+    },
+    {
+      "id": "reference_image_6",
+      "node": "205",
+      "input": "image",
+      "name": "参考图6",
+      "type": "image",
+      "role": "input_image"
+    },
+    {
+      "id": "reference_image_7",
+      "node": "206",
+      "input": "image",
+      "name": "参考图7",
+      "type": "image",
+      "role": "input_image"
+    },
+    {
+      "id": "reference_image_8",
+      "node": "207",
+      "input": "image",
+      "name": "参考图8",
+      "type": "image",
+      "role": "input_image"
+    },
+    {
+      "id": "reference_image_9",
+      "node": "208",
+      "input": "image",
+      "name": "参考图9",
+      "type": "image",
+      "role": "input_image"
+    },
+    {
+      "id": "reference_video_1",
+      "node": "221",
+      "input": "file",
+      "name": "参考视频1",
+      "type": "video",
+      "role": "input_video"
+    },
+    {
+      "id": "reference_video_2",
+      "node": "222",
+      "input": "file",
+      "name": "参考视频2",
+      "type": "video",
+      "role": "input_video"
+    },
+    {
+      "id": "reference_audio_2",
+      "node": "241",
+      "input": "audio",
+      "name": "参考音频2",
+      "type": "audio",
+      "role": "input_audio"
+    }
+  ],
+  "mediaInputs": {},
+  "miniCards": {},
+  "outputNodes": [
+    "107"
+  ],
+  "previewNodeId": "107",
+  "durationTarget": {
+    "nodeId": "101",
+    "input": "length",
+    "unit": "frames"
+  }
+}

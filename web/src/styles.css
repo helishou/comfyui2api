@@ -3,11 +3,22 @@
     --bg: #0f1216;
     --panel: #161a21;
     --panel-2: #1b202a;
+    --surface-raised: #1e2430;
     --border: #232936;
     --border-soft: #1d222c;
     --text: #e6e9ef;
+    --text-secondary: #a8b1c0;
     --muted: #98a1b0;
     --accent: #5aa9ff;
+    --brand: #8b7cff;
+    --brand-soft: rgba(139, 124, 255, 0.16);
+    --success: #4ade80;
+    --warning: #fbbf24;
+    --danger: #f87171;
+    --space-1: 4px;
+    --space-2: 8px;
+    --space-3: 12px;
+    --space-4: 16px;
 }
 
 html,
@@ -53,8 +64,8 @@ body {
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 0 10px rgba(90, 169, 255, 0.7);
+    background: linear-gradient(135deg, var(--accent), var(--brand));
+    box-shadow: 0 0 12px rgba(139, 124, 255, 0.75);
 }
 .status-pill {
     display: inline-flex;
@@ -98,8 +109,8 @@ body {
     background: rgba(255, 255, 255, 0.04) !important;
 }
 .engine-sider .ant-menu-item-selected {
-    background: rgba(90, 169, 255, 0.14) !important;
-    color: #cfe6ff !important;
+    background: var(--brand-soft) !important;
+    color: #d9d3ff !important;
     font-weight: 500;
 }
 
@@ -136,6 +147,7 @@ body {
     border: 1px solid var(--border);
     border-radius: 10px;
     overflow: hidden;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.02);
 }
 .card-toolbar {
     display: flex;
@@ -531,18 +543,8 @@ pre.engine-json {
 
 .stat-row {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
     gap: 10px;
-}
-@media (max-width: 1024px) {
-    .stat-row {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-}
-@media (max-width: 560px) {
-    .stat-row {
-        grid-template-columns: minmax(0, 1fr);
-    }
 }
 .stat-card {
     border: 1px solid #2c3444;
@@ -571,6 +573,12 @@ pre.engine-json {
     border-radius: 10px;
     padding: 10px 12px;
 }
+.logs-toolbar {
+    position: sticky;
+    top: -20px;
+    z-index: 5;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
 
 .mono-inline {
     font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
@@ -595,6 +603,36 @@ pre.engine-json {
     display: block;
 }
 
+/* 视频产物：首帧缩略图 + 播放角标（日志表格） */
+.log-thumb-video {
+    position: relative;
+    display: block;
+    line-height: 0;
+}
+.log-thumb-video video {
+    background: #000;
+}
+.log-thumb-badge {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-size: 13px;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
+    background: radial-gradient(circle, rgba(0, 0, 0, 0.35), transparent 65%);
+    pointer-events: none;
+}
+.log-thumb-audio {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-secondary, #9aa0a6);
+    font-size: 18px;
+    background: rgba(148, 163, 184, 0.12);
+}
+
 .drawer-outputs {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
@@ -605,6 +643,20 @@ pre.engine-json {
     border-radius: 8px;
     border: 1px solid var(--border);
     display: block;
+}
+.drawer-outputs img.drawer-output,
+.drawer-outputs video.drawer-output {
+    width: 100%;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    display: block;
+    background: #000;
+}
+.drawer-outputs .log-thumb-audio.drawer-output {
+    width: 100%;
+    height: 96px;
+    font-size: 26px;
+    border-radius: 8px;
 }
 
 pre.engine-json-error {
@@ -626,7 +678,14 @@ pre.engine-json-error {
 }
 .ant-btn:disabled,
 .ant-btn[disabled] {
-    opacity: 0.45;
+    opacity: 0.72;
+    color: var(--text-secondary) !important;
+}
+.ant-btn:focus-visible,
+.ant-input:focus-visible,
+.ant-select-focused .ant-select-selector {
+    outline: 2px solid var(--brand);
+    outline-offset: 1px;
 }
 .ant-segmented {
     background: #131820;
@@ -658,6 +717,72 @@ pre.engine-json-error {
     background: rgba(90, 169, 255, 0.06) !important;
 }
 
+/* 表头永远单行：窄列应该横向滚动/省略，而不是把「文件名」拆成竖排单字。 */
+.ant-table-wrapper .ant-table-thead > tr > th,
+.ant-table-wrapper .ant-table-thead > tr > th .ant-table-column-title {
+    white-space: nowrap !important;
+}
+.ant-table-wrapper .ant-table-tbody > tr > td {
+    vertical-align: middle !important;
+}
+.ant-table-wrapper .ant-table-thead > tr > th {
+    line-height: 1.4 !important;
+}
+
+/* 省略列内部元素必须自己裁剪，否则长文本会盖到固定列底下。 */
+.ant-table-wrapper .ant-table-cell-ellipsis > *,
+.ant-table-wrapper .ant-table-cell-ellipsis .ant-typography {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+/* 固定右侧列必须有不透明底色，否则左边的长文本会透过来。 */
+.ant-table-wrapper .ant-table-cell-fix-end,
+.ant-table-wrapper .ant-table-cell-fix-right {
+    background: var(--panel) !important;
+}
+.ant-table-wrapper .ant-table-tbody > tr:nth-child(even) .ant-table-cell-fix-end,
+.ant-table-wrapper .ant-table-tbody > tr:nth-child(even) .ant-table-cell-fix-right {
+    background: #191d25 !important;
+}
+.ant-table-wrapper .ant-table-tbody > tr:hover .ant-table-cell-fix-end,
+.ant-table-wrapper .ant-table-tbody > tr:hover .ant-table-cell-fix-right,
+.ant-table-wrapper .ant-table-tbody > tr.row-active .ant-table-cell-fix-end,
+.ant-table-wrapper .ant-table-tbody > tr.row-active .ant-table-cell-fix-right {
+    background: #1d2531 !important;
+}
+
+/* 表格表头拖动把手 */
+.ant-table-wrapper .ant-table-thead > tr > th {
+    position: relative;
+}
+.col-resizer {
+    position: absolute;
+    right: -3px;
+    top: 0;
+    bottom: 0;
+    width: 7px;
+    cursor: col-resize;
+    z-index: 3;
+}
+.col-resizer:hover,
+.col-resizer:active {
+    background: var(--brand);
+    opacity: 0.45;
+}
+
+/* 密度切换 */
+html[data-density="compact"] .engine-content { padding: 12px 14px 18px; }
+html[data-density="compact"] .page,
+html[data-density="compact"] .engine-page { gap: 8px; }
+html[data-density="compact"] .ant-table-wrapper .ant-table-tbody > tr > td { padding-top: 4px !important; padding-bottom: 4px !important; }
+html[data-density="compact"] .panel,
+html[data-density="compact"] .stat-card { padding: 9px 11px; }
+html[data-density="compact"] .card-toolbar,
+html[data-density="compact"] .toolbar-card { padding: 7px 10px; }
+
 .ant-table-wrapper .ant-table-tbody > tr:nth-child(even) > td {
     background: rgba(255, 255, 255, 0.015);
 }
@@ -666,6 +791,6 @@ pre.engine-json-error {
 }
 
 .stat-card.is-alert {
-    border-color: rgba(248, 113, 113, 0.35);
-    background: linear-gradient(180deg, rgba(60, 26, 26, 0.75), rgba(32, 20, 22, 0.9));
+    border-color: rgba(248, 113, 113, 0.45);
+    background: linear-gradient(180deg, #21232c, #1a1f28);
 }

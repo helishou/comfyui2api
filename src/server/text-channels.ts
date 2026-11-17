@@ -58,6 +58,16 @@ export type TextModelView = {
 };
 
 const SETTING_KEY = "text.channels";
+/** 文字模型是否出现在 /v1/models 对外目录里。默认不暴露：引擎的对面只该看到生图/视频/音频工作流。 */
+const EXPOSE_SETTING_KEY = "text.exposeModels";
+
+export function textModelsExposed(engine: Engine): boolean {
+    return engine.settings.get(EXPOSE_SETTING_KEY) === true;
+}
+
+export function setTextModelsExposed(engine: Engine, exposed: boolean): void {
+    engine.settings.set(EXPOSE_SETTING_KEY, exposed);
+}
 
 function nowIso(): string {
     return new Date().toISOString();

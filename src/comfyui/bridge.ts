@@ -1,4 +1,5 @@
 import { comfyWorkflowSwitch } from "./workflow-switch.js";
+import { observeComfyOfflineRecovery, resolveComfyOfflineGraceMs, resolveComfyOfflinePollMs } from "./offline-recovery.js";
 import { ComfyExecutionClock, comfyTimeoutMessage, readComfyQueueState, resolveComfyTimeoutMs } from "./execution-clock.js";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -388,6 +389,29 @@ export class ComfyUiBackend {
      * 就用 task_events 里 "submitted" 事件记录的 promptId 重新挂一个 /history 观察循环，
      * 任务真正跑完后照常回写结果，前端轮询方（已加重试）无需感知重启。
      */
+    /**
+     * 失败/取消后按 clientId 把仍在 ComfyUI 里的同一次执行接回来。
+     * 用于"引擎判失败，但 ComfyUI 其实还在跑或已跑完"的补救：不重新提交、不重新加载模型。
+     */
+    async reclaim(id: string): Promise<{ status: "running" | "noop"; promptId?: string }> {
+        const task = this.deps.tasks.get(id);
+        if (!task) throw Object.assign(new Error(`任务不存在：${id}`), { code: "TASK_NOT_FOUND" });
+        if (task.status !== "failed" && task.status !== "cancelled") return { status: "noop" };
+        const events = this.deps.tasks.events(id);
+        const comfyUrl = this.comfyExecutions.get(id)?.url || String(events.find((event) => event.type === "h3_queued")?.payload?.comfyUrl || this.url);
+        let promptId: string | undefined;
+        try {
+            promptId = await findComfyPromptByClientId(comfyUrl, id, AbortSignal.timeout(20_000));
+        } catch (error) {
+            throw Object.assign(new Error(`ComfyUI 不可用，暂时无法回捞：${error instanceof Error ? error.message : String(error)}`), { code: "COMFY_UNAVAILABLE" });
+        }
+        if (!promptId) throw Object.assign(new Error(`ComfyUI 的 /queue 与 /history 里都没有本任务（clientId=${id}）；这次执行没有产出，可直接重跑。`), { code: "NOT_RECLAIMABLE" });
+        this.updateTask(id, { status: "running", progress: 0.05, error: null });
+        this.deps.tasks.addEvent(id, "submitted", { promptId, reclaimed: true });
+        this.resume(id);
+        return { status: "running", promptId };
+    }
+
     resume(id: string) {
         const task = this.deps.tasks.get(id);
         if (!task || !["queued", "running"].includes(task.status) || this.comfyExecutions.has(id) || this.resuming.has(id)) return;
@@ -420,6 +444,37 @@ export class ComfyUiBackend {
 
     /** unknown 的收敛宽限：提交是毫秒级往返，超过这个窗口仍查不到就说明这次提交没落地。 */
     private static readonly UNKNOWN_RECONCILE_GRACE_MS = 60_000;
+
+    /**
+     * ComfyUI 掉线（进程重启、被 OOM 杀掉、网络瞬断）时的观察窗口。
+     * 之前 `/history` 一返回 unavailable 就立刻判失败，导致"ComfyUI 其实还在跑/已完成、
+     * 只是这一刻连不上"被记成失败；这里先按 clientId 观察一段时间，能接回来就继续等结果。
+     * 窗口与间隔可用 `COMFY_OFFLINE_GRACE_MS`（默认 90s，10s~10min）与
+     * `COMFY_OFFLINE_POLL_MS`（默认 5s，1s~30s）覆盖。
+     */
+    private offlineGraceMs() { return resolveComfyOfflineGraceMs(process.env.COMFY_OFFLINE_GRACE_MS); }
+
+    private offlinePollMs() { return resolveComfyOfflinePollMs(process.env.COMFY_OFFLINE_POLL_MS); }
+
+    /**
+     * 掉线期间按 clientId 复查 ComfyUI：
+     * - reclaimed：恢复后仍能按 clientId 找到同一次执行，继续观察结果；
+     * - gone：ComfyUI 回来了但队列/history 里没有本任务（重启清空了队列），本次没有产出；
+     * - unavailable：整个窗口都没恢复。
+     */
+    private async awaitComfyOfflineRecovery(comfyUrl: string, taskId: string, promptId: string, signal: AbortSignal): Promise<{ kind: "reclaimed" | "gone" | "unavailable"; promptId?: string }> {
+        const outcome = await observeComfyOfflineRecovery({
+            clientId: taskId,
+            promptId,
+            signal,
+            graceMs: this.offlineGraceMs(),
+            pollMs: this.offlinePollMs(),
+            probe: (clientId, probeSignal) => findComfyPromptByClientId(comfyUrl, clientId, probeSignal),
+            onOffline: ({ graceMs }) => this.deps.tasks.addEvent(taskId, "comfy_offline", { promptId, comfyUrl, graceMs }),
+            onReclaimed: ({ promptId: reclaimedId, waitedMs }) => this.deps.tasks.addEvent(taskId, "comfy_reclaimed", { promptId: reclaimedId, waitedMs }),
+        });
+        return outcome.kind === "reclaimed" ? { kind: "reclaimed", promptId: outcome.promptId } : { kind: outcome.kind };
+    }
 
     /**
      * unknown 的可证明收敛。
@@ -470,7 +525,12 @@ export class ComfyUiBackend {
             await new Promise((resolve) => setTimeout(resolve, 2000));
             try {
                 const read = await readComfyHistory(comfyUrl, promptId, controller.signal);
-                if (read.kind === "unavailable") throw new ComfyUnavailableError(promptId, read.code);
+                if (read.kind === "unavailable") {
+                    const recovered = await this.awaitComfyOfflineRecovery(comfyUrl, taskId, promptId, controller.signal);
+                    if (recovered.kind === "reclaimed") continue;
+                    if (recovered.kind === "gone") throw new Error(`ComfyUI 已重启，队列与 history 中都找不到本任务（promptId=${promptId}）；本次未产出任何媒体，可直接重跑。`);
+                    throw new ComfyUnavailableError(promptId, read.code);
+                }
                 if (read.kind === "history") {
                     const item = exactHistoryEntry(read.history, promptId);
                     const statusStr = item?.status?.status_str;
@@ -845,7 +905,17 @@ export class ComfyUiBackend {
                 }
                 const historyRead = await readComfyHistory(comfyUrl, body.prompt_id, controller.signal);
                 if (historyRead.kind === "unavailable") {
+                    // ComfyUI 可能只是重启/瞬断：先按 clientId 观察一段时间再决定失败，
+                    // 否则"跑完了但此刻连不上"会被记成失败，重跑又要再加载一遍大模型。
+                    const recovered = await this.awaitComfyOfflineRecovery(comfyUrl, task.id, body.prompt_id, controller.signal);
+                    if (recovered.kind === "reclaimed") {
+                        missingHistoryCount = 0;
+                        consecutiveMissingInQueue = 0;
+                        await new Promise((resolve) => setTimeout(resolve, 1500));
+                        continue;
+                    }
                     closeWs();
+                    if (recovered.kind === "gone") throw new Error(`ComfyUI 已重启，队列与 history 中都找不到本任务（clientId=${task.id}，promptId=${body.prompt_id}）；本次未产出任何媒体，可直接重跑。`);
                     throw new ComfyUnavailableError(body.prompt_id, historyRead.code);
                 }
                 if (historyRead.kind === "history") {

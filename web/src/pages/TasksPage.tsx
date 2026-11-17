@@ -1,8 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
-import { App as AntApp, Button, Progress, Space, Table, Tag, Typography } from "antd";
-import { ReloadOutlined } from "@ant-design/icons";
+import { PrefTable } from "../components/PrefTable";
+import { App as AntApp, Button, Progress, Space, Table, Tag, Tooltip, Typography } from "antd";
+import { CopyOutlined, ReloadOutlined } from "@ant-design/icons";
 
 import { api, mediaUrl, type TaskSummary } from "../api";
+
+const STATUS_LABEL: Record<string, string> = {
+    succeeded: "成功",
+    failed: "失败",
+    cancelled: "已取消",
+    running: "运行中",
+    queued: "排队中",
+};
+const STATUS_COLOR: Record<string, string> = {
+    succeeded: "green",
+    failed: "red",
+    cancelled: "orange",
+    running: "processing",
+    queued: "blue",
+};
 
 export function TasksPage() {
     const { message } = AntApp.useApp();
@@ -55,25 +71,63 @@ export function TasksPage() {
                     <div className="stat-value">{rows.length}</div>
                 </div>
             </div>
-            <Table<TaskSummary>
+            <PrefTable<TaskSummary> tableKey="taskspage-1"
                 size="small"
                 rowKey="id"
                 loading={loading}
                 dataSource={rows}
+                scroll={{ x: 1110 }}
+                tableLayout="fixed"
                 pagination={{ pageSize: 20, hideOnSinglePage: true }}
                 columns={[
-                    { title: "任务", dataIndex: "id", width: 110, render: (id: string) => <Typography.Text type="secondary">{id.slice(0, 8)}</Typography.Text> },
-                    { title: "工作流", dataIndex: "model", render: (model: string | null | undefined) => model ?? "—" },
+                    {
+                        title: "任务",
+                        dataIndex: "id",
+                        width: 120,
+                        render: (id: string) => (
+                            <Tooltip title={<span style={{ whiteSpace: "pre-wrap" }}>{id}</span>}>
+                                <Typography.Text copyable={{ text: id, icon: <CopyOutlined />, tooltips: false }} style={{ fontSize: 11 }}>
+                                    {id.slice(0, 8)}
+                                </Typography.Text>
+                            </Tooltip>
+                        ),
+                    },
+                    {
+                        title: "工作流",
+                        dataIndex: "model",
+                        width: 180,
+                        ellipsis: true,
+                        render: (model: string | null | undefined) => model ?? "—",
+                    },
                     {
                         title: "状态",
                         dataIndex: "status",
                         width: 110,
-                        render: (status: string) => <Tag color={status === "succeeded" ? "green" : status === "failed" ? "red" : status === "cancelled" ? "orange" : "blue"}>{status}</Tag>,
+                        render: (status: string) => (
+                            <Tag color={STATUS_COLOR[status] ?? "blue"}>{STATUS_LABEL[status] ?? status}</Tag>
+                        ),
                     },
                     { title: "进度", width: 140, render: (_, row) => <Progress percent={Math.round((row.progress ?? 0) * 100)} size="small" /> },
-                    { title: "错误", dataIndex: "error", render: (error: string | null | undefined) => (error ? <Typography.Text type="danger">{error}</Typography.Text> : "—") },
+                    {
+                        title: "错误",
+                        dataIndex: "error",
+                        width: 220,
+                        ellipsis: true,
+                        render: (error: string | null | undefined) =>
+                            error ? (
+                                <Tooltip title={<pre style={{ whiteSpace: "pre-wrap", margin: 0, maxHeight: 320, overflow: "auto" }}>{error}</pre>}>
+                                    <Typography.Text type="danger" copyable={{ text: error, icon: <CopyOutlined />, tooltips: false }}>
+                                        {error.split("\n")[0].slice(0, 80)}
+                                    </Typography.Text>
+                                </Tooltip>
+                            ) : (
+                                "—"
+                            ),
+                    },
                     {
                         title: "产物",
+                        dataIndex: "media",
+                        width: 260,
                         render: (_, row) =>
                             (row.media ?? []).length ? (
                                 <Space wrap size={4}>

@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
-import { extractJson, sanitizeParams, stripLoraTriggers } from "./llm.js";
+import { clearCompileCache, compilePrompt, extractJson, sanitizeParams, stripLoraTriggers } from "./llm.js";
 
 /**
  * LLM 前置解析：假文字上游按 system 提示词回固定 JSON，
@@ -217,6 +217,7 @@ test("开启 LLM：生成请求带优化提示词与字段值，dry_run 能预�
 
         const upstreamCall = ctx.upstream.calls.at(-1);
         assert.match(upstreamCall?.system ?? "", /只输出一个 JSON 对象/, "system 要约束输出 JSON");
+        assert.match(upstreamCall?.system ?? "", /画幅比例|aspect_ratio/, "内置规则必须让用户写的 3:2 / 4K 走字段而不是留在提示词里");
         assert.match(upstreamCall?.user ?? "", /可用字段/, "要把字段清单喂给模型");
     } finally {
         ctx.server.close();
@@ -299,6 +300,75 @@ test("LLM 分析字段：先预览再应用，编造的节点会被丢掉", asyn
         assert.equal(appliedBody.applied, true);
         assert.equal(appliedBody.added, 0, "311.text / 5.seed 已经配过，不该重复加");
         assert.equal(appliedBody.fieldCount, 3);
+    } finally {
+        ctx.server.close();
+        await ctx.upstream.close();
+    }
+});
+
+test("前置解析缓存：指令变化要重编译，命中缓存的 ms 归零", async () => {
+    const ctx = await boot();
+    try {
+        clearCompileCache();
+        const config = ctx.engine.workflows.getConfig(WORKFLOW);
+        assert.ok(config, "测试夹具工作流配置必须存在");
+        const llm = { enabled: true, model: "mock-llm", instructions: "第一版指令" };
+        const first = await compilePrompt(ctx.engine, { config, llm, prompt: "一只猫", workflow: WORKFLOW });
+        assert.equal(first.llm?.cached, false);
+        const same = await compilePrompt(ctx.engine, { config, llm, prompt: "一只猫", workflow: WORKFLOW });
+        assert.equal(same.llm?.cached, true, "相同输入应命中缓存");
+        assert.equal(same.llm?.ms, 0, "命中缓存不能虚报上次的上游耗时");
+        const calls = ctx.upstream.calls.length;
+        await compilePrompt(ctx.engine, { config, llm: { ...llm, instructions: "第二版指令" }, prompt: "一只猫", workflow: WORKFLOW });
+        assert.equal(ctx.upstream.calls.length, calls + 1, "指令变了必须重新打上游");
+    } finally {
+        clearCompileCache();
+        ctx.server.close();
+        await ctx.upstream.close();
+    }
+});
+
+test("调试 mock 打开时前置解析不再打真实文字上游", async () => {
+    const ctx = await boot();
+    try {
+        const on = await ctx.call(`/api/workflows/${encodeURIComponent(WORKFLOW)}/llm`, {
+            method: "PUT",
+            body: JSON.stringify({ enabled: true, model: "mock-llm" }),
+        });
+        assert.equal(on.status, 200);
+        const debug = await ctx.call("/api/debug", { method: "PUT", body: JSON.stringify({ enabled: true }) });
+        assert.equal(debug.status, 200);
+        const before = ctx.upstream.calls.length;
+        const response = await ctx.call("/v1/images/generations", {
+            method: "POST",
+            body: JSON.stringify({ model: WORKFLOW, prompt: "一只猫在晒太阳", size: "512x512" }),
+        });
+        assert.equal(response.status, 200);
+        const body = (await response.json()) as { mock?: boolean };
+        assert.equal(body.mock, true, "mock 模式下产物必须是假的");
+        assert.equal(ctx.upstream.calls.length, before, "mock 模式下前置解析不得打真实文字渠道");
+    } finally {
+        ctx.server.close();
+        await ctx.upstream.close();
+    }
+});
+
+test("试跑解析回参按字段显示名给出 params，compiled 里仍保留 id", async () => {
+    const ctx = await boot();
+    try {
+        const response = await ctx.call(`/api/workflows/${encodeURIComponent(WORKFLOW)}/llm/preview`, {
+            method: "POST",
+            body: JSON.stringify({ prompt: "一只猫", model: "mock-llm" }),
+        });
+        assert.equal(response.status, 200);
+        const body = (await response.json()) as {
+            compiled: { params: Record<string, unknown> };
+            paramsByDisplayName: Record<string, unknown>;
+        };
+        assert.equal(body.compiled.params.seed, 42, "执行链路用的 compiled.params 不能改 key");
+        assert.equal(body.paramsByDisplayName["种子"], 42);
+        assert.equal(body.paramsByDisplayName["步数"], 8);
+        assert.equal("seed" in body.paramsByDisplayName, false, "展示层不应出现字段 id");
     } finally {
         ctx.server.close();
         await ctx.upstream.close();

@@ -2,7 +2,27 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { redactInlineMedia } from "../runtime/redact-inline-media.js";
-import { injectParams, removeEmptyMediaNodes, validatePromptGraph } from "./executor.js";
+import { injectParams, removeEmptyMediaNodes, resolveOptionalManualSigmas, validatePromptGraph } from "./executor.js";
+
+test("展开流可选自定义 Sigma：留空回退调度器，填写则归一化落图", () => {
+    const graph: Record<string, any> = {
+        nf_scheduler: { class_type: "BasicScheduler", inputs: { steps: 8 } },
+        nf_sigma_custom: { class_type: "ManualSigmas", inputs: { sigmas: "" }, _meta: { fallbackSigmaLink: ["nf_scheduler", 0] } },
+        nf_sample: { class_type: "SamplerCustomAdvanced", inputs: { sigmas: ["nf_sigma_custom", 0] } },
+    };
+    const empty = JSON.parse(JSON.stringify(graph));
+    resolveOptionalManualSigmas(empty);
+    assert.equal(Object.hasOwn(empty, "nf_sigma_custom"), false);
+    assert.deepEqual(empty.nf_sample.inputs.sigmas, ["nf_scheduler", 0]);
+
+    const filled = injectParams(JSON.parse(JSON.stringify(graph)), { nf_sigma_custom: { sigmas: "1.0, 0.5, 0" } });
+    resolveOptionalManualSigmas(filled);
+    assert.equal((filled.nf_sigma_custom as any).inputs.sigmas, "1, 0.5, 0");
+    assert.deepEqual((filled.nf_sample as any).inputs.sigmas, ["nf_sigma_custom", 0]);
+
+    const bad = injectParams(JSON.parse(JSON.stringify(graph)), { nf_sigma_custom: { sigmas: "1, 0.5" } });
+    assert.throws(() => resolveOptionalManualSigmas(bad), /必须以 0 结尾/);
+});
 
 test("原生 H3 未提供的可选媒体保留合法 COMBO 空值，不让必填槽位消失", () => {
     const source = { h3: { class_type: "NanFengH3MultiReferenceGeneratorV15", inputs: { 图片1: "first.png", 图片2: "未选择", 视频1: "未选择", 音频1: "未选择", 提示词: "test" } }, image: { class_type: "LoadImage", inputs: { image: "stale.png" } } };
@@ -108,4 +128,32 @@ test("空音频接到非可选输入时保留加载器，交回 ComfyUI 报缺�
     const prepared = removeEmptyMediaNodes(graph, fields, {});
     assert.ok(prepared["48"]);
     assert.ok(prepared["364"]);
+});
+
+test("展开流 Sigma：空白回退、非法序列报错、科学计数归一化、多消费者改接、无 fallback 不误伤", () => {
+    const graph = () => ({
+        nf_scheduler: { class_type: "BasicScheduler", inputs: { steps: 8 } },
+        nf_sigma_custom: { class_type: "ManualSigmas", inputs: { sigmas: "" }, _meta: { fallbackSigmaLink: ["nf_scheduler", 0] } },
+        nf_sample: { class_type: "SamplerCustomAdvanced", inputs: { sigmas: ["nf_sigma_custom", 0] } },
+        nf_sample_2: { class_type: "SamplerCustomAdvanced", inputs: { sigmas: ["nf_sigma_custom", 0] } },
+    });
+    const whitespace = injectParams(graph(), { nf_sigma_custom: { sigmas: "   \n " } });
+    resolveOptionalManualSigmas(whitespace);
+    assert.equal(Object.hasOwn(whitespace, "nf_sigma_custom"), false);
+    assert.deepEqual(whitespace.nf_sample.inputs.sigmas, ["nf_scheduler", 0]);
+    assert.deepEqual(whitespace.nf_sample_2.inputs.sigmas, ["nf_scheduler", 0], "所有消费者都要改接");
+
+    for (const bad of ["0", "abc", "1, 0.5"]) {
+        const value = injectParams(graph(), { nf_sigma_custom: { sigmas: bad } });
+        assert.throws(() => resolveOptionalManualSigmas(value), bad === "1, 0.5" ? /必须以 0 结尾/ : /至少要两个数值/);
+    }
+
+    const scientific = injectParams(graph(), { nf_sigma_custom: { sigmas: "1e0, 5e-1, 0" } });
+    resolveOptionalManualSigmas(scientific);
+    assert.equal((scientific.nf_sigma_custom as any).inputs.sigmas, "1, 0.5, 0");
+    assert.deepEqual((scientific.nf_sample.inputs.sigmas), ["nf_sigma_custom", 0], "填写时消费者保持指向手动节点");
+
+    const noFallback = { nf_sigma_custom: { class_type: "ManualSigmas", inputs: { sigmas: "" } } } as any;
+    resolveOptionalManualSigmas(noFallback);
+    assert.equal(Object.hasOwn(noFallback, "nf_sigma_custom"), true, "没有 fallback 元数据的节点不应被剪掉");
 });

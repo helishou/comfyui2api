@@ -14,8 +14,9 @@ import crypto from "node:crypto";
 import type { Engine } from "./engine.js";
 import type { WorkflowConfig, WorkflowField, WorkflowLlmConfig } from "../contracts.js";
 import { STANDARD_ROLES } from "../workflows/standard-fields.js";
-import { resolveTextModel, forwardChat, textModelViews, applyReasoningEffort } from "./text-channels.js";
+import { resolveTextModel, forwardChat, textModelViews, applyReasoningEffort, normalizeEffort } from "./text-channels.js";
 import { isLoraStrengthField, LORA_DEFAULT_STRENGTH, stripLoraTriggers } from "../workflows/lora-fields.js";
+import type { OmniCandidate, InputScenario } from "../models/registry.js";
 
 // 测试与调用方从 llm 侧拿同一套语义（实现在 workflows/lora-fields，执行器也要用）
 export { stripLoraTriggers };
@@ -24,6 +25,8 @@ export type LlmSettings = {
     /** 不指定模型时用哪个（`模型名` 或 `渠道名::模型名`） */
     defaultModel: string;
     timeoutMs: number;
+    /** 提示词解析专用的思考等级（off/minimal/low/medium/high）；空=跟随渠道默认。只作用于 compilePrompt/字段分析，不改渠道、不影响下游请求。 */
+    reasoningEffort: string;
 };
 
 export type LlmCall = {
@@ -52,23 +55,27 @@ export type FieldAnalyzeResult = {
 const SETTINGS_KEY = "llm.settings";
 const CACHE_LIMIT = 128;
 const cache = new Map<string, { value: PromptCompileResult; at: number }>();
+/** 同一签名的并发请求只打一次上游（singleflight），避免重复计费/限流。 */
+const inFlight = new Map<string, Promise<PromptCompileResult>>();
 
 const FIELD_TYPES = new Set(["text", "number", "slider", "boolean", "dropdown", "image", "audio", "video"]);
 
 export function readLlmSettings(engine: Engine): LlmSettings {
-    const raw = engine.settings.get(SETTINGS_KEY) as { defaultModel?: unknown; timeoutMs?: unknown } | null;
+    const raw = engine.settings.get(SETTINGS_KEY) as { defaultModel?: unknown; timeoutMs?: unknown; reasoningEffort?: unknown } | null;
     const first = textModelViews(engine)[0]?.id ?? "";
     return {
         defaultModel: typeof raw?.defaultModel === "string" ? raw.defaultModel : first,
         timeoutMs: Number.isFinite(raw?.timeoutMs) ? Math.max(2_000, Math.min(Number(raw?.timeoutMs), 120_000)) : 12_000,
+        reasoningEffort: normalizeEffort(raw?.reasoningEffort),
     };
 }
 
-export function writeLlmSettings(engine: Engine, patch: { defaultModel?: string; timeoutMs?: number }): LlmSettings {
+export function writeLlmSettings(engine: Engine, patch: { defaultModel?: string; timeoutMs?: number; reasoningEffort?: string }): LlmSettings {
     const current = readLlmSettings(engine);
     const next: LlmSettings = {
         defaultModel: patch.defaultModel ?? current.defaultModel,
         timeoutMs: patch.timeoutMs === undefined ? current.timeoutMs : Math.max(2_000, Math.min(Number(patch.timeoutMs) || 12_000, 120_000)),
+        reasoningEffort: patch.reasoningEffort === undefined ? current.reasoningEffort : normalizeEffort(patch.reasoningEffort),
     };
     engine.settings.set(SETTINGS_KEY, next);
     return next;
@@ -84,6 +91,7 @@ export function workflowLlmOf(engine: Engine, config: WorkflowConfig | null | un
         instructions: own?.instructions ?? undefined,
         timeoutMs: own?.timeoutMs ?? settings.timeoutMs,
         maxOutputTokens: own?.maxOutputTokens ?? 900,
+        reasoningEffort: own?.reasoningEffort !== undefined ? normalizeEffort(own.reasoningEffort) : settings.reasoningEffort,
     };
 }
 
@@ -129,6 +137,8 @@ async function chatJson(engine: Engine, options: {
     user: string;
     timeoutMs: number;
     maxOutputTokens: number;
+    /** 解析专用的思考等级；空字符串=回退渠道默认。只作用于这条解析请求。 */
+    reasoningEffort?: string;
 }): Promise<{ json: Record<string, unknown>; call: LlmCall }> {
     const target = resolveTextModel(engine, options.modelRef);
     if (!target) throw new Error(`没有可用的文字模型：${options.modelRef}（先在「文字模型」页接入渠道）`);
@@ -137,8 +147,9 @@ async function chatJson(engine: Engine, options: {
     // resolveTextModel 只回 id/channelId，拿不到 apiKey 的渠道对象；用 channelId 反查
     const channelEntity = (await import("./text-channels.js")).channelById(engine, target.channelId);
     if (!channelEntity) throw new Error("文字模型渠道已被删除");
-    // 前置解析要快：这个模型在「文字模型」页配的默认思考等级照样生效，
-    // 配成 "off"（关闭思考）时按渠道写法发出，省掉思考 token 与耗时。
+    // 思考等级优先级：解析专用设置 > 渠道默认。只作用于这条解析请求，
+    // 绝不回写渠道配置，因此不影响任何走 /v1/chat/completions 的下游请求。
+    const effort = normalizeEffort(options.reasoningEffort) || target.reasoningEffort;
     const response = await forwardChat(channelEntity, applyReasoningEffort({
         model: target.upstreamModel,
         messages: [
@@ -149,7 +160,7 @@ async function chatJson(engine: Engine, options: {
         max_tokens: options.maxOutputTokens,
         stream: false,
         response_format: { type: "json_object" },
-    }, target.reasoningEffort, channelEntity.reasoningOffStyle), { timeoutMs: options.timeoutMs });
+    }, effort, channelEntity.reasoningOffStyle), { timeoutMs: options.timeoutMs });
     const text = await response.text();
     const ms = Date.now() - started;
     if (!response.ok) throw new Error(`上游 ${response.status}：${text.slice(0, 200)}`);
@@ -197,7 +208,8 @@ const COMPILE_SYSTEM = `你是提示词编译器，把用户的自然语言请�
 3. 用户已明确给出的参数不要改写。
 4. 标了 kind=loraStrength 的字段是 LoRA 强度：值必须落在 0~1（常规 0.6~0.9，默认 0.8），绝不要写 2、7 这种数。
 5. 当 kind=loraStrength 字段的名字出现在用户输入里，那是触发词（用来开关这个 LoRA）：把它从 prompt 里删掉，只通过该字段的强度表达，prompt 里不要残留这个名称。
-6. 只输出 JSON。`;
+6. 用户明确写出的画幅比例（3:2、16:9、1:1、9:16 等）和分辨率档位（1K/2K/4K、1080p 等）是**参数，不是画面描述**：若可用字段里有 role=aspect_ratio 或名字含 Aspect/比例/画幅的下拉字段，必须按 options 里最接近的项写进 params；若有 megapixels/百万像素、resolution/分辨率档位字段，按 1K≈1、2K≈2、4K≈8（百万像素）或对应档位名写进 params。写进 params 后，把这些比例/档位词从 prompt 里删除（例如"美女，3:2，4k高清"应变成"一位美女，高清细节"）。只有找不到对应字段时才把它们留在 prompt 当风格词。
+7. 只输出 JSON。`;
 
 /** 生成前调用：拿到优化提示词 + 字段值。失败就返回原提示词（不抛）。 */
 export async function compilePrompt(
@@ -209,6 +221,8 @@ export async function compilePrompt(
         provided?: Record<string, unknown>;
         /** 跳过缓存（控制台的「试跑」要真实延迟） */
         noCache?: boolean;
+        /** 命名空间：不同工作流即使字段集合相同也不能共用编译结果 */
+        workflow?: string;
     },
 ): Promise<PromptCompileResult> {
     const original = options.prompt ?? "";
@@ -217,16 +231,32 @@ export async function compilePrompt(
     if (!original.trim()) return { prompt: original, params: {}, notes: "", llm: null };
     if (!fields.length) return { prompt: original, params: {}, notes: "", llm: null };
 
+    // 签名必须覆盖一切会改变编译输入的变量：指令/输出上限/完整字段定义/工作流命名空间。
+    // 缺任何一项都会在改配置后 10 分钟内继续返回旧结果。
     const signature = crypto.createHash("sha256")
-        .update(JSON.stringify([options.llm.model ?? "", original, options.provided ?? {}, fields.map((field) => `${field.id}:${field.type}`)]))
+        .update(JSON.stringify([
+            options.workflow ?? options.config.title ?? "",
+            options.llm.model ?? "",
+            options.llm.reasoningEffort ?? "",
+            options.llm.instructions ?? "",
+            options.llm.maxOutputTokens ?? 600,
+            original,
+            options.provided ?? {},
+            fields.map((field) => fieldLine(field)),
+        ]))
         .digest("hex");
+    const cachedResult = (value: PromptCompileResult): PromptCompileResult => ({
+        ...value,
+        llm: value.llm ? { ...value.llm, cached: true, ms: 0 } : null,
+    });
     if (!options.noCache) {
         const hit = cache.get(signature);
-        if (hit && Date.now() - hit.at < 10 * 60_000) {
-            return { ...hit.value, llm: hit.value.llm ? { ...hit.value.llm, cached: true } : null };
-        }
+        if (hit && Date.now() - hit.at < 10 * 60_000) return cachedResult(hit.value);
+        const pending = inFlight.get(signature);
+        if (pending) return cachedResult(await pending);
     }
 
+    const compute = async (): Promise<PromptCompileResult> => {
     const user = [
         `可用字段：`,
         ...fields.map((field) => fieldLine(field)),
@@ -243,6 +273,7 @@ export async function compilePrompt(
             user,
             timeoutMs: options.llm.timeoutMs ?? 12_000,
             maxOutputTokens: options.llm.maxOutputTokens ?? 600,
+            reasoningEffort: options.llm.reasoningEffort,
         });
         const compiled = typeof json.prompt === "string" && json.prompt.trim() ? json.prompt.trim() : original;
         const stripped = stripLoraTriggers(compiled, fields);
@@ -263,6 +294,14 @@ export async function compilePrompt(
             notes: "",
             llm: { model: options.llm.model ?? "", channel: "", ms: 0, cached: false, raw: "", error: (error as Error).message },
         };
+    }
+    };
+    const pending = compute();
+    if (!options.noCache) inFlight.set(signature, pending);
+    try {
+        return await pending;
+    } finally {
+        if (!options.noCache) inFlight.delete(signature);
     }
 }
 
@@ -354,6 +393,7 @@ export async function analyzeWorkflowFields(
             user,
             timeoutMs: options.llm.timeoutMs ?? 20_000,
             maxOutputTokens: Math.max(1_200, options.llm.maxOutputTokens ?? 900) * 2,
+            reasoningEffort: options.llm.reasoningEffort,
         });
         const fields = sanitizeSuggestedFields(options.workflow, json.fields, limit);
         return { fields, llm: call };
@@ -456,4 +496,112 @@ function availableInputs(workflow: Record<string, unknown>): Set<string> {
 
 export function clearCompileCache(): void {
     cache.clear();
+    inFlight.clear();
+}
+
+/** 全能模型：让 LLM 读工作流摘要，推荐哪些该被索引、触发词与索引提示词。 */
+export async function analyzeOmniWorkflows(engine: Engine, options: {
+    workflows: Array<{ name: string; title?: string; fields?: string[]; description?: string }>;
+    hint?: string;
+    modelRef?: string;
+}): Promise<{ recommendations: OmniCandidate[]; indexPrompt: string; llm: { model: string; ms: number; error?: string } }> {
+    const settings = readLlmSettings(engine);
+    const modelRef = options.modelRef || settings.defaultModel;
+    const system = `你是「全能模型」的工作流索引设计器。根据给出的工作流摘要，判断每个工作流适合处理什么用户请求，给出触发词，并写一段给路由器用的索引提示词。
+只输出一个 JSON 对象，不要 markdown、不要解释：
+{"recommendations":[{"workflow":"工作流名","triggers":["触发词1","触发词2"],"enabled":true,"reason":"一句话理由"}],"indexPrompt":"给路由 LLM 看的索引规则，包含如何按触发词/场景选择工作流"}
+规则：
+1. recommendations 必须覆盖输入里的每个工作流，workflow 字段逐字照抄，不要编造。
+2. triggers 每项 2~6 个字或短词，优先写画面内容/风格/用途，不要写工作流文件名里的路径。
+3. 明显不适合被自然语言命中的工作流 enabled=false，但也要给出 triggers 和 reason。
+4. indexPrompt 要短、可执行，明确「按触发词匹配，只在勾选的工作流里选，都不匹配则用默认工作流」。`;
+    const lines = options.workflows.map((item, index) => {
+        const fields = (item.fields ?? []).slice(0, 12).join(" / ");
+        return `${index + 1}. ${item.name}${item.title ? `（${item.title}）` : ""}${item.description ? `：${item.description.slice(0, 120)}` : ""}${fields ? `；字段：${fields}` : ""}`;
+    });
+    const user = `${options.hint ? `用户补充要求：${options.hint}\n` : ""}工作流清单：\n${lines.join("\n")}`;
+    try {
+        const { json, call } = await chatJson(engine, {
+            modelRef,
+            system,
+            user,
+            timeoutMs: settings.timeoutMs,
+            maxOutputTokens: 2000,
+            reasoningEffort: settings.reasoningEffort,
+        });
+        const recommendations = Array.isArray(json.recommendations)
+            ? json.recommendations.flatMap((raw) => {
+                  const row = raw as Record<string, unknown>;
+                  const workflow = String(row.workflow ?? "").trim();
+                  if (!workflow) return [];
+                  return [{
+                      workflow,
+                      triggers: Array.isArray(row.triggers) ? row.triggers.map(String).filter(Boolean) : [],
+                      enabled: row.enabled !== false,
+                      reason: typeof row.reason === "string" ? row.reason : undefined,
+                  }];
+              })
+            : [];
+        return {
+            recommendations,
+            indexPrompt: String(json.indexPrompt ?? ""),
+            llm: { model: call.model, ms: call.ms },
+        };
+    } catch (error) {
+        return {
+            recommendations: [],
+            indexPrompt: "",
+            llm: { model: modelRef, ms: 0, error: error instanceof Error ? error.message : String(error) },
+        };
+    }
+}
+
+/** 全能模型运行时：按用户提示词 + 触发词 + 索引提示词，从勾选中选出本次工作流。 */
+export async function routeOmniModel(engine: Engine, options: {
+    prompt: string;
+    scenario: InputScenario;
+    candidates: OmniCandidate[];
+    indexPrompt: string;
+    modelRef?: string;
+}): Promise<{ workflow: string | null; matchedTriggers: string[]; reason: string; llm: { model: string; ms: number; error?: string } }> {
+    const enabled = options.candidates.filter((item) => item.enabled && item.workflow);
+    if (!enabled.length) {
+        return { workflow: null, matchedTriggers: [], reason: "没有勾选任何候选工作流", llm: { model: "", ms: 0, error: "no_candidates" } };
+    }
+    const settings = readLlmSettings(engine);
+    const modelRef = options.modelRef || settings.defaultModel;
+    const system = `你是「全能模型」的路由器。根据用户提示词和入参场景，从候选工作流里选最匹配的一个。
+只输出一个 JSON 对象，不要 markdown、不要解释：
+{"workflow":"候选工作流名","matchedTriggers":["命中的触发词"],"reason":"一句话理由"}
+规则：
+1. workflow 必须逐字照抄候选清单里的名字，不能编造。
+2. 优先按触发词精确匹配；都不匹配时按场景默认工作流（如候选里标注）选；仍没有就选第一个候选。
+3. matchedTriggers 只写本次真正命中的触发词，没有就空数组。
+4. 入参场景：text=无参考素材，single=1 个参考素材，multi=多个参考素材。`;
+    const lines = enabled.map((item) => `- ${item.workflow}${item.triggers.length ? `｜触发词：${item.triggers.join("、")}` : ""}${item.reason ? `｜用途：${item.reason}` : ""}`);
+    const user = `${options.indexPrompt ? `索引规则：\n${options.indexPrompt}\n\n` : ""}入参场景：${options.scenario}\n用户提示词：${options.prompt.slice(0, 1200)}\n\n候选工作流：\n${lines.join("\n")}`;
+    try {
+        const { json, call } = await chatJson(engine, {
+            modelRef,
+            system,
+            user,
+            timeoutMs: settings.timeoutMs,
+            maxOutputTokens: 500,
+            reasoningEffort: settings.reasoningEffort,
+        });
+        const workflow = String(json.workflow ?? "").trim();
+        return {
+            workflow: enabled.some((item) => item.workflow === workflow) ? workflow : null,
+            matchedTriggers: Array.isArray(json.matchedTriggers) ? json.matchedTriggers.map(String) : [],
+            reason: String(json.reason ?? ""),
+            llm: { model: call.model, ms: call.ms },
+        };
+    } catch (error) {
+        return {
+            workflow: null,
+            matchedTriggers: [],
+            reason: "",
+            llm: { model: modelRef, ms: 0, error: error instanceof Error ? error.message : String(error) },
+        };
+    }
 }

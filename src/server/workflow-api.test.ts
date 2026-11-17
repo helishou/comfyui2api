@@ -120,6 +120,13 @@ test("控制台与工作流管理面：列表/详情/改配置/运行/任务/删
         const tasks = await (await call("/api/tasks?limit=5")).json() as { data: Array<{ id: string }> };
         assert.ok(tasks.data.some((item) => item.id === taskId));
 
+        // 回捞：已成功的任务只回 noop，不重复接回；不存在的任务回 404。
+        const noopReclaim = await call(`/api/tasks/${taskId}/reclaim`, { method: "POST" });
+        assert.equal(noopReclaim.status, 200);
+        assert.equal((await noopReclaim.json() as { reclaim?: { status?: string } }).reclaim?.status, "noop");
+        const missingReclaim = await call("/api/tasks/not-a-task/reclaim", { method: "POST" });
+        assert.equal(missingReclaim.status, 404);
+
         // 删除
         assert.equal((await call(`/api/workflows/${name}`, { method: "DELETE" })).status, 200);
         const afterDelete = await (await call("/api/workflows")).json() as { data: Array<{ name: string }> };

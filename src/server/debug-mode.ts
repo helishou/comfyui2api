@@ -15,6 +15,7 @@ import { deflateSync } from "node:zlib";
 import type { MediaFile } from "../contracts.js";
 import type { Engine } from "./engine.js";
 import { mediaToolPath } from "../runtime/media-tools.js";
+import { parseSize } from "./standard-params.js";
 
 export type MockKind = "image" | "video" | "audio" | "text";
 
@@ -193,15 +194,110 @@ async function mockMp4(engine: Engine): Promise<Buffer | null> {
     }
 }
 
+const DEFAULT_IMAGE_SIZE = { width: 768, height: 768 };
+type ImageSize = { width: number; height: number };
+
+/** mock 图也按请求尺寸出：上游（影策等）会核对参考图画幅，永远回 768×768 会被判 1:1 而丢弃。 */
+function clampImageSize(width: number, height: number): ImageSize {
+    const clamp = (value: number) => Math.max(16, Math.min(Math.round(value) || DEFAULT_IMAGE_SIZE.width, 4096));
+    return { width: clamp(width), height: clamp(height) };
+}
+
+// 分辨率档位只放大缩小假图的像素总量，不改宽高比；档位名与画布/影策一致（1k / 1.5k / 2k / 4k）。
+const TIER_PIXELS: Record<string, number> = { "1k": 1_048_576, "1.5k": 2_359_296, "2k": 4_194_304, "4k": 8_294_400 };
+// 常用比例的档位标准尺寸，与画布/影策的像素预设表逐项一致；命中就直接用，避免取整把比例算歪。
+const TIER_STANDARD_SIZES: Record<string, string[]> = {
+    "1:1": ["1024x1024", "2048x2048", "2880x2880"],
+    "16:9": ["1824x1024", "2752x1536", "3840x2160"],
+    "9:16": ["1024x1824", "1536x2752", "2160x3840"],
+    "4:3": ["1360x1024", "2304x1728", "3264x2448"],
+    "3:4": ["1024x1360", "1728x2304", "2448x3264"],
+    "3:2": ["1536x1024", "2496x1664", "3504x2336"],
+    "2:3": ["1024x1536", "1664x2496", "2336x3504"],
+    "4:5": ["1024x1280", "1792x2240", "2560x3200"],
+    "5:4": ["1280x1024", "2240x1792", "3200x2560"],
+    "21:9": ["2048x878", "3136x1344", "3808x1632"],
+};
+const TIER_STANDARD_INDEX: Record<string, number> = { "1k": 0, "2k": 1, "4k": 2 };
+
+/** 请求里的分辨率档位：resolution / imageResolution 都认，认不出的值当作没给。 */
+function mockResolutionTier(request: Record<string, unknown>): string {
+    for (const key of ["resolution", "imageResolution", "image_resolution"]) {
+        const raw = request[key];
+        if (typeof raw !== "string") continue;
+        const tier = raw.trim().toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(TIER_PIXELS, tier)) return tier;
+    }
+    return "";
+}
+
+/** 按档位像素总量把比例折成宽高（16 的倍数、最长边 ≤ 3840），并挑宽高比误差最小的一组。 */
+function fitRatioToTier(widthRatio: number, heightRatio: number, tier: string): ImageSize {
+    const pixels = TIER_PIXELS[tier] ?? TIER_PIXELS["1k"];
+    const base = Math.sqrt(pixels / (widthRatio * heightRatio));
+    const target = widthRatio / heightRatio;
+    let best = clampImageSize(widthRatio, heightRatio);
+    let bestError = Infinity;
+    for (let step = -3; step <= 3; step += 1) {
+        const height = Math.max(16, Math.round((heightRatio * base) / 16) * 16 + step * 16);
+        const width = Math.max(16, Math.round((height * target) / 16) * 16);
+        if (Math.max(width, height) > 3840) continue;
+        if (width * height > pixels) continue;
+        const error = Math.abs(width / height - target);
+        // 宽高比误差相同时取面积更大的一组，避免「2K 只出 2000×2000」这种取整先到的结果。
+        if (error < bestError - 1e-9 || (Math.abs(error - bestError) <= 1e-9 && width * height > best.width * best.height)) {
+            best = { width, height };
+            bestError = error;
+        }
+    }
+    return best;
+}
+
+/**
+ * 从生成请求里取图片尺寸：像素 WxH → 比例 W:H（有档位按档位像素、没有折约 1MP）→ 直接宽高 → 默认 768×768。
+ * 只给档位不给尺寸时按该档位出方图，避免「选了 2K 却拿到 768×768」。
+ */
+export function mockImageSize(request: Record<string, unknown>): ImageSize {
+    const tier = mockResolutionTier(request);
+    const raw = request.size;
+    if (typeof raw === "string") {
+        const pixel = parseSize(raw);
+        if (pixel) return clampImageSize(pixel.width, pixel.height);
+        const ratio = /^\s*(\d{1,3})\s*[:：]\s*(\d{1,3})\s*$/.exec(raw);
+        if (ratio) {
+            const w = Number(ratio[1]);
+            const h = Number(ratio[2]);
+            if (w > 0 && h > 0) {
+                const index = TIER_STANDARD_INDEX[tier];
+                const standard = index === undefined ? undefined : TIER_STANDARD_SIZES[`${w}:${h}`]?.[index];
+                if (standard) {
+                    const [width, height] = standard.split("x").map(Number);
+                    return clampImageSize(width, height);
+                }
+                if (tier) return fitRatioToTier(w, h, tier);
+                const scale = Math.sqrt(1_000_000 / (w * h));
+                return clampImageSize(Math.max(16, Math.round((w * scale) / 16) * 16), Math.max(16, Math.round((h * scale) / 16) * 16));
+            }
+        }
+    }
+    const width = Number(request.width);
+    const height = Number(request.height);
+    if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) return clampImageSize(width, height);
+    if (tier) return fitRatioToTier(1, 1, tier);
+    return { ...DEFAULT_IMAGE_SIZE };
+}
+
 const cache = new Map<string, Buffer>();
 
 /** 生成并入库一个假产物，返回媒体记录（url 走 /media/{key}）。 */
-export async function mockMediaFile(engine: Engine, kind: MockKind, seed = ""): Promise<MediaFile> {
-    const key = `${kind}:${seed.slice(0, 64)}`;
+export async function mockMediaFile(engine: Engine, kind: MockKind, seed = "", size?: ImageSize): Promise<MediaFile> {
+    const imageSize = kind === "image" ? clampImageSize(size?.width ?? DEFAULT_IMAGE_SIZE.width, size?.height ?? DEFAULT_IMAGE_SIZE.height) : null;
+    const cacheKey = imageSize ? `${imageSize.width}x${imageSize.height}:${seed.slice(0, 64)}` : seed.slice(0, 64);
+    const key = `${kind}:${cacheKey}`;
     let bytes = cache.get(key);
     if (!bytes) {
         if (kind === "image") {
-            bytes = mockPng(768, 768, seed || crypto.randomUUID());
+            bytes = mockPng(imageSize!.width, imageSize!.height, seed || crypto.randomUUID());
         } else if (kind === "audio") {
             bytes = staticMockAsset("audio")?.bytes ?? mockWav(1.5);
         } else {
@@ -215,8 +311,8 @@ export async function mockMediaFile(engine: Engine, kind: MockKind, seed = ""): 
         mimeType,
         category: "output",
         name: `mock-${kind}${mimeType === "video/mp4" ? ".mp4" : mimeType === "audio/wav" ? ".wav" : ".png"}`,
-        width: kind === "image" ? 768 : null,
-        height: kind === "image" ? 768 : null,
+        width: imageSize?.width ?? null,
+        height: imageSize?.height ?? null,
         durationMs: kind === "audio" ? 1_500 : kind === "video" ? 1_000 : null,
     });
 }
@@ -253,6 +349,7 @@ function trimIfHuge(engine: Engine): void {
 export function recordMock(
     engine: Engine,
     entry: { kind: MockKind | "other"; path: string; model?: string | null; taskId?: string | null; bytes?: number; prompt?: string | null; errored?: string | null },
+    note?: string,
 ): void {
     appendLog(engine, {
         at: new Date().toISOString(),
@@ -263,7 +360,7 @@ export function recordMock(
         bytes: entry.bytes ?? 0,
         prompt: entry.prompt ? entry.prompt.slice(0, 200) : null,
         errored: entry.errored ?? null,
-    });
+    }, note);
 }
 
 export function readMockLog(engine: Engine, limit = 200): { entries: MockLogEntry[]; total: number; path: string } {

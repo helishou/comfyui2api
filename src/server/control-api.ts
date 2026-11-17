@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { loadInstances, saveInstances, validateInstance } from "../comfyui/instances.js";
 import { readLocalComfyWorkflow } from "../comfyui/local-workflow-file.js";
-import { buildModelViews, createModel, deleteModel, duplicateModel, syncModels, updateModel, type ModelPatch, type SyncedModelInput } from "../models/registry.js";
+import { buildModelViews, createModel, deleteModel, duplicateModel, syncModels, updateModel, type InputScenario, type ModelPatch, type SyncedModelInput } from "../models/registry.js";
 import type { Engine } from "./engine.js";
 
 /** RunningHub 站点；不合法的值交给后端 normalizeSite 兜底成 default。 */
@@ -11,9 +11,9 @@ type RunningHubSiteValue = "default" | "ai" | "cn";
 const siteOf = (value: unknown): RunningHubSiteValue | undefined =>
     value === "ai" || value === "cn" || value === "default" ? value : undefined;
 import { handleWorkflowApi, type ApiResult } from "./workflow-api.js";
-import { clearMockLog, debugState, mockMediaFile, readMockLog, setDebugState, type MockKind } from "./debug-mode.js";
-import { channelById, deleteTextChannel, fetchChannelModels, listTextChannels, normalizeHeaders, publicTextChannel, saveTextChannel, testChannel, textModelViews } from "./text-channels.js";
-import { analyzeWorkflowFields, compilePrompt, readLlmSettings, workflowLlmOf, writeLlmSettings } from "./llm.js";
+import { clearMockLog, debugState, mockImageSize, mockMediaFile, readMockLog, setDebugState, type MockKind } from "./debug-mode.js";
+import { channelById, deleteTextChannel, fetchChannelModels, listTextChannels, normalizeHeaders, normalizeEffort, publicTextChannel, saveTextChannel, testChannel, textModelViews } from "./text-channels.js";
+import { analyzeOmniWorkflows, analyzeWorkflowFields, clearCompileCache, compilePrompt, readLlmSettings, routeOmniModel, workflowLlmOf, writeLlmSettings } from "./llm.js";
 
 /**
  * 控制面里"非工作流"的三组接口：ComfyUI 实例、生成日志、RunningHub。
@@ -254,6 +254,44 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
             return err(400, error instanceof Error ? error.message : String(error));
         }
     }
+    if (path === "/api/models/omni/analyze" && method === "POST") {
+        const payload = await body();
+        const names = Array.isArray(payload.workflows) ? payload.workflows.map(String).filter(Boolean) : (await engine.workflows.list()).map((item) => item.name);
+        const workflows: Array<{ name: string; title?: string; fields?: string[]; description?: string }> = [];
+        for (const name of names.slice(0, 60)) {
+            try {
+                const detail = await engine.workflows.get(name);
+                workflows.push({
+                    name,
+                    title: detail.config.title,
+                    description: detail.config.description,
+                    fields: (detail.config.fields ?? []).map((field) => field.name || field.input || field.id).filter(Boolean),
+                });
+            } catch { /* 名字已失效就跳过，别让整个分析挂掉 */ }
+        }
+        return {
+            status: 200,
+            body: await analyzeOmniWorkflows(engine, {
+                workflows,
+                ...(typeof payload.hint === "string" ? { hint: payload.hint } : {}),
+                ...(typeof payload.model === "string" && payload.model ? { modelRef: payload.model } : {}),
+            }),
+        };
+    }
+    if (path === "/api/models/omni/route-preview" && method === "POST") {
+        const payload = await body();
+        return {
+            status: 200,
+            body: await routeOmniModel(engine, {
+                prompt: String(payload.prompt ?? ""),
+                scenario: (["text", "single", "multi"].includes(String(payload.scenario)) ? payload.scenario : "text") as InputScenario,
+                candidates: Array.isArray(payload.candidates) ? payload.candidates : [],
+                indexPrompt: String(payload.indexPrompt ?? ""),
+                ...(typeof payload.model === "string" && payload.model ? { modelRef: payload.model } : {}),
+            }),
+        };
+    }
+
     const match = /^\/api\/models\/([^/]+)(\/duplicate)?$/.exec(path);
     if (match) {
         const id = (() => {
@@ -454,7 +492,7 @@ async function handleDebug(engine: Engine, method: string, path: string, url: UR
     if (path === "/api/debug/preview" && method === "POST") {
         const payload = await body();
         const kind = payload.kind === "video" || payload.kind === "audio" ? payload.kind : "image";
-        const file = await mockMediaFile(engine, kind as MockKind, `preview-${Date.now()}`);
+        const file = await mockMediaFile(engine, kind as MockKind, `preview-${Date.now()}`, kind === "image" ? mockImageSize(payload) : undefined);
         return { status: 200, body: { file: { ...file, url: engine.media.url(file) } } };
     }
 
@@ -621,6 +659,7 @@ async function handleLlm(engine: Engine, method: string, path: string, url: URL,
             body: writeLlmSettings(engine, {
                 ...(typeof payload.defaultModel === "string" ? { defaultModel: payload.defaultModel } : {}),
                 ...(typeof payload.timeoutMs === "number" ? { timeoutMs: payload.timeoutMs } : {}),
+                ...(payload.reasoningEffort !== undefined ? { reasoningEffort: normalizeEffort(payload.reasoningEffort) } : {}),
             }),
         };
     }
@@ -644,8 +683,10 @@ async function handleLlm(engine: Engine, method: string, path: string, url: URL,
             ...(typeof payload.model === "string" && payload.model ? { model: payload.model } : current.llm?.model ? { model: current.llm.model } : {}),
             ...(typeof payload.instructions === "string" && payload.instructions ? { instructions: payload.instructions } : current.llm?.instructions ? { instructions: current.llm.instructions } : {}),
             ...(typeof payload.timeoutMs === "number" ? { timeoutMs: payload.timeoutMs } : current.llm?.timeoutMs ? { timeoutMs: current.llm.timeoutMs } : {}),
+            ...(payload.reasoningEffort !== undefined ? { reasoningEffort: normalizeEffort(payload.reasoningEffort) } : current.llm?.reasoningEffort ? { reasoningEffort: current.llm.reasoningEffort } : {}),
         };
         const saved = await engine.workflows.saveConfig(name, { ...current, llm });
+        clearCompileCache();
         return { status: 200, body: { llm: saved.config.llm ?? llm } };
     }
 
@@ -672,8 +713,22 @@ async function handleLlm(engine: Engine, method: string, path: string, url: URL,
             prompt,
             provided: payload.params && typeof payload.params === "object" ? payload.params as Record<string, unknown> : {},
             noCache: true,
+            workflow: name,
         });
-        return { status: 200, body: { compiled } };
+        return {
+            status: 200,
+            body: {
+                compiled,
+                // 试跑是给人看的：字段 id 对执行链路是必要的，但展示时用字段显示名更容易核对。
+                paramsByDisplayName: Object.fromEntries(
+                    Object.entries(compiled.params).map(([key, value]) => [
+                        detail.config.fields.find((field) => field.id === key || field.name === key || field.input === key)?.name ||
+                        detail.config.fields.find((field) => field.id === key)?.input || key,
+                        value,
+                    ]),
+                ),
+            },
+        };
     }
 
     if (llmMatch[2] === "/fields" && method === "POST") {

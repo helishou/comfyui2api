@@ -10,6 +10,7 @@ import { convertApiWorkflowToUi, loadObjectInfo } from "../workflows/api-to-ui.j
 import nodePath from "node:path";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
+import { clearCompileCache } from "./llm.js";
 import type { Engine } from "./engine.js";
 
 /**
@@ -73,15 +74,28 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         return { status: 200, body: { object: "list", data: tasks.map((task) => taskSummary(task)) } };
     }
 
-    const taskMatch = /^\/api\/tasks\/([^/]+)(\/cancel)?$/.exec(path);
+    const taskMatch = /^\/api\/tasks\/([^/]+)(\/cancel|\/reclaim)?$/.exec(path);
     if (taskMatch) {
         const id = decode(taskMatch[1]);
         const task = engine.tasks.get(id);
         if (!task) return error(404, `任务不存在：${id}`);
-        if (taskMatch[2] && method === "POST") {
+        if (taskMatch[2] === "/cancel" && method === "POST") {
             const cancelled = engine.tasks.cancel(id);
             engine.bridge.cancel(id);
             return { status: 200, body: taskSummary(cancelled) };
+        }
+        if (taskMatch[2] === "/reclaim" && method === "POST") {
+            // 引擎判失败但 ComfyUI 可能已经跑完：按 clientId 接回原执行，不重新提交。
+            try {
+                const reclaim = await engine.bridge.reclaim(id);
+                return { status: 200, body: { ...taskSummary(engine.tasks.get(id) ?? task), reclaim } };
+            } catch (failure) {
+                const code = (failure as { code?: string }).code ?? "RECLAIM_FAILED";
+                const message = failure instanceof Error ? failure.message : String(failure);
+                if (code === "TASK_NOT_FOUND") return error(404, message);
+                if (code === "COMFY_UNAVAILABLE" || code === "NOT_RECLAIMABLE") return { status: 409, body: { ok: false, code, error: message } };
+                return error(500, message);
+            }
         }
         if (method === "GET") {
             // 实时预览：先看 bridge 内存帧（一次采样过程中每步都更新），再看工作流注册表里的落盘帧。
@@ -265,6 +279,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
                 return inherited ? { ...field, role: inherited } : field;
             });
             const merged = { ...existing.config, ...incoming, fields: fieldsWithRoles } as WorkflowConfig;
+            clearCompileCache();
             return { status: 200, body: await engine.workflows.saveConfig(name, merged) };
         }
         // 画布导入 ComfyUI 原流后要记来源（实例 + 相对路径 + 同步哈希），

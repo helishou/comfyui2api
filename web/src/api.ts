@@ -136,6 +136,7 @@ export type WorkflowLlmConfig = {
     instructions?: string;
     timeoutMs?: number;
     maxOutputTokens?: number;
+    reasoningEffort?: string;
 };
 
 export type LlmCompileResult = {
@@ -250,6 +251,21 @@ export type RunningHubConfigView = {
 };
 export type ModelCapability = "image" | "video" | "audio" | "text" | "workflow";
 export type InputScenario = "text" | "single" | "multi";
+
+export type OmniCandidate = {
+    workflow: string;
+    triggers: string[];
+    enabled: boolean;
+    reason?: string;
+};
+
+export type OmniConfig = {
+    enabled: boolean;
+    model?: string;
+    indexPrompt: string;
+    candidates: OmniCandidate[];
+    defaultByScenario?: Partial<Record<InputScenario, string>>;
+};
 export type EngineModel = {
     id: string;
     name: string;
@@ -261,7 +277,8 @@ export type EngineModel = {
     exposed?: boolean;
     tags?: string[];
     description?: string;
-    origin?: "workflow-seed" | "manual" | "canvas-sync";
+    origin?: "workflow-seed" | "manual" | "canvas-sync" | "omni";
+    omni?: OmniConfig;
     driver?: "comfyui" | "openai";
     endpoint?: { baseUrl: string; apiFormat?: "openai" | "openai-chat"; upstreamModel?: string };
     hasApiKey?: boolean;
@@ -349,10 +366,14 @@ export const api = {
     removeLogs: (ids: string[]) => call<{ removed: number }>("/api/logs", { method: "DELETE", body: JSON.stringify({ ids }) }),
     logsSummary: () => call<{ data: LogSummary[] }>("/api/logs/summary"),
     models: (capability?: string) => call<{ data: EngineModel[] }>(`/api/models${capability ? `?capability=${capability}` : ""}`),
-    saveModel: (id: string, patch: Partial<Pick<EngineModel, "name" | "alias" | "exposed" | "description" | "tags" | "capability" | "workflows" | "routing" | "params">>) =>
+    saveModel: (id: string, patch: Partial<Pick<EngineModel, "name" | "alias" | "exposed" | "description" | "tags" | "capability" | "workflows" | "routing" | "params" | "omni">>) =>
         call<EngineModel>(`/api/models/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(patch) }),
-    createModel: (payload: { name: string; workflows: string[]; routing?: Partial<Record<InputScenario, string>>; params?: Partial<Record<InputScenario, Record<string, unknown>>>; exposed?: boolean; alias?: string; description?: string }) =>
+    createModel: (payload: { name: string; workflows: string[]; routing?: Partial<Record<InputScenario, string>>; params?: Partial<Record<InputScenario, Record<string, unknown>>>; exposed?: boolean; alias?: string; description?: string; origin?: "omni"; omni?: OmniConfig }) =>
         call<EngineModel>("/api/models", { method: "POST", body: JSON.stringify(payload) }),
+    analyzeOmni: (payload: { workflows?: string[]; hint?: string; model?: string }) =>
+        call<{ recommendations: OmniCandidate[]; indexPrompt: string; llm: { model: string; ms: number; error?: string } }>("/api/models/omni/analyze", { method: "POST", body: JSON.stringify(payload) }),
+    routeOmni: (payload: { prompt: string; scenario: InputScenario; candidates: OmniCandidate[]; indexPrompt: string; model?: string }) =>
+        call<{ workflow: string | null; matchedTriggers: string[]; reason: string; llm: { model: string; ms: number; error?: string } }>("/api/models/omni/route-preview", { method: "POST", body: JSON.stringify(payload) }),
     deleteModel: (id: string) => call<{ ok: boolean }>(`/api/models/${encodeURIComponent(id)}`, { method: "DELETE" }),
     duplicateModel: (id: string) => call<EngineModel>(`/api/models/${encodeURIComponent(id)}/duplicate`, { method: "POST", body: JSON.stringify({}) }),
 
@@ -382,11 +403,11 @@ export const api = {
     /** 试用页要用「客户端看到的」模型列表，所以直接打 /v1/models，不走 /api/models。 */
     exposedModels: () => call<{ object: string; data: ExposedModel[] }>("/v1/models"),
     exposedModelDetail: (id: string) => call<ExposedModelDetail>(`/v1/models/${encodeURIComponent(id)}`),
-    llmState: () => call<{ settings: { defaultModel: string; timeoutMs: number }; models: Array<{ id: string; qualifiedId: string; channel: string }> }>("/api/llm"),
-    saveLlmSettings: (payload: { defaultModel?: string; timeoutMs?: number }) =>
-        call<{ defaultModel: string; timeoutMs: number }>("/api/llm", { method: "PUT", body: JSON.stringify(payload) }),
+    llmState: () => call<{ settings: { defaultModel: string; timeoutMs: number; reasoningEffort: string }; models: Array<{ id: string; qualifiedId: string; channel: string }> }>("/api/llm"),
+    saveLlmSettings: (payload: { defaultModel?: string; timeoutMs?: number; reasoningEffort?: string }) =>
+        call<{ defaultModel: string; timeoutMs: number; reasoningEffort: string }>("/api/llm", { method: "PUT", body: JSON.stringify(payload) }),
     llmPreview: (name: string, payload: { prompt: string; model?: string }) =>
-        call<{ compiled: LlmCompileResult }>(`/api/workflows/${encodeURIComponent(name)}/llm/preview`, { method: "POST", body: JSON.stringify(payload) }),
+        call<{ compiled: LlmCompileResult; paramsByDisplayName?: Record<string, unknown> }>(`/api/workflows/${encodeURIComponent(name)}/llm/preview`, { method: "POST", body: JSON.stringify(payload) }),
     llmFields: (name: string, payload: { model?: string; apply?: boolean; maxFields?: number }) =>
         call<{ fields: LlmFieldSuggestion[]; applied?: boolean; added?: number; fieldCount?: number; llm: { model: string; ms: number; error?: string } | null }>(
             `/api/workflows/${encodeURIComponent(name)}/llm/fields`,

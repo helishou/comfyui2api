@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { setEngineDirs } from "../dirs.js";
 import { openEngineDatabase } from "./database.js";
-import { createEngineMediaStore } from "./media-store.js";
+import { createEngineMediaStore, repairMediaFilePaths } from "./media-store.js";
 import { createEnginePersistence } from "./persistence.js";
 import { createEngineSettingStore } from "./settings-store.js";
 import { createEngineTaskStore } from "./task-store.js";
@@ -136,4 +136,23 @@ test("设置与持久化：工作流配置、字段反查、生成日志", () =>
         db.close();
         fs.rmSync(root, { recursive: true, force: true });
     }
+});
+
+test("媒体路径校正：DB 里旧根目录下的路径改到当前 mediaDir（存在才改）", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "comfyui2api-mediafix-"));
+    const legacyRoot = path.join(root, "legacy-media");
+    const currentRoot = path.join(root, "runtime-media");
+    setEngineDirs({ dataDir: root, mediaDir: currentRoot, mediaToolsDir: "" });
+    fs.mkdirSync(path.join(legacyRoot, "output"), { recursive: true });
+    fs.mkdirSync(path.join(currentRoot, "output"), { recursive: true });
+    const currentFile = path.join(currentRoot, "output", "abc.mp4");
+    fs.writeFileSync(currentFile, "x");
+    const db = openEngineDatabase(path.join(root, "engine.sqlite"));
+    db.prepare("INSERT INTO media_files (storage_key, file_path, mime_type, bytes, created_at) VALUES (?, ?, ?, ?, ?)")
+        .run("output:abc", path.join(legacyRoot, "output", "abc.mp4"), "video/mp4", 1, new Date().toISOString());
+
+    assert.equal(repairMediaFilePaths(db, legacyRoot, currentRoot), 1);
+    const row = db.prepare("SELECT file_path FROM media_files WHERE storage_key = ?").get("output:abc") as { file_path: string };
+    assert.equal(row.file_path, currentFile);
+    assert.equal(repairMediaFilePaths(db, legacyRoot, currentRoot), 0, "重复调用应幂等");
 });
