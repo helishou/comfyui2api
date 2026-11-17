@@ -247,6 +247,64 @@ export function WorkflowPage() {
         update({ fields: config.fields.map((field, at) => (at === index ? { ...field, ...change } : field)) });
     };
 
+    /**
+     * 字段默认值控件。
+     *
+     * 数字类型不能走「受控字符串 + Number()」：敲 `0.65` 的过程中 `Number("0.") === 0`，
+     * 输入框被回写成 "0"，小数点当场被吃掉 —— 实测打进 0.65 得到的是 65，
+     * 表现就是「默认值设不进去」。交给 InputNumber 自己维护输入缓冲，
+     * 只在值合法时把数字写回配置。
+     */
+    const defaultValueInput = (field: WorkflowFieldCfg, index: number, placeholder = "留空则用工作流里的值") => {
+        if (field.type === "boolean") {
+            return <Switch size="small" checked={field.default === true} onChange={(checked) => updateField(index, { default: checked })} />;
+        }
+        if (field.type === "image" || field.type === "video" || field.type === "audio") {
+            return <MediaPicker kind={field.type} value={typeof field.default === "string" ? field.default : undefined} onChange={(value) => updateField(index, { default: value })} />;
+        }
+        if (field.type === "dropdown" && (field.options ?? []).length) {
+            return (
+                <Select
+                    size="small"
+                    style={{ width: "100%" }}
+                    allowClear
+                    placeholder="默认选项"
+                    value={field.default === undefined || field.default === null ? undefined : String(field.default)}
+                    onChange={(value) => updateField(index, { default: value })}
+                    options={(field.options ?? []).map((value) => ({ value, label: value }))}
+                />
+            );
+        }
+        // 前端类型表里没有 slider，但引擎侧允许；用字符串比较兼容两种来源
+        if (field.type === "number" || (field.type as string) === "slider") {
+            const numeric = typeof field.default === "number"
+                ? field.default
+                : field.default === undefined || field.default === null || field.default === ""
+                    ? undefined
+                    : Number(field.default);
+            return (
+                <InputNumber
+                    size="small"
+                    style={{ width: "100%" }}
+                    placeholder={placeholder}
+                    value={Number.isFinite(numeric as number) ? numeric as number : undefined}
+                    step={field.step ?? 0.01}
+                    min={field.min}
+                    max={field.max}
+                    onChange={(value) => updateField(index, { default: typeof value === "number" ? value : undefined })}
+                />
+            );
+        }
+        return (
+            <Input
+                size="small"
+                placeholder={placeholder}
+                value={field.default === undefined || field.default === null ? "" : String(field.default)}
+                onChange={(event) => updateField(index, { default: event.target.value })}
+            />
+        );
+    };
+
     const moveField = (index: number, delta: number) => {
         if (!config) return;
         const target = index + delta;
@@ -462,28 +520,9 @@ export function WorkflowPage() {
                                         {field.type === "boolean" ? (
                                             <Space size={6}>
                                                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>默认值</Typography.Text>
-                                                <Switch size="small" checked={field.default === true} onChange={(checked) => updateField(index, { default: checked })} />
+                                                {defaultValueInput(field, index, "默认值（留空则用工作流里的值）")}
                                             </Space>
-                                        ) : field.type === "image" || field.type === "video" || field.type === "audio" ? (
-                                            <MediaPicker kind={field.type} value={typeof field.default === "string" ? field.default : undefined} onChange={(value) => updateField(index, { default: value })} />
-                                        ) : field.type === "dropdown" && (field.options ?? []).length ? (
-                                            <Select
-                                                size="small"
-                                                style={{ width: "100%" }}
-                                                allowClear
-                                                placeholder="默认选项"
-                                                value={field.default === undefined || field.default === null ? undefined : String(field.default)}
-                                                onChange={(value) => updateField(index, { default: value })}
-                                                options={field.options!.map((value) => ({ value, label: value }))}
-                                            />
-                                        ) : (
-                                            <Input
-                                                size="small"
-                                                placeholder="默认值（留空则用工作流里的值）"
-                                                value={field.default === undefined || field.default === null ? "" : String(field.default)}
-                                                onChange={(event) => updateField(index, { default: field.type === "number" ? Number(event.target.value) : event.target.value })}
-                                            />
-                                        )}
+                                        ) : defaultValueInput(field, index, "默认值（留空则用工作流里的值）")}
                                         <Space size={12} wrap>
                                             <Checkbox checked={field.isPrompt === true} onChange={(event) => updateField(index, { isPrompt: event.target.checked })}>
                                                 作为提示词
@@ -632,16 +671,7 @@ export function WorkflowPage() {
                 },
                 {
                     title: "默认值",
-                    render: (_, field, index) =>
-                        field.type === "boolean" ? (
-                            <Switch size="small" checked={field.default === true} onChange={(checked) => updateField(index, { default: checked })} />
-                        ) : (
-                            <Input
-                                size="small"
-                                value={field.default === undefined || field.default === null ? "" : String(field.default)}
-                                onChange={(event) => updateField(index, { default: field.type === "number" ? Number(event.target.value) : event.target.value })}
-                            />
-                        ),
+                    render: (_, field, index) => defaultValueInput(field, index, ""),
                 },
                 {
                     title: "建议",
