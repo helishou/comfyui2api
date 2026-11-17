@@ -489,6 +489,10 @@ async function handleTextChannels(engine: Engine, method: string, path: string, 
                 baseUrl: String(payload.baseUrl ?? ""),
                 apiKey: typeof payload.apiKey === "string" ? payload.apiKey : undefined,
                 models: Array.isArray(payload.models) ? payload.models.map(String).filter(Boolean) : [],
+                reasoningEffort: typeof payload.reasoningEffort === "string" ? payload.reasoningEffort : undefined,
+                modelReasoning: payload.modelReasoning && typeof payload.modelReasoning === "object"
+                    ? payload.modelReasoning as Record<string, string>
+                    : undefined,
                 enabled: payload.enabled !== false,
                 note: typeof payload.note === "string" ? payload.note : undefined,
             });
@@ -522,6 +526,13 @@ async function handleTextChannels(engine: Engine, method: string, path: string, 
                 apiKey: payload.apiKey === undefined ? undefined : payload.apiKey === null ? null : String(payload.apiKey),
                 models: Array.isArray(payload.models) ? payload.models.map(String).filter(Boolean) : undefined,
                 availableModels: Array.isArray(payload.availableModels) ? payload.availableModels.map(String).filter(Boolean) : undefined,
+                // 思考等级：字符串 = 设定，null/"" = 清空（回到不干预），不传 = 保持
+                reasoningEffort: payload.reasoningEffort === undefined
+                    ? undefined
+                    : payload.reasoningEffort === null ? null : String(payload.reasoningEffort),
+                modelReasoning: payload.modelReasoning === undefined
+                    ? undefined
+                    : payload.modelReasoning === null ? null : payload.modelReasoning as Record<string, string>,
                 enabled: typeof payload.enabled === "boolean" ? payload.enabled : undefined,
                 note: payload.note === undefined ? undefined : payload.note === null ? null : String(payload.note),
             });

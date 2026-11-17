@@ -13,7 +13,7 @@ import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-convers
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { handleControlApi } from "./control-api.js";
 import { isMocked, mockDelay, mockMediaFile, recordMock } from "./debug-mode.js";
-import { channelById, forwardChat, resolveTextModel, textModelViews } from "./text-channels.js";
+import { applyReasoningEffort, channelById, forwardChat, resolveTextModel, textModelViews } from "./text-channels.js";
 import { compilePrompt, workflowLlmOf } from "./llm.js";
 import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel } from "../models/registry.js";
 import { CONSOLE_HTML } from "./console.js";
@@ -545,6 +545,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     capability: "text",
                     driver: "openai-chat",
                     channel: text.channelName,
+                    // 这个模型默认用哪个思考等级（渠道/模型级配置），null = 不干预
+                    reasoning_effort: text.reasoningEffort || null,
                     media_inputs: [],
                     routing: {},
                     workflows: [],
@@ -571,6 +573,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     driver: "openai-chat",
                     channel: textModel.channelName,
                     upstream_model: textModel.upstreamModel,
+                    reasoning_effort: textModel.reasoningEffort || null,
                     chat_endpoint: "/v1/chat/completions",
                     media_inputs: [],
                     routing: {},
@@ -801,10 +804,17 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const channel = channelById(engine, target.channelId);
             if (!channel) throw new HttpError(409, "渠道已被删除，请重新接入", { code: "channel_missing" });
 
-            const task = engine.tasks.create("chat", { prompt: promptText, stream }, { model: requested, channel: channel.name, upstream_model: target.upstreamModel });
+            // 思考等级：客户端自己带了就听客户端的；没带才用渠道/模型级默认。
+            const effort = target.reasoningEffort;
+            const body = applyReasoningEffort({ ...json, model: target.upstreamModel }, effort);
+            const task = engine.tasks.create(
+                "chat",
+                { prompt: promptText, stream },
+                { model: requested, channel: channel.name, upstream_model: target.upstreamModel, ...(effort ? { reasoning_effort: effort } : {}) },
+            );
             let upstream: Response;
             try {
-                upstream = await forwardChat(channel, { ...json, model: target.upstreamModel }, { timeoutMs: stream ? 600_000 : 180_000 });
+                upstream = await forwardChat(channel, body, { timeoutMs: stream ? 600_000 : 180_000 });
             } catch (error) {
                 const message = (error as Error).message;
                 engine.tasks.update(task.id, { status: "failed", model: requested, error: `上游不可达：${message}` });

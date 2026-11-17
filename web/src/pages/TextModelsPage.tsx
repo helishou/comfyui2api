@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-    Alert, App as AntApp, Button, Card, Checkbox, Empty, Form, Input, Modal, Popconfirm, Space, Switch, Table, Tag, Tooltip, Typography,
+    Alert, App as AntApp, Button, Card, Checkbox, Empty, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { api, type TextChannel } from "../api";
 
-type FormValues = { name: string; baseUrl: string; apiKey?: string; models?: string[] };
+/** 思考等级：空 = 不干预（不发 reasoning_effort） */
+const EFFORT_OPTIONS = [
+    { value: "", label: "不干预" },
+    { value: "minimal", label: "minimal · 最省" },
+    { value: "low", label: "low · 低" },
+    { value: "medium", label: "medium · 中" },
+    { value: "high", label: "high · 高" },
+];
+
+type FormValues = { name: string; baseUrl: string; apiKey?: string; models?: string[]; reasoningEffort?: string; modelReasoning?: Record<string, string> };
 
 /**
  * 模型勾选面板。
@@ -109,6 +118,51 @@ function ModelPicker({
 }
 
 /**
+ * 已选模型的思考等级覆盖。
+ *
+ * 渠道默认一个等级够用不了：同一个上游里混着 thinking 模型和普通模型，
+ * 这里按模型单独设，留空 = 跟随渠道默认。
+ */
+function ModelReasoningPanel({
+    models,
+    value,
+    onChange,
+}: {
+    models: string[];
+    value?: Record<string, string>;
+    onChange?: (next: Record<string, string>) => void;
+}) {
+    const current = value ?? {};
+    if (!models.length) return null;
+    return (
+        <Space direction="vertical" size={4} style={{ width: "100%" }}>
+            <Typography.Text type="secondary" style={{ fontSize: 11 }}>按模型覆盖思考等级（留空 = 跟随渠道默认）</Typography.Text>
+            <div style={{ maxHeight: 180, overflow: "auto" }}>
+                {models.map((model) => (
+                    <div key={model} style={{ display: "flex", alignItems: "center", gap: 8, padding: "2px 0" }}>
+                        <Typography.Text style={{ fontSize: 12, flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={model}>
+                            {model}
+                        </Typography.Text>
+                        <Select
+                            size="small"
+                            style={{ width: 150 }}
+                            value={current[model] ?? ""}
+                            onChange={(next: string) => {
+                                const merged = { ...current };
+                                if (next) merged[model] = next;
+                                else delete merged[model];
+                                onChange?.(merged);
+                            }}
+                            options={EFFORT_OPTIONS.map((option) => ({ value: option.value, label: option.label }))}
+                        />
+                    </div>
+                ))}
+            </div>
+        </Space>
+    );
+}
+
+/**
  * 文字模型：把 OpenAI 兼容上游接进引擎，统一从 `/v1/chat/completions` 出。
  * 引擎只做转发与记账，不存对话内容（任务里只留 prompt 摘要与 usage）。
  */
@@ -139,13 +193,20 @@ export function TextModelsPage() {
 
     const openCreate = () => {
         setEditing(null);
-        form.setFieldsValue({ name: "", baseUrl: "http://127.0.0.1:8000/v1", apiKey: "", models: [] });
+        form.setFieldsValue({ name: "", baseUrl: "http://127.0.0.1:8000/v1", apiKey: "", models: [], reasoningEffort: "", modelReasoning: {} });
         setModalOpen(true);
     };
 
     const openEdit = (channel: TextChannel) => {
         setEditing(channel);
-        form.setFieldsValue({ name: channel.name, baseUrl: channel.baseUrl, apiKey: "", models: channel.models });
+        form.setFieldsValue({
+            name: channel.name,
+            baseUrl: channel.baseUrl,
+            apiKey: "",
+            models: channel.models,
+            reasoningEffort: channel.reasoningEffort ?? "",
+            modelReasoning: channel.modelReasoning ?? {},
+        });
         setModalOpen(true);
     };
 
@@ -157,6 +218,9 @@ export function TextModelsPage() {
                     name: values.name.trim(),
                     baseUrl: values.baseUrl.trim(),
                     models: values.models ?? [],
+                    // 思考等级：空串要显式发 null，才能把「曾经设过」清掉；不传等于保持原值
+                    reasoningEffort: values.reasoningEffort ? values.reasoningEffort : null,
+                    modelReasoning: values.modelReasoning && Object.keys(values.modelReasoning).length ? values.modelReasoning : null,
                     ...(values.apiKey ? { apiKey: values.apiKey } : {}),
                 };
                 const task = editing
@@ -359,6 +423,22 @@ export function TextModelsPage() {
                             : "还没候选：先点「拉模型」，也可以直接回车手填"}
                     >
                         <ModelPicker candidates={candidateOptions} />
+                    </Form.Item>
+                    <Form.Item
+                        name="reasoningEffort"
+                        label="默认思考等级"
+                        extra="客户端没带思考等级时由引擎补一个 reasoning_effort；客户端自己带了就听客户端的"
+                    >
+                        <Select allowClear placeholder="不干预" options={EFFORT_OPTIONS.map((option) => ({ value: option.value, label: option.label }))} />
+                    </Form.Item>
+                    <Form.Item noStyle shouldUpdate={(prev, next) => prev.models !== next.models}>
+                        {({ getFieldValue, setFieldValue }) => (
+                            <ModelReasoningPanel
+                                models={(getFieldValue("models") as string[] | undefined) ?? []}
+                                value={getFieldValue("modelReasoning") as Record<string, string> | undefined}
+                                onChange={(next) => setFieldValue("modelReasoning", next)}
+                            />
+                        )}
                     </Form.Item>
                 </Form>
             </Modal>

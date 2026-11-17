@@ -683,7 +683,8 @@ curl http://127.0.0.1:8300/v1/chat/completions -H 'content-type: application/jso
 
 要点：
 
-- `/v1/models` 里文字模型带 `capability:"text"`、`driver:"openai-chat"`、`channel`（工作流模型优先，同名不覆盖）
+- `/v1/models` 里文字模型带 `capability:"text"`、`driver:"openai-chat"`、`channel`、`reasoning_effort`（该模型配置的默认思考等级，null = 不干预）
+- 思考等级：渠道级 `reasoningEffort` + 按模型覆盖 `modelReasoning`（如 `{"gpt-6-thinking":"high"}`）；客户端没带 `reasoning_effort` / `reasoning` / `thinking` 时引擎补一个 `reasoning_effort`，带了就完全听客户端的
 - 同名模型在多个渠道时用 `渠道名::模型名` 指定
 - `stream:true` 时 SSE 原样直通（含 `[DONE]`），引擎不解析内容
 - 每次调用在「任务」页留一条 `kind=chat`：`input.prompt` 是最后一条 user 文本，`result.usage` 是上游 usage，`result.preview` 是回复前 200 字

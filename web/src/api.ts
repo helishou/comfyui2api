@@ -100,6 +100,10 @@ export type TextChannel = {
     baseUrl: string;
     models: string[];
     availableModels: string[];
+    /** 渠道默认思考等级；null = 不干预 */
+    reasoningEffort?: string | null;
+    /** 按模型覆盖的思考等级（键 = 模型名） */
+    modelReasoning?: Record<string, string>;
     enabled: boolean;
     note: string | null;
     apiKeyMasked: string | null;
