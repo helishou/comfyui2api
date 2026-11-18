@@ -157,3 +157,26 @@ test("展开流 Sigma：空白回退、非法序列报错、科学计数归一�
     resolveOptionalManualSigmas(noFallback);
     assert.equal(Object.hasOwn(noFallback, "nf_sigma_custom"), true, "没有 fallback 元数据的节点不应被剪掉");
 });
+
+test("放大/图生图缺参考图：SaveImage 的 images 被清掉时提前报错，不再让 ComfyUI 回原始 400", () => {
+    // 复现 seevr图像放大 / 图生四视图：没有提供图片 → LoadImage 被剪 →
+    // removeEmptyMediaNodes 第 3 步删掉 SaveImage.inputs.images。
+    const full = {
+        "6": { class_type: "LoadImage", inputs: { image: null } },
+        "2": { class_type: "UpscaleModelLoader", inputs: { model_name: "4x" } },
+        "3": { class_type: "ImageUpscaleWithModel", inputs: { upscale_model: ["2", 0], image: ["6", 0] } },
+        "1": { class_type: "SaveImage", inputs: { images: ["3", 0], filename_prefix: "out" } },
+    };
+    const fields = [{ id: "img", node: "6", input: "image", type: "image" as const, name: "Image" }];
+    const prepared = removeEmptyMediaNodes(full, fields, { img: null });
+
+    assert.equal(prepared["6"], undefined, "空 LoadImage 应被剪掉");
+    assert.equal(Object.hasOwn((prepared["1"] as any).inputs, "images"), false, "SaveImage.images 被清理");
+    // 旧校验只看悬空引用/有无输出节点，会放行 → ComfyUI 400 Required input is missing: images
+    assert.doesNotThrow(() => validatePromptGraph(prepared));
+    // 传入裁剪前的图后，新增的第 3 步能识别「输出节点丢了必填输入键」
+    assert.throws(
+        () => validatePromptGraph(prepared, full),
+        /输出节点缺少输入.*节点 1 \(SaveImage\) 的输入 images/,
+    );
+});

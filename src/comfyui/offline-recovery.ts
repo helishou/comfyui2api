@@ -29,6 +29,52 @@ export const MIN_OFFLINE_GRACE_MS = 10_000;
 export const MAX_OFFLINE_GRACE_MS = 10 * 60_000;
 export const DEFAULT_OFFLINE_POLL_MS = 5_000;
 
+/** 提交重试：连接被拒时最多重试次数 / 每次间隔。改小＝更快报错，请求未发出故安全。 */
+export const DEFAULT_SUBMIT_ATTEMPTS = 12;
+export const MIN_SUBMIT_ATTEMPTS = 1;
+export const MAX_SUBMIT_ATTEMPTS = 60;
+export const DEFAULT_SUBMIT_RETRY_MS = 2_500;
+export const MIN_SUBMIT_RETRY_MS = 100;
+export const MAX_SUBMIT_RETRY_MS = 30_000;
+
+/**
+ * 统一取值：runtime_settings（可在设置页改，立即生效）> 进程 env > 默认值。
+ * 这样同一旋钮只有一个解析入口，bridge / health / 设置页读到的生效值永远一致。
+ */
+function fromSettingOrEnv(settings: { get(key: string): unknown } | undefined, key: string, envValue: unknown): unknown {
+    const stored = settings?.get(key);
+    if (stored !== undefined && stored !== null && stored !== "") return stored;
+    return envValue;
+}
+
+export function effectiveComfyOfflineGraceMs(settings?: { get(key: string): unknown }): number {
+    return resolveComfyOfflineGraceMs(fromSettingOrEnv(settings, "comfy.offlineGraceMs", process.env.COMFY_OFFLINE_GRACE_MS));
+}
+
+export function effectiveComfyOfflinePollMs(settings?: { get(key: string): unknown }): number {
+    return resolveComfyOfflinePollMs(fromSettingOrEnv(settings, "comfy.offlinePollMs", process.env.COMFY_OFFLINE_POLL_MS));
+}
+
+export function resolveSubmitAttempts(raw: unknown): number {
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value <= 0) return DEFAULT_SUBMIT_ATTEMPTS;
+    return Math.max(MIN_SUBMIT_ATTEMPTS, Math.min(MAX_SUBMIT_ATTEMPTS, Math.round(value)));
+}
+
+export function resolveSubmitRetryMs(raw: unknown): number {
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value <= 0) return DEFAULT_SUBMIT_RETRY_MS;
+    return Math.max(MIN_SUBMIT_RETRY_MS, Math.min(MAX_SUBMIT_RETRY_MS, Math.round(value)));
+}
+
+export function effectiveSubmitAttempts(settings?: { get(key: string): unknown }): number {
+    return resolveSubmitAttempts(fromSettingOrEnv(settings, "comfy.submitAttempts", process.env.COMFY_SUBMIT_ATTEMPTS));
+}
+
+export function effectiveSubmitRetryMs(settings?: { get(key: string): unknown }): number {
+    return resolveSubmitRetryMs(fromSettingOrEnv(settings, "comfy.submitRetryMs", process.env.COMFY_SUBMIT_RETRY_MS));
+}
+
 /**
  * 掉线观察窗口可配：`COMFY_OFFLINE_GRACE_MS`（10s~10min）。
  * 窗口越长越不怕 ComfyUI 重启，但真死掉的任务判失败也越慢。

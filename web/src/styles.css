@@ -794,3 +794,62 @@ html[data-density="compact"] .toolbar-card { padding: 7px 10px; }
     border-color: rgba(248, 113, 113, 0.45);
     background: linear-gradient(180deg, #21232c, #1a1f28);
 }
+
+/* 仿 chatgpt2api：选中行后浮出的批量操作条，避免每行重复危险按钮 */
+.selection-bulk-bar {
+    position: fixed;
+    left: 50%;
+    bottom: 22px;
+    z-index: 100;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    max-width: min(760px, calc(100vw - 48px));
+    padding: 9px 12px 9px 16px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--panel);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.38);
+    backdrop-filter: blur(10px);
+}
+.selection-bulk-bar__count {
+    color: var(--muted);
+    font-size: 13px;
+    white-space: nowrap;
+}
+.selection-bulk-bar__count strong {
+    color: var(--text, #e6edf3);
+}
+body.has-bulk-bar .engine-content {
+    padding-bottom: 88px;
+}
+
+/* 长任务进度面板（Omni 分析等），右下角浮层，不阻塞页面 */
+.operation-progress {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 120;
+    width: 360px;
+    max-width: calc(100vw - 40px);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
+    backdrop-filter: blur(10px);
+}
+.operation-progress .ant-card-head { min-height: 38px; padding: 0 12px; }
+.operation-progress .ant-card-body { padding: 10px 12px 12px; }
+.operation-progress__title { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
+.operation-progress__events {
+    margin-top: 10px;
+    max-height: 180px;
+    overflow: auto;
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+}
+.operation-progress__event { display: flex; gap: 8px; padding: 4px 0; align-items: flex-start; }
+.operation-progress__dot { flex: none; width: 7px; height: 7px; border-radius: 50%; margin-top: 5px; background: #1677ff; }
+.operation-progress__dot--success { background: #52c41a; }
+.operation-progress__dot--error { background: #ff4d4f; }
+.operation-progress__event-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+.operation-progress__event-head time { color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.operation-progress__event-msg { color: var(--muted); font-size: 11px; line-height: 1.5; word-break: break-word; }

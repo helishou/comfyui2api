@@ -25,6 +25,8 @@ export type OmniCandidate = {
     enabled: boolean;
     /** LLM 推荐理由（仅展示）。 */
     reason?: string;
+    /** 该工作流最少需要的参考图张数（从图里 LoadImage 算）；路由时按用户实际上传张数硬过滤。 */
+    minImages?: number;
 };
 
 export type OmniConfig = {
@@ -258,6 +260,41 @@ export function updateModel(engine: Engine, id: string, patch: ModelPatch): Engi
     return next;
 }
 
+/**
+ * 工作流被删除后，从所有模型的 workflows / routing / omni 候选里清掉对它的引用。
+ * 模型的其它引用保留；routing 清空后 resolveWorkflow 会回落到 workflows[0]。
+ * 返回被改动的模型数，供删除接口回报。
+ */
+export function pruneWorkflowReferences(engine: Engine, workflowName: string): number {
+    const models = readRegistry(engine.settings);
+    let touched = 0;
+    const next = models.map((model) => {
+        const workflows = (model.workflows ?? []).filter((name) => name !== workflowName);
+        const routing = { ...(model.routing ?? {}) };
+        for (const scenario of ["text", "single", "multi"] as InputScenario[]) {
+            if (routing[scenario] === workflowName) delete routing[scenario];
+        }
+        const omni = model.omni ? {
+            ...model.omni,
+            candidates: (model.omni.candidates ?? []).filter((candidate) => candidate.workflow !== workflowName),
+            ...(model.omni.defaultByScenario ? {
+                defaultByScenario: Object.fromEntries(
+                    Object.entries(model.omni.defaultByScenario).filter(([, value]) => value !== workflowName),
+                ) as OmniConfig["defaultByScenario"],
+            } : {}),
+        } : undefined;
+        const changed =
+            workflows.length !== (model.workflows ?? []).length ||
+            JSON.stringify(routing) !== JSON.stringify(model.routing ?? {}) ||
+            JSON.stringify(omni) !== JSON.stringify(model.omni);
+        if (!changed) return model;
+        touched += 1;
+        return { ...model, workflows, routing, ...(omni ? { omni } : {}), updatedAt: new Date().toISOString() };
+    });
+    if (touched) writeRegistry(engine.settings, next);
+    return touched;
+}
+
 export function deleteModel(engine: Engine, id: string): boolean {
     const models = readRegistry(engine.settings);
     const next = models.filter((model) => model.id !== id && model.name !== id);
@@ -332,6 +369,11 @@ function outputNodesOf(graph: Record<string, unknown>, declared: string[] = []) 
         .filter(([id]) => !hasDownstream.has(id))
         .map(([id, node]) => ({ id, classType: String(node?.class_type ?? "") }))
         .filter((node) => node.classType);
+}
+
+/** 按工作流的输出节点判定它产出图片/视频/音频，供全能模型按能力筛选候选。 */
+export function workflowCapability(graph: Record<string, unknown>, declared: string[] = []): ModelCapability {
+    return capabilityOf(outputNodesOf(graph, declared));
 }
 
 export type ModelView = EngineModelEntry & {
@@ -464,18 +506,21 @@ export async function syncModels(
     for (const item of input.models) {
         const name = String(item.name ?? "").trim();
         if (!name) continue;
-        const workflows = (item.workflows ?? []).map(String).filter(Boolean);
         const driver = item.driver === "openai" ? "openai" : "comfyui";
+        // 画布同步过来的工作流名可能已经改名/删除：只收存在的文件，陈旧引用就地丢弃，
+        // 不再写进 registry 变成「缺失」。missingWorkflows 仍回报给调用方用于排查。
+        const rawWorkflows = (item.workflows ?? []).map(String).filter(Boolean);
+        const workflows = rawWorkflows.filter((name) => workflowNames.has(name));
         if (driver === "comfyui" && !workflows.length) continue;
         if (driver === "openai" && !item.endpoint?.baseUrl) continue;
-        for (const workflow of workflows) if (!workflowNames.has(workflow)) missing.add(workflow);
+        for (const workflow of rawWorkflows) if (!workflowNames.has(workflow)) missing.add(workflow);
         for (const workflow of Object.values(item.workflowRouting ?? {})) {
             if (workflow && workflow !== ROUTE_UNSUPPORTED && !workflowNames.has(workflow)) missing.add(workflow);
         }
         const routing: Partial<Record<InputScenario, string>> = {};
         for (const scenario of ["text", "single", "multi"] as InputScenario[]) {
             const value = item.workflowRouting?.[scenario];
-            if (value) routing[scenario] = String(value);
+            if (value && (value === ROUTE_UNSUPPORTED || workflowNames.has(String(value)))) routing[scenario] = String(value);
         }
         const next: EngineModelEntry = {
             id: byName.get(name)?.id ?? `sync:${channel}:${name}`,

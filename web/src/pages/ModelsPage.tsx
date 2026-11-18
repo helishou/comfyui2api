@@ -96,6 +96,11 @@ export function ModelsPage() {
         [workflows],
     );
 
+    const routingOptions = useMemo(
+        () => [{ value: "__unsupported__", label: "不支持（留空）" }, ...workflowOptions],
+        [workflowOptions],
+    );
+
     const patch = (id: string, change: Parameters<typeof api.saveModel>[1]) =>
         api.saveModel(id, change)
             .then((model) => {
@@ -549,7 +554,7 @@ export function ModelsPage() {
                                         style={{ flex: 1 }}
                                         value={opened.routing_resolved?.[scenario] ?? undefined}
                                         onChange={(workflow) => patch(opened.id, { routing: { ...opened.routing, [scenario]: workflow } })}
-                                        options={workflowOptions}
+                                        options={routingOptions}
                                         showSearch
                                         optionFilterProp="label"
                                         allowClear

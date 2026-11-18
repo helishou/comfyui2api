@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, App as AntApp, Button, Card, Input, Select, Space, Switch, Table, Tag, Typography } from "antd";
 import { DeleteOutlined, PlusOutlined, ThunderboltOutlined } from "@ant-design/icons";
 
 import { api, type EngineModel, type InputScenario, type ModelCapability, type OmniCandidate, type OmniConfig, type WorkflowSummary } from "../api";
+import { OperationProgress, type OperationEvent } from "../components/OperationProgress";
 
 const SCENARIOS: Array<{ value: InputScenario; label: string }> = [
     { value: "text", label: "无参考素材" },
@@ -59,6 +60,36 @@ export function OmniPage() {
     const [tplIndex, setTplIndex] = useState("");
     const [tplRoute, setTplRoute] = useState("");
     const [savingTpl, setSavingTpl] = useState(false);
+    const [operation, setOperation] = useState<{
+        open: boolean;
+        title: string;
+        subtitle: string;
+        status: "running" | "success" | "error";
+        events: OperationEvent[];
+        percent?: number;
+        elapsedMs: number;
+    } | null>(null);
+    const operationTimer = useRef<number | null>(null);
+
+    const startOperation = (title: string, subtitle: string, events: OperationEvent[]) => {
+        const start = Date.now();
+        setOperation({ open: true, title, subtitle, status: "running", events, percent: undefined, elapsedMs: 0 });
+        if (operationTimer.current) window.clearInterval(operationTimer.current);
+        operationTimer.current = window.setInterval(() => {
+            setOperation((current) => current ? { ...current, elapsedMs: Date.now() - start } : current);
+        }, 200);
+    };
+    const finishOperation = (status: "success" | "error", event: OperationEvent) => {
+        if (operationTimer.current) window.clearInterval(operationTimer.current);
+        operationTimer.current = null;
+        setOperation((current) => current ? {
+            ...current,
+            status,
+            percent: status === "success" ? 100 : current.percent,
+            events: [...current.events, event],
+        } : current);
+    };
+    useEffect(() => () => { if (operationTimer.current) window.clearInterval(operationTimer.current); }, []);
 
     const load = useCallback(() => {
         Promise.all([api.models(), api.workflows(), api.llmState()])
@@ -129,6 +160,11 @@ export function OmniPage() {
     const runAnalyze = async () => {
         setAnalyzing(true);
         setAnalysis(null);
+        startOperation(
+            "LLM 全量分析",
+            `${candidateWorkflowNames.length} 个工作流 · ${draft.model || "全局默认模型"}`,
+            [{ label: "开始分析", message: "读取工作流标题、描述与字段，准备分批交给 LLM", at: Date.now() }],
+        );
         try {
             const result = await api.analyzeOmni({
                 workflows: candidateWorkflowNames,
@@ -152,10 +188,18 @@ export function OmniPage() {
                 }),
             }));
             setAnalysis({ ...result.llm, count: result.recommendations.length, scope: result.scope });
+            finishOperation(result.llm.error ? "error" : "success", {
+                label: result.llm.error ? "分析完成（有降级）" : "分析完成",
+                message: `已覆盖 ${result.recommendations.length} 个工作流 · LLM ${result.llm.ms}ms${result.llm.error ? ` · ${result.llm.error}` : ""}`,
+                at: Date.now(),
+                tone: result.llm.error ? "error" : "success",
+            });
             if (result.llm.error) message.warning(`部分批次分析失败，已用标题与字段兜底补全 ${result.recommendations.length} 个工作流：${result.llm.error}`);
             else message.success(`已分析 ${result.recommendations.length} 个工作流（${result.llm.ms}ms）`);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : String(error));
+            const text = error instanceof Error ? error.message : String(error);
+            finishOperation("error", { label: "分析失败", message: text, at: Date.now(), tone: "error" });
+            message.error(text);
         } finally {
             setAnalyzing(false);
         }
@@ -455,6 +499,18 @@ export function OmniPage() {
                     </Space>
                 </Space>
             </div>
+            {operation ? (
+                <OperationProgress
+                    open={operation.open}
+                    title={operation.title}
+                    subtitle={operation.subtitle}
+                    status={operation.status}
+                    percent={operation.percent}
+                    events={operation.events}
+                    elapsedMs={operation.elapsedMs}
+                    onClose={() => setOperation(null)}
+                />
+            ) : null}
         </div>
     );
 }

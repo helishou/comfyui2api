@@ -1,63 +1,68 @@
 {
- "title": "终极资产图 (1)",
- "backend": "",
- "operation": "",
- "description": "",
- "fields": [
-  {
-   "id": "f_1792478168938_d9vz",
-   "node": "14",
-   "input": "image",
-   "name": "Image",
-   "type": "image",
-   "role": "input_image"
-  },
-  {
-   "id": "f_1792478171316_mme6",
-   "node": "669",
-   "input": "image",
-   "name": "Image",
-   "type": "image",
-   "role": null
-  },
-  {
-   "id": "f_1792997272880_h0s9",
-   "node": "701",
-   "input": "value",
-   "name": "身体提示词",
-   "type": "text",
-   "default": "Create one character turnaround sheet showing exactly two full-body views of the same character side by side: left = full-body front view, right = full-body true back view. One character design only, no other characters, no text.\n\nUse <Image1> ONLY for the facial identity of the front view. Do not copy <Image1>’s head angle, crop, close-up framing, pose, background, or lighting. Use <Image2> ONLY to confirm the character’s hair, outfit, body proportions, colors, and details; do not copy <Image2>’s pose, camera angle, framing, background, or lighting.\n\nConsistency requirements: both views must show the exact same character with identical height, body proportions, outfit design and colors, hair length/volume/silhouette, shoes, and accessory details. Same scale, same ground line, same framing, same unified light gray background, same soft even studio lighting, no shadows. Both figures centered and aligned on the same ground line. No overlap, no extra views.\n\nComposition requirements: make the two full-body figures large and fill the frame as much as possible. Use a tight two-view layout with minimal but safe margins above the head and below the feet; the top of the head and the soles of the shoes should sit close to the top and bottom edges without being cropped. The two figures should stand close together side by side with only a narrow, clear gap between them, roughly half a shoulder width, while still not overlapping. Avoid excessive empty space, avoid zooming out, and avoid making the characters small in the frame. Each figure should occupy nearly half of the canvas width. Keep the whole body visible from top of head to soles of shoes in both views.\n\nFront view: character stands upright, head and face turned squarely toward the camera, shoulders/hips/feet pointed straight at the lens, symmetrical face with both eyes and both sides of the jaw equally visible, eyes looking into the camera, neutral expression, arms relaxed at the sides, weight on both feet, feet shoulder-width apart. Camera at chest height, straight on, far enough back to fit the entire figure but close enough that the figure fills the frame.\n\nBack view: true 180-degree back view, character faces directly away from the camera, face not visible, back of the head covered by hair, back of the body, back of the outfit, and backs of the legs visible. Head facing straight ahead, not turned over either shoulder, arms relaxed at the sides, feet shoulder-width apart, same scale and framing as the front view, whole body visible head to feet.\n\nBackground: plain, seamless, light gray background, clearly light gray but still very light, approximately #E8E8E8, not white, not off-white, uniform across the entire frame; soft even studio lighting, no shadows, no gradient, no vignette. Vertical composition optimized for a 3:4 or 4:5 aspect ratio.\n\nNegative prompt: text, watermark, logo, extra characters, extra limbs, duplicate body, cropped head, cropped feet, close-up, portrait crop, profile view, three-quarter view, head turned, face visible in back view, asymmetric face, inconsistent outfit, inconsistent hair, shadows, pure white background, white background, near-white background, off-white background, too-light background, #F5F5F5 background, background reads as white, background too dark, medium gray background, dark gray background, gradient background, vignette, inconsistent background color, saturated colored background, dramatic lighting, perspective distortion, small figures, tiny characters, zoomed out, excessive empty space, too much headroom, too much footroom, wide gap between figures, figures far apart, characters not filling the frame, horizontal layout with large side margins.",
-   "role": "prompt"
-  },
-  {
-   "id": "f_1792997280044_rt7a",
-   "node": "700",
-   "input": "value",
-   "name": "头部提示词",
-   "type": "text",
-   "default": "Create a new head-neck-and-shoulders portrait of the character in <image1>, keeping their face, hair, skin tone, and any visible outfit at the neckline and shoulders. The camera is at eye level. The view is strictly and perfectly frontal: the head, neck, and shoulders face directly toward the camera, straight-on, with absolutely no turn, no tilt, no three-quarter angle, and no profile. This must be a fully front-facing, en face view. Both eyes are visible and look straight into the lens. The head is upright, with a neutral expression and the mouth closed.\n\nFraming: head, neck, and shoulders only. Both shoulders must be fully visible, centered, symmetrical, and completely inside the frame; the shoulder line should be straight and horizontal. Do not crop, cut off, or hide either shoulder. Crop just below the shoulder line, not at the base of the neck. Do not include the chest, arms, or torso beyond the upper shoulder area. Include the entire top of the head and all hair completely inside the frame, with clear headroom above the crown; do not crop or cut off any part of the top of the head. The frame runs from clearly above the top of the head to just below the shoulders, with the head and both shoulders centered horizontally.\n\nBackground: plain, seamless, light gray background, clearly light gray but still very light, approximately #E8E8E8, not white, not off-white, uniform across the entire frame; soft even studio lighting, no shadows, no gradient, no vignette. Take only the character's identity from <image1> and create a new pose, camera angle, and lighting; use the specified unified light gray background. A single character, no text.\n\nNegative prompt: cropped shoulders, missing shoulders, shoulder cut off, crop at neck base, head-and-neck only, no shoulders, three-quarter view, profile, head turned, head tilted, asymmetric shoulders, cropped top of head, cropped hair, chest visible, arms visible, shadows, pure white background, white background, near-white background, off-white background, too-light background, #F5F5F5 background, background reads as white, background too dark, medium gray background, dark gray background, gradient background, vignette, inconsistent background color, saturated colored background, dramatic lighting, text, watermark, extra character.",
-   "role": null
-  },
-  {
-   "id": "std_size_option",
-   "node": "715",
-   "input": "aspect_ratio",
-   "name": "尺寸",
-   "type": "dropdown",
-   "role": "size_option",
-   "options": [
-    "1:1 (Square)",
-    "2:3 (Portrait Photo)",
-    "3:2 (Photo)",
-    "3:4 (Portrait Standard)",
-    "4:3 (Standard)",
-    "9:16 (Portrait Widescreen)",
-    "16:9 (Widescreen)",
-    "21:9 (Ultrawide)"
-   ]
-  }
- ],
- "mediaInputs": {},
- "miniCards": {},
- "runningHubProfileId": "994297b6-e45e-4307-8eb6-07e12b2b6d19"
+  "title": "终极资产图",
+  "backend": "",
+  "operation": "",
+  "description": "",
+  "fields": [
+    {
+      "id": "f_1792478168938_d9vz",
+      "node": "14",
+      "input": "image",
+      "name": "Image",
+      "type": "image",
+      "role": "input_image"
+    },
+    {
+      "id": "f_1792478171316_mme6",
+      "node": "669",
+      "input": "image",
+      "name": "Image",
+      "type": "image",
+      "role": null
+    },
+    {
+      "id": "f_1792997272880_h0s9",
+      "node": "701",
+      "input": "value",
+      "name": "身体提示词",
+      "type": "text",
+      "default": "Create one character turnaround sheet showing exactly two full-body views of the same character side by side: left = full-body front view, right = full-body true back view. One character design only, no other characters, no text.\n\nUse <Image1> ONLY for the facial identity of the front view. Do not copy <Image1>’s head angle, crop, close-up framing, pose, background, or lighting. Use <Image2> ONLY to confirm the character’s hair, outfit, body proportions, colors, and details; do not copy <Image2>’s pose, camera angle, framing, background, or lighting.\n\nConsistency requirements: both views must show the exact same character with identical height, body proportions, outfit design and colors, hair length/volume/silhouette, shoes, and accessory details. Same scale, same ground line, same framing, same unified light gray background, same soft even studio lighting, no shadows. Both figures centered and aligned on the same ground line. No overlap, no extra views.\n\nComposition requirements: make the two full-body figures large and fill the frame as much as possible. Use a tight two-view layout with minimal but safe margins above the head and below the feet; the top of the head and the soles of the shoes should sit close to the top and bottom edges without being cropped. The two figures should stand close together side by side with only a narrow, clear gap between them, roughly half a shoulder width, while still not overlapping. Avoid excessive empty space, avoid zooming out, and avoid making the characters small in the frame. Each figure should occupy nearly half of the canvas width. Keep the whole body visible from top of head to soles of shoes in both views.\n\nFront view: character stands upright, head and face turned squarely toward the camera, shoulders/hips/feet pointed straight at the lens, symmetrical face with both eyes and both sides of the jaw equally visible, eyes looking into the camera, neutral expression, arms relaxed at the sides, weight on both feet, feet shoulder-width apart. Camera at chest height, straight on, far enough back to fit the entire figure but close enough that the figure fills the frame.\n\nBack view: true 180-degree back view, character faces directly away from the camera, face not visible, back of the head covered by hair, back of the body, back of the outfit, and backs of the legs visible. Head facing straight ahead, not turned over either shoulder, arms relaxed at the sides, feet shoulder-width apart, same scale and framing as the front view, whole body visible head to feet.\n\nBackground: plain, seamless, light gray background, clearly light gray but still very light, approximately #E8E8E8, not white, not off-white, uniform across the entire frame; soft even studio lighting, no shadows, no gradient, no vignette. Vertical composition optimized for a 3:4 or 4:5 aspect ratio.\n\nNegative prompt: text, watermark, logo, extra characters, extra limbs, duplicate body, cropped head, cropped feet, close-up, portrait crop, profile view, three-quarter view, head turned, face visible in back view, asymmetric face, inconsistent outfit, inconsistent hair, shadows, pure white background, white background, near-white background, off-white background, too-light background, #F5F5F5 background, background reads as white, background too dark, medium gray background, dark gray background, gradient background, vignette, inconsistent background color, saturated colored background, dramatic lighting, perspective distortion, small figures, tiny characters, zoomed out, excessive empty space, too much headroom, too much footroom, wide gap between figures, figures far apart, characters not filling the frame, horizontal layout with large side margins.",
+      "role": "prompt"
+    },
+    {
+      "id": "f_1792997280044_rt7a",
+      "node": "700",
+      "input": "value",
+      "name": "头部提示词",
+      "type": "text",
+      "default": "Create a new head-neck-and-shoulders portrait of the character in <image1>, keeping their face, hair, skin tone, and any visible outfit at the neckline and shoulders. The camera is at eye level. The view is strictly and perfectly frontal: the head, neck, and shoulders face directly toward the camera, straight-on, with absolutely no turn, no tilt, no three-quarter angle, and no profile. This must be a fully front-facing, en face view. Both eyes are visible and look straight into the lens. The head is upright, with a neutral expression and the mouth closed.\n\nFraming: head, neck, and shoulders only. Both shoulders must be fully visible, centered, symmetrical, and completely inside the frame; the shoulder line should be straight and horizontal. Do not crop, cut off, or hide either shoulder. Crop just below the shoulder line, not at the base of the neck. Do not include the chest, arms, or torso beyond the upper shoulder area. Include the entire top of the head and all hair completely inside the frame, with clear headroom above the crown; do not crop or cut off any part of the top of the head. The frame runs from clearly above the top of the head to just below the shoulders, with the head and both shoulders centered horizontally.\n\nBackground: plain, seamless, light gray background, clearly light gray but still very light, approximately #E8E8E8, not white, not off-white, uniform across the entire frame; soft even studio lighting, no shadows, no gradient, no vignette. Take only the character's identity from <image1> and create a new pose, camera angle, and lighting; use the specified unified light gray background. A single character, no text.\n\nNegative prompt: cropped shoulders, missing shoulders, shoulder cut off, crop at neck base, head-and-neck only, no shoulders, three-quarter view, profile, head turned, head tilted, asymmetric shoulders, cropped top of head, cropped hair, chest visible, arms visible, shadows, pure white background, white background, near-white background, off-white background, too-light background, #F5F5F5 background, background reads as white, background too dark, medium gray background, dark gray background, gradient background, vignette, inconsistent background color, saturated colored background, dramatic lighting, text, watermark, extra character.",
+      "role": null
+    },
+    {
+      "id": "std_size_option",
+      "node": "715",
+      "input": "aspect_ratio",
+      "name": "尺寸",
+      "type": "dropdown",
+      "role": "size_option",
+      "options": [
+        "1:1 (Square)",
+        "2:3 (Portrait Photo)",
+        "3:2 (Photo)",
+        "3:4 (Portrait Standard)",
+        "4:3 (Standard)",
+        "9:16 (Portrait Widescreen)",
+        "16:9 (Widescreen)",
+        "21:9 (Ultrawide)"
+      ]
+    }
+  ],
+  "mediaInputs": {},
+  "miniCards": {},
+  "runningHubProfileId": "994297b6-e45e-4307-8eb6-07e12b2b6d19",
+  "previewNodeId": "",
+  "durationTarget": null,
+  "outputNodes": [
+    "743"
+  ]
 }

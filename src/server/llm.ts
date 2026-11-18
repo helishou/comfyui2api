@@ -17,7 +17,37 @@ import { STANDARD_ROLES } from "../workflows/standard-fields.js";
 import { resolveTextModel, forwardChat, textModelViews, applyReasoningEffort, normalizeEffort } from "./text-channels.js";
 import { isLoraStrengthField, LORA_DEFAULT_STRENGTH, stripLoraTriggers } from "../workflows/lora-fields.js";
 import { DEFAULT_ANALYZE_PROMPT, DEFAULT_INDEX_PROMPT, DEFAULT_ROUTE_PROMPT, fillOmniPrompt } from "./omni-prompts.js";
+import { workflowImageInputs } from "../workflows/image-input-capability.js";
 import type { OmniCandidate, InputScenario } from "../models/registry.js";
+
+/**
+ * 工作流最少需要的参考图张数（从图本身算，不用读取用户配置）：
+ * 数能从输出reachable 的 LoadImage / 图片输入节点里必填的那些。
+ * 这里用更稳的口径：config.fields 里 type=image 且 required 的字段数，
+ * 配合 workflowImageInputs 的 counts 取最小可用值。
+ */
+export function minRequiredImages(
+    workflow: Record<string, unknown>,
+    fields: Array<{ id?: string; name?: string; input?: string; node?: string; type?: string; required?: boolean }> = [],
+): number {
+    try {
+        const asFields = fields.map((f) => ({
+            id: String(f.id ?? f.name ?? f.input ?? ""),
+            name: String(f.name ?? f.id ?? ""),
+            input: String(f.input ?? "image"),
+            node: String(f.node ?? ""),
+            type: String(f.type ?? ""),
+            required: f.required,
+        }));
+        const cap = workflowImageInputs(workflow, asFields as never);
+        // counts 是「可合法执行的张数」升序数组；最小可用值即最少需要的张数。
+        // 无图片槽时 counts=[0] → 0 张（纯文生）。
+        const min = cap.counts.length ? Math.min(...cap.counts) : 0;
+        return Number.isFinite(min) ? min : 0;
+    } catch {
+        return 0;
+    }
+}
 
 // 测试与调用方从 llm 侧拿同一套语义（实现在 workflows/lora-fields，执行器也要用）
 export { stripLoraTriggers };
@@ -577,7 +607,7 @@ export function clearCompileCache(): void {
 }
 
 /** 全能模型：让 LLM 读工作流摘要，推荐哪些该被索引、触发词与索引提示词。 */
-type OmniWorkflowSummary = { name: string; title?: string; fields?: string[]; description?: string };
+type OmniWorkflowSummary = { name: string; title?: string; fields?: string[]; description?: string; minImages?: number };
 
 function shortOmniName(name: string) {
     return name.replace(/^custom\//, "").replace(/\.json$/i, "");

@@ -1,0 +1,86 @@
+{
+  "title": "H3图像·尘星场景（OLDX skill LLM 解析）",
+  "backend": "",
+  "operation": "",
+  "description": "MiniMax H3 Image INT8 文生图 + KOOK 尘星场景美化 LoRA；提示词由 OLDX Scene 规则前置解析生成",
+  "fields": [
+    {
+      "id": "prompt",
+      "node": "16",
+      "input": "value",
+      "name": "提示词",
+      "type": "text",
+      "required": true,
+      "isPrompt": true,
+      "role": "prompt"
+    },
+    {
+      "id": "std_size_option",
+      "node": "20",
+      "input": "aspect_ratio",
+      "name": "尺寸",
+      "type": "dropdown",
+      "role": "size_option",
+      "options": [
+        "1:1 (Square)",
+        "2:3 (Portrait Photo)",
+        "3:2 (Photo)",
+        "3:4 (Portrait Standard)",
+        "4:3 (Standard)",
+        "9:16 (Portrait Widescreen)",
+        "16:9 (Widescreen)",
+        "21:9 (Ultrawide)"
+      ],
+      "default": "16:9 (Widescreen)"
+    },
+    {
+      "id": "megapixels",
+      "node": "20",
+      "input": "megapixels",
+      "name": "总像素(MP)",
+      "type": "slider",
+      "role": "megapixels",
+      "min": 0.1,
+      "max": 16,
+      "step": 0.5,
+      "default": 8
+    },
+    {
+      "id": "seed",
+      "node": "9",
+      "input": "noise_seed",
+      "name": "随机种子",
+      "type": "number",
+      "role": "seed",
+      "default": 0,
+      "min": 0,
+      "max": 18446744073709552000
+    },
+    {
+      "id": "f_lora_chenxing",
+      "node": "27",
+      "input": "strength_model",
+      "name": "尘星",
+      "type": "slider",
+      "min": 0,
+      "max": 1,
+      "step": 0.05,
+      "default": 0.8
+    }
+  ],
+  "mediaInputs": {},
+  "miniCards": {},
+  "llm": {
+    "enabled": true,
+    "model": "opencode-go::hy4-flash-free",
+    "instructions": "按 OLDX 场景技能写中文场景提示词：开头固定加触发词<zscj>和风格词「电影真实风格，真实照片，写实图片」，随后正文1000-1400字、分6个自然段（总述与镜头/远景环境/主体/中景动态/前景人物/光线色彩氛围），段间空行，不要标题编号。用户没说的地点、时间天气、环境叙事、视觉中心、机位自行补全且保持一致。全部写看得见的正向描述，不写否定句、不要8K/大师作等空泛质量词、不用人名和现成IP；方位明确，给出尺度参照和主体剪影，写清前中远三层明度与主光源方向。需要其他风格时换风格词并让正文媒介一致。只输出提示词文本。",
+    "maxOutputTokens": 2400,
+    "timeoutMs": 30000,
+    "reasoningEffort": "off"
+  },
+  "outputNodes": [
+    "12"
+  ],
+  "previewNodeId": "",
+  "durationTarget": null
+}

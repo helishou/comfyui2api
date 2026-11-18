@@ -6,21 +6,26 @@ import {
     AppstoreOutlined,
     BugOutlined,
     CloudServerOutlined,
+    DashboardOutlined,
     ClusterOutlined,
     ControlOutlined,
     DatabaseOutlined,
     ExperimentOutlined,
     HistoryOutlined,
+    MenuFoldOutlined,
+    MenuUnfoldOutlined,
     MessageOutlined,
     ReloadOutlined,
     SearchOutlined,
     SettingOutlined,
+    SyncOutlined,
     ThunderboltOutlined,
 } from "@ant-design/icons";
 
 import { api, getToken, setToken } from "./api";
 import { CommandPalette } from "./components/CommandPalette";
 import { resetAllTableWidths } from "./hooks/use-table-preferences";
+import { DashboardPage } from "./pages/DashboardPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { WorkflowPage } from "./pages/WorkflowPage";
 import { TasksPage } from "./pages/TasksPage";
@@ -36,19 +41,22 @@ import { SyncPage } from "./pages/SyncPage";
 import { SettingsPage } from "./pages/SettingsPage";
 
 const NAV = [
-    { key: "library", path: "/", icon: <DatabaseOutlined />, label: "工作流库" },
-    { key: "try", path: "/try", icon: <ExperimentOutlined />, label: "试用" },
-    { key: "models", path: "/models", icon: <ClusterOutlined />, label: "模型" },
-    { key: "omni", path: "/omni", icon: <AppstoreOutlined />, label: "全能模型" },
-    { key: "tasks", path: "/tasks", icon: <ThunderboltOutlined />, label: "任务" },
-    { key: "runninghub", path: "/runninghub", icon: <CloudServerOutlined />, label: "RunningHub" },
-    { key: "instances", path: "/instances", icon: <ApiOutlined />, label: "实例" },
-    { key: "sync", path: "/sync", icon: <SyncOutlined />, label: "同步对比" },
-    { key: "logs", path: "/logs", icon: <HistoryOutlined />, label: "生成日志" },
-    { key: "text", path: "/text", icon: <MessageOutlined />, label: "文字模型" },
-    { key: "debug", path: "/debug", icon: <BugOutlined />, label: "调试" },
-    { key: "settings", path: "/settings", icon: <ControlOutlined />, label: "杂项设置" },
+    { key: "overview", path: "/", icon: <DashboardOutlined />, label: "总览", group: "概览" },
+    { key: "library", path: "/library", icon: <DatabaseOutlined />, label: "工作流库", group: "工作台" },
+    { key: "try", path: "/try", icon: <ExperimentOutlined />, label: "试用", group: "工作台" },
+    { key: "tasks", path: "/tasks", icon: <ThunderboltOutlined />, label: "任务", group: "工作台" },
+    { key: "logs", path: "/logs", icon: <HistoryOutlined />, label: "生成日志", group: "工作台" },
+    { key: "models", path: "/models", icon: <ClusterOutlined />, label: "模型", group: "模型与资源" },
+    { key: "omni", path: "/omni", icon: <AppstoreOutlined />, label: "全能模型", group: "模型与资源" },
+    { key: "text", path: "/text", icon: <MessageOutlined />, label: "文字模型", group: "模型与资源" },
+    { key: "runninghub", path: "/runninghub", icon: <CloudServerOutlined />, label: "RunningHub", group: "模型与资源" },
+    { key: "instances", path: "/instances", icon: <ApiOutlined />, label: "实例", group: "系统" },
+    { key: "sync", path: "/sync", icon: <SyncOutlined />, label: "同步对比", group: "系统" },
+    { key: "debug", path: "/debug", icon: <BugOutlined />, label: "调试", group: "系统" },
+    { key: "settings", path: "/settings", icon: <ControlOutlined />, label: "杂项设置", group: "系统" },
 ];
+
+const NAV_GROUPS = [...new Set(NAV.map((item) => item.group))];
 
 export function App() {
     const { message } = AntApp.useApp();
@@ -61,6 +69,7 @@ export function App() {
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [paletteOpen, setPaletteOpen] = useState(false);
     const [compact, setCompact] = useState(() => localStorage.getItem("comfyui2api.ui.density") === "compact");
+    const [collapsed, setCollapsed] = useState(() => localStorage.getItem("comfyui2api.ui.sidebarCollapsed") === "1");
 
     useEffect(() => {
         document.documentElement.dataset.density = compact ? "compact" : "comfortable";
@@ -92,7 +101,13 @@ export function App() {
 
     useEffect(probe, [nonce, tokenDraft]);
 
-    const active = NAV.find((item) => (item.path === "/" ? location.pathname === "/" : location.pathname.startsWith(item.path)))?.key ?? "library";
+    useEffect(() => {
+        localStorage.setItem("comfyui2api.ui.sidebarCollapsed", collapsed ? "1" : "0");
+    }, [collapsed]);
+
+    const active = location.pathname.startsWith("/w/")
+        ? "library"
+        : NAV.find((item) => (item.path === "/" ? location.pathname === "/" : location.pathname.startsWith(item.path)))?.key ?? "overview";
     const applyToken = () => {
         setToken(tokenDraft);
         setNonce((value) => value + 1);
@@ -101,6 +116,12 @@ export function App() {
     return (
         <Layout className="engine-shell">
             <Layout.Header className="engine-header">
+                <Button
+                    type="text"
+                    icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+                    title={collapsed ? "展开侧边栏" : "收起侧边栏"}
+                    onClick={() => setCollapsed((value) => !value)}
+                />
                 <div className="brand">
                     <span className="brand-dot" />
                     comfyui2api
@@ -164,11 +185,19 @@ export function App() {
                 </Space>
             </Layout.Header>
             <Layout>
-                <Layout.Sider className="engine-sider" width={196} theme="dark">
+                <Layout.Sider className="engine-sider" width={196} collapsedWidth={56} collapsed={collapsed} theme="dark">
                     <Menu
                         mode="inline"
                         selectedKeys={[active]}
-                        items={NAV.map((item) => ({ key: item.key, icon: item.icon, label: <Link to={item.path}>{item.label}</Link> }))}
+                        items={NAV_GROUPS.map((group) => ({
+                            type: "group" as const,
+                            label: group,
+                            children: NAV.filter((item) => item.group === group).map((item) => ({
+                                key: item.key,
+                                icon: item.icon,
+                                label: <Link to={item.path}>{item.label}</Link>,
+                            })),
+                        }))}
                         onClick={({ key }) => navigate(NAV.find((item) => item.key === key)?.path ?? "/")}
                     />
                 </Layout.Sider>
@@ -179,11 +208,20 @@ export function App() {
                             showIcon
                             style={{ marginBottom: 14 }}
                             message="服务端在跑旧构建，页面可能空白或报错"
-                            description="磁盘上的 dist 比这个进程新（前端已更新、服务端还是旧的）。重启引擎进程即可：停掉 8300 端口上的 node，再执行 start-engine.bat。"
+                            description={
+                                <Space direction="vertical" size={4}>
+                                    <span>磁盘上的 dist 比这个进程新。在仓库根目录执行：</span>
+                                    <Typography.Text code copyable={{ text: "powershell -File scripts/dev-local-stop.ps1 && npm run dev:local" }}>
+                                        powershell -File scripts/dev-local-stop.ps1 &amp;&amp; npm run dev:local
+                                    </Typography.Text>
+                                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>只影响 8300/17370/17371/3001，不会动影策的 3000/8081。</Typography.Text>
+                                </Space>
+                            }
                         />
                     ) : null}
                     <Routes>
-                        <Route path="/" element={<LibraryPage key={nonce} />} />
+                        <Route path="/" element={<DashboardPage key={nonce} />} />
+                        <Route path="/library" element={<LibraryPage key={nonce} />} />
                         <Route path="/w/:name" element={<WorkflowPage key={nonce} />} />
                         <Route path="/try" element={<PlaygroundPage key={nonce} />} />
                         <Route path="/models" element={<ModelsPage key={nonce} />} />

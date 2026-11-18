@@ -904,7 +904,7 @@ export function WorkflowPage() {
     return (
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
             <Space wrap>
-                <Link to="/">
+                <Link to="/library">
                     <Button icon={<ArrowLeftOutlined />}>返回库</Button>
                 </Link>
                 <Typography.Title level={5} style={{ margin: 0 }}>
@@ -913,7 +913,6 @@ export function WorkflowPage() {
                 <Typography.Text type="secondary" copyable={{ text: name }}>
                     {name}
                 </Typography.Text>
-                {detail.builtin ? <Tag color="blue">内置</Tag> : null}
                 {detail.source ? (
                     <Tooltip title={`${detail.source.instance} · ${detail.source.relativePath}`}>
                         <Tag color={detail.source.syncState === "changed" ? "orange" : detail.source.syncState === "missing" ? "red" : undefined}>

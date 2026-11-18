@@ -1,5 +1,5 @@
 import { comfyWorkflowSwitch } from "./workflow-switch.js";
-import { observeComfyOfflineRecovery, resolveComfyOfflineGraceMs, resolveComfyOfflinePollMs } from "./offline-recovery.js";
+import { effectiveComfyOfflineGraceMs, effectiveComfyOfflinePollMs, effectiveSubmitAttempts, effectiveSubmitRetryMs, observeComfyOfflineRecovery } from "./offline-recovery.js";
 import { ComfyExecutionClock, comfyTimeoutMessage, readComfyQueueState, resolveComfyTimeoutMs } from "./execution-clock.js";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -452,9 +452,9 @@ export class ComfyUiBackend {
      * 窗口与间隔可用 `COMFY_OFFLINE_GRACE_MS`（默认 90s，10s~10min）与
      * `COMFY_OFFLINE_POLL_MS`（默认 5s，1s~30s）覆盖。
      */
-    private offlineGraceMs() { return resolveComfyOfflineGraceMs(process.env.COMFY_OFFLINE_GRACE_MS); }
+    private offlineGraceMs() { return effectiveComfyOfflineGraceMs(this.deps.settings); }
 
-    private offlinePollMs() { return resolveComfyOfflinePollMs(process.env.COMFY_OFFLINE_POLL_MS); }
+    private offlinePollMs() { return effectiveComfyOfflinePollMs(this.deps.settings); }
 
     /**
      * 掉线期间按 clientId 复查 ComfyUI：
@@ -768,6 +768,8 @@ export class ComfyUiBackend {
                 writeSubmission(this.deps.tasks, task.id, { outcome: "unknown", retryClass: "reconcile_submission", provider: "local" });
                 return submitComfyPrompt({
                     comfyUrl, workflow, clientId: task.id, signal: controller.signal,
+                    attempts: effectiveSubmitAttempts(this.deps.settings),
+                    delayMs: effectiveSubmitRetryMs(this.deps.settings),
                     // 连接未建立的失败证明请求没发出去：退回 not_submitted 再重试，
                     // 不能像「可能已入队」那样冻结成 unknown（那会让任务停在 5% 等不到人核对）。
                     onNotSent: () => { writeSubmission(this.deps.tasks, task.id, { outcome: "not_submitted", retryClass: "correct_input", provider: "local", force: true }); },

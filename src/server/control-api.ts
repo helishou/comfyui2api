@@ -13,7 +13,7 @@ const siteOf = (value: unknown): RunningHubSiteValue | undefined =>
 import { handleWorkflowApi, type ApiResult } from "./workflow-api.js";
 import { clearMockLog, debugState, mockImageSize, mockMediaFile, readMockLog, setDebugState, type MockKind } from "./debug-mode.js";
 import { channelById, deleteTextChannel, fetchChannelModels, listTextChannels, normalizeHeaders, normalizeEffort, publicTextChannel, saveTextChannel, testChannel, textModelViews } from "./text-channels.js";
-import { analyzeOmniWorkflows, analyzeWorkflowFields, clearCompileCache, compilePrompt, readLlmSettings, routeOmniModel, workflowLlmOf, writeLlmSettings } from "./llm.js";
+import { analyzeOmniWorkflows, analyzeWorkflowFields, clearCompileCache, compilePrompt, minRequiredImages, readLlmSettings, routeOmniModel, workflowLlmOf, writeLlmSettings } from "./llm.js";
 import { handleSettings } from "./settings-api.js";
 
 /**
@@ -262,7 +262,7 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
             payload.capability === "image" || payload.capability === "video" || payload.capability === "audio" || payload.capability === "text"
                 ? payload.capability
                 : undefined;
-        const workflows: Array<{ name: string; title?: string; fields?: string[]; description?: string }> = [];
+        const workflows: Array<{ name: string; title?: string; fields?: string[]; description?: string; minImages?: number }> = [];
         for (const name of names.slice(0, 60)) {
             try {
                 const detail = await engine.workflows.get(name);
@@ -273,6 +273,7 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
                     title: detail.config.title,
                     description: detail.config.description,
                     fields: (detail.config.fields ?? []).map((field) => field.name || field.input || field.id).filter(Boolean),
+                    minImages: minRequiredImages(detail.workflow as Record<string, unknown>, detail.config.fields ?? []),
                 });
             } catch { /* 名字已失效就跳过，别让整个分析挂掉 */ }
         }

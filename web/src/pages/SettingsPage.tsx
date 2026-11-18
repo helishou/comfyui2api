@@ -1,0 +1,207 @@
+import { useCallback, useEffect, useState } from "react";
+import { Alert, App as AntApp, Button, Card, Descriptions, Input, InputNumber, Space, Switch, Tag, Typography } from "antd";
+import { api } from "../api";
+
+type SettingsState = Awaited<ReturnType<typeof api.settingsState>>;
+
+/**
+ * 杂项设置：runtime_settings 里没有专门页面的引擎级开关，集中在这里管理。
+ * debug.mock / text.channels / models.registry / llm.settings 有各自的页面，这里不重复。
+ */
+export function SettingsPage() {
+    const { message } = AntApp.useApp();
+    const [state, setState] = useState<SettingsState | null>(null);
+    const [loading, setLoading] = useState(false);
+    const [rootDir, setRootDir] = useState("");
+    const [savingRoot, setSavingRoot] = useState(false);
+    type TimingKey = "comfy.offlineGraceMs" | "comfy.offlinePollMs" | "comfy.submitAttempts" | "comfy.submitRetryMs";
+    const [timingDraft, setTimingDraft] = useState<Record<TimingKey, number | null>>({
+        "comfy.offlineGraceMs": null, "comfy.offlinePollMs": null, "comfy.submitAttempts": null, "comfy.submitRetryMs": null,
+    });
+    const [savingTiming, setSavingTiming] = useState(false);
+
+    const refresh = useCallback(() => {
+        setLoading(true);
+        api.settingsState()
+            .then((value) => {
+                setState(value);
+                setRootDir(value.values["comfyui.localRootDir"] || "");
+                setTimingDraft({
+                    "comfy.offlineGraceMs": value.values["comfy.offlineGraceMs"],
+                    "comfy.offlinePollMs": value.values["comfy.offlinePollMs"],
+                    "comfy.submitAttempts": value.values["comfy.submitAttempts"],
+                    "comfy.submitRetryMs": value.values["comfy.submitRetryMs"],
+                });
+            })
+            .catch((error: Error) => message.error(error.message))
+            .finally(() => setLoading(false));
+    }, [message]);
+
+    useEffect(() => { refresh(); }, [refresh]);
+
+    const saveRoot = () => {
+        setSavingRoot(true);
+        api.saveSettings({ "comfyui.localRootDir": rootDir.trim() })
+            .then((next) => { setState((prev) => prev ? { ...prev, values: next.values } : prev); message.success("ComfyUI 根目录已保存，本地落盘状态已刷新"); refresh(); })
+            .catch((error: Error) => message.error(error.message))
+            .finally(() => setSavingRoot(false));
+    };
+
+    const diag = state?.diagnostics;
+    const values = state?.values;
+    const rootDirty = values ? rootDir.trim() !== (values["comfyui.localRootDir"] || "") : false;
+
+    const toggle = (key: "comfyui.releaseBeforeRepeat" | "text.exposeModels", value: boolean) => {
+        api.saveSettings({ [key]: value })
+            .then((next) => { setState((prev) => prev ? { ...prev, values: next.values } : prev); message.success("已保存"); })
+            .catch((error: Error) => message.error(error.message));
+    };
+
+    const timingDirty = values
+        ? (Object.keys(timingDraft) as TimingKey[]).some((k) => timingDraft[k] !== values[k])
+        : false;
+    const saveTiming = () => {
+        setSavingTiming(true);
+        const payload: Record<string, number> = {};
+        for (const k of Object.keys(timingDraft) as TimingKey[]) {
+            if (timingDraft[k] !== null) payload[k] = timingDraft[k] as number;
+        }
+        api.saveSettings(payload)
+            .then((next) => { setState((prev) => prev ? { ...prev, values: next.values } : prev); message.success("时延设置已保存，立即生效（无需重启）"); refresh(); })
+            .catch((error: Error) => message.error(error.message))
+            .finally(() => setSavingTiming(false));
+    };
+    const resetTiming = () => {
+        // 传空串走后端 resolve 的默认值分支。
+        setSavingTiming(true);
+        const payload: Record<string, string> = {};
+        for (const k of Object.keys(timingDraft) as TimingKey[]) payload[k] = "";
+        api.saveSettings(payload as never)
+            .then(() => { message.success("已恢复默认"); refresh(); })
+            .catch((error: Error) => message.error(error.message))
+            .finally(() => setSavingTiming(false));
+    };
+
+    const timingFields: Array<{ key: TimingKey; label: string; hint: string; min: number; max: number; step: number }> = [
+        { key: "comfy.offlineGraceMs", label: "掉线观察窗口", hint: "ComfyUI 掉线后判失败前的等待。太小会在重启加载模型时误杀任务（10s~10min）。", min: 10_000, max: 600_000, step: 1_000 },
+        { key: "comfy.offlinePollMs", label: "掉线探活间隔", hint: "观察期内多久按 clientId 复查一次。调小几乎无代价（1s~30s）。", min: 1_000, max: 30_000, step: 500 },
+        { key: "comfy.submitAttempts", label: "提交重试次数", hint: "连接被拒时的最多重试次数（请求未发出，安全）。1~60。", min: 1, max: 60, step: 1 },
+        { key: "comfy.submitRetryMs", label: "提交重试间隔", hint: "每次重试之间的等待（100ms~30s）。", min: 100, max: 30_000, step: 100 },
+    ];
+
+    return (
+        <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+            <Typography.Title level={4} style={{ margin: 0 }}>杂项设置</Typography.Title>
+            <Typography.Text type="secondary">
+                这些是引擎级配置里没有专门页面的部分。调试模式、文字渠道、模型库、解析设置请到各自页面修改。
+            </Typography.Text>
+
+            {diag && !diag.localStagingReady && (
+                <Alert
+                    type="warning"
+                    showIcon
+                    message="本地落盘未就绪：参考图上传会退化成 HTTP /upload/image"
+                    description={
+                        <span>
+                            给 ComfyUI 配上本机根目录后，参考图会直接平铺到 input/，不再依赖 8188 在线。
+                            未配置时只要 ComfyUI 一关，上传就会 <code>TypeError: fetch failed</code>。
+                            {diag.localInputDir ? ` 当前 input/：${diag.localInputDir}` : ""}
+                        </span>
+                    }
+                />
+            )}
+            {diag?.localStagingReady && (
+                <Alert type="success" showIcon message="本地落盘已就绪：参考图直接写入 ComfyUI input/，无需 HTTP 上传" />
+            )}
+
+            <Card title="ComfyUI 连接" loading={loading && !state} size="small">
+                <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+                    <div>
+                        <Typography.Text strong>本机 ComfyUI 根目录</Typography.Text>
+                        <Typography.Paragraph type="secondary" style={{ margin: "4px 0 8px", fontSize: 12 }}>
+                            需包含 <code>main.py</code> 和 <code>input/</code>，且不能与引擎媒体库同目录。留空则清除（回退 HTTP 上传，不推荐）。
+                        </Typography.Paragraph>
+                        <Space.Compact style={{ width: "100%" }}>
+                            <Input
+                                placeholder="D:\ComfyUIV16\ComfyUI"
+                                value={rootDir}
+                                onChange={(e) => setRootDir(e.target.value)}
+                                onPressEnter={saveRoot}
+                                allowClear
+                            />
+                            <Button type="primary" loading={savingRoot} disabled={!rootDirty} onClick={saveRoot}>保存</Button>
+                        </Space.Compact>
+                    </div>
+                    {diag && (
+                        <Descriptions size="small" column={1} bordered>
+                            <Descriptions.Item label="ComfyUI 地址">{diag.comfyuiUrl}</Descriptions.Item>
+                            <Descriptions.Item label="本地落盘">
+                                <Tag color={diag.localStagingReady ? "green" : "red"}>{diag.localStagingReady ? "就绪" : "未就绪"}</Tag>
+                            </Descriptions.Item>
+                            <Descriptions.Item label="数据目录">{diag.dataDir}</Descriptions.Item>
+                        </Descriptions>
+                    )}
+                </Space>
+            </Card>
+
+            <Card title="生成行为" loading={loading && !state} size="small">
+                <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+                        <div>
+                            <Typography.Text strong>连续分段前立即释放模型</Typography.Text>
+                            <div><Typography.Text type="secondary" style={{ fontSize: 12 }}>每段之间清空执行缓存与权重，显存更干净但会重复加载模型。</Typography.Text></div>
+                        </div>
+                        <Switch
+                            checked={Boolean(values?.["comfyui.releaseBeforeRepeat"])}
+                            onChange={(v) => toggle("comfyui.releaseBeforeRepeat", v)}
+                        />
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+                        <div>
+                            <Typography.Text strong>对外暴露文字模型</Typography.Text>
+                            <div><Typography.Text type="secondary" style={{ fontSize: 12 }}>打开后 /v1/models 会列出文字模型；默认关闭。</Typography.Text></div>
+                        </div>
+                        <Switch
+                            checked={Boolean(values?.["text.exposeModels"])}
+                            onChange={(v) => toggle("text.exposeModels", v)}
+                        />
+                    </div>
+                </Space>
+            </Card>
+
+            <Card
+                title="时延与容错"
+                size="small"
+                loading={loading && !state}
+                extra={<Space><Button size="small" onClick={resetTiming} loading={savingTiming}>恢复默认</Button><Button size="small" type="primary" onClick={saveTiming} loading={savingTiming} disabled={!timingDirty}>保存</Button></Space>}
+            >
+                <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 0 }}>
+                    改动立即生效，无需重启。优先级：这里的值 &gt; 进程环境变量 &gt; 内置默认。改小掉线窗口＝更快报错，但 ComfyUI 重启加载大模型时任务可能被误判失败。
+                </Typography.Paragraph>
+                <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+                    {timingFields.map((field) => (
+                        <div key={field.key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+                            <div style={{ flex: 1 }}>
+                                <Typography.Text strong>{field.label}</Typography.Text>
+                                <div><Typography.Text type="secondary" style={{ fontSize: 12 }}>{field.hint}</Typography.Text></div>
+                            </div>
+                            <InputNumber
+                                min={field.min}
+                                max={field.max}
+                                step={field.step}
+                                value={timingDraft[field.key]}
+                                onChange={(v) => setTimingDraft((prev) => ({ ...prev, [field.key]: v }))}
+                                style={{ width: 130 }}
+                                addonAfter={field.key.includes("Ms") ? "ms" : "次"}
+                            />
+                        </div>
+                    ))}
+                </Space>
+            </Card>
+
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                只读诊断项（ComfyUI 地址、本地落盘状态、数据目录）来自运行状态，不在此页编辑。
+            </Typography.Text>
+        </Space>
+    );
+}

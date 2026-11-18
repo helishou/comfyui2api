@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { createEngine } from "../server/engine.js";
 import { createEngineServer } from "../server/http.js";
-import { buildModelViews, capabilityOf, createModel, listModelEntries, syncModels } from "./registry.js";
+import { buildModelViews, capabilityOf, createModel, listModelEntries, syncModels, workflowCapability } from "./registry.js";
 
 test("能力从输出节点派生，不认工作流名", () => {
     assert.equal(capabilityOf([{ id: "9", classType: "SaveImage" }]), "image");
@@ -167,4 +167,14 @@ test("全能模型：omni 配置随模型持久化读回", () => {
     assert.equal(entry.omni?.candidates.length, 2);
     assert.deepEqual(entry.omni?.candidates[0].triggers, ["扩图"]);
     assert.equal(entry.omni?.defaultByScenario?.single, "b.json");
+});
+
+
+test("workflowCapability：从工作流输出节点判出图片/视频/音频", () => {
+    const imageGraph = { "1": { class_type: "SaveImage", inputs: { images: ["2", 0] } }, "2": { class_type: "KSampler", inputs: {} } };
+    const videoGraph = { "9": { class_type: "VHS_VideoCombine", inputs: {} } };
+    const audioGraph = { "7": { class_type: "SaveAudio", inputs: {} } };
+    assert.equal(workflowCapability(imageGraph), "image");
+    assert.equal(workflowCapability(videoGraph), "video");
+    assert.equal(workflowCapability(audioGraph), "audio");
 });

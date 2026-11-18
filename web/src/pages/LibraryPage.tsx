@@ -1,19 +1,35 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { OperationProgress, type OperationEvent } from "../components/OperationProgress";
 import { PrefTable } from "../components/PrefTable";
 import { App as AntApp, Button, Checkbox, Dropdown, Input, Modal, Popconfirm, Segmented, Space, Table, Tabs, Tag, Tooltip, Typography, Upload } from "antd";
-import { CloudUploadOutlined, DownloadOutlined, ImportOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
+import { CheckOutlined, CloseOutlined, CloudUploadOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
 import { Link } from "react-router-dom";
 
-import { api, type WorkflowSummary } from "../api";
+import { api, type WorkflowSummary, type ModelCapability } from "../api";
 
 type LocalFile = { instance: string; relativePath: string; name: string; bytes: number; modifiedAt: number; ui: boolean };
+
+const CAPS: Array<{ value: "all" | ModelCapability; label: string }> = [
+    { value: "all", label: "全部" },
+    { value: "image", label: "图像" },
+    { value: "video", label: "视频" },
+    { value: "audio", label: "音频" },
+    { value: "text", label: "文本" },
+];
+const CAP_META: Record<string, { color: string; label: string }> = {
+    image: { color: "blue", label: "图像" },
+    video: { color: "purple", label: "视频" },
+    audio: { color: "gold", label: "音频" },
+    text: { color: "green", label: "文本" },
+    workflow: { color: "default", label: "其他" },
+};
 
 export function LibraryPage() {
     const { message } = AntApp.useApp();
     const [rows, setRows] = useState<WorkflowSummary[]>([]);
     const [loading, setLoading] = useState(false);
     const [keyword, setKeyword] = useState("");
-    const [scope, setScope] = useState<"all" | "builtin" | "custom">("all");
+    const [cap, setCap] = useState<"all" | ModelCapability>("all");
     const [selected, setSelected] = useState<string[]>([]);
     const [importOpen, setImportOpen] = useState(false);
     const [uploadName, setUploadName] = useState("");
@@ -21,6 +37,47 @@ export function LibraryPage() {
     const [localFiles, setLocalFiles] = useState<LocalFile[]>([]);
     const [localLoading, setLocalLoading] = useState(false);
     const [busy, setBusy] = useState(false);
+    const [operation, setOperation] = useState<{
+        open: boolean;
+        title: string;
+        subtitle: string;
+        status: "running" | "success" | "error";
+        events: OperationEvent[];
+        percent?: number;
+        elapsedMs: number;
+    } | null>(null);
+
+    const runOperation = async (title: string, subtitle: string, jobs: Array<{ label: string; run: () => Promise<unknown> }>, onDone?: (failed: number) => void) => {
+        const start = Date.now();
+        let events: OperationEvent[] = [{ label: "开始", message: subtitle, at: start }];
+        setOperation({ open: true, title, subtitle, status: "running", events, percent: 0, elapsedMs: 0 });
+        let done = 0;
+        let failed = 0;
+        await Promise.all(jobs.map(async (job) => {
+            try {
+                await job.run();
+                events = [...events, { label: job.label, message: "完成", at: Date.now(), tone: "success" }];
+            } catch (error) {
+                failed += 1;
+                events = [...events, { label: job.label, message: error instanceof Error ? error.message : String(error), at: Date.now(), tone: "error" }];
+            } finally {
+                done += 1;
+                setOperation((current) => current ? { ...current, percent: Math.round((done / jobs.length) * 100), events, elapsedMs: Date.now() - start } : current);
+            }
+        }));
+        setOperation((current) => current ? {
+            ...current,
+            status: failed ? "error" : "success",
+            percent: 100,
+            events: [...events, { label: "结束", message: `成功 ${jobs.length - failed}/${jobs.length}`, at: Date.now(), tone: failed ? "error" : "success" }],
+        } : current);
+        onDone?.(failed);
+    };
+
+    useEffect(() => {
+        document.body.classList.toggle("has-bulk-bar", selected.length > 0);
+        return () => document.body.classList.remove("has-bulk-bar");
+    }, [selected.length]);
 
     const load = useCallback(() => {
         setLoading(true);
@@ -38,12 +95,20 @@ export function LibraryPage() {
     const filtered = useMemo(() => {
         const text = keyword.trim().toLowerCase();
         return rows.filter((row) => {
-            if (scope === "builtin" && !row.builtin) return false;
-            if (scope === "custom" && row.builtin) return false;
+            if (cap !== "all" && row.capability !== cap) return false;
             if (!text) return true;
             return row.name.toLowerCase().includes(text) || (row.title ?? "").toLowerCase().includes(text);
         });
-    }, [rows, keyword, scope]);
+    }, [rows, keyword, cap]);
+
+    const capCounts = useMemo(() => {
+        const result: Record<string, number> = { all: rows.length };
+        for (const row of rows) {
+            const key = row.capability ?? "workflow";
+            result[key] = (result[key] ?? 0) + 1;
+        }
+        return result;
+    }, [rows]);
 
     const loadLocal = () => {
         setLocalLoading(true);
@@ -68,12 +133,13 @@ export function LibraryPage() {
         file.text()
             .then((text) => {
                 const parsed = JSON.parse(text) as { name?: string; config?: unknown };
-                return api.importPackage(parsed.name || file.name.replace(/\.package\.json$/i, ".json"), parsed);
-            })
-            .then((result) => {
-                message.success(`已导入 ${result.name}`);
-                setImportOpen(false);
-                load();
+                const name = parsed.name || file.name.replace(/\.package\.json$/i, ".json");
+                runOperation("导入工作流包", name, [{ label: name, run: () => api.importPackage(name, parsed) }], (failed) => {
+                    if (failed) return;
+                    message.success(`已导入 ${name}`);
+                    setImportOpen(false);
+                    load();
+                });
             })
             .catch((error: Error) => message.error(`导入失败：${error.message}`));
     };
@@ -101,28 +167,43 @@ export function LibraryPage() {
             .then((pkg) => downloadJson(`${stemOf(name)}.package.json`, pkg))
             .catch((error: Error) => message.error(error.message));
 
-    const removeMany = () =>
-        Promise.all(selected.map((name) => api.remove(name).catch((error: Error) => error.message)))
-            .then(() => {
-                message.success(`已删除 ${selected.length} 个`);
-                load();
-            });
+    const removeMany = () => {
+        if (!selected.length) return;
+        runOperation("批量删除工作流", `共 ${selected.length} 个`, selected.map((name) => ({
+            label: name,
+            run: () => api.remove(name),
+        })), (failed) => {
+            if (failed) message.error(`${failed} 个删除失败`);
+            else message.success(`已删除 ${selected.length} 个`);
+            setSelected([]);
+            load();
+        });
+    };
+
+    const exportSelected = () => {
+        if (!selected.length) return;
+        runOperation("批量导出工作流", `共 ${selected.length} 个`, selected.map((name) => ({
+            label: name,
+            run: () => api.exportWorkflowUi(name).then((value) => downloadJson(`${stemOf(name)}.json`, value.workflow)),
+        })), (failed) => {
+            if (!failed) message.success(`已导出 ${selected.length} 个`);
+        });
+    };
 
     return (
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
+            <Segmented
+                value={cap}
+                onChange={(value) => setCap(value as typeof cap)}
+                options={CAPS.map((item) => ({
+                    value: item.value,
+                    label: <span>{item.label}<span className="seg-count">{capCounts[item.value] ?? 0}</span></span>,
+                }))}
+            />
             <Space wrap>
                 <Typography.Title level={5} style={{ margin: 0 }}>
-                    工作流库（{rows.length}）
+                    工作流库（{filtered.length}）
                 </Typography.Title>
-                <Segmented
-                    value={scope}
-                    onChange={(value) => setScope(value as typeof scope)}
-                    options={[
-                        { value: "all", label: "全部" },
-                        { value: "builtin", label: "内置" },
-                        { value: "custom", label: "自定义" },
-                    ]}
-                />
                 <Input.Search allowClear placeholder="按名称/标题过滤" style={{ width: 220 }} value={keyword} onChange={(event) => setKeyword(event.target.value)} />
                 <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
                     刷新
@@ -130,28 +211,33 @@ export function LibraryPage() {
                 <Button type="primary" icon={<ImportOutlined />} onClick={() => { setImportOpen(true); loadLocal(); }}>
                     导入
                 </Button>
-                <Button icon={<DownloadOutlined />} disabled={!selected.length} onClick={() => Promise.all(selected.map((name) => exportOne(name)))}>
-                    导出选中（{selected.length}）
-                </Button>
-                <Popconfirm title={`删除选中的 ${selected.length} 个工作流？内置项会被跳过。`} disabled={!selected.length} onConfirm={removeMany}>
-                    <Button danger disabled={!selected.length}>
-                        删除选中
-                    </Button>
-                </Popconfirm>
             </Space>
+
+            {selected.length ? (
+                <div className="selection-bulk-bar" role="status">
+                    <span className="selection-bulk-bar__count">已选择 <strong>{selected.length}</strong> 个</span>
+                    <Space size={6} wrap>
+                        <Button size="small" icon={<CheckOutlined />} onClick={() => setSelected(filtered.map((row) => row.name))}>全选当前结果</Button>
+                        <Button size="small" icon={<CloseOutlined />} onClick={() => setSelected([])}>取消选择</Button>
+                        <Button size="small" icon={<DownloadOutlined />} onClick={exportSelected}>导出</Button>
+                        <Popconfirm title={`删除选中的 ${selected.length} 个工作流？`} onConfirm={() => { removeMany(); setSelected([]); }}>
+                            <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
+                        </Popconfirm>
+                    </Space>
+                </div>
+            ) : null}
 
             <PrefTable<WorkflowSummary> tableKey="librarypage-1"
                 size="small"
                 rowKey="name"
                 loading={loading}
                 dataSource={filtered}
-                scroll={{ x: 1012 }}
+                scroll={{ x: 1092 }}
                 tableLayout="fixed"
                 pagination={{ pageSize: 20, hideOnSinglePage: true }}
                 rowSelection={{
                     selectedRowKeys: selected,
                     onChange: (keys) => setSelected(keys.map(String)),
-                    getCheckboxProps: (row) => ({ disabled: Boolean(row.builtin) }),
                 }}
                 columns={[
                     {
@@ -162,7 +248,6 @@ export function LibraryPage() {
                         render: (title: string | undefined, row) => (
                             <Space size={6}>
                                 <Link to={`/w/${encodeURIComponent(row.name)}`}>{title || row.name}</Link>
-                                {row.builtin ? <Tag color="blue">内置</Tag> : null}
                             </Space>
                         ),
                     },
@@ -174,6 +259,15 @@ export function LibraryPage() {
                         render: (name: string) => <Typography.Text type="secondary" ellipsis={{ tooltip: name }} copyable={{ text: name }}>{name}</Typography.Text>,
                     },
                     { title: "字段", dataIndex: "fieldCount", width: 80, render: (count: number | undefined) => (count === undefined ? "—" : `${count} 个`) },
+                    {
+                        title: "类型",
+                        dataIndex: "capability",
+                        width: 80,
+                        render: (value: string | undefined) => {
+                            const meta = CAP_META[value ?? "workflow"] ?? CAP_META.workflow;
+                            return <Tag color={meta.color}>{meta.label}</Tag>;
+                        },
+                    },
                     { title: "运行位置", width: 100, render: (_, row) => row.config?.runTarget ?? "local" },
                     { title: "输出节点", width: 120, render: (_, row) => (row.config?.outputNodes?.length ? row.config.outputNodes.join(", ") : <Typography.Text type="secondary">叶子</Typography.Text>) },
                     {
@@ -201,8 +295,8 @@ export function LibraryPage() {
                                         </Button>
                                     </Tooltip>
                                 </Dropdown>
-                                <Popconfirm title={`删除 ${row.name}？`} disabled={row.builtin} onConfirm={() => api.remove(row.name).then(() => { message.success("已删除"); load(); }).catch((error: Error) => message.error(error.message))}>
-                                    <Button size="small" type="link" danger disabled={row.builtin} icon={<CloudUploadOutlined />}>
+                                <Popconfirm title={`删除 ${row.name}？`} onConfirm={() => api.remove(row.name).then(() => { message.success("已删除"); load(); }).catch((error: Error) => message.error(error.message))}>
+                                    <Button size="small" type="link" danger icon={<CloudUploadOutlined />}>
                                         删除
                                     </Button>
                                 </Popconfirm>
@@ -301,6 +395,18 @@ export function LibraryPage() {
                     <Typography.Text type="secondary">RunningHub 工作流请到「RunningHub」页发布（那边有站点与会话）。</Typography.Text>
                 </Space>
             </Modal>
+            {operation ? (
+                <OperationProgress
+                    open={operation.open}
+                    title={operation.title}
+                    subtitle={operation.subtitle}
+                    status={operation.status}
+                    percent={operation.percent}
+                    events={operation.events}
+                    elapsedMs={operation.elapsedMs}
+                    onClose={() => setOperation(null)}
+                />
+            ) : null}
         </Space>
     );
 }

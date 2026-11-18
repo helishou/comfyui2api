@@ -1,132 +1,137 @@
 {
- "title": "2.1文生图-加速开关 (1)",
- "backend": "",
- "operation": "",
- "description": "",
- "fields": [
-  {
-   "id": "f_1792051090412_i2d3",
-   "node": "5",
-   "input": "输出语言",
-   "name": "输出语言",
-   "type": "dropdown",
-   "default": "中文",
-   "options": [
-    "中文",
-    "英文"
-   ],
-   "role": "language"
-  },
-  {
-   "id": "f_1792051092856_g7i4",
-   "node": "5",
-   "input": "增强方式",
-   "name": "增强方式",
-   "type": "dropdown",
-   "default": "本地官方PE",
-   "options": [
-    "不增强",
-    "本地",
-    "本地官方PE",
-    "API"
-   ],
-   "role": null
-  },
-  {
-   "id": "f_1792051098530_tj4x",
-   "node": "5",
-   "input": "输入提示词",
-   "name": "输入提示词",
-   "type": "text",
-   "default": "subject_definitions:\n<Subject 1> is 菲比. visual identity defined by reference(s) <Picture 1>.\n<Audio 1> is the voice-timbre reference for <Subject 1> (S1). Use its timbre and pronunciation characteristics without copying the source signal.\n\nsummary:\n[reference generation + audio reference] PANEL MODE: SOFT REFERENCE. A 10-second live-action first-person date opening outside Ragunna's church at sunset. Phoebe descends the steps, recognizes the silent Rover, then invites the Rover toward the harbor. The character card defines <Subject 1>'s identity and costume without fixing a target frame, and <Audio 1> guides her new dialogue. Preserve the action order and physical continuity rather than cloning any reference frame.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - preserve only the identity, appearance, and costume attributes defined above; shot-specific actions, blocking, and settings follow the shot description.\n<Audio 1>: reference - use its voice characteristics for new dialogue by 菲比; do not copy the source signal.\n\ndetailed_description:\nDo not reproduce the character-card panels, labels, borders, or turnaround poses from <Picture 1>; use it only to keep Phoebe's appearance and costume consistent in this new live-action scene.\nNatural live-action cinematography with realistic fabric and stone textures. The entire clip stays at the silent Rover's eye-level first-person POV. Only the Rover's right hand may enter the frame; never show the Rover's face or an external reverse shot.\n\nVisual style: smooth dewy luminous skin with an idol-like beauty; long-lens candid dynamic framing with shallow depth of field; high-key bright exposure; pale, fresh, delicate color palette. Modern Korean webtoon / Korean-manhwa aesthetic, low-contrast soft-focus matte filter with diffusion glow, low-saturation color grading mixing cool and warm tones. The background is bright overexposed cool white window light; the character carries a faint warm daylight and natural skin tone, producing a soft, delicate film texture. For atmosphere, use a wide-aperture shallow depth of field with dreamy blurred falloff, shaping a sun-drenched, gently tipsy mood that is tensioned yet gentle, feminine and restrained.\n\nFacial performance rules for 菲比 (highest-priority rules for this clip):\n- She does not smile. At no point does she smile, grin, smirk, or form any raised-mouth-corner expression. Her mouth corners stay level or very slightly relaxed downward; they are never pulled upward.\n- No teeth are visible at any moment in the clip, including while she speaks. The mouth never opens into a gap, never shows upper or lower teeth, no tongue, no dark mouth interior.\n- While speaking, her lips stay almost closed: the two lips barely separate, the lower lip draws slightly inward, and the sound is carried by a narrow lip seam and gentle breath. The articulation is minimal and restrained, closer to a soft murmur than an open-mouthed delivery. Her mouth is never wide, never stretched, never rounded open.\n- Whenever she is not speaking, her lips are fully closed and relaxed.\n- Keep her cheeks loose and uncontracted, with no cheek raise, no squinting, no crinkled outer eye corners.\n- Keep the nasolabial area smooth and subtle: soft skin from the nose side to the mouth corner, no deep crease, no shadowed fold, no upward-and-outward pull of the mouth corner.\n- Loose jaw, loose lower lip, no chin bunching, no pressed-hard mouth corner.\n- Shyness is carried by breathing, gaze, and posture, not by the mouth: quiet exhales, a slight drop of the shoulder nearest the Rover, a soft settle of her weight, a brief swallow, a natural blink.\n- Gaze is never locked on the camera: it breaks to the daisy, to the ground, to the harbor, then returns. Her eyes follow slightly after the head turns and slightly before it when she looks down.\n- Small believable micro-actions only: fingers brushing the hat ribbon, a thumb grazing the locket edge, a strand of hair lifting in the breeze. Avoid large expressions, repeated fidgeting, or theatrical shyness.\n\nWithout a cut, the first-person camera eases closer. Phoebe closes the last half-step and stops within arm's reach on the Rover's right, weight on her back foot, hands still together, head slightly lowered, lips closed. Her eyes drop to the daisy for a beat; her lips part by a hairless, almost imperceptible seam as if to say nothing, then press closed. She lifts her gaze to the Rover's face, holds it about a second, glances down once more, and returns — steadier this time. Her throat swallows once and she inhales. She speaks with almost closed lips, a narrow seam between them, the lower lip drawn slightly inward, no teeth visible and no open mouth shape at any point: (S1) <d>[Chinese] 抱歉，让你久等了。今晚，陪我走走，好吗？</d> The first clause is quiet and slightly faster; she pauses briefly before the invitation, which is gentler and a little warmer. Her lips close fully on the last syllable. She takes a small breath, her gaze dropping briefly to the daisy and returning, while her expression stays calm and neutral. She then turns her head slightly toward the harbor, her shoulders following a fraction later; the hand nearest the Rover opens palm-up and makes a small, low inviting sweep, then settles back down. Her eyes flick once toward the Rover before turning to the harbor.\n\nFinal composition: Phoebe remains on the right, beginning to turn toward the harbor, lips closed and expression neutral. The daisy stays upright between the Rover's right fingers; it is not dropped, exchanged, or touched by Phoebe. The locket remains closed. Beni has not appeared.\n\noverall_soundscape:\nSoft sea wind, distant harbor waves, Phoebe's measured footsteps on stone, and a light rustle of fabric. No other human voice is heard.\n\nnon_diegetic_music:\nA sparse slow piano motif begins quietly under the harbor ambience, without vocals.",
-   "isPrompt": true,
-   "role": "prompt"
-  },
-  {
-   "id": "f_1792051101236_ehmt",
-   "node": "11",
-   "input": "aspect_ratio",
-   "name": "Aspect ratio",
-   "type": "dropdown",
-   "default": "9:16 (Portrait Widescreen)",
-   "options": [
-    "1:1 (Square)",
-    "2:3 (Portrait Photo)",
-    "3:2 (Photo)",
-    "3:4 (Portrait Standard)",
-    "4:3 (Standard)",
-    "9:16 (Portrait Widescreen)",
-    "16:9 (Widescreen)",
-    "21:9 (Ultrawide)"
-   ],
-   "role": "aspect_ratio"
-  },
-  {
-   "id": "f_1792051109828_omqw",
-   "node": "24",
-   "input": "strength_model",
-   "name": "光线",
-   "type": "slider",
-   "default": 0.65,
-   "min": 0,
-   "max": 10,
-   "step": 0.1,
-   "role": null
-  },
-  {
-   "id": "f_1792051120224_zpzf",
-   "node": "23",
-   "input": "strength_model",
-   "name": "光线",
-   "type": "slider",
-   "default": 0.55,
-   "min": 0,
-   "max": 10,
-   "step": 0.1,
-   "role": null
-  },
-  {
-   "id": "f_1792051139595_7we9",
-   "node": "25",
-   "input": "template",
-   "name": "Template",
-   "type": "dropdown",
-   "default": "柔光",
-   "options": [
-    "null",
-    "日式CCD",
-    "清冷仙侠风",
-    "港风",
-    "法式奶油",
-    "现代韩系",
-    "柔光"
-   ],
-   "role": "style"
-  },
-  {
-   "id": "f_1792051243703_p1oc",
-   "node": "27",
-   "input": "value",
-   "name": "加速",
-   "type": "boolean",
-   "default": true,
-   "role": null
-  },
-  {
-   "id": "f_1792158785162_1f4k",
-   "node": "11",
-   "input": "megapixels",
-   "name": "Megapixels",
-   "type": "number",
-   "default": 1.5,
-   "min": 0,
-   "max": 10,
-   "step": 0.1,
-   "randomEnabled": false,
-   "role": null
-  }
- ],
- "mediaInputs": {},
- "miniCards": {},
- "runningHubProfileId": "8581d1dd-1e14-4263-9226-3d180c90d3a5"
+  "title": "2.1文生图带加速",
+  "backend": "",
+  "operation": "",
+  "description": "",
+  "fields": [
+    {
+      "id": "f_1792051090412_i2d3",
+      "node": "5",
+      "input": "输出语言",
+      "name": "输出语言",
+      "type": "dropdown",
+      "default": "中文",
+      "options": [
+        "中文",
+        "英文"
+      ],
+      "role": "language"
+    },
+    {
+      "id": "f_1792051092856_g7i4",
+      "node": "5",
+      "input": "增强方式",
+      "name": "增强方式",
+      "type": "dropdown",
+      "default": "本地官方PE",
+      "options": [
+        "不增强",
+        "本地",
+        "本地官方PE",
+        "API"
+      ],
+      "role": null
+    },
+    {
+      "id": "f_1792051098530_tj4x",
+      "node": "5",
+      "input": "输入提示词",
+      "name": "输入提示词",
+      "type": "text",
+      "default": "subject_definitions:\n<Subject 1> is 菲比. visual identity defined by reference(s) <Picture 1>.\n<Audio 1> is the voice-timbre reference for <Subject 1> (S1). Use its timbre and pronunciation characteristics without copying the source signal.\n\nsummary:\n[reference generation + audio reference] PANEL MODE: SOFT REFERENCE. A 10-second live-action first-person date opening outside Ragunna's church at sunset. Phoebe descends the steps, recognizes the silent Rover, then invites the Rover toward the harbor. The character card defines <Subject 1>'s identity and costume without fixing a target frame, and <Audio 1> guides her new dialogue. Preserve the action order and physical continuity rather than cloning any reference frame.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - preserve only the identity, appearance, and costume attributes defined above; shot-specific actions, blocking, and settings follow the shot description.\n<Audio 1>: reference - use its voice characteristics for new dialogue by 菲比; do not copy the source signal.\n\ndetailed_description:\nDo not reproduce the character-card panels, labels, borders, or turnaround poses from <Picture 1>; use it only to keep Phoebe's appearance and costume consistent in this new live-action scene.\nNatural live-action cinematography with realistic fabric and stone textures. The entire clip stays at the silent Rover's eye-level first-person POV. Only the Rover's right hand may enter the frame; never show the Rover's face or an external reverse shot.\n\nVisual style: smooth dewy luminous skin with an idol-like beauty; long-lens candid dynamic framing with shallow depth of field; high-key bright exposure; pale, fresh, delicate color palette. Modern Korean webtoon / Korean-manhwa aesthetic, low-contrast soft-focus matte filter with diffusion glow, low-saturation color grading mixing cool and warm tones. The background is bright overexposed cool white window light; the character carries a faint warm daylight and natural skin tone, producing a soft, delicate film texture. For atmosphere, use a wide-aperture shallow depth of field with dreamy blurred falloff, shaping a sun-drenched, gently tipsy mood that is tensioned yet gentle, feminine and restrained.\n\nFacial performance rules for 菲比 (highest-priority rules for this clip):\n- She does not smile. At no point does she smile, grin, smirk, or form any raised-mouth-corner expression. Her mouth corners stay level or very slightly relaxed downward; they are never pulled upward.\n- No teeth are visible at any moment in the clip, including while she speaks. The mouth never opens into a gap, never shows upper or lower teeth, no tongue, no dark mouth interior.\n- While speaking, her lips stay almost closed: the two lips barely separate, the lower lip draws slightly inward, and the sound is carried by a narrow lip seam and gentle breath. The articulation is minimal and restrained, closer to a soft murmur than an open-mouthed delivery. Her mouth is never wide, never stretched, never rounded open.\n- Whenever she is not speaking, her lips are fully closed and relaxed.\n- Keep her cheeks loose and uncontracted, with no cheek raise, no squinting, no crinkled outer eye corners.\n- Keep the nasolabial area smooth and subtle: soft skin from the nose side to the mouth corner, no deep crease, no shadowed fold, no upward-and-outward pull of the mouth corner.\n- Loose jaw, loose lower lip, no chin bunching, no pressed-hard mouth corner.\n- Shyness is carried by breathing, gaze, and posture, not by the mouth: quiet exhales, a slight drop of the shoulder nearest the Rover, a soft settle of her weight, a brief swallow, a natural blink.\n- Gaze is never locked on the camera: it breaks to the daisy, to the ground, to the harbor, then returns. Her eyes follow slightly after the head turns and slightly before it when she looks down.\n- Small believable micro-actions only: fingers brushing the hat ribbon, a thumb grazing the locket edge, a strand of hair lifting in the breeze. Avoid large expressions, repeated fidgeting, or theatrical shyness.\n\nWithout a cut, the first-person camera eases closer. Phoebe closes the last half-step and stops within arm's reach on the Rover's right, weight on her back foot, hands still together, head slightly lowered, lips closed. Her eyes drop to the daisy for a beat; her lips part by a hairless, almost imperceptible seam as if to say nothing, then press closed. She lifts her gaze to the Rover's face, holds it about a second, glances down once more, and returns — steadier this time. Her throat swallows once and she inhales. She speaks with almost closed lips, a narrow seam between them, the lower lip drawn slightly inward, no teeth visible and no open mouth shape at any point: (S1) <d>[Chinese] 抱歉，让你久等了。今晚，陪我走走，好吗？</d> The first clause is quiet and slightly faster; she pauses briefly before the invitation, which is gentler and a little warmer. Her lips close fully on the last syllable. She takes a small breath, her gaze dropping briefly to the daisy and returning, while her expression stays calm and neutral. She then turns her head slightly toward the harbor, her shoulders following a fraction later; the hand nearest the Rover opens palm-up and makes a small, low inviting sweep, then settles back down. Her eyes flick once toward the Rover before turning to the harbor.\n\nFinal composition: Phoebe remains on the right, beginning to turn toward the harbor, lips closed and expression neutral. The daisy stays upright between the Rover's right fingers; it is not dropped, exchanged, or touched by Phoebe. The locket remains closed. Beni has not appeared.\n\noverall_soundscape:\nSoft sea wind, distant harbor waves, Phoebe's measured footsteps on stone, and a light rustle of fabric. No other human voice is heard.\n\nnon_diegetic_music:\nA sparse slow piano motif begins quietly under the harbor ambience, without vocals.",
+      "isPrompt": true,
+      "role": "prompt"
+    },
+    {
+      "id": "f_1792051101236_ehmt",
+      "node": "11",
+      "input": "aspect_ratio",
+      "name": "Aspect ratio",
+      "type": "dropdown",
+      "default": "9:16 (Portrait Widescreen)",
+      "options": [
+        "1:1 (Square)",
+        "2:3 (Portrait Photo)",
+        "3:2 (Photo)",
+        "3:4 (Portrait Standard)",
+        "4:3 (Standard)",
+        "9:16 (Portrait Widescreen)",
+        "16:9 (Widescreen)",
+        "21:9 (Ultrawide)"
+      ],
+      "role": "aspect_ratio"
+    },
+    {
+      "id": "f_1792051109828_omqw",
+      "node": "24",
+      "input": "strength_model",
+      "name": "光线",
+      "type": "slider",
+      "default": 0.65,
+      "min": 0,
+      "max": 10,
+      "step": 0.1,
+      "role": null
+    },
+    {
+      "id": "f_1792051120224_zpzf",
+      "node": "23",
+      "input": "strength_model",
+      "name": "光线",
+      "type": "slider",
+      "default": 0.55,
+      "min": 0,
+      "max": 10,
+      "step": 0.1,
+      "role": null
+    },
+    {
+      "id": "f_1792051139595_7we9",
+      "node": "25",
+      "input": "template",
+      "name": "Template",
+      "type": "dropdown",
+      "default": "柔光",
+      "options": [
+        "null",
+        "日式CCD",
+        "清冷仙侠风",
+        "港风",
+        "法式奶油",
+        "现代韩系",
+        "柔光"
+      ],
+      "role": "style"
+    },
+    {
+      "id": "f_1792051243703_p1oc",
+      "node": "27",
+      "input": "value",
+      "name": "加速",
+      "type": "boolean",
+      "default": true,
+      "role": null
+    },
+    {
+      "id": "f_1792158785162_1f4k",
+      "node": "11",
+      "input": "megapixels",
+      "name": "Megapixels",
+      "type": "number",
+      "default": 1.5,
+      "min": 0,
+      "max": 10,
+      "step": 0.1,
+      "randomEnabled": false,
+      "role": null
+    }
+  ],
+  "mediaInputs": {},
+  "miniCards": {},
+  "runningHubProfileId": "8581d1dd-1e14-4263-9226-3d180c90d3a5",
+  "outputNodes": [
+    "2"
+  ],
+  "previewNodeId": "",
+  "durationTarget": null
 }

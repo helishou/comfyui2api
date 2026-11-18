@@ -113,7 +113,6 @@ async function loadList() {
     list.innerHTML = data.data.map((item) =>
       '<div class="item' + (item.name === state.name ? " active" : "") + '" data-name="' + esc(item.name) + '">' +
       '<span class="name">' + esc(item.title || item.name) + "</span>" +
-      (item.builtin ? '<span class="tag">内置</span>' : "") +
       "</div>").join("");
     for (const node of list.querySelectorAll(".item")) {
       node.onclick = () => openWorkflow(node.dataset.name);

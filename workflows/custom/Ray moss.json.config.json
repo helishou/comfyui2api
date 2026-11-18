@@ -1,0 +1,110 @@
+{
+  "title": "Ray moss",
+  "backend": "",
+  "operation": "",
+  "description": "",
+  "fields": [
+    {
+      "id": "f_232_text",
+      "node": "232",
+      "input": "text",
+      "name": "负向提示词",
+      "type": "text",
+      "role": "negative_prompt"
+    },
+    {
+      "id": "f_514_text",
+      "node": "514",
+      "input": "text",
+      "name": "负向提示词",
+      "type": "text",
+      "role": "negative_prompt"
+    },
+    {
+      "id": "f_518_seed",
+      "node": "518",
+      "input": "seed",
+      "name": "随机种子",
+      "type": "number",
+      "default": 947935403792008,
+      "role": "seed"
+    },
+    {
+      "id": "f_518_sampler_name",
+      "node": "518",
+      "input": "sampler_name",
+      "name": "采样器",
+      "type": "dropdown",
+      "default": "3",
+      "options": [
+        "3"
+      ]
+    },
+    {
+      "id": "f_518_scheduler",
+      "node": "518",
+      "input": "scheduler",
+      "name": "调度器",
+      "type": "dropdown",
+      "default": "euler",
+      "options": [
+        "euler"
+      ]
+    },
+    {
+      "id": "f_518_denoise",
+      "node": "518",
+      "input": "denoise",
+      "name": "去噪强度",
+      "type": "slider",
+      "default": 1
+    },
+    {
+      "id": "f_505_value",
+      "node": "505",
+      "input": "value",
+      "name": "输出倍率",
+      "type": "number",
+      "default": 2.5
+    },
+    {
+      "id": "f_509_shift",
+      "node": "509",
+      "input": "shift",
+      "name": "采样偏移",
+      "type": "number",
+      "default": 5
+    },
+    {
+      "id": "f_216_preset",
+      "node": "216",
+      "input": "preset",
+      "name": "重平衡预设",
+      "type": "dropdown",
+      "default": "balanced",
+      "options": [
+        "balanced"
+      ]
+    },
+    {
+      "id": "f_216_renormalize",
+      "node": "216",
+      "input": "renormalize",
+      "name": "权重归一化",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "id": "f_516_batch_size",
+      "node": "516",
+      "input": "batch_size",
+      "name": "批量数量",
+      "type": "number",
+      "default": 1
+    }
+  ],
+  "mediaInputs": {},
+  "miniCards": {},
+  "previewNodeId": "",
+  "durationTarget": null
+}
