@@ -716,6 +716,25 @@ export async function analyzeOmniWorkflows(engine: Engine, options: {
     }
 }
 
+/** 把 LLM 返回的 workflow 名归一化后匹配候选：容错触发词/短名/去前缀去后缀。 */
+export function matchOmniWorkflow(returned: string, candidates: OmniCandidate[]): OmniCandidate | undefined {
+    const normalize = (value: unknown) => String(value ?? "").trim().toLowerCase()
+        .replace(/^custom\//, "").replace(/\.json$/i, "")
+        .replace(/[\s_\-·+！!（）。()]+/g, "");
+    const norm = normalize(returned);
+    if (!norm) return undefined;
+    // 精确 > 归一化相等 > 归一化包含（避免 "h3" 这种短串误命中，要求 ≥3）
+    const byName = candidates.find((item) => item.workflow === returned)
+        ?? candidates.find((item) => normalize(item.workflow) === norm)
+        ?? (norm.length >= 3 ? candidates.find((item) => normalize(item.workflow).includes(norm)) : undefined);
+    if (byName) return byName;
+    // LLM 常把触发词当 workflow 名返回（如「MOSS MJ」），而触发词与文件名可能毫无字面关系。
+    // 用触发词反查：返回串等于/包含某候选的触发词，或等于其归一化形式。
+    return candidates.find((item) => item.triggers.some((t) =>
+        t === returned || normalize(t) === norm || (norm.length >= 3 && norm.includes(normalize(t))),
+    ));
+}
+
 /** 全能模型运行时：按用户提示词 + 触发词 + 索引提示词，从勾选中选出本次工作流。 */
 export async function routeOmniModel(engine: Engine, options: {
     prompt: string;
@@ -747,11 +766,14 @@ export async function routeOmniModel(engine: Engine, options: {
             reasoningEffort: settings.reasoningEffort,
         });
         const workflow = String(json.workflow ?? "").trim();
+        // LLM 有时把触发词/标题/indexPrompt 里的短名当成 workflow 返回（如「MiniMax H3」而非
+        // 「MiniMax_H3_T2I.json」）。意图已经对了，这里做名字归一化容错，别用严格相等把它打回 null。
+        const matched = matchOmniWorkflow(workflow, enabled);
         return {
-            workflow: enabled.some((item) => item.workflow === workflow) ? workflow : null,
+            workflow: matched?.workflow ?? null,
             matchedTriggers: Array.isArray(json.matchedTriggers) ? json.matchedTriggers.map(String) : [],
             reason: String(json.reason ?? ""),
-            llm: { model: call.model, ms: call.ms },
+            llm: { model: call.model, ms: call.ms, ...(workflow && !matched ? { error: `返回的工作流名「${workflow}」未匹配任何候选` } : {}) },
         };
     } catch (error) {
         return {

@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
-import { buildOmniIndexPrompt, clearCompileCache, compilePrompt, disambiguateOmniTriggers, extractJson, fallbackOmniTriggers, nodeSummary, sanitizeParams, stripLoraTriggers } from "./llm.js";
+import { buildOmniIndexPrompt, clearCompileCache, compilePrompt, extractJson, fallbackOmniTriggers, matchOmniWorkflow, nodeSummary, sanitizeParams, stripLoraTriggers } from "./llm.js";
 
 /**
  * LLM 前置解析：假文字上游按 system 提示词回固定 JSON，
@@ -397,6 +397,19 @@ test("全能模型：兜底触发词与全量索引提示词不含未勾选工�
     assert.ok(prompt.includes("全能模型"), "用户补充要求要带进索引提示词");
 });
 
+
+test("全能模型路由：LLM 返回触发词/短名时归一化匹配到候选", () => {
+    const cands = [
+        { workflow: "MiniMax_H3_T2I.json", triggers: ["MiniMax H3"], enabled: true },
+        { workflow: "custom/强强联合！MJ风格3.0版本！(1).json", triggers: ["MOSS MJ"], enabled: true },
+        { workflow: "custom/p-h3-image_edit_INT8.json", triggers: ["p-h3编辑"], enabled: true },
+    ];
+    assert.equal(matchOmniWorkflow("MiniMax H3", cands)?.workflow, "MiniMax_H3_T2I.json");
+    assert.equal(matchOmniWorkflow("MiniMax_H3_T2I", cands)?.workflow, "MiniMax_H3_T2I.json");
+    assert.equal(matchOmniWorkflow("MOSS MJ", cands)?.workflow, "custom/强强联合！MJ风格3.0版本！(1).json");
+    assert.equal(matchOmniWorkflow("p-h3编辑", cands)?.workflow, "custom/p-h3-image_edit_INT8.json");
+    assert.equal(matchOmniWorkflow("完全不存在的流", cands), undefined);
+});
 
 test("全能模型兜底触发词：不把字段名/乱码/技术词当用户触发词", () => {
     const first = fallbackOmniTriggers({
