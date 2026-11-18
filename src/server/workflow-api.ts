@@ -11,6 +11,7 @@ import nodePath from "node:path";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import { clearCompileCache } from "./llm.js";
+import { pruneWorkflowReferences, workflowCapability, type ModelCapability } from "../models/registry.js";
 import type { Engine } from "./engine.js";
 
 /**
@@ -104,9 +105,62 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         }
     }
 
+    if (path === "/api/workflows/sync-check" && method === "POST") {
+        // 批量对比全部工作流与 ComfyUI 原流的差异：现场比 sha256。
+        // ignoreSync 的流跳过；无 source 的流标 no_source（让用户知道它无法对比）。
+        const list = await engine.workflows.list();
+        const instances = await loadInstances();
+        const rows = await Promise.all(list.map(async (item) => {
+            const detail = await engine.workflows.get(item.name).catch(() => null);
+            const source = detail?.source;
+            if (!source) return { name: item.name, title: item.title, state: "no_source" as const };
+            if (source.ignoreSync) return { name: item.name, title: item.title, state: "ignored" as const, source };
+            try {
+                const read = await readLocalComfyWorkflow(instances, source.instance, source.relativePath);
+                const state = read.sha256 === source.syncedSha256 ? "current" as const : "changed" as const;
+                return { name: item.name, title: item.title, state, source, comfySha256: read.sha256 };
+            } catch (cause) {
+                return { name: item.name, title: item.title, state: "missing" as const, source, error: cause instanceof Error ? cause.message : String(cause) };
+            }
+        }));
+        const counts = rows.reduce<Record<string, number>>((acc, row) => { acc[row.state] = (acc[row.state] ?? 0) + 1; return acc; }, {});
+        return { status: 200, body: { object: "list", data: rows, counts } };
+    }
+
+    if (path === "/api/workflows/sync-apply" && method === "POST") {
+        // 勾选的流批量从 ComfyUI 同步：复用单流同步逻辑，跳过 ignoreSync 的。
+        const payload = await body();
+        const names = Array.isArray(payload.names) ? payload.names.map(String).filter(Boolean) : [];
+        const instances = await loadInstances();
+        const results: Array<{ name: string; ok: boolean; error?: string }> = [];
+        for (const name of names) {
+            const detail = await engine.workflows.get(name).catch(() => null);
+            if (!detail?.source) { results.push({ name, ok: false, error: "没有 ComfyUI 原流来源" }); continue; }
+            if (detail.source.ignoreSync) { results.push({ name, ok: false, error: "已忽略同步" }); continue; }
+            try {
+                const read = await readLocalComfyWorkflow(instances, detail.source.instance, detail.source.relativePath);
+                await engine.workflows.saveWorkflow(name, JSON.parse(read.raw) as Record<string, unknown>);
+                await engine.workflows.saveSourceLink(name, { ...detail.source, syncedSha256: read.sha256, syncedAt: new Date().toISOString() });
+                results.push({ name, ok: true });
+            } catch (cause) {
+                results.push({ name, ok: false, error: cause instanceof Error ? cause.message : String(cause) });
+            }
+        }
+        return { status: 200, body: { results, synced: results.filter((r) => r.ok).length } };
+    }
+
     if (path === "/api/workflows" && method === "GET") {
         const list = await engine.workflows.list();
-        return { status: 200, body: { object: "list", data: list.map((item) => ({ ...item, config: engine.workflows.getConfig(item.name) })) } };
+        const data = await Promise.all(list.map(async (item) => {
+            const config = engine.workflows.getConfig(item.name);
+            let capability: ModelCapability | undefined;
+            try {
+                const detail = await engine.workflows.get(item.name);
+                capability = workflowCapability(detail.workflow as Record<string, unknown>, (config?.outputNodes ?? []).map(String));
+            } catch { /* 读不到图就先不标能力，别让列表整页挂掉 */ }
+            return { ...item, config, capability };
+        }));
+        return { status: 200, body: { object: "list", data } };
     }
 
     if (path === "/api/workflows" && method === "POST") {
@@ -250,7 +304,9 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         }
         if (!suffix && method === "DELETE") {
             await engine.workflows.delete(name);
-            return { status: 200, body: { ok: true } };
+            // 删工作流时同步清掉模型里对它的引用，避免留下「缺失」的陈旧引用。
+            const clearedModels = pruneWorkflowReferences(engine, name);
+            return { status: 200, body: { ok: true, ...(clearedModels ? { clearedModels } : {}) } };
         }
         if (suffix?.[1] === "workflow" && method === "PUT") {
             const payload = await body();
@@ -288,8 +344,14 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             const payload = await body();
             const source = payload.source;
             if (!source || typeof source !== "object") return error(400, "source 必须是对象");
-            await engine.workflows.saveSourceLink(name, source as never);
-            return { status: 200, body: { ok: true } };
+            // 支持只传 { ignoreSync } 做「忽略/取消忽略」：与已存来源合并，避免清掉 instance/path/hash。
+            const current = await engine.workflows.get(name);
+            if (!current) return error(404, "工作流不存在");
+            const merged = current.source
+                ? { ...current.source, ...source }
+                : source;
+            await engine.workflows.saveSourceLink(name, merged as never);
+            return { status: 200, body: { ok: true, source: await engine.workflows.getSourceLink(name) } };
         }
 
         if (suffix?.[1] === "title" && method === "PUT") {

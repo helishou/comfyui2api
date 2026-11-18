@@ -5,7 +5,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RuntimeTask } from "../contracts.js";
-import { resolveComfyOfflineGraceMs, resolveComfyOfflinePollMs } from "../comfyui/offline-recovery.js";
+import { effectiveComfyOfflineGraceMs, effectiveComfyOfflinePollMs } from "../comfyui/offline-recovery.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
 import { absoluteMediaUrl, fieldValuesFor, fieldValuesForDetailed, standardAliasMap, type ParamReport, type UploadedMedia } from "./openai-mapping.js";
@@ -397,7 +397,6 @@ export function modelDetailOf(detail: WorkflowDetail) {
         owned_by: "comfyui2api",
         id: detail.name,
         title: detail.config?.title ?? detail.name,
-        builtin: detail.builtin,
         fields,
         // 自定义参数的发现面：每个字段怎么寻址（id / 显示名 / 图里的 input / 节点.输入）
         parameter_spec: fields.map((field) => ({
@@ -529,9 +528,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 dist_mtime: dist_mtime ? new Date(dist_mtime).toISOString() : null,
                 // true = 磁盘上的 dist 比本进程新，说明这个进程还在跑旧代码，重启后前后端才对得上
                 stale: dist_mtime > DIST_BASELINE + 1000,
-                // ComfyUI 掉线观察窗口（可用 COMFY_OFFLINE_GRACE_MS / COMFY_OFFLINE_POLL_MS 覆盖）
-                comfy_offline_grace_ms: resolveComfyOfflineGraceMs(process.env.COMFY_OFFLINE_GRACE_MS),
-                comfy_offline_poll_ms: resolveComfyOfflinePollMs(process.env.COMFY_OFFLINE_POLL_MS),
+                // ComfyUI 掉线观察窗口（runtime_settings > env > 默认，与 bridge 同一入口）
+                comfy_offline_grace_ms: effectiveComfyOfflineGraceMs(engine.settings),
+                comfy_offline_poll_ms: effectiveComfyOfflinePollMs(engine.settings),
             });
         }
 
@@ -676,6 +675,14 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
             const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
             const values = prefetch.values;
+            // 全能模型的路由信息随任务带走：__ 前缀不会被注入 ComfyUI 节点。
+            // 执行器把它写进生成日志的 model / params.omni，否则日志只剩索引后的工作流名。
+            if (resolved.omni) {
+                values.__route = {
+                    requestedModel: String(json.model ?? ""),
+                    omni: resolved.omni,
+                };
+            }
             // dry_run：只回映射结果不跑图。调自定义参数时先这么验，别拿显卡试错。
             if (json.dry_run === true) {
                 return send(res, 200, {

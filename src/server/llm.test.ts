@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
-import { clearCompileCache, compilePrompt, extractJson, sanitizeParams, stripLoraTriggers } from "./llm.js";
+import { buildOmniIndexPrompt, clearCompileCache, compilePrompt, disambiguateOmniTriggers, extractJson, fallbackOmniTriggers, nodeSummary, sanitizeParams, stripLoraTriggers } from "./llm.js";
 
 /**
  * LLM 前置解析：假文字上游按 system 提示词回固定 JSON，
@@ -374,3 +374,93 @@ test("试跑解析回参按字段显示名给出 params，compiled 里仍保留 
         await ctx.upstream.close();
     }
 });
+
+
+test("全能模型：兜底触发词与全量索引提示词不含未勾选工作流", () => {
+    const triggers = fallbackOmniTriggers({
+        name: "custom/2.1 扩图.json",
+        title: "扩图",
+        description: "给图片补边扩画幅",
+        fields: ["prompt", "aspect_ratio"],
+    });
+    assert.ok(triggers.includes("扩图"), `触发词应含标题词：${triggers}`);
+    assert.ok(triggers.some((item) => item.includes("补边")), `应从描述补用途词：${triggers}`);
+    assert.ok(triggers.length <= 5, "兜底触发词最多 5 个");
+
+    const prompt = buildOmniIndexPrompt([
+        { workflow: "custom/2.1 扩图.json", triggers: ["扩图", "补边"], enabled: true },
+        { workflow: "custom/四视图.json", triggers: ["四视图"], enabled: false },
+        { workflow: "custom/姿态.json", triggers: [], enabled: true },
+    ], "全能模型");
+    assert.ok(prompt.includes("扩图/补边 → 2.1 扩图"), prompt);
+    assert.equal(prompt.includes("四视图"), false, "未勾选工作流不应进索引提示词");
+    assert.ok(prompt.includes("全能模型"), "用户补充要求要带进索引提示词");
+});
+
+
+test("全能模型兜底触发词：不把字段名/乱码/技术词当用户触发词", () => {
+    const first = fallbackOmniTriggers({
+        name: "custom/Z-Image ���c.json",
+        title: "Z-Image 文生图",
+        description: "根据 Text 提示词生成图片，含 随机种子、步数、CFG、宽度 等参数",
+        fields: ["prompt", "seed", "steps", "cfg", "width"],
+    });
+    const banned = new Set(["text", "image", "prompt", "随机种子", "步数", "cfg", "宽度", "根据", "等参数", "提示词生成图片", "???c"]);
+    assert.ok(first.length > 0);
+    assert.equal(first.some((item) => banned.has(item.toLowerCase())), false, `不应出现技术字段名：${first}`);
+    assert.equal(first.some((item) => item.includes("�")), false, `不应出现乱码：${first}`);
+    assert.ok(first.some((item) => item.includes("文生图")), `应保留标题里的用途词：${first}`);
+
+    const second = fallbackOmniTriggers({
+        name: "custom/ViggleRemake-画布版.json",
+        title: "Viggle Remake 人物替换（画布版）",
+        description: "单人版人物替换",
+        fields: ["Aiden", "Image"],
+    });
+    assert.ok(second.includes("人物替换"), `应保留用户会说的话：${second}`);
+    assert.equal(second.includes("画布版"), false, `版本后缀不该是触发词：${second}`);
+    assert.equal(second.some((item) => item.toLowerCase() === "image"), false);
+    assert.equal(second.includes("单人版人物替换"), false, `版本前缀不该是触发词：${second}`);
+});
+
+test("字段分析节点清单带标题和输出去向，Primitive 常量不再只剩类名", () => {
+    // 复刻 BUNNY_DanceFlow 的关键结构：Primitive 常量节点 → H3 生成器具名输入。
+    const workflow = {
+        nodes: [
+            { id: 10020, type: "PrimitiveFloat", title: "03 | Shared output MP / 统一输出MP", widgets_values: [1.1], inputs: [{ name: "value", widget: {} }], outputs: [{ links: [456] }] },
+            { id: 70100, type: "PrimitiveBoolean", widgets_values: [true], inputs: [{ name: "value", widget: {} }], outputs: [{ links: [459] }] },
+            { id: 74042, type: "H3Generator", widgets_values: [], inputs: [
+                { name: "prompt" }, { name: "output_MP" }, { name: "original_audio" },
+            ] },
+        ],
+        // link: [id, origin, originSlot, target, targetSlot, type]
+        links: [[456, 10020, 0, 74042, 1, "FLOAT"], [459, 70100, 0, 74042, 2, "BOOLEAN"]],
+    };
+    const lines = nodeSummary(workflow);
+    const floatLine = lines.find((line) => line.startsWith("10020"))!;
+    const boolLine = lines.find((line) => line.startsWith("70100"))!;
+    assert.ok(floatLine.includes("标题=03 | Shared output MP / 统一输出MP"), floatLine);
+    assert.ok(floatLine.includes("→74042.output_MP"), floatLine);
+    assert.ok(boolLine.includes("→74042.original_audio"), boolLine);
+    // 目标节点本身不该被误标去向
+    const genLine = lines.find((line) => line.startsWith("74042"))!;
+    assert.equal(genLine.includes("→"), false, genLine);
+});
+
+test("字段分析节点清单：文本节点经 SetNode 广播正向提示词时带出两跳语义", () => {
+    const workflow = {
+        nodes: [
+            { id: 817, type: "JjkText", widgets_values: ["1. Style and mood, cinematic portrait..."], inputs: [{ name: "text", widget: {} }], outputs: [{ links: [1] }] },
+            { id: 818, type: "StringFunction|pysssss", widgets_values: ["append"], inputs: [], outputs: [{ links: [2] }] },
+            { id: 715, type: "SetNode", widgets_values: ["Main_Positive_Prompt_Text"], inputs: [], outputs: [] },
+        ],
+        links: [[1, 817, 0, 818, 0, "STRING"], [2, 818, 0, 715, 0, "*"]],
+    };
+    const lines = nodeSummary(workflow);
+    const textLine = lines.find((line) => line.startsWith("817"))!;
+    assert.ok(textLine.includes("→818."), textLine);
+    assert.ok(textLine.includes("Main_Positive_Prompt_Text"), `应带出两跳 SetNode 语义：${textLine}`);
+});
+
+
+

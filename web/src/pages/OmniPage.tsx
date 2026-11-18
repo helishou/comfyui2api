@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, App as AntApp, Button, Card, Input, Select, Space, Switch, Table, Tag, Typography } from "antd";
 import { DeleteOutlined, PlusOutlined, ThunderboltOutlined } from "@ant-design/icons";
 
-import { api, type EngineModel, type InputScenario, type OmniCandidate, type OmniConfig, type WorkflowSummary } from "../api";
+import { api, type EngineModel, type InputScenario, type ModelCapability, type OmniCandidate, type OmniConfig, type WorkflowSummary } from "../api";
 
 const SCENARIOS: Array<{ value: InputScenario; label: string }> = [
     { value: "text", label: "无参考素材" },
@@ -13,6 +13,7 @@ const SCENARIOS: Array<{ value: InputScenario; label: string }> = [
 type Draft = {
     id?: string;
     name: string;
+    capability?: ModelCapability;
     enabled: boolean;
     model: string;
     indexPrompt: string;
@@ -29,6 +30,7 @@ function draftFromModel(model: EngineModel): Draft {
     return {
         id: model.id,
         name: model.name,
+        capability: model.capability ?? model.capability_resolved,
         enabled: Boolean(omni?.enabled),
         model: omni?.model ?? "",
         indexPrompt: omni?.indexPrompt ?? "",
@@ -45,12 +47,18 @@ export function OmniPage() {
     const [draft, setDraft] = useState<Draft>(emptyDraft());
     const [hint, setHint] = useState("");
     const [analyzing, setAnalyzing] = useState(false);
-    const [analysis, setAnalysis] = useState<{ model: string; ms: number; error?: string } | null>(null);
+    const [analysis, setAnalysis] = useState<{ model: string; ms: number; error?: string; count?: number; scope?: { capability: string | null; requested: number; matched: number } } | null>(null);
+    const [candidateQuery, setCandidateQuery] = useState("");
     const [routePrompt, setRoutePrompt] = useState("");
     const [routeScenario, setRouteScenario] = useState<InputScenario>("text");
     const [routing, setRouting] = useState(false);
     const [routeResult, setRouteResult] = useState<{ workflow: string | null; matchedTriggers: string[]; reason: string; llm: { model: string; ms: number; error?: string } } | null>(null);
     const [saving, setSaving] = useState(false);
+    // 内置提示词模板的可编辑覆盖（空=用引擎内置默认）
+    const [tplAnalyze, setTplAnalyze] = useState("");
+    const [tplIndex, setTplIndex] = useState("");
+    const [tplRoute, setTplRoute] = useState("");
+    const [savingTpl, setSavingTpl] = useState(false);
 
     const load = useCallback(() => {
         Promise.all([api.models(), api.workflows(), api.llmState()])
@@ -58,6 +66,9 @@ export function OmniPage() {
                 setModels(modelResult.data.filter((item) => item.origin === "omni" || item.omni));
                 setWorkflows(workflowResult.data);
                 setLlmModels(llmResult.models);
+                setTplAnalyze(llmResult.settings.omniAnalyzePrompt ?? "");
+                setTplIndex(llmResult.settings.omniIndexPrompt ?? "");
+                setTplRoute(llmResult.settings.omniRoutePrompt ?? "");
             })
             .catch((error: Error) => message.error(error.message));
     }, [message]);
@@ -66,12 +77,36 @@ export function OmniPage() {
 
     const workflowNames = useMemo(() => workflows.map((item) => item.name), [workflows]);
     const titleOf = useCallback((name: string) => workflows.find((item) => item.name === name)?.title || name, [workflows]);
+    const candidateWorkflowNames = useMemo(() => {
+        const capability = draft.capability;
+        if (!capability) return workflowNames;
+        return workflows.filter((item) => item.capability === capability).map((item) => item.name);
+    }, [draft.capability, workflows, workflowNames]);
+    const applyCapability = (capability: ModelCapability | undefined) => {
+        setDraft((current) => {
+            const names = capability
+                ? workflows.filter((item) => item.capability === capability).map((item) => item.name)
+                : workflowNames;
+            const allowed = new Set(names);
+            const kept = current.candidates.filter((item) => allowed.has(item.workflow));
+            const merged = names.map((name) => kept.find((item) => item.workflow === name) ?? { workflow: name, triggers: [], enabled: true });
+            return {
+                ...current,
+                capability,
+                candidates: merged,
+                defaults: Object.fromEntries(Object.entries(current.defaults).map(([key, value]) => [key, value && allowed.has(value) ? value : names[0]])),
+            };
+        });
+        setAnalysis(null);
+        setRouteResult(null);
+        setCandidateQuery("");
+    };
 
     const pick = (model: EngineModel | null) => {
         if (!model) {
             setDraft({
                 ...emptyDraft(),
-                candidates: workflowNames.map((name) => ({ workflow: name, triggers: [], enabled: false })),
+                candidates: workflowNames.map((name) => ({ workflow: name, triggers: [], enabled: true })),
                 defaults: { text: workflowNames[0], single: workflowNames[0], multi: workflowNames[0] },
             });
         } else {
@@ -79,6 +114,7 @@ export function OmniPage() {
         }
         setAnalysis(null);
         setRouteResult(null);
+        setCandidateQuery("");
     };
 
     const patch = (value: Partial<Draft>) => setDraft((current) => ({ ...current, ...value }));
@@ -95,7 +131,8 @@ export function OmniPage() {
         setAnalysis(null);
         try {
             const result = await api.analyzeOmni({
-                workflows: workflowNames,
+                workflows: candidateWorkflowNames,
+                ...(draft.capability ? { capability: draft.capability } : {}),
                 ...(hint.trim() ? { hint: hint.trim() } : {}),
                 ...(draft.model ? { model: draft.model } : {}),
             });
@@ -103,20 +140,20 @@ export function OmniPage() {
             setDraft((current) => ({
                 ...current,
                 indexPrompt: result.indexPrompt || current.indexPrompt,
-                candidates: (current.candidates.length ? current.candidates : workflowNames.map((name): OmniCandidate => ({ workflow: name, triggers: [], enabled: false }))).map((item) => {
+                candidates: (current.candidates.length ? current.candidates : workflowNames.map((name): OmniCandidate => ({ workflow: name, triggers: [], enabled: true }))).map((item) => {
                     const recommended = byWorkflow.get(item.workflow);
                     if (!recommended) return item;
                     return {
                         ...item,
                         triggers: item.triggers.length ? item.triggers : recommended.triggers,
-                        enabled: item.enabled || recommended.enabled,
+                        enabled: item.enabled,
                         reason: recommended.reason ?? item.reason,
                     };
                 }),
             }));
-            setAnalysis(result.llm);
-            if (result.llm.error) message.warning(`LLM 分析降级：${result.llm.error}`);
-            else message.success(`分析完成（${result.llm.ms}ms）`);
+            setAnalysis({ ...result.llm, count: result.recommendations.length, scope: result.scope });
+            if (result.llm.error) message.warning(`部分批次分析失败，已用标题与字段兜底补全 ${result.recommendations.length} 个工作流：${result.llm.error}`);
+            else message.success(`已分析 ${result.recommendations.length} 个工作流（${result.llm.ms}ms）`);
         } catch (error) {
             message.error(error instanceof Error ? error.message : String(error));
         } finally {
@@ -166,9 +203,9 @@ export function OmniPage() {
         setSaving(true);
         try {
             if (draft.id) {
-                await api.saveModel(draft.id, { name, workflows: enabled, routing: draft.defaults, omni });
+                await api.saveModel(draft.id, { name, capability: draft.capability, workflows: enabled, routing: draft.defaults, omni });
             } else {
-                await api.createModel({ name, workflows: enabled, routing: draft.defaults, origin: "omni", omni });
+                await api.createModel({ name, capability: draft.capability, workflows: enabled, routing: draft.defaults, origin: "omni", omni });
             }
             message.success("已保存");
             load();
@@ -178,6 +215,38 @@ export function OmniPage() {
             setSaving(false);
         }
     };
+
+    const savePrompts = async () => {
+        setSavingTpl(true);
+        try {
+            // 空文本传 null = 清空覆盖、恢复引擎内置默认模板。
+            await api.saveLlmSettings({
+                omniAnalyzePrompt: tplAnalyze.trim() || null,
+                omniIndexPrompt: tplIndex.trim() || null,
+                omniRoutePrompt: tplRoute.trim() || null,
+            });
+            message.success("提示词模板已保存；留空的项恢复内置默认");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : String(error));
+        } finally {
+            setSavingTpl(false);
+        }
+    };
+
+    const filteredCandidates = useMemo(() => {
+        const query = candidateQuery.trim().toLowerCase();
+        if (!query) return draft.candidates;
+        return draft.candidates.filter((item) =>
+            item.workflow.toLowerCase().includes(query)
+            || titleOf(item.workflow).toLowerCase().includes(query)
+            || item.triggers.some((trigger) => trigger.toLowerCase().includes(query)),
+        );
+    }, [candidateQuery, draft.candidates, titleOf]);
+    const enabledCandidateCount = draft.candidates.filter((item) => item.enabled).length;
+    const setAllCandidates = (enabled: boolean) => setDraft((current) => ({
+        ...current,
+        candidates: current.candidates.map((item) => ({ ...item, enabled })),
+    }));
 
     const columns = [
         {
@@ -244,6 +313,21 @@ export function OmniPage() {
                                 <Input style={{ width: 300 }} value={draft.name} onChange={(event) => patch({ name: event.target.value })} placeholder="例如：全能绘图" />
                             </Space>
                             <Space wrap>
+                                <Typography.Text style={{ width: 70 }}>模型用途</Typography.Text>
+                                <Select
+                                    style={{ width: 300 }}
+                                    value={draft.capability ?? "all"}
+                                    onChange={(value) => applyCapability(value === "all" ? undefined : value as ModelCapability)}
+                                    options={[
+                                        { value: "all", label: "不限制（全部工作流）" },
+                                        { value: "image", label: "只索引出图工作流" },
+                                        { value: "video", label: "只索引出视频工作流" },
+                                        { value: "audio", label: "只索引出音频工作流" },
+                                    ]}
+                                />
+                                <Typography.Text type="secondary" style={{ fontSize: 12 }}>当前可索引 {candidateWorkflowNames.length} / {workflowNames.length} 个工作流</Typography.Text>
+                            </Space>
+                            <Space wrap>
                                 <Typography.Text style={{ width: 70 }}>解析模型</Typography.Text>
                                 <Select
                                     allowClear
@@ -268,18 +352,37 @@ export function OmniPage() {
                                 <Alert
                                     type={analysis.error ? "warning" : "success"}
                                     showIcon
-                                    message={analysis.error ? `分析降级：${analysis.error}` : `分析完成（${analysis.ms}ms，模型 ${analysis.model}）`}
+                                    message={analysis.error
+                                        ? `部分批次失败，已兜底补全 ${analysis.count ?? 0} 个工作流：${analysis.error}`
+                                        : `已分析 ${analysis.count ?? 0} 个工作流（${analysis.ms}ms，模型 ${analysis.model}）${analysis.scope && analysis.scope.capability ? ` · 从 ${analysis.scope.requested} 个里按用途筛出 ${analysis.scope.matched} 个` : ""}`}
                                 />
                             ) : null}
-                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>分析会读取现有工作流的标题、描述与字段名，推荐勾选并生成触发词 + 索引提示词；你仍可逐项修改。</Typography.Text>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>分析会分批读取现有工作流的标题、描述与字段名，逐个生成触发词并汇总索引提示词；无论模型是否超时，每个工作流都会保留在候选列表里，你仍可逐项修改。</Typography.Text>
                         </Space>
                     </Card>
 
-                    <Card size="small" title={`候选工作流（${draft.candidates.length}）`}>
+                    <Card
+                        size="small"
+                        title={`候选工作流（已勾选 ${enabledCandidateCount} / ${draft.candidates.length}）`}
+                        extra={
+                            <Space size={4} wrap>
+                                <Input.Search
+                                    size="small"
+                                    allowClear
+                                    style={{ width: 200 }}
+                                    placeholder="搜索名称/触发词"
+                                    value={candidateQuery}
+                                    onChange={(event) => setCandidateQuery(event.target.value)}
+                                />
+                                <Button size="small" onClick={() => setAllCandidates(true)}>全选</Button>
+                                <Button size="small" onClick={() => setAllCandidates(false)}>清空</Button>
+                            </Space>
+                        }
+                    >
                         <Table
                             size="small"
                             rowKey="workflow"
-                            dataSource={draft.candidates}
+                            dataSource={filteredCandidates}
                             columns={columns as any}
                             pagination={false}
                             scroll={{ x: 820, y: 320 }}
@@ -321,6 +424,26 @@ export function OmniPage() {
                                     </Space>}
                                 />
                             ) : null}
+                        </Space>
+                    </Card>
+
+                    <Card size="small" title="内置提示词模板" extra={<Button size="small" type="primary" loading={savingTpl} onClick={savePrompts}>保存模板</Button>}>
+                        <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                            留空即使用引擎内置默认模板。占位符：解析用 {'{{WORKFLOWS}}'}/{'{{HINT}}'}；索引用 {'{{INDEX}}'}/{'{{HINT}}'}；路由用 {'{{CANDIDATES}}'}/{'{{INDEX}}'}/{'{{SCENARIO}}'}。
+                        </Typography.Text>
+                        <Space direction="vertical" size={6} style={{ width: "100%", marginTop: 8 }}>
+                            <div>
+                                <Typography.Text type="secondary">解析模板（一次性通览全部工作流，分配全局唯一的专属触发词）</Typography.Text>
+                                <Input.TextArea rows={6} value={tplAnalyze} onChange={(e) => setTplAnalyze(e.target.value)} placeholder="留空=内置默认" />
+                            </div>
+                            <div>
+                                <Typography.Text type="secondary">索引模板（把触发词汇总成路由表）</Typography.Text>
+                                <Input.TextArea rows={4} value={tplIndex} onChange={(e) => setTplIndex(e.target.value)} placeholder="留空=内置默认" />
+                            </div>
+                            <div>
+                                <Typography.Text type="secondary">路由模板（运行时按提示词选工作流）</Typography.Text>
+                                <Input.TextArea rows={5} value={tplRoute} onChange={(e) => setTplRoute(e.target.value)} placeholder="留空=内置默认" />
+                            </div>
                         </Space>
                     </Card>
 

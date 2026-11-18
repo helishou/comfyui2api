@@ -564,7 +564,7 @@ function routeSizeImage(workflow: Record<string, unknown>, presentLoadImages: Se
  *
  * @param prepared 裁剪 + 清理后的最终 workflow（即将提交给 ComfyUI）
  */
-export function validatePromptGraph(prepared: Record<string, unknown>): void {
+export function validatePromptGraph(prepared: Record<string, unknown>, full?: Record<string, unknown>): void {
     // 1) 兜底：没有任何媒体输出节点
     const hasOutput = Object.values(prepared).some(
         (n) =>
@@ -601,6 +601,32 @@ export function validatePromptGraph(prepared: Record<string, unknown>): void {
             `工作流裁剪后存在未满足的依赖，无法提交 ComfyUI：\n- ${dangling.join("\n- ")}\n` +
                 `（说明：当前传入的参考图不足以覆盖工作流开关/分支依赖，请检查已提供的图片槽位与开关配置是否匹配）`,
         );
+    }
+    // 3) 输出节点被剪掉了必填输入键（典型：没提供参考图 → LoadImage 被剪 →
+    //    removeEmptyMediaNodes 第 3 步清掉 SaveImage.inputs.images）。这种情况第 2 步查不到
+    //    悬空引用（键已经没了），但提交给 ComfyUI 会回原始 400
+    //    "Required input is missing: images"。这里对照裁剪前的图提前拦下并给出可操作提示。
+    if (full) {
+        const isOutput = (n: unknown) => !!n && typeof n === "object" &&
+            /^(?:Save|Preview)(?:Image|Video|Audio)/.test((n as WfNode)?.class_type || "") ||
+            (n as WfNode)?.class_type === "VHS_VideoCombine";
+        const missing: string[] = [];
+        for (const [id, node] of Object.entries(full)) {
+            if (!isOutput(node)) continue;
+            const after = prepared[id] as WfNode | undefined;
+            if (!after) continue;
+            const beforeKeys = Object.keys((node as WfNode)?.inputs || {});
+            const afterKeys = new Set(Object.keys(after.inputs || {}));
+            for (const key of beforeKeys) {
+                if (!afterKeys.has(key)) missing.push(`节点 ${id} (${(node as WfNode)?.class_type}) 的输入 ${key}`);
+            }
+        }
+        if (missing.length) {
+            throw new Error(
+                `工作流裁剪后输出节点缺少输入：${missing.join("、")}。请补上工作流需要的参考图/媒体，` +
+                    `或改用不需要该输入的工作流（例如用文生图模型而不是放大/图生图工作流）。`,
+            );
+        }
     }
 }
 
@@ -799,15 +825,25 @@ export class WorkflowExecutor {
         latentV15SlotFolder?: string;
         /** 前置 LLM 解析报告（提示词原文/结果/参数/耗时），写进任务事件与生成日志。 */
         llmReport?: Record<string, unknown>;
+        /** 全能模型路由信息：原始请求模型名 + omni 路由详情，写进生成日志。 */
+        routeInfo?: { requestedModel: string; omni: Record<string, unknown> };
     }> {
         // Compile the current authoritative source on every run, including UI graphs
         // saved before this version. Never write the derived prompt back to the store.
         if (Array.isArray(workflowJson.nodes)) workflowJson = convertComfyWorkflowToApi(workflowJson);
-        // __llm 是 http 层塞进 values 的内部报告：取出来后必须从字段副本里摘掉，
-        // 否则它会混进 persistedFieldValues → 任务/生成日志的 fields 里出现一份重复的长 JSON。
+        // __llm / __route 是 http 层塞进 values 的内部报告：取出来后必须从字段副本里摘掉，
+        // 否则它们会混进 persistedFieldValues → 任务/生成日志的 fields 里出现一份重复的长 JSON。
         const incomingValues = { ...(fieldValues as Record<string, unknown>) };
         const llmReport = incomingValues.__llm as Record<string, unknown> | undefined;
         delete incomingValues.__llm;
+        const rawRoute = incomingValues.__route as { requestedModel?: unknown; omni?: unknown } | undefined;
+        delete incomingValues.__route;
+        const routeInfo = rawRoute && typeof rawRoute === "object"
+            ? {
+                  requestedModel: String(rawRoute.requestedModel ?? ""),
+                  omni: rawRoute.omni && typeof rawRoute.omni === "object" ? rawRoute.omni as Record<string, unknown> : {},
+              }
+            : undefined;
         const controller = new AbortController();
         const url = comfyUrl ?? this.bridge.getUrl();
         // 先把工作流重新保存后失效的旧字段 ID 迁回当前字段定义，再铺默认值。
@@ -997,7 +1033,7 @@ export class WorkflowExecutor {
         // 提交前静态校验：必须用「裁剪+清理后」的最终图 prepared，不能用裁剪前的 full；
         // 否则 removeEmptyMediaNodes 第 3 步已经清掉的悬空 input 会被误判为「指向已被裁剪的节点」。
         try {
-            validatePromptGraph(prepared);
+            validatePromptGraph(prepared, full);
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             console.error("[workflows:run] graph validation failed", {
@@ -1024,7 +1060,7 @@ export class WorkflowExecutor {
         if (llmReport) this.tasks.addEvent(task.id, "llm_preparse", llmReport);
         this.controllers.set(task.id, controller);
         this.events?.publish({ type: "task.updated", entityId: task.id, payload: task });
-        return { task, prepared, url, controller, clientId, promptText, persistedFieldValues, projectId, nodeId, name, configTitle: config.title, outputNodes: Array.isArray(config.outputNodes) ? config.outputNodes : [], previewNodeId, parentTaskId, ...(latentV15SlotFolder ? { latentV15SlotFolder } : {}), llmReport };
+        return { task, prepared, url, controller, clientId, promptText, persistedFieldValues, projectId, nodeId, name, configTitle: config.title, outputNodes: Array.isArray(config.outputNodes) ? config.outputNodes : [], previewNodeId, parentTaskId, ...(latentV15SlotFolder ? { latentV15SlotFolder } : {}), llmReport, routeInfo };
     }
 
     /**
@@ -1054,8 +1090,10 @@ export class WorkflowExecutor {
         latentV15SlotFolder?: string;
         /** 前置 LLM 解析报告，写进任务事件与生成日志。 */
         llmReport?: Record<string, unknown>;
+        /** 全能模型路由信息：原始请求模型名 + omni 路由详情，写进生成日志。 */
+        routeInfo?: { requestedModel: string; omni: Record<string, unknown> };
     }): Promise<RunResult> {
-        const { task, prepared, url, controller, clientId, promptText, persistedFieldValues, projectId, nodeId, name, configTitle, outputNodes, previewNodeId, parentTaskId, latentV15SlotFolder, llmReport } = ctx;
+        const { task, prepared, url, controller, clientId, promptText, persistedFieldValues, projectId, nodeId, name, configTitle, outputNodes, previewNodeId, parentTaskId, latentV15SlotFolder, llmReport, routeInfo } = ctx;
         const runStartedAt = Date.now();
         // 画布任务（image/video/audio）已经写过一条更完整的生成日志时，这里不再重复写。
         // 否则同一次生图会在日志面板出现「生图」+「工作流」两条几乎一致的记录：
@@ -1095,6 +1133,7 @@ export class WorkflowExecutor {
                 status: "success",
                 platform: "workflow",
                 workflow: name || "unknown",
+                ...(routeInfo ? { model: routeInfo.requestedModel } : {}),
                 prompt: promptText,
                 references: [],
                 inputCounts: {},
@@ -1111,6 +1150,7 @@ export class WorkflowExecutor {
                     fields: persistedFieldValues,
                     configTitle,
                     ...(llmReport ? { llm: llmReport } : {}),
+                    ...(routeInfo ? { omni: routeInfo.omni } : {}),
                     timing,
                 },
             });
@@ -1133,6 +1173,7 @@ export class WorkflowExecutor {
                 status: "failed",
                 platform: "workflow",
                 workflow: name || "unknown",
+                ...(routeInfo ? { model: routeInfo.requestedModel } : {}),
                 prompt: promptText,
                 references: [],
                 inputCounts: {},
@@ -1145,6 +1186,7 @@ export class WorkflowExecutor {
                     fields: persistedFieldValues,
                     configTitle,
                     ...(llmReport ? { llm: llmReport } : {}),
+                    ...(routeInfo ? { omni: routeInfo.omni } : {}),
                     timing: failureTiming,
                 },
             });

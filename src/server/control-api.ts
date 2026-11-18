@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { loadInstances, saveInstances, validateInstance } from "../comfyui/instances.js";
 import { readLocalComfyWorkflow } from "../comfyui/local-workflow-file.js";
-import { buildModelViews, createModel, deleteModel, duplicateModel, syncModels, updateModel, type InputScenario, type ModelPatch, type SyncedModelInput } from "../models/registry.js";
+import { buildModelViews, createModel, deleteModel, duplicateModel, syncModels, updateModel, workflowCapability, type InputScenario, type ModelCapability, type ModelPatch, type SyncedModelInput } from "../models/registry.js";
 import type { Engine } from "./engine.js";
 
 /** RunningHub 站点；不合法的值交给后端 normalizeSite 兜底成 default。 */
@@ -14,6 +14,7 @@ import { handleWorkflowApi, type ApiResult } from "./workflow-api.js";
 import { clearMockLog, debugState, mockImageSize, mockMediaFile, readMockLog, setDebugState, type MockKind } from "./debug-mode.js";
 import { channelById, deleteTextChannel, fetchChannelModels, listTextChannels, normalizeHeaders, normalizeEffort, publicTextChannel, saveTextChannel, testChannel, textModelViews } from "./text-channels.js";
 import { analyzeOmniWorkflows, analyzeWorkflowFields, clearCompileCache, compilePrompt, readLlmSettings, routeOmniModel, workflowLlmOf, writeLlmSettings } from "./llm.js";
+import { handleSettings } from "./settings-api.js";
 
 /**
  * 控制面里"非工作流"的三组接口：ComfyUI 实例、生成日志、RunningHub。
@@ -257,10 +258,16 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
     if (path === "/api/models/omni/analyze" && method === "POST") {
         const payload = await body();
         const names = Array.isArray(payload.workflows) ? payload.workflows.map(String).filter(Boolean) : (await engine.workflows.list()).map((item) => item.name);
+        const capability: ModelCapability | undefined =
+            payload.capability === "image" || payload.capability === "video" || payload.capability === "audio" || payload.capability === "text"
+                ? payload.capability
+                : undefined;
         const workflows: Array<{ name: string; title?: string; fields?: string[]; description?: string }> = [];
         for (const name of names.slice(0, 60)) {
             try {
                 const detail = await engine.workflows.get(name);
+                const produced = workflowCapability(detail.workflow as Record<string, unknown>, (detail.config.outputNodes ?? []).map(String));
+                if (capability && produced !== capability) continue;
                 workflows.push({
                     name,
                     title: detail.config.title,
@@ -269,13 +276,17 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
                 });
             } catch { /* 名字已失效就跳过，别让整个分析挂掉 */ }
         }
+        const result = await analyzeOmniWorkflows(engine, {
+            workflows,
+            ...(typeof payload.hint === "string" ? { hint: payload.hint } : {}),
+            ...(typeof payload.model === "string" && payload.model ? { modelRef: payload.model } : {}),
+        });
         return {
             status: 200,
-            body: await analyzeOmniWorkflows(engine, {
-                workflows,
-                ...(typeof payload.hint === "string" ? { hint: payload.hint } : {}),
-                ...(typeof payload.model === "string" && payload.model ? { modelRef: payload.model } : {}),
-            }),
+            body: {
+                ...result,
+                scope: { capability: capability ?? null, requested: names.length, matched: workflows.length },
+            },
         };
     }
     if (path === "/api/models/omni/route-preview" && method === "POST") {
@@ -660,6 +671,10 @@ async function handleLlm(engine: Engine, method: string, path: string, url: URL,
                 ...(typeof payload.defaultModel === "string" ? { defaultModel: payload.defaultModel } : {}),
                 ...(typeof payload.timeoutMs === "number" ? { timeoutMs: payload.timeoutMs } : {}),
                 ...(payload.reasoningEffort !== undefined ? { reasoningEffort: normalizeEffort(payload.reasoningEffort) } : {}),
+                // 提示词模板覆盖：string=保存，null/空串=清空恢复内置默认
+                ...(payload.omniAnalyzePrompt !== undefined ? { omniAnalyzePrompt: typeof payload.omniAnalyzePrompt === "string" ? payload.omniAnalyzePrompt : null } : {}),
+                ...(payload.omniIndexPrompt !== undefined ? { omniIndexPrompt: typeof payload.omniIndexPrompt === "string" ? payload.omniIndexPrompt : null } : {}),
+                ...(payload.omniRoutePrompt !== undefined ? { omniRoutePrompt: typeof payload.omniRoutePrompt === "string" ? payload.omniRoutePrompt : null } : {}),
             }),
         };
     }
@@ -768,7 +783,7 @@ async function handleLlm(engine: Engine, method: string, path: string, url: URL,
 }
 
 export async function handleControlApi(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
-    for (const handler of [handleDebug, handleTextChannels, handleLlm, handleInstances, handleComfyImport, handleLogs, handleRunningHub, handleModels]) {
+    for (const handler of [handleDebug, handleTextChannels, handleLlm, handleSettings, handleInstances, handleComfyImport, handleLogs, handleRunningHub, handleModels]) {
         const result = await handler(engine, method, path, url, body);
         if (result) return result;
     }

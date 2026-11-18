@@ -7,6 +7,7 @@ import {
     BugOutlined,
     CloudServerOutlined,
     ClusterOutlined,
+    ControlOutlined,
     DatabaseOutlined,
     ExperimentOutlined,
     HistoryOutlined,
@@ -31,6 +32,8 @@ import { InstancesPage } from "./pages/InstancesPage";
 import { LogsPage } from "./pages/LogsPage";
 import { ModelsPage } from "./pages/ModelsPage";
 import { OmniPage } from "./pages/OmniPage";
+import { SyncPage } from "./pages/SyncPage";
+import { SettingsPage } from "./pages/SettingsPage";
 
 const NAV = [
     { key: "library", path: "/", icon: <DatabaseOutlined />, label: "工作流库" },
@@ -40,9 +43,11 @@ const NAV = [
     { key: "tasks", path: "/tasks", icon: <ThunderboltOutlined />, label: "任务" },
     { key: "runninghub", path: "/runninghub", icon: <CloudServerOutlined />, label: "RunningHub" },
     { key: "instances", path: "/instances", icon: <ApiOutlined />, label: "实例" },
+    { key: "sync", path: "/sync", icon: <SyncOutlined />, label: "同步对比" },
     { key: "logs", path: "/logs", icon: <HistoryOutlined />, label: "生成日志" },
     { key: "text", path: "/text", icon: <MessageOutlined />, label: "文字模型" },
     { key: "debug", path: "/debug", icon: <BugOutlined />, label: "调试" },
+    { key: "settings", path: "/settings", icon: <ControlOutlined />, label: "杂项设置" },
 ];
 
 export function App() {
@@ -186,9 +191,11 @@ export function App() {
                         <Route path="/tasks" element={<TasksPage key={nonce} />} />
                         <Route path="/runninghub" element={<RunningHubPage key={nonce} />} />
                         <Route path="/instances" element={<InstancesPage key={nonce} />} />
+                        <Route path="/sync" element={<SyncPage key={nonce} />} />
                         <Route path="/logs" element={<LogsPage key={nonce} />} />
                         <Route path="/text" element={<TextModelsPage key={nonce} />} />
                         <Route path="/debug" element={<DebugPage key={nonce} />} />
+                        <Route path="/settings" element={<SettingsPage key={nonce} />} />
                     </Routes>
                     <CommandPalette
                         open={paletteOpen}

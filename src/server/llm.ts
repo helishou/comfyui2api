@@ -16,6 +16,7 @@ import type { WorkflowConfig, WorkflowField, WorkflowLlmConfig } from "../contra
 import { STANDARD_ROLES } from "../workflows/standard-fields.js";
 import { resolveTextModel, forwardChat, textModelViews, applyReasoningEffort, normalizeEffort } from "./text-channels.js";
 import { isLoraStrengthField, LORA_DEFAULT_STRENGTH, stripLoraTriggers } from "../workflows/lora-fields.js";
+import { DEFAULT_ANALYZE_PROMPT, DEFAULT_INDEX_PROMPT, DEFAULT_ROUTE_PROMPT, fillOmniPrompt } from "./omni-prompts.js";
 import type { OmniCandidate, InputScenario } from "../models/registry.js";
 
 // 测试与调用方从 llm 侧拿同一套语义（实现在 workflows/lora-fields，执行器也要用）
@@ -27,6 +28,10 @@ export type LlmSettings = {
     timeoutMs: number;
     /** 提示词解析专用的思考等级（off/minimal/low/medium/high）；空=跟随渠道默认。只作用于 compilePrompt/字段分析，不改渠道、不影响下游请求。 */
     reasoningEffort: string;
+    /** 全能模型内置提示词模板覆盖：空=用 omni-prompts.ts 的默认模板。界面可编辑。 */
+    omniAnalyzePrompt?: string;
+    omniIndexPrompt?: string;
+    omniRoutePrompt?: string;
 };
 
 export type LlmCall = {
@@ -61,22 +66,35 @@ const inFlight = new Map<string, Promise<PromptCompileResult>>();
 const FIELD_TYPES = new Set(["text", "number", "slider", "boolean", "dropdown", "image", "audio", "video"]);
 
 export function readLlmSettings(engine: Engine): LlmSettings {
-    const raw = engine.settings.get(SETTINGS_KEY) as { defaultModel?: unknown; timeoutMs?: unknown; reasoningEffort?: unknown } | null;
+    const raw = engine.settings.get(SETTINGS_KEY) as { defaultModel?: unknown; timeoutMs?: unknown; reasoningEffort?: unknown; omniAnalyzePrompt?: unknown; omniIndexPrompt?: unknown; omniRoutePrompt?: unknown } | null;
     const first = textModelViews(engine)[0]?.id ?? "";
+    const str = (v: unknown) => typeof v === "string" ? v : undefined;
     return {
         defaultModel: typeof raw?.defaultModel === "string" ? raw.defaultModel : first,
         timeoutMs: Number.isFinite(raw?.timeoutMs) ? Math.max(2_000, Math.min(Number(raw?.timeoutMs), 120_000)) : 12_000,
         reasoningEffort: normalizeEffort(raw?.reasoningEffort),
+        ...(str(raw?.omniAnalyzePrompt) ? { omniAnalyzePrompt: str(raw!.omniAnalyzePrompt) } : {}),
+        ...(str(raw?.omniIndexPrompt) ? { omniIndexPrompt: str(raw!.omniIndexPrompt) } : {}),
+        ...(str(raw?.omniRoutePrompt) ? { omniRoutePrompt: str(raw!.omniRoutePrompt) } : {}),
     };
 }
 
-export function writeLlmSettings(engine: Engine, patch: { defaultModel?: string; timeoutMs?: number; reasoningEffort?: string }): LlmSettings {
+export function writeLlmSettings(engine: Engine, patch: { defaultModel?: string; timeoutMs?: number; reasoningEffort?: string; omniAnalyzePrompt?: string | null; omniIndexPrompt?: string | null; omniRoutePrompt?: string | null }): LlmSettings {
     const current = readLlmSettings(engine);
     const next: LlmSettings = {
         defaultModel: patch.defaultModel ?? current.defaultModel,
         timeoutMs: patch.timeoutMs === undefined ? current.timeoutMs : Math.max(2_000, Math.min(Number(patch.timeoutMs) || 12_000, 120_000)),
         reasoningEffort: patch.reasoningEffort === undefined ? current.reasoningEffort : normalizeEffort(patch.reasoningEffort),
     };
+    // null = 清空覆盖（回到内置默认）；undefined = 不动；字符串 = 存覆盖。
+    for (const key of ["omniAnalyzePrompt", "omniIndexPrompt", "omniRoutePrompt"] as const) {
+        const value = patch[key];
+        if (value === undefined) {
+            if (current[key]) next[key] = current[key];
+        } else if (value !== null && value.trim()) {
+            next[key] = value;
+        }
+    }
     engine.settings.set(SETTINGS_KEY, next);
     return next;
 }
@@ -356,7 +374,10 @@ const ANALYZE_SYSTEM = `你是 ComfyUI 工作流配置助手。根据节点清�
 1. node 与 input 必须来自给定清单，不要编造；一个输入最多出现一次。
 2. 提示词那个字段 isPrompt=true 且 role="prompt"；只有语义明确时才给 role。
 3. dropdown 必须给出 options；number 尽量给 default。
-4. 只输出 JSON，字段数量不超过给定上限。`;
+4. 只输出 JSON，字段数量不超过给定上限。
+5. 用清单里的「标题=」和「→节点.输入名」判断语义：Primitive 等常量节点要按它喂给的目标输入名/标题起名（例：→生成器.output_MP、标题=统一输出MP → name 应为「输出倍率」），不要用类名起「浮点参数/布尔开关1」这种废名；reason 要引用目标输入的实际用途。
+6. 【最重要】必须找出正向提示词并标 role="prompt" isPrompt=true。正向提示词不一定叫 CLIPTextEncode/提示词——常见形态：JjkText、PrimitiveStringMultiline、StringFunction 拼接节点，或输出指向「→SetNode:Main_Positive_Prompt_Text / Positive / 正向」这类广播名的长文本 widget。清单里这种「一长段自然语言 + →SetNode(...Positive...)」的文本就是要找的正向提示词，务必选中。反之输出指向 Negative/负面 的才是 role="negative_prompt"。
+7. 跳过 SaveImage/SaveVideo/VHS_VideoCombine 等输出节点的 filename_prefix/format/codec 这类技术参数——它们是存储设置，不是调用方要调的生成参数。`;
 
 /** 导入/首次配置时调用：分析工作流图，建议可配置字段。 */
 export async function analyzeWorkflowFields(
@@ -371,7 +392,9 @@ export async function analyzeWorkflowFields(
     },
 ): Promise<FieldAnalyzeResult> {
     const limit = Math.max(4, Math.min(options.maxFields ?? 16, 40));
-    const nodes = nodeSummary(options.workflow, 45);
+    // 只把「有可写输入」的节点喂给 LLM：JjkText/CLIPTextEncode/LoRA/Primitive 等带 widget 参数的节点
+    // 才是候选字段。SetNode/GetNode/VAEDecode 这类纯连线节点占篇幅还会把真正的文本源挤出截断窗口。
+    const nodes = nodeSummary(options.workflow, 160, true);
     if (!nodes.length) return { fields: [], llm: { model: options.llm.model ?? "", channel: "", ms: 0, cached: false, raw: "", error: "工作流里没有可分析的节点（需要 API 格式图）" } };
 
     const user = [
@@ -382,7 +405,7 @@ export async function analyzeWorkflowFields(
             : "",
         options.llm.instructions ? `额外要求：${options.llm.instructions.slice(0, 500)}` : "",
         ``,
-        `节点清单（id | 类型 | 输入名=示例值）：`,
+        `节点清单（id | 类型 | 输入名=示例值 [| 标题=... | →去向节点.输入名]）：`,
         ...nodes,
     ].filter(Boolean).join("\n");
 
@@ -402,31 +425,85 @@ export async function analyzeWorkflowFields(
     }
 }
 
-/** node | class_type | 输入名=截断示例值 */
-export function nodeSummary(workflow: Record<string, unknown>, limit = 60): string[] {
+/**
+ * 收集每个节点的输出被谁消费：link id -> {origin, targetId, targetSlot}，再按目标节点 inputs 数组下标取输入名。
+ * 没有这一步，LLM 只会看到 `PrimitiveFloat | value=1.1`，把「统一输出MP」误命名成「浮点参数」。
+ */
+function outgoingSummary(workflow: Record<string, unknown>): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    const wf = workflow as { links?: unknown[]; nodes?: Array<{ id?: unknown; type?: unknown; inputs?: Array<{ name?: unknown }>; widgets_values?: unknown }> };
+    const rawLinks = Array.isArray(wf.links) ? wf.links : [];
+    const nodes = Array.isArray(wf.nodes) ? wf.nodes : [];
+    const nodeById = new Map(nodes.map((n) => [String(n?.id), n]));
+    const inputName = (targetId: string, slot: number) => {
+        const inputs = nodeById.get(targetId)?.inputs;
+        return Array.isArray(inputs) ? String(inputs[slot]?.name ?? `#${slot}`) : `#${slot}`;
+    };
+    for (const raw of rawLinks) {
+        // UI 格式 link: [id, originId, originSlot, targetId, targetSlot, type]
+        if (!Array.isArray(raw) || raw.length < 5) continue;
+        const origin = String(raw[1]);
+        const dest = `${String(raw[3])}.${inputName(String(raw[3]), Number(raw[4]) || 0)}`;
+        const list = out.get(origin) || [];
+        if (!list.includes(dest)) list.push(dest);
+        out.set(origin, list);
+    }
+    // 两跳解析：文本节点常先接 StringFunction 拼接节点、再接 SetNode 广播节点，
+    // 语义（如 Main_Positive_Prompt_Text）在第二跳的常量名里。把它带出来 LLM 才认得出这是正向提示词。
+    for (const [origin, dests] of [...out]) {
+        for (const dest of dests) {
+            const midId = dest.split(".")[0];
+            for (const raw of rawLinks) {
+                if (!Array.isArray(raw) || String(raw[1]) !== midId) continue;
+                const endId = String(raw[3]);
+                const endNode = nodeById.get(endId);
+                const type = String(endNode?.type ?? "");
+                if (type !== "SetNode" && !/StringFunction/i.test(type)) continue;
+                const first = Array.isArray(endNode?.widgets_values) ? String(endNode.widgets_values[0] ?? "") : "";
+                const label = first.trim() ? `${endId}(${type}:${first.trim().slice(0, 32)})` : `${endId}(${type})`;
+                if (!dests.includes(label)) dests.push(label);
+            }
+        }
+    }
+    return out;
+}
+
+/** node | class_type | 输入名=截断示例值 [| 标题] [| →去向节点.输入名]；onlyWritable=true 时只列带可写 widget 输入的节点 */
+export function nodeSummary(workflow: Record<string, unknown>, limit = 60, onlyWritable = false): string[] {
     const api = Array.isArray((workflow as { nodes?: unknown[] }).nodes)
-        ? (workflow as unknown as { nodes: Array<{ id?: unknown; type?: unknown; widgets_values?: unknown; inputs?: Array<{ name?: string; link?: unknown }> }> }).nodes
+        ? (workflow as unknown as { nodes: Array<{ id?: unknown; type?: unknown; title?: unknown; widgets_values?: unknown; inputs?: Array<{ name?: string; link?: unknown; widget?: unknown }> }> }).nodes
         : null;
+    const outgoing = outgoingSummary(workflow);
+    const suffix = (id: string, title: unknown) => {
+        const bits: string[] = [];
+        if (typeof title === "string" && title.trim() && title !== String(id)) bits.push(`标题=${title.trim().slice(0, 40)}`);
+        const dest = outgoing.get(id);
+        if (dest?.length) bits.push(`→${dest.join(", ").slice(0, 160)}`);
+        return bits.length ? ` | ${bits.join(" | ")}` : "";
+    };
     const lines: string[] = [];
     if (api) {
         // UI 格式：nodes[].id/type/inputs/widgets_values
-        for (const node of api.slice(0, limit)) {
+        for (const node of api) {
             const widgets = Array.isArray(node.widgets_values) ? node.widgets_values : [];
             const inputs = Array.isArray(node.inputs)
                 ? node.inputs.filter((input) => (input as { widget?: unknown }).widget).map((input) => String(input.name ?? ""))
                 : [];
+            // onlyWritable：没有 widget 输入（纯连线/广播/解码）的节点不是候选字段，跳过。
+            if (onlyWritable && !inputs.length && !widgets.length) continue;
             const parts = widgets.map((value, index) => `${inputs[index] ?? `w${index}`}=${JSON.stringify(value).slice(0, 40)}`);
-            lines.push(`${String(node.id)} | ${String(node.type)} | ${parts.join(", ").slice(0, 160)}`);
+            lines.push(`${String(node.id)} | ${String(node.type)} | ${parts.join(", ").slice(0, 160)}${suffix(String(node.id), node.title)}`);
+            if (lines.length >= limit) break;
         }
         return lines;
     }
-    const graph = workflow as Record<string, { class_type?: string; inputs?: Record<string, unknown> }>;
+    const graph = workflow as Record<string, { class_type?: string; title?: unknown; inputs?: Record<string, unknown> }>;
     for (const [id, node] of Object.entries(graph).slice(0, limit)) {
         if (!node || typeof node !== "object") continue;
         const inputs = Object.entries(node.inputs ?? {})
             .map(([name, value]) => `${name}=${JSON.stringify(value).slice(0, 40)}`)
             .join(", ");
-        lines.push(`${id} | ${String(node.class_type ?? "")} | ${inputs.slice(0, 160)}`);
+        lines.push(`${id} | ${String(node.class_type ?? "")} | ${inputs.slice(0, 160)}${suffix(id, node.title)}`);
     }
     return lines;
 }
@@ -500,58 +577,141 @@ export function clearCompileCache(): void {
 }
 
 /** 全能模型：让 LLM 读工作流摘要，推荐哪些该被索引、触发词与索引提示词。 */
+type OmniWorkflowSummary = { name: string; title?: string; fields?: string[]; description?: string };
+
+function shortOmniName(name: string) {
+    return name.replace(/^custom\//, "").replace(/\.json$/i, "");
+}
+
+/** 兜底触发词不能把字段名/技术参数/乱码塞给用户当触发词。 */
+const FALLBACK_STOPWORDS = new Set([
+    "text", "image", "video", "audio", "prompt", "negative", "cfg", "seed", "steps", "step",
+    "width", "height", "scale", "ratio", "aspect", "quality", "resolution", "model", "lora",
+    "json", "api", "comfyui", "workflow", "input", "output", "node", "强度", "采样器", "调度器",
+    "提示词", "负面提示词", "正面提示词", "随机种子", "种子", "步数", "宽度", "高度", "缩放",
+    "放大倍数", "分辨率", "参数", "输入", "输出", "节点", "工作流", "画布版", "单人版",
+]);
+
+const FALLBACK_STOP_SUBSTRINGS = [
+    "提示词", "随机种子", "步数", "宽度", "高度", "参数", "画布版", "单人版",
+    "根据", "用于", "适合", "需要", "时候", "可以", "生成图片", "负面",
+];
+
+function fallbackTokens(text: string): string[] {
+    return text
+        .split(/[\s,，/、（）()【】\[\]{}:：·_\-—|]+/)
+        .map((token) => token.trim())
+        .filter((token) => {
+            if (token.length < 2 || token.length > 12) return false;
+            if (token.includes("\uFFFD") || /[?？*×#@]/.test(token)) return false; // 文件名乱码不要进触发词
+            if (!/[\u4e00-\u9fffA-Za-z]/.test(token)) return false;
+            if (/^[\d.\-+]+$/.test(token)) return false;
+            if (/^[A-Za-z]+$/.test(token) && token.length > 8) return false; // ViggleRemake 这类拼接词
+            const noise = token.replace(/[\u4e00-\u9fffA-Za-z]/g, "").length / token.length;
+            if (noise > 0.4) return false;
+            if (FALLBACK_STOPWORDS.has(token.toLowerCase())) return false;
+            if (FALLBACK_STOP_SUBSTRINGS.some((part) => token.includes(part))) return false;
+            return true;
+        });
+}
+
+/** LLM 没返回某个工作流时的兜底触发词：优先标题与描述，字段名只作最后补充。 */
+export function fallbackOmniTriggers(item: OmniWorkflowSummary): string[] {
+    const sources = [
+        item.title ?? "",
+        item.description ?? "",
+        shortOmniName(item.name),
+        (item.fields ?? []).slice(0, 10).join(" "),
+    ];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const source of sources) {
+        for (const token of fallbackTokens(source)) {
+            const key = token.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            result.push(token);
+            if (result.length >= 5) return result;
+        }
+    }
+    if (result.length) return result;
+    const fallback = fallbackTokens(item.title ?? "")[0] ?? fallbackTokens(shortOmniName(item.name))[0];
+    return fallback ? [fallback] : ["未分类工作流"];
+}
+
+/** 由候选触发词确定性地汇总成路由提示词，避免再让 LLM 输出一大段而被截断。 */
+export function buildOmniIndexPrompt(candidates: OmniCandidate[], hint?: string, template?: string): string {
+    const lines = candidates
+        .filter((item) => item.enabled && item.triggers.length)
+        .map((item) => `${item.triggers.slice(0, 5).join("/")} → ${shortOmniName(item.workflow)}`);
+    const tpl = template || DEFAULT_INDEX_PROMPT;
+    return fillOmniPrompt(tpl, {
+        INDEX: lines.join("\n"),
+        HINT: hint ? `用户补充要求：${hint}` : "",
+    });
+}
+
+/** 全能模型：分批让 LLM 分析工作流摘要，推荐触发词；全量覆盖，单批失败也有兜底。 */
+/** 一次性把全部工作流交给 LLM 分析：让它在全局视角下分配互不重复的专属触发词。 */
 export async function analyzeOmniWorkflows(engine: Engine, options: {
-    workflows: Array<{ name: string; title?: string; fields?: string[]; description?: string }>;
+    workflows: OmniWorkflowSummary[];
     hint?: string;
     modelRef?: string;
 }): Promise<{ recommendations: OmniCandidate[]; indexPrompt: string; llm: { model: string; ms: number; error?: string } }> {
     const settings = readLlmSettings(engine);
     const modelRef = options.modelRef || settings.defaultModel;
-    const system = `你是「全能模型」的工作流索引设计器。根据给出的工作流摘要，判断每个工作流适合处理什么用户请求，给出触发词，并写一段给路由器用的索引提示词。
-只输出一个 JSON 对象，不要 markdown、不要解释：
-{"recommendations":[{"workflow":"工作流名","triggers":["触发词1","触发词2"],"enabled":true,"reason":"一句话理由"}],"indexPrompt":"给路由 LLM 看的索引规则，包含如何按触发词/场景选择工作流"}
-规则：
-1. recommendations 必须覆盖输入里的每个工作流，workflow 字段逐字照抄，不要编造。
-2. triggers 每项 2~6 个字或短词，优先写画面内容/风格/用途，不要写工作流文件名里的路径。
-3. 明显不适合被自然语言命中的工作流 enabled=false，但也要给出 triggers 和 reason。
-4. indexPrompt 要短、可执行，明确「按触发词匹配，只在勾选的工作流里选，都不匹配则用默认工作流」。`;
-    const lines = options.workflows.map((item, index) => {
-        const fields = (item.fields ?? []).slice(0, 12).join(" / ");
-        return `${index + 1}. ${item.name}${item.title ? `（${item.title}）` : ""}${item.description ? `：${item.description.slice(0, 120)}` : ""}${fields ? `；字段：${fields}` : ""}`;
+    const workflowLines = options.workflows.map((item, index) => {
+        const fields = (item.fields ?? []).slice(0, 6).join("/");
+        return `${index + 1}. ${item.name}${item.title ? `（${item.title}）` : ""}${item.description ? `：${item.description.slice(0, 80)}` : ""}${fields ? `；字段：${fields}` : ""}`;
+    }).join("\n");
+    const template = settings.omniAnalyzePrompt || DEFAULT_ANALYZE_PROMPT;
+    const system = fillOmniPrompt(template, {
+        WORKFLOWS: workflowLines || "（无工作流）",
+        HINT: options.hint ? `用户补充要求：${options.hint}` : "",
     });
-    const user = `${options.hint ? `用户补充要求：${options.hint}\n` : ""}工作流清单：\n${lines.join("\n")}`;
+    const user = `请为上面全部 ${options.workflows.length} 个工作流各设计一组全局唯一的专属触发词，只输出 JSON。`;
     try {
         const { json, call } = await chatJson(engine, {
             modelRef,
             system,
             user,
-            timeoutMs: settings.timeoutMs,
-            maxOutputTokens: 2000,
+            timeoutMs: Math.max(settings.timeoutMs, 30_000),
+            // 全量分析一次输出更多字段，给足 token（每个流约 5 项 × 20 字 + 理由）
+            maxOutputTokens: Math.max(4000, options.workflows.length * 180),
             reasoningEffort: settings.reasoningEffort,
         });
-        const recommendations = Array.isArray(json.recommendations)
-            ? json.recommendations.flatMap((raw) => {
-                  const row = raw as Record<string, unknown>;
-                  const workflow = String(row.workflow ?? "").trim();
-                  if (!workflow) return [];
-                  return [{
-                      workflow,
-                      triggers: Array.isArray(row.triggers) ? row.triggers.map(String).filter(Boolean) : [],
-                      enabled: row.enabled !== false,
-                      reason: typeof row.reason === "string" ? row.reason : undefined,
-                  }];
-              })
-            : [];
+        const byName = new Map<string, OmniCandidate>();
+        for (const raw of Array.isArray(json.recommendations) ? json.recommendations : []) {
+            const row = raw as Record<string, unknown>;
+            const workflow = String(row.workflow ?? "").trim();
+            if (!workflow) continue;
+            byName.set(workflow, {
+                workflow,
+                triggers: Array.isArray(row.triggers) ? row.triggers.map(String).filter(Boolean).slice(0, 5) : [],
+                enabled: row.enabled !== false,
+                ...(typeof row.reason === "string" ? { reason: row.reason } : {}),
+            });
+        }
+        const results = options.workflows.map((item) => byName.get(item.name) ?? {
+            workflow: item.name,
+            triggers: fallbackOmniTriggers(item),
+            enabled: true,
+            reason: "LLM 未返回该工作流，按标题与描述生成兜底触发词",
+        });
         return {
-            recommendations,
-            indexPrompt: String(json.indexPrompt ?? ""),
+            recommendations: results,
+            indexPrompt: buildOmniIndexPrompt(results, options.hint, settings.omniIndexPrompt),
             llm: { model: call.model, ms: call.ms },
         };
     } catch (error) {
+        const results = options.workflows.map((item) => ({
+            workflow: item.name, triggers: fallbackOmniTriggers(item), enabled: true,
+            reason: "LLM 分析失败，已用标题与描述兜底",
+        }));
         return {
-            recommendations: [],
-            indexPrompt: "",
-            llm: { model: modelRef, ms: 0, error: error instanceof Error ? error.message : String(error) },
+            recommendations: results,
+            indexPrompt: buildOmniIndexPrompt(results, options.hint, settings.omniIndexPrompt),
+            llm: { model: modelRef, ms: 0, error: (error as Error).message },
         };
     }
 }
@@ -570,16 +730,13 @@ export async function routeOmniModel(engine: Engine, options: {
     }
     const settings = readLlmSettings(engine);
     const modelRef = options.modelRef || settings.defaultModel;
-    const system = `你是「全能模型」的路由器。根据用户提示词和入参场景，从候选工作流里选最匹配的一个。
-只输出一个 JSON 对象，不要 markdown、不要解释：
-{"workflow":"候选工作流名","matchedTriggers":["命中的触发词"],"reason":"一句话理由"}
-规则：
-1. workflow 必须逐字照抄候选清单里的名字，不能编造。
-2. 优先按触发词精确匹配；都不匹配时按场景默认工作流（如候选里标注）选；仍没有就选第一个候选。
-3. matchedTriggers 只写本次真正命中的触发词，没有就空数组。
-4. 入参场景：text=无参考素材，single=1 个参考素材，multi=多个参考素材。`;
     const lines = enabled.map((item) => `- ${item.workflow}${item.triggers.length ? `｜触发词：${item.triggers.join("、")}` : ""}${item.reason ? `｜用途：${item.reason}` : ""}`);
-    const user = `${options.indexPrompt ? `索引规则：\n${options.indexPrompt}\n\n` : ""}入参场景：${options.scenario}\n用户提示词：${options.prompt.slice(0, 1200)}\n\n候选工作流：\n${lines.join("\n")}`;
+    const system = fillOmniPrompt(settings.omniRoutePrompt || DEFAULT_ROUTE_PROMPT, {
+        CANDIDATES: lines.join("\n"),
+        INDEX: options.indexPrompt || "",
+        SCENARIO: options.scenario,
+    });
+    const user = `入参场景：${options.scenario}\n用户提示词：${options.prompt.slice(0, 1200)}`;
     try {
         const { json, call } = await chatJson(engine, {
             modelRef,

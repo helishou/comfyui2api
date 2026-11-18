@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { engineDirs } from "../dirs.js";
 import type { EnginePersistence } from "../contracts.js";
 import type { WorkflowConfig, WorkflowField } from "../contracts.js";
@@ -36,8 +35,6 @@ function withLiveVoiceOptions(config: WorkflowConfig | null, name: string): Work
     return { ...config, fields };
 }
 
-const BUNDLED_WORKFLOWS = ["IndexTTS-2.5.json", "Drama3-TTS.json", "MiniMax_H3.json", "MiniMax_H3_T2I.json", "custom/视频修复FlashVSR1.1.json", "custom/moyou-自动色阶.json"];
-
 /** 解析持久化的输出节点选择。坏数据退化成空数组（= 不过滤，保留全部输出），不会误删产物。 */
 function parseOutputNodes(raw: string): string[] {
     try {
@@ -51,92 +48,9 @@ function parseStoredDurationTarget(raw: string) {
     if (!raw) return null;
     try { return parseWorkflowDurationTarget(JSON.parse(raw)); } catch { return null; }
 }
-const BUILTIN_CONFIGS: Record<string, WorkflowConfig> = {
-    "IndexTTS-2.5.json": {
-        title: "IndexTTS 2.5 配音",
-        backend: "comfyui",
-        operation: "tts",
-        description: "使用参考音频克隆音色，并通过本地 IndexTTS 2.5 生成语音。",
-        fields: [
-            { id: "reference_audio", node: "20", input: "audio", name: "参考音频", type: "audio", required: true },
-            { id: "text", node: "30", input: "text", name: "配音文本", type: "text", required: true, default: "", isPrompt: true },
-            { id: "language", node: "30", input: "language", name: "语言", type: "dropdown", default: "ZH", options: ["ZH", "EN", "JA", "ES", "AR"] },
-            { id: "duration_factor", node: "30", input: "duration_factor", name: "时长系数（越小越快）", type: "slider", default: 1, min: 0.5, max: 2, step: 0.05 },
-            { id: "seed", node: "30", input: "seed", name: "随机种子", type: "number", default: 0, randomEnabled: true },
-            { id: "filename_prefix", node: "40", input: "filename_prefix", name: "输出文件前缀", type: "text", default: "tts_audio/IndexTTS_2_5" },
-        ],
-    },
-    "Drama3-TTS.json": {
-        title: "Drama3 文生音频",
-        backend: "comfyui",
-        operation: "tts",
-        description: "Drama3 (T8) 文生音频：选音色 session、填文本与表演指令 direction，不需要参考音频。",
-        fields: [
-            { id: "text", node: "40", input: "text", name: "配音文本", type: "text", required: true, default: "", isPrompt: true },
-            { id: "voice", node: "20", input: "session_file", name: "音色（选第一项＝不用档案，模型按 seed 自抽音色）", type: "dropdown", default: "达妮娅.safetensors", options: ["(不用音色档案·纯文本自抽音色)", "达妮娅.safetensors", "dania_40s.safetensors", "dania_40s.safetensors", "rover_male.safetensors", "丹瑾.safetensors", "丽贝卡.safetensors", "仇远.safetensors", "今汐.safetensors", "凌阳.safetensors", "千咲.safetensors", "卜灵.safetensors", "卡卡罗.safetensors", "卡提希娅.safetensors", "吟霖.safetensors", "嘉贝莉娜.safetensors", "坎特蕾拉.safetensors", "夏空.safetensors", "奥古斯塔.safetensors", "守岸人.safetensors", "安可.safetensors", "尤诺.safetensors", "布兰特.safetensors", "弗洛洛.safetensors", "忌炎.safetensors", "折枝.safetensors", "散华.safetensors", "桃祈.safetensors", "椿.safetensors", "洛可可.safetensors", "洛瑟菈.safetensors", "渊武.safetensors", "漂泊者-女.safetensors", "漂泊者-男.safetensors", "灯灯.safetensors", "爱弥斯.safetensors", "珂莱塔.safetensors", "琳奈.safetensors", "白芷.safetensors", "相里要.safetensors", "秋水.safetensors", "秧秧.safetensors", "秧秧·玄翎.safetensors", "穗穗.safetensors", "绯雪.safetensors", "维里奈.safetensors", "莫宁.safetensors", "莫特斐.safetensors", "菲比.safetensors", "西格莉卡.safetensors", "赞妮.safetensors", "达妮娅.safetensors", "釉瑚.safetensors", "鉴心.safetensors", "长离.safetensors", "陆·赫斯.safetensors", "露帕.safetensors", "露西.safetensors"] },
-            { id: "voice_file", node: "20", input: "session_file", name: "自定义音色文件（填了优先于上面的下拉，如 我的音色.safetensors）", type: "text", default: "" },
-            { id: "direction", node: "30", input: "direction", name: "direction（表演指令；纯文本模式下可用它指定音色，如 [用低沉的老年男声说话]）", type: "text", default: "[平静]\n[一条一句][语速偏慢][字字清晰]" },
-            { id: "seed", node: "40", input: "seed", name: "随机种子", type: "number", default: -1, randomEnabled: true },
-            { id: "max_frames", node: "40", input: "max_frames", name: "最大帧数（21.5 帧/秒）", type: "number", default: 900, min: 1, max: 8192, step: 50 },
-            { id: "chunk_bytes", node: "40", input: "chunk_bytes", name: "分块字节（越大越连贯）", type: "number", default: 1500, min: 32, max: 3000, step: 50 },
-            { id: "filename_prefix", node: "60", input: "filename_prefix", name: "输出文件前缀", type: "text", default: "tts_audio/Drama3" },
-        ],
-    },
-    "MiniMax_H3.json": {
-        title: "MiniMax H3 图生视频",
-        backend: "comfyui",
-        operation: "image-to-video",
-        description: "使用参考图和提示词生成带音频的视频，可自定义宽度、高度和时长。",
-        fields: [
-            { id: "reference_image", node: "137", input: "image", name: "参考图片", type: "image", required: true },
-            { id: "prompt", node: "138", input: "value", name: "视频提示词", type: "text", required: true, default: "", isPrompt: true },
-            { id: "width", node: "140", input: "value", name: "宽度（像素）", type: "number", default: 864, step: 32 },
-            { id: "height", node: "141", input: "value", name: "高度（像素）", type: "number", default: 480, step: 32 },
-            { id: "duration", node: "132", input: "value", name: "时长（秒）", type: "number", default: 8 },
-            { id: "noise_seed", node: "129", input: "noise_seed", name: "随机种子", type: "number", default: -1, randomEnabled: true },
-        ],
-    },
-    "MiniMax_H3_T2I.json": {
-        title: "MiniMax H3 文生图",
-        backend: "comfyui",
-        operation: "text-to-image",
-        description: "使用 MiniMax H3 FL2VA INT8 底模从文字生成约 1MP 静态候选图；默认 20 步，输出 5 帧供挑选。",
-        outputNodes: ["70"],
-        fields: [
-            { id: "prompt", node: "5", input: "value", name: "画面描述", type: "text", required: true, default: "", isPrompt: true },
-            { id: "width", node: "6", input: "value", name: "宽度（像素）", type: "number", default: 864, min: 32, max: 8192, step: 32 },
-            { id: "height", node: "7", input: "value", name: "高度（像素）", type: "number", default: 1152, min: 32, max: 8192, step: 32 },
-            { id: "duration_seconds", node: "8", input: "value", name: "候选时长（秒）", type: "number", default: 0.2, min: 0.2, max: 1.6, step: 0.1 },
-            { id: "seed", node: "10", input: "value", name: "随机种子", type: "number", default: -1, randomEnabled: true },
-            { id: "steps", node: "11", input: "value", name: "采样步数", type: "number", default: 20, min: 1, max: 40, step: 1 },
-        ],
-    },
-    "custom/视频修复FlashVSR1.1.json": {
-        title: "FlashVSR 1.1 视频修复",
-        backend: "comfyui",
-        operation: "video-restore",
-        description: "使用 FlashVSR 1.1 放大并修复输入视频。",
-        fields: [
-            { id: "video", node: "10", input: "video", name: "输入视频", type: "video", required: true },
-            { id: "scale", node: "2", input: "value", name: "放大倍数", type: "number", default: 4 },
-            { id: "longer_edge", node: "40", input: "longer_edge", name: "预处理长边", type: "number", default: 960 },
-        ],
-    },
-    "custom/moyou-自动色阶.json": {
-        title: "moyou 自动色阶",
-        backend: "comfyui",
-        operation: "image-adjust",
-        description: "分析输入图片的色阶并生成自动校正结果。",
-        fields: [
-            { id: "source_image", node: "2", input: "image", name: "输入图片", type: "image", required: true },
-        ],
-    },
-};
-
 export type WorkflowListItem = {
     name: string;
     title: string;
-    builtin: boolean;
     fieldCount: number;
     addedAt: number;
 };
@@ -145,7 +59,6 @@ export type WorkflowDetail = {
     name: string;
     workflow: Record<string, unknown>;
     config: WorkflowConfig;
-    builtin: boolean;
     source?: WorkflowSourceLink;
 };
 
@@ -155,6 +68,8 @@ export type WorkflowSourceLink = {
     syncedSha256: string;
     syncedAt: string;
     syncState?: "current" | "changed" | "missing";
+    /** 忽略同步：批量对比时跳过该流（用户主动选择永远不对比） */
+    ignoreSync?: boolean;
 };
 
 export type WorkflowPackage = {
@@ -177,10 +92,6 @@ function safeJson(text: string): unknown {
 function workflowDir(): string {
     const dirs = engineDirs();
     return dirs.workflowsDir ?? path.join(dirs.dataDir, "workflows");
-}
-
-function bundledWorkflowDir(): string {
-    return path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.."), "workflows");
 }
 
 /** 配置旁挂文件：和工作流 JSON 放在一起，随仓库版本化（DB 仍是运行时主存储）。 */
@@ -208,32 +119,10 @@ function workflowSourcePath(name: string) {
     return `${workflowFilePath(name)}.source`;
 }
 
-function isBuiltin(name: string): boolean {
-    if (BUNDLED_WORKFLOWS.includes(name)) return true;
-    const basename = path.basename(name);
-    return !name.includes("/") && [
-        "Z-Image.json", "Z-Image-Enhance.json", "2511.json",
-        "klein-enhance.json", "Flux2-Klein.json", "upscale.json",
-    ].includes(basename);
-}
-
 export class WorkflowStore {
     constructor(private readonly db: EnginePersistence) {}
 
-    private async ensureBundledWorkflows() {
-        await fs.mkdir(workflowDir(), { recursive: true, mode: 0o700 });
-        // 主目录就是仓库 workflows/ 时，内置工作流本来就在那儿，不需要再复制。
-        if (path.resolve(workflowDir()) === path.resolve(bundledWorkflowDir())) return;
-        for (const name of BUNDLED_WORKFLOWS) {
-            const target = path.join(workflowDir(), name);
-            try { await fs.access(target); continue; } catch { /* install missing bundled workflow */ }
-            await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-            await fs.copyFile(path.join(bundledWorkflowDir(), name), target);
-        }
-    }
-
     async list(): Promise<WorkflowListItem[]> {
-        await this.ensureBundledWorkflows();
         const dir = workflowDir();
         try { await fs.access(dir); } catch { return []; }
         const items: Array<Omit<WorkflowListItem, "addedAt">> = [];
@@ -249,7 +138,6 @@ export class WorkflowStore {
                 items.push({
                     name,
                     title: config?.title || fn.replace(".json", ""),
-                    builtin: true,
                     fieldCount: config?.fields?.length ?? 0,
                 });
                 seen.add(fn);
@@ -268,7 +156,6 @@ export class WorkflowStore {
                 items.push({
                     name,
                     title: config?.title || fn.replace(".json", ""),
-                    builtin: isBuiltin(name),
                     fieldCount: config?.fields?.length ?? 0,
                 });
             }
@@ -287,7 +174,6 @@ export class WorkflowStore {
     }
 
     async get(name: string): Promise<WorkflowDetail> {
-        await this.ensureBundledWorkflows();
         const filePath = workflowFilePath(name);
         let workflow: Record<string, unknown>;
         try {
@@ -303,14 +189,17 @@ export class WorkflowStore {
             fields: [],
         };
         const source = await this.getSourceLink(name);
-        return { name, workflow, config, builtin: isBuiltin(name), ...(source ? { source } : {}) };
+        return { name, workflow, config, ...(source ? { source } : {}) };
     }
 
     async getSourceLink(name: string): Promise<WorkflowSourceLink | null> {
         try {
             const value = JSON.parse(await fs.readFile(workflowSourcePath(name), "utf8")) as Partial<WorkflowSourceLink>;
             if (typeof value.instance !== "string" || typeof value.relativePath !== "string" || typeof value.syncedSha256 !== "string" || typeof value.syncedAt !== "string") return null;
-            return { instance: value.instance, relativePath: value.relativePath, syncedSha256: value.syncedSha256, syncedAt: value.syncedAt };
+            return {
+                instance: value.instance, relativePath: value.relativePath, syncedSha256: value.syncedSha256, syncedAt: value.syncedAt,
+                ...(value.ignoreSync === true ? { ignoreSync: true } : {}),
+            };
         } catch { return null; }
     }
 
@@ -473,7 +362,7 @@ export class WorkflowStore {
             // 仓库里跟着工作流一起维护的配置（新克隆/换机时直接生效，不依赖旧 DB）
             const sidecar = this.readConfigSidecar(name);
             if (sidecar) return withLiveVoiceOptions(sidecar, name);
-            return BUILTIN_CONFIGS[name] ? structuredClone(BUILTIN_CONFIGS[name]) : null;
+            return null;
         }
         try {
             const config: WorkflowConfig = {

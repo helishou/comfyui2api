@@ -129,7 +129,7 @@ export type DebugLogEntry = {
     note?: string | null;
 };
 
-export type WorkflowSummary = { name: string; title?: string; builtin?: boolean; fieldCount?: number; config: WorkflowConfig | null };
+export type WorkflowSummary = { name: string; title?: string; fieldCount?: number; capability?: ModelCapability; config: WorkflowConfig | null };
 export type WorkflowLlmConfig = {
     enabled: boolean;
     model?: string;
@@ -212,12 +212,19 @@ export type WorkflowSourceLink = {
     syncedSha256: string;
     syncedAt: string;
     syncState?: "current" | "changed" | "missing";
+    ignoreSync?: boolean;
+};
+export type SyncCheckRow = {
+    name: string;
+    title: string;
+    state: "current" | "changed" | "missing" | "no_source" | "ignored";
+    source?: WorkflowSourceLink;
+    error?: string;
 };
 export type WorkflowDetail = {
     name: string;
     workflow: Record<string, unknown>;
     config: WorkflowConfig;
-    builtin?: boolean;
     imageInputCounts?: number[];
     source?: WorkflowSourceLink;
 };
@@ -325,6 +332,12 @@ export const api = {
     exportPackage: (name: string) => call<Record<string, unknown>>(`/api/workflows/${encodeURIComponent(name)}/export?format=package`),
     syncFromComfy: (name: string) =>
         call<{ name: string; source: WorkflowSourceLink }>(`/api/workflows/${encodeURIComponent(name)}/sync-comfyui`, { method: "POST", body: JSON.stringify({}) }),
+    syncCheck: () =>
+        call<{ data: SyncCheckRow[]; counts: Record<string, number> }>("/api/workflows/sync-check", { method: "POST", body: JSON.stringify({}) }),
+    syncApply: (names: string[]) =>
+        call<{ results: Array<{ name: string; ok: boolean; error?: string }>; synced: number }>("/api/workflows/sync-apply", { method: "POST", body: JSON.stringify({ names }) }),
+    setIgnoreSync: (name: string, ignore: boolean) =>
+        call<{ ok: boolean; source?: WorkflowSourceLink }>(`/api/workflows/${encodeURIComponent(name)}/source`, { method: "PUT", body: JSON.stringify({ source: { ignoreSync: ignore } }) }),
     convertGraph: (workflow: unknown) =>
         call<{ workflow: Record<string, unknown>; uiWorkflow?: Record<string, unknown> }>("/api/workflows/convert-graph", {
             method: "POST",
@@ -368,10 +381,10 @@ export const api = {
     models: (capability?: string) => call<{ data: EngineModel[] }>(`/api/models${capability ? `?capability=${capability}` : ""}`),
     saveModel: (id: string, patch: Partial<Pick<EngineModel, "name" | "alias" | "exposed" | "description" | "tags" | "capability" | "workflows" | "routing" | "params" | "omni">>) =>
         call<EngineModel>(`/api/models/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(patch) }),
-    createModel: (payload: { name: string; workflows: string[]; routing?: Partial<Record<InputScenario, string>>; params?: Partial<Record<InputScenario, Record<string, unknown>>>; exposed?: boolean; alias?: string; description?: string; origin?: "omni"; omni?: OmniConfig }) =>
+    createModel: (payload: { name: string; workflows: string[]; capability?: ModelCapability; routing?: Partial<Record<InputScenario, string>>; params?: Partial<Record<InputScenario, Record<string, unknown>>>; exposed?: boolean; alias?: string; description?: string; origin?: "omni"; omni?: OmniConfig }) =>
         call<EngineModel>("/api/models", { method: "POST", body: JSON.stringify(payload) }),
-    analyzeOmni: (payload: { workflows?: string[]; hint?: string; model?: string }) =>
-        call<{ recommendations: OmniCandidate[]; indexPrompt: string; llm: { model: string; ms: number; error?: string } }>("/api/models/omni/analyze", { method: "POST", body: JSON.stringify(payload) }),
+    analyzeOmni: (payload: { workflows?: string[]; hint?: string; model?: string; capability?: ModelCapability }) =>
+        call<{ recommendations: OmniCandidate[]; indexPrompt: string; llm: { model: string; ms: number; error?: string }; scope?: { capability: string | null; requested: number; matched: number } }>("/api/models/omni/analyze", { method: "POST", body: JSON.stringify(payload) }),
     routeOmni: (payload: { prompt: string; scenario: InputScenario; candidates: OmniCandidate[]; indexPrompt: string; model?: string }) =>
         call<{ workflow: string | null; matchedTriggers: string[]; reason: string; llm: { model: string; ms: number; error?: string } }>("/api/models/omni/route-preview", { method: "POST", body: JSON.stringify(payload) }),
     deleteModel: (id: string) => call<{ ok: boolean }>(`/api/models/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -403,8 +416,8 @@ export const api = {
     /** 试用页要用「客户端看到的」模型列表，所以直接打 /v1/models，不走 /api/models。 */
     exposedModels: () => call<{ object: string; data: ExposedModel[] }>("/v1/models"),
     exposedModelDetail: (id: string) => call<ExposedModelDetail>(`/v1/models/${encodeURIComponent(id)}`),
-    llmState: () => call<{ settings: { defaultModel: string; timeoutMs: number; reasoningEffort: string }; models: Array<{ id: string; qualifiedId: string; channel: string }> }>("/api/llm"),
-    saveLlmSettings: (payload: { defaultModel?: string; timeoutMs?: number; reasoningEffort?: string }) =>
+    llmState: () => call<{ settings: { defaultModel: string; timeoutMs: number; reasoningEffort: string; omniAnalyzePrompt?: string; omniIndexPrompt?: string; omniRoutePrompt?: string }; models: Array<{ id: string; qualifiedId: string; channel: string }> }>("/api/llm"),
+    saveLlmSettings: (payload: { defaultModel?: string; timeoutMs?: number; reasoningEffort?: string; omniAnalyzePrompt?: string | null; omniIndexPrompt?: string | null; omniRoutePrompt?: string | null }) =>
         call<{ defaultModel: string; timeoutMs: number; reasoningEffort: string }>("/api/llm", { method: "PUT", body: JSON.stringify(payload) }),
     llmPreview: (name: string, payload: { prompt: string; model?: string }) =>
         call<{ compiled: LlmCompileResult; paramsByDisplayName?: Record<string, unknown> }>(`/api/workflows/${encodeURIComponent(name)}/llm/preview`, { method: "POST", body: JSON.stringify(payload) }),
@@ -428,6 +441,35 @@ export const api = {
     debugLogs: (limit = 200) => call<{ data: DebugLogEntry[]; total: number; path: string }>(`/api/debug/logs?limit=${limit}`),
     clearDebugLogs: () => call<{ ok: true }>("/api/debug/logs", { method: "DELETE" }),
     debugPreview: (kind: "image" | "video" | "audio") => call<{ file: { url: string; mimeType: string; bytes: number } }>("/api/debug/preview", { method: "POST", body: JSON.stringify({ kind }) }),
+    settingsState: () => call<{
+        values: {
+            "comfyui.localRootDir": string;
+            "comfyui.releaseBeforeRepeat": boolean;
+            "text.exposeModels": boolean;
+            "comfy.offlineGraceMs": number;
+            "comfy.offlinePollMs": number;
+            "comfy.submitAttempts": number;
+            "comfy.submitRetryMs": number;
+        };
+        diagnostics: {
+            comfyuiUrl: string;
+            localStagingReady: boolean;
+            localInputDir: string;
+            dataDir: string;
+        };
+    }>("/api/settings"),
+    saveSettings: (payload: Partial<{
+        "comfyui.localRootDir": string;
+        "comfyui.releaseBeforeRepeat": boolean;
+        "text.exposeModels": boolean;
+        "comfy.offlineGraceMs": number;
+        "comfy.offlinePollMs": number;
+        "comfy.submitAttempts": number;
+        "comfy.submitRetryMs": number;
+    }>) => call<{
+        applied: Record<string, unknown>;
+        values: { "comfyui.localRootDir": string; "comfyui.releaseBeforeRepeat": boolean; "text.exposeModels": boolean; "comfy.offlineGraceMs": number; "comfy.offlinePollMs": number; "comfy.submitAttempts": number; "comfy.submitRetryMs": number };
+    }>("/api/settings", { method: "PUT", body: JSON.stringify(payload) }),
     localComfyWorkflows: () => call<{ data: Array<{ instance: string; relativePath: string; name: string; bytes: number; modifiedAt: number; ui: boolean }> }>("/api/comfyui/local-workflows"),
     importComfyui: (instance: string, relativePath: string) => call<{ name: string }>("/api/workflows/import-comfyui", { method: "POST", body: JSON.stringify({ instance, relativePath }) }),
     importPackage: (name: string, workflowPackage: unknown) => call<{ name: string }>("/api/workflows/import", { method: "POST", body: JSON.stringify({ name, package: workflowPackage }) }),
