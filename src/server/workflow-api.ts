@@ -9,6 +9,7 @@ import { findUiWorkflowFile } from "../workflows/ui-workflow-file.js";
 import { convertApiWorkflowToUi, loadObjectInfo } from "../workflows/api-to-ui.js";
 import nodePath from "node:path";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
+import { findLoraChain, listLoras, setLoraChain, type LoraSlot } from "../workflows/lora-chain.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import { clearCompileCache } from "./llm.js";
 import { pruneWorkflowReferences, workflowCapability, type ModelCapability } from "../models/registry.js";
@@ -270,7 +271,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             return error(405, "只支持 GET / POST …/standard-fields/detect / PUT");
         }
 
-        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|open-in-comfyui|sync-comfyui|source)$/.exec(rest);
+        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|loras|open-in-comfyui|sync-comfyui|source)$/.exec(rest);
         const rawName = suffix ? rest.slice(0, -suffix[0].length) : rest;
         const name = decode(rawName);
         if (!name) return error(400, "缺少工作流名");
@@ -337,6 +338,38 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             const merged = { ...existing.config, ...incoming, fields: fieldsWithRoles } as WorkflowConfig;
             clearCompileCache();
             return { status: 200, body: await engine.workflows.saveConfig(name, merged) };
+        }
+        if (suffix?.[1] === "loras" && method === "GET") {
+            // 列可用 LoRA + 当前工作流已配置的 LoRA 链。
+            const detail = await engine.workflows.get(name).catch(() => null);
+            if (!detail) return error(404, "工作流不存在");
+            const raw = detail.workflow as Record<string, unknown>;
+            const graph = (Array.isArray(raw?.nodes) ? convertComfyWorkflowToApi(raw) : raw ?? {}) as never;
+            const comfyUrl = String(engine.settings.get("comfyui.url") || "http://127.0.0.1:8188");
+            const [available, current] = await Promise.all([
+                listLoras(comfyUrl),
+                Promise.resolve(findLoraChain(graph as never)),
+            ]);
+            return { status: 200, body: { available, current } };
+        }
+        if (suffix?.[1] === "loras" && method === "PUT") {
+            // 按槽位重建 LoRA 链并保存工作流（增/删/改权重都走这里）。
+            const payload = await body();
+            const slots = Array.isArray(payload.slots) ? payload.slots as LoraSlot[] : [];
+            const detail = await engine.workflows.get(name);
+            const raw = detail.workflow as Record<string, unknown>;
+            const isUi = Array.isArray(raw?.nodes);
+            const graph = (isUi ? convertComfyWorkflowToApi(raw) : raw) as never;
+            let rebuilt: Record<string, unknown>;
+            try {
+                rebuilt = setLoraChain(graph as never, slots) as Record<string, unknown>;
+            } catch (cause) {
+                return error(400, cause instanceof Error ? cause.message : String(cause));
+            }
+            // UI 格式工作流：把重建后的 API 图存回去（LoRA 编辑后不再保留 UI 坐标，但执行正确）。
+            const saved = await engine.workflows.saveWorkflow(name, rebuilt);
+            clearCompileCache();
+            return { status: 200, body: { ...saved, current: findLoraChain(rebuilt as never) } };
         }
         // 画布导入 ComfyUI 原流后要记来源（实例 + 相对路径 + 同步哈希），
         // 画布不再直连库，所以补一个 HTTP 入口。

@@ -338,6 +338,15 @@ export const api = {
         call<{ results: Array<{ name: string; ok: boolean; error?: string }>; synced: number }>("/api/workflows/sync-apply", { method: "POST", body: JSON.stringify({ names }) }),
     setIgnoreSync: (name: string, ignore: boolean) =>
         call<{ ok: boolean; source?: WorkflowSourceLink }>(`/api/workflows/${encodeURIComponent(name)}/source`, { method: "PUT", body: JSON.stringify({ source: { ignoreSync: ignore } }) }),
+    /** LoRA 管理：列可用文件 + 当前链。 */
+    loras: (name: string) => call<{
+        available: string[];
+        current: Array<{ id: string; name: string; strength: number }>;
+    }>(`/api/workflows/${encodeURIComponent(name)}/loras`),
+    /** LoRA 管理：按槽位重建链（增/删/改权重）。 */
+    setLoras: (name: string, slots: Array<{ name: string; strength: number }>) => call<{
+        current: Array<{ id: string; name: string; strength: number }>;
+    }>(`/api/workflows/${encodeURIComponent(name)}/loras`, { method: "PUT", body: JSON.stringify({ slots }) }),
     convertGraph: (workflow: unknown) =>
         call<{ workflow: Record<string, unknown>; uiWorkflow?: Record<string, unknown> }>("/api/workflows/convert-graph", {
             method: "POST",

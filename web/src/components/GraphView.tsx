@@ -47,6 +47,24 @@ export function GraphView({
         fit();
     }, [fit]);
 
+    /**
+     * 选中节点后把它平移到视图中心，而不是重新 fit（重新 fit 会因右侧面板出现导致容器变窄、
+     * 缩放突变，看起来像"被拉远"）。只在 activeId 变化时平移，不动 scale。
+     */
+    const graphRef = useRef(graph);
+    graphRef.current = graph;
+    useEffect(() => {
+        if (!activeId) return;
+        const node = graphRef.current.nodes.find((item) => item.id === activeId);
+        const element = holder.current;
+        if (!node || !element) return;
+        setView((current) => ({
+            ...current,
+            tx: element.clientWidth / 2 - (node.x + node.w / 2) * current.scale,
+            ty: Math.min(60, element.clientHeight / 2 - (node.y + node.h / 2) * current.scale),
+        }));
+    }, [activeId]);
+
     useEffect(() => {
         const element = holder.current;
         if (!element) return;

@@ -46,7 +46,7 @@
     "class_type": "MiniMaxH3MemoryEfficientSageAttentionPatch",
     "inputs": {
       "model": [
-        "nf_lora_slider",
+        "lora_mgr_2",
         0
       ]
     },
@@ -729,7 +729,7 @@
       ]
     }
   },
-  "nf_lora_dance": {
+  "lora_mgr_1": {
     "class_type": "LoraLoaderModelOnly",
     "inputs": {
       "model": [
@@ -740,21 +740,21 @@
       "strength_model": 1
     },
     "_meta": {
-      "title": "舞蹈LoRA1 - DANCE"
+      "title": "LoRA 1"
     }
   },
-  "nf_lora_slider": {
+  "lora_mgr_2": {
     "class_type": "LoraLoaderModelOnly",
     "inputs": {
       "model": [
-        "nf_lora_dance",
+        "lora_mgr_1",
         0
       ],
       "lora_name": "Minimax\\舞蹈卡点滑块.safetensors",
       "strength_model": 1.35
     },
     "_meta": {
-      "title": "舞蹈LoRA2 - 卡点滑块"
+      "title": "LoRA 2"
     }
   }
 }

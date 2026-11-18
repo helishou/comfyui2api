@@ -28,6 +28,7 @@ import { ArrowLeftOutlined, ExportOutlined, PlayCircleOutlined, ReloadOutlined, 
 import { api, mediaUrl, type FlatNode, type GenerationLog, type RunningHubProfile, type TaskSummary, type WorkflowDetail, type WorkflowFieldCfg } from "../api";
 import { Upload } from "antd";
 import { GraphView } from "../components/GraphView";
+import { LoraManager } from "../components/LoraManager";
 import { derivedConfigDefaults } from "../lib/output-nodes";
 import { formatLocalTime } from "../lib/local-time";
 import { JsonBlock, PromptBlock } from "../lib/prompt-display";
@@ -527,7 +528,7 @@ export function WorkflowPage() {
                                         <Space.Compact style={{ width: "100%" }}>
                                             <Select
                                                 size="small"
-                                                style={{ width: 120 }}
+                                                style={{ width: 160 }}
                                                 value={field.type}
                                                 onChange={(type) => updateField(index, { type })}
                                                 options={FIELD_TYPES.map((value) => ({ value, label: value }))}
@@ -1131,7 +1132,8 @@ export function WorkflowPage() {
                             label: `节点图（${nodes.length}）`,
                             children: (
                                 <Space direction="vertical" size={10} style={{ width: "100%" }}>
-                                    <div style={{ display: "grid", gridTemplateColumns: activeNode ? "minmax(0, 1fr) 400px" : "minmax(0, 1fr)", gap: 12, alignItems: "start" }}>
+                                    <LoraManager workflowName={name} onSaved={() => loadRef.current()} />
+                                    <div style={{ display: "grid", gridTemplateColumns: activeNode ? "minmax(0, 1fr) 460px" : "minmax(0, 1fr)", gap: 12, alignItems: "start" }}>
                                         <GraphView
                                             workflow={detail.workflow}
                                             fieldNodes={config.fields.flatMap((field) => String(field.node).split(",").map((id) => id.trim()))}
