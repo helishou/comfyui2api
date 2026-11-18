@@ -43,6 +43,12 @@ export function minRequiredImages(
         // counts 是「可合法执行的张数」升序数组；最小可用值即最少需要的张数。
         // 无图片槽时 counts=[0] → 0 张（纯文生）。
         const min = cap.counts.length ? Math.min(...cap.counts) : 0;
+        // 各司其职的【双槽】流：2 个不同图片节点各管一个用途（如终极资产图：头部+全身），
+        // 结构校验允许缺图（counts=[0,1,2] 都合法），但业务上必须给满 2 张。
+        // 仅对恰好 2 槽且 2 个不同节点特判；多槽(≥3)流是「可选批量参考图」，仍用 min。
+        const slotCount = cap.fields.length;
+        const distinctNodes = new Set(cap.fields.map((f) => (f as { node?: string }).node ?? "")).size;
+        if (slotCount === 2 && distinctNodes === 2 && min < 2) return 2;
         return Number.isFinite(min) ? min : 0;
     } catch {
         return 0;
