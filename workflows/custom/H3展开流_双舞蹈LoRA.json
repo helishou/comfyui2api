@@ -751,7 +751,7 @@
         0
       ],
       "lora_name": "Minimax\\舞蹈卡点滑块.safetensors",
-      "strength_model": 1
+      "strength_model": 1.35
     },
     "_meta": {
       "title": "舞蹈LoRA2 - 卡点滑块"
