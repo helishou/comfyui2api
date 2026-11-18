@@ -1,0 +1,760 @@
+{
+  "nf_start": {
+    "class_type": "NanFengH3ReleaseAtStartV15",
+    "inputs": {
+      "unet_name": "H3\\minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+      "clip_name": "qwen3vl_32b_minimax_h3_ultra_uncensored_heretic_int8_convrot.safetensors",
+      "video_vae_name": "H3\\minimax_h3_video_vae_int8_convrot.safetensors",
+      "audio_vae_name": "H3\\minimax_h3_audio_vae_fp32.safetensors",
+      "reserved_vram_gb": 0,
+      "keep_loader_cache": false
+    },
+    "_meta": {
+      "title": "nf_start"
+    }
+  },
+  "nf_gate_unet": {
+    "class_type": "ImpactExecutionOrderController",
+    "inputs": {
+      "signal": [
+        "nf_start",
+        0
+      ],
+      "value": [
+        "nf_start",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "nf_gate_unet"
+    }
+  },
+  "nf_model": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": [
+        "nf_gate_unet",
+        1
+      ],
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "nf_model"
+    }
+  },
+  "nf_h3_attention": {
+    "class_type": "MiniMaxH3MemoryEfficientSageAttentionPatch",
+    "inputs": {
+      "model": [
+        "nf_lora_slider",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "nf_h3_attention"
+    }
+  },
+  "nf_condition_loaders": {
+    "class_type": "NanFengH3ReleaseBeforeConditionLoadersV15",
+    "inputs": {
+      "clip_name": [
+        "nf_start",
+        1
+      ],
+      "video_vae_name": [
+        "nf_start",
+        2
+      ],
+      "audio_vae_name": [
+        "nf_start",
+        3
+      ],
+      "keep_loader_cache": false
+    },
+    "_meta": {
+      "title": "nf_condition_loaders"
+    }
+  },
+  "nf_gate_clip": {
+    "class_type": "ImpactExecutionOrderController",
+    "inputs": {
+      "signal": [
+        "nf_condition_loaders",
+        0
+      ],
+      "value": [
+        "nf_condition_loaders",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "nf_gate_clip"
+    }
+  },
+  "nf_clip": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": [
+        "nf_gate_clip",
+        1
+      ],
+      "type": "minimax",
+      "device": "default"
+    },
+    "_meta": {
+      "title": "nf_clip"
+    }
+  },
+  "nf_gate_video_vae": {
+    "class_type": "ImpactExecutionOrderController",
+    "inputs": {
+      "signal": [
+        "nf_condition_loaders",
+        1
+      ],
+      "value": [
+        "nf_condition_loaders",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "nf_gate_video_vae"
+    }
+  },
+  "nf_video_vae": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": [
+        "nf_gate_video_vae",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "nf_video_vae"
+    }
+  },
+  "nf_gate_audio_vae": {
+    "class_type": "ImpactExecutionOrderController",
+    "inputs": {
+      "signal": [
+        "nf_condition_loaders",
+        2
+      ],
+      "value": [
+        "nf_condition_loaders",
+        2
+      ]
+    },
+    "_meta": {
+      "title": "nf_gate_audio_vae"
+    }
+  },
+  "nf_audio_vae": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": [
+        "nf_gate_audio_vae",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "nf_audio_vae"
+    }
+  },
+  "nf_image_0": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_0"
+    }
+  },
+  "nf_image_limit_0": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_0",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_0"
+    }
+  },
+  "nf_ref_condition": {
+    "class_type": "MiniMaxH3ReferenceToVideo",
+    "inputs": {
+      "clip": [
+        "nf_clip",
+        0
+      ],
+      "vae": [
+        "nf_video_vae",
+        0
+      ],
+      "audio_vae": [
+        "nf_audio_vae",
+        0
+      ],
+      "prompt": "<Picture 1> 她缓缓抬头，风把头发吹起\n画面不要额外字幕、文字、水印或Logo。",
+      "width": 864,
+      "height": 480,
+      "length": 124,
+      "ref_image_size": "match",
+      "ref_images.ref_image_0": [
+        "nf_image_limit_0",
+        0
+      ],
+      "ref_images.ref_image_1": [
+        "nf_image_limit_1",
+        0
+      ],
+      "ref_images.ref_image_2": [
+        "nf_image_limit_2",
+        0
+      ],
+      "ref_images.ref_image_3": [
+        "nf_image_limit_3",
+        0
+      ],
+      "ref_images.ref_image_4": [
+        "nf_image_limit_4",
+        0
+      ],
+      "ref_images.ref_image_5": [
+        "nf_image_limit_5",
+        0
+      ],
+      "ref_images.ref_image_6": [
+        "nf_image_limit_6",
+        0
+      ],
+      "ref_images.ref_image_7": [
+        "nf_image_limit_7",
+        0
+      ],
+      "ref_images.ref_image_8": [
+        "nf_image_limit_8",
+        0
+      ],
+      "ref_videos.ref_video_0": [
+        "nf_video_parts_0",
+        0
+      ],
+      "ref_video_audios.ref_video_audio_0": [
+        "nf_video_parts_0",
+        1
+      ],
+      "ref_videos.ref_video_1": [
+        "nf_video_parts_1",
+        0
+      ],
+      "ref_video_audios.ref_video_audio_1": [
+        "nf_video_parts_1",
+        1
+      ],
+      "ref_audios.ref_audio_0": [
+        "nf_audio_0",
+        0
+      ],
+      "ref_audios.ref_audio_1": [
+        "nf_audio_1",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "nf_ref_condition"
+    }
+  },
+  "nf_sampling_release": {
+    "class_type": "NanFengH3ReleaseBeforeSamplingV15",
+    "inputs": {
+      "model": [
+        "nf_h3_attention",
+        0
+      ],
+      "conditioning": [
+        "nf_ref_condition",
+        0
+      ],
+      "latent": [
+        "nf_ref_condition",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "nf_sampling_release"
+    }
+  },
+  "nf_preview": {
+    "class_type": "NanFengH3KJPreviewBridgeV15",
+    "inputs": {
+      "model": [
+        "nf_sampling_release",
+        0
+      ],
+      "target_node_id": "",
+      "taeh3_enabled": false,
+      "max_resolution": 512,
+      "jpeg_quality": 75,
+      "preview_frames": 12,
+      "preview_fps": 8
+    },
+    "_meta": {
+      "title": "nf_preview"
+    }
+  },
+  "nf_guider": {
+    "class_type": "BasicGuider",
+    "inputs": {
+      "model": [
+        "nf_preview",
+        0
+      ],
+      "conditioning": [
+        "nf_sampling_release",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "nf_guider"
+    }
+  },
+  "nf_noise": {
+    "class_type": "RandomNoise",
+    "inputs": {
+      "noise_seed": 12345
+    },
+    "_meta": {
+      "title": "nf_noise"
+    }
+  },
+  "nf_scheduler": {
+    "class_type": "BasicScheduler",
+    "inputs": {
+      "model": [
+        "nf_preview",
+        0
+      ],
+      "scheduler": "simple",
+      "steps": 20,
+      "denoise": 1
+    },
+    "_meta": {
+      "title": "nf_scheduler"
+    }
+  },
+  "nf_sampler": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "er_sde"
+    },
+    "_meta": {
+      "title": "nf_sampler"
+    }
+  },
+  "nf_sample": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {
+      "noise": [
+        "nf_noise",
+        0
+      ],
+      "guider": [
+        "nf_guider",
+        0
+      ],
+      "sampler": [
+        "nf_sampler",
+        0
+      ],
+      "sigmas": [
+        "nf_sigma_custom",
+        0
+      ],
+      "latent_image": [
+        "nf_sampling_release",
+        2
+      ]
+    },
+    "_meta": {
+      "title": "nf_sample"
+    }
+  },
+  "nf_image_decode": {
+    "class_type": "NanFengH3TimedVideoVAEDecodeV15",
+    "inputs": {
+      "samples": [
+        "nf_sample",
+        0
+      ],
+      "vae": [
+        "nf_video_vae",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "nf_image_decode"
+    }
+  },
+  "nf_audio_decode": {
+    "class_type": "NanFengH3TimedAudioVAEDecodeV15",
+    "inputs": {
+      "samples": [
+        "nf_sample",
+        0
+      ],
+      "vae": [
+        "nf_audio_vae",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "nf_audio_decode"
+    }
+  },
+  "nf_post": {
+    "class_type": "NanFengV15DLSSOutput",
+    "inputs": {
+      "images": [
+        "nf_image_decode",
+        0
+      ],
+      "audio": [
+        "nf_audio_decode",
+        0
+      ],
+      "DLSS超分模式": "关闭",
+      "启用DLSS补帧": false,
+      "DLSS_video_upscale_mode": "1.5× (Quality)",
+      "DLSS_video_require_neural_upscaling": false,
+      "DLSS_video_nr_preset": "Default",
+      "DLSS_video_nr_style": "Default",
+      "DLSS_video_nr_intensity": 1,
+      "DLSS_video_local_tone_strength": 1,
+      "DLSS_video_local_structure_strength": 1,
+      "DLSS_video_skin_structure_strength": -1,
+      "DLSS_video_automatic_mask": false,
+      "DLSS_video_dlss_model_preset": "Default",
+      "DLSS_video_encoding_quality": "Max",
+      "DLSS_video_video_codec": "H.264",
+      "DLSS_video_container": "MP4",
+      "DLSS_video_rename": "Auto",
+      "DLSS_video_custom_suffix": "_DLSS5",
+      "DLSS_video_hdr_mode": false,
+      "DLSS_video_output_detail_strength": 1,
+      "DLSS_fg_output_fps": "60",
+      "DLSS_fg_dlss_engine": "Auto",
+      "DLSS_fg_encoding_quality": "Max",
+      "DLSS_fg_video_codec": "H.264",
+      "DLSS_fg_container": "MP4",
+      "DLSS_fg_rename": "Auto",
+      "DLSS_fg_custom_suffix": "_DLSSFG",
+      "DLSS_fg_hdr_mode": false
+    },
+    "_meta": {
+      "title": "nf_post"
+    }
+  },
+  "nf_output": {
+    "class_type": "VHS_VideoCombine",
+    "inputs": {
+      "images": [
+        "nf_post",
+        0
+      ],
+      "audio": [
+        "nf_post",
+        1
+      ],
+      "filename_prefix": "NanFeng_H3",
+      "frame_rate": 24,
+      "format": "video/h264-mp4",
+      "loop_count": 0,
+      "pingpong": false,
+      "save_output": true
+    },
+    "_meta": {
+      "title": "nf_output"
+    }
+  },
+  "nf_image_1": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_1"
+    }
+  },
+  "nf_image_limit_1": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_1",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_1"
+    }
+  },
+  "nf_image_2": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_2"
+    }
+  },
+  "nf_image_limit_2": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_2",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_2"
+    }
+  },
+  "nf_image_3": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_3"
+    }
+  },
+  "nf_image_limit_3": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_3",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_3"
+    }
+  },
+  "nf_image_4": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_4"
+    }
+  },
+  "nf_image_limit_4": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_4",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_4"
+    }
+  },
+  "nf_image_5": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_5"
+    }
+  },
+  "nf_image_limit_5": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_5",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_5"
+    }
+  },
+  "nf_image_6": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_6"
+    }
+  },
+  "nf_image_limit_6": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_6",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_6"
+    }
+  },
+  "nf_image_7": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_7"
+    }
+  },
+  "nf_image_limit_7": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_7",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_7"
+    }
+  },
+  "nf_image_8": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": ""
+    },
+    "_meta": {
+      "title": "nf_image_8"
+    }
+  },
+  "nf_image_limit_8": {
+    "class_type": "NanFengH3LimitImageLongEdgeV15",
+    "inputs": {
+      "image": [
+        "nf_image_8",
+        0
+      ],
+      "max_long_edge": 1280
+    },
+    "_meta": {
+      "title": "nf_image_limit_8"
+    }
+  },
+  "nf_video_0": {
+    "class_type": "LoadVideo",
+    "inputs": {
+      "file": ""
+    },
+    "_meta": {
+      "title": "nf_video_0"
+    }
+  },
+  "nf_video_parts_0": {
+    "class_type": "GetVideoComponents",
+    "inputs": {
+      "video": [
+        "nf_video_0",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "nf_video_parts_0"
+    }
+  },
+  "nf_video_1": {
+    "class_type": "LoadVideo",
+    "inputs": {
+      "file": ""
+    },
+    "_meta": {
+      "title": "nf_video_1"
+    }
+  },
+  "nf_video_parts_1": {
+    "class_type": "GetVideoComponents",
+    "inputs": {
+      "video": [
+        "nf_video_1",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "nf_video_parts_1"
+    }
+  },
+  "nf_audio_0": {
+    "class_type": "LoadAudio",
+    "inputs": {
+      "audio": ""
+    },
+    "_meta": {
+      "title": "nf_audio_0"
+    }
+  },
+  "nf_audio_1": {
+    "class_type": "LoadAudio",
+    "inputs": {
+      "audio": ""
+    },
+    "_meta": {
+      "title": "nf_audio_1"
+    }
+  },
+  "nf_sigma_custom": {
+    "class_type": "ManualSigmas",
+    "inputs": {
+      "sigmas": ""
+    },
+    "_meta": {
+      "title": "自定义 Sigma（留空自动）",
+      "fallbackSigmaLink": [
+        "nf_scheduler",
+        0
+      ]
+    }
+  },
+  "nf_lora_dance": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "nf_model",
+        0
+      ],
+      "lora_name": "Minimax\\DANCE-minimax-h3.safetensors",
+      "strength_model": 1
+    },
+    "_meta": {
+      "title": "舞蹈LoRA1 - DANCE"
+    }
+  },
+  "nf_lora_slider": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "nf_lora_dance",
+        0
+      ],
+      "lora_name": "Minimax\\舞蹈卡点滑块.safetensors",
+      "strength_model": 1
+    },
+    "_meta": {
+      "title": "舞蹈LoRA2 - 卡点滑块"
+    }
+  }
+}
