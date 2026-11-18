@@ -255,6 +255,7 @@ async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 
                 const routed = await routeOmniModel(engine, {
                     prompt,
                     scenario: resolved.scenario,
+                    referenceCount,
                     candidates: omni.candidates,
                     indexPrompt: omni.indexPrompt,
                     modelRef: omni.model,

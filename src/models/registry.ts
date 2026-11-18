@@ -94,6 +94,7 @@ function asOmni(value: unknown): OmniConfig | undefined {
                   triggers: Array.isArray(row.triggers) ? row.triggers.map(String) : [],
                   enabled: row.enabled !== false,
                   ...(typeof row.reason === "string" ? { reason: row.reason } : {}),
+                  ...(typeof row.minImages === "number" && row.minImages >= 0 ? { minImages: row.minImages } : {}),
               }];
           })
         : [];

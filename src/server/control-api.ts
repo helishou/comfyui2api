@@ -297,6 +297,7 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
             body: await routeOmniModel(engine, {
                 prompt: String(payload.prompt ?? ""),
                 scenario: (["text", "single", "multi"].includes(String(payload.scenario)) ? payload.scenario : "text") as InputScenario,
+                ...(typeof payload.referenceCount === "number" ? { referenceCount: payload.referenceCount } : {}),
                 candidates: Array.isArray(payload.candidates) ? payload.candidates : [],
                 indexPrompt: String(payload.indexPrompt ?? ""),
                 ...(typeof payload.model === "string" && payload.model ? { modelRef: payload.model } : {}),

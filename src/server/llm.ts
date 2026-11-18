@@ -673,7 +673,7 @@ export function fallbackOmniTriggers(item: OmniWorkflowSummary): string[] {
 export function buildOmniIndexPrompt(candidates: OmniCandidate[], hint?: string, template?: string): string {
     const lines = candidates
         .filter((item) => item.enabled && item.triggers.length)
-        .map((item) => `${item.triggers.slice(0, 5).join("/")} → ${shortOmniName(item.workflow)}`);
+        .map((item) => `${item.triggers.slice(0, 8).join("/")} → ${shortOmniName(item.workflow)}${item.minImages != null ? `（需图${item.minImages}）` : ""}`);
     const tpl = template || DEFAULT_INDEX_PROMPT;
     return fillOmniPrompt(tpl, {
         INDEX: lines.join("\n"),
@@ -692,7 +692,8 @@ export async function analyzeOmniWorkflows(engine: Engine, options: {
     const modelRef = options.modelRef || settings.defaultModel;
     const workflowLines = options.workflows.map((item, index) => {
         const fields = (item.fields ?? []).slice(0, 6).join("/");
-        return `${index + 1}. ${item.name}${item.title ? `（${item.title}）` : ""}${item.description ? `：${item.description.slice(0, 80)}` : ""}${fields ? `；字段：${fields}` : ""}`;
+        const imgNote = item.minImages != null ? `；需参考图${item.minImages}张` : "";
+        return `${index + 1}. ${item.name}${item.title ? `（${item.title}）` : ""}${item.description ? `：${item.description.slice(0, 80)}` : ""}${fields ? `；字段：${fields}` : ""}${imgNote}`;
     }).join("\n");
     const template = settings.omniAnalyzePrompt || DEFAULT_ANALYZE_PROMPT;
     const system = fillOmniPrompt(template, {
@@ -715,11 +716,13 @@ export async function analyzeOmniWorkflows(engine: Engine, options: {
             const row = raw as Record<string, unknown>;
             const workflow = String(row.workflow ?? "").trim();
             if (!workflow) continue;
+            const source = options.workflows.find((item) => item.name === workflow);
             byName.set(workflow, {
                 workflow,
-                triggers: Array.isArray(row.triggers) ? row.triggers.map(String).filter(Boolean).slice(0, 5) : [],
+                triggers: Array.isArray(row.triggers) ? row.triggers.map(String).filter(Boolean).slice(0, 8) : [],
                 enabled: row.enabled !== false,
                 ...(typeof row.reason === "string" ? { reason: row.reason } : {}),
+                ...(source?.minImages != null ? { minImages: source.minImages } : {}),
             });
         }
         const results = options.workflows.map((item) => byName.get(item.name) ?? {
@@ -727,6 +730,7 @@ export async function analyzeOmniWorkflows(engine: Engine, options: {
             triggers: fallbackOmniTriggers(item),
             enabled: true,
             reason: "LLM 未返回该工作流，按标题与描述生成兜底触发词",
+            ...(item.minImages != null ? { minImages: item.minImages } : {}),
         });
         return {
             recommendations: results,
@@ -769,13 +773,25 @@ export function matchOmniWorkflow(returned: string, candidates: OmniCandidate[])
 export async function routeOmniModel(engine: Engine, options: {
     prompt: string;
     scenario: InputScenario;
+    /** 用户本次实际提供的参考图张数；用于按工作流需求硬过滤。 */
+    referenceCount?: number;
     candidates: OmniCandidate[];
     indexPrompt: string;
     modelRef?: string;
 }): Promise<{ workflow: string | null; matchedTriggers: string[]; reason: string; llm: { model: string; ms: number; error?: string } }> {
-    const enabled = options.candidates.filter((item) => item.enabled && item.workflow);
+    // 按用户实际上传的参考图张数硬过滤：需要更多图的流直接不参与路由。
+    // 没有精确张数时按 scenario 推断（text=0、single=1、multi=2 作为下限）。
+    const have = options.referenceCount ?? (options.scenario === "text" ? 0 : options.scenario === "single" ? 1 : 2);
+    const allEnabled = options.candidates.filter((item) => item.enabled && item.workflow);
+    const enabled = allEnabled.filter((item) => (item.minImages ?? 0) <= have);
     if (!enabled.length) {
-        return { workflow: null, matchedTriggers: [], reason: "没有勾选任何候选工作流", llm: { model: "", ms: 0, error: "no_candidates" } };
+        return {
+            workflow: null, matchedTriggers: [],
+            reason: allEnabled.length
+                ? `你提供了 ${have} 张参考图，但勾选的工作流都需要更多图片，已全部排除`
+                : "没有勾选任何候选工作流",
+            llm: { model: "", ms: 0, error: "no_candidates_for_imagecount" },
+        };
     }
     const settings = readLlmSettings(engine);
     const modelRef = options.modelRef || settings.defaultModel;

@@ -411,6 +411,18 @@ test("全能模型路由：LLM 返回触发词/短名时归一化匹配到候选
     assert.equal(matchOmniWorkflow("完全不存在的流", cands), undefined);
 });
 
+test("全能模型索引提示词带生活化触发词与需图张数", () => {
+    const out = buildOmniIndexPrompt([
+        { workflow: "custom/姿态图生成.json", triggers: ["提取人物姿势", "姿态提取"], enabled: true, minImages: 1 },
+        { workflow: "custom/redzimage文生图.json", triggers: ["画一张写实照片", "redzimage"], enabled: true, minImages: 0 },
+        { workflow: "custom/禁用流.json", triggers: ["不该出现"], enabled: false },
+    ]);
+    assert.ok(out.includes("提取人物姿势"), "含生活化说法");
+    assert.ok(out.includes("需图1"), "含需图张数标注");
+    assert.ok(out.includes("需图0"), "纯文生也标注 0 张");
+    assert.ok(!out.includes("不该出现"), "禁用的流不进索引");
+});
+
 test("全能模型兜底触发词：不把字段名/乱码/技术词当用户触发词", () => {
     const first = fallbackOmniTriggers({
         name: "custom/Z-Image ���c.json",
