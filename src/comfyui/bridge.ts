@@ -56,7 +56,7 @@ const PRESETS: ComfyPreset[] = [
 
 /** 从 ComfyUI 任务历史的状态对象中抽取可读的错误信息。
  * ComfyUI 节点执行失败时，status.messages 里含 ["execution_error", { node_id, node_type, exception_message, ... }]。 */
-function extractComfyErrorMessage(status: any): string {
+export function extractComfyErrorMessage(status: any): string {
     if (!status) return "ComfyUI 执行失败（无状态信息）";
     const messages: unknown[] = Array.isArray(status.messages) ? status.messages : [];
     for (const entry of messages) {
@@ -69,6 +69,62 @@ function extractComfyErrorMessage(status: any): string {
     }
     if (typeof status.status_str === "string") return `ComfyUI 执行失败（${status.status_str}）`;
     try { return `ComfyUI 执行失败：${JSON.stringify(status).slice(0, 1500)}`; } catch { return "ComfyUI 执行失败"; }
+}
+
+/**
+ * 把 ComfyUI /prompt 回执里的 node_errors 排成可读的多行文本。
+ * 保留 "Prompt outputs failed validation" 头部（上层 failureLayer 分类依赖 validation 关键字）；
+ * 缺 class_type / errors、非对象、循环引用一律容错，最后回落成截断的原始 JSON。
+ */
+export function formatComfyNodeErrors(nodeErrors: unknown): string {
+    const header = "Prompt outputs failed validation";
+    const fallback = () => {
+        try { return `${header}: ${JSON.stringify(nodeErrors).slice(0, 1500)}`; }
+        catch { return `${header}: [node_errors 无法序列化]`; }
+    };
+    if (!nodeErrors || typeof nodeErrors !== "object" || Array.isArray(nodeErrors)) return fallback();
+    try {
+        const lines = Object.entries(nodeErrors as Record<string, unknown>).map(([id, raw]) => {
+            const node = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+            const classType = node.class_type == null || node.class_type === "" ? "?" : String(node.class_type);
+            const errors = Array.isArray(node.errors) ? node.errors : [];
+            const detail = errors.map((entry) => {
+                if (entry && typeof entry === "object") {
+                    const item = entry as Record<string, unknown>;
+                    return String(item.message || item.details || item.type || "");
+                }
+                return String(entry ?? "");
+            }).filter(Boolean).join("; ");
+            let extra = detail;
+            if (!extra) {
+                try { extra = JSON.stringify(raw).slice(0, 300); } catch { extra = "无错误详情"; }
+            }
+            return `${id}(${classType}): ${extra}`;
+        });
+        return lines.length ? `${header}:\n${lines.join("\n")}` : fallback();
+    } catch {
+        return fallback();
+    }
+}
+
+/**
+ * HTTP 非 200 的 details 文本：先试着按 JSON 解析，命中 node_errors 走排版；
+ * 只有 error.message 时保留其校验头；解析失败回落原文。
+ */
+export function formatComfyPromptErrorDetails(details: string): string {
+    if (!details) return "";
+    try {
+        const parsed = JSON.parse(details) as Record<string, unknown>;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            if (parsed.node_errors !== undefined) return formatComfyNodeErrors(parsed.node_errors);
+            const error = parsed.error;
+            if (error && typeof error === "object") {
+                const message = String((error as Record<string, unknown>).message ?? "");
+                if (message) return message;
+            }
+        }
+    } catch { /* 非 JSON 原文，照原样回传 */ }
+    return details;
 }
 
 export type H3ActualSubmission = {
@@ -442,6 +498,52 @@ export class ComfyUiBackend {
         else void work();
     }
 
+    /**
+     * 进程重启（dev watcher 热重载 / 崩溃恢复）后，status=running|queued 的任务可能没有任何
+     * 活跃执行循环在跟踪——旧进程的内存 controller 已随进程消失，但任务还卡在执行中。
+     * 注释里说的「GET 任务时懒恢复」一直没接线，这才是卡 8~75h 僵尸任务的根因。
+     *
+     * 只处理「有 submitted.promptId 且本进程无活跃 controller」的任务——这些确实提交到了
+     * ComfyUI。导演台排队（h3_queued）、H3 多段父任务、还没提交的准备阶段都没有 promptId，
+     * 一律跳过，绝不误杀。核对结果：
+     *  - /queue 或 /history 仍找得到（按 clientId）→ resume() 接回观察，结果照常回写；
+     *  - ComfyUI 不可达（fetch 抛错）→ 保留任务，等下次扫描，不误判失败；
+     *  - ComfyUI 在线但队列/history 都没有 → 明确判失败并写可读错误，用户可直接重跑。
+     *
+     * 返回计数供启动日志与真接口验证使用。
+     */
+    async reapOrphanTasks(): Promise<{ scanned: number; resumed: number; failed: number; unreachable: number }> {
+        const result = { scanned: 0, resumed: 0, failed: 0, unreachable: 0 };
+        // 注意：必须用 status 过滤（走 SQL WHERE）。tasks.list() 默认只回最近 100 条，
+        // 而僵尸恰恰是最老的那些，用默认列表会全部漏掉（实测 10 个僵尸都不在最近 100 条内）。
+        const candidates = [...this.deps.tasks.list({ status: "running" }), ...this.deps.tasks.list({ status: "queued" })]
+            .filter((task) => !this.controllers.has(task.id)
+                && !this.comfyExecutions.has(task.id)
+                && !this.resuming.has(task.id)
+                && typeof this.deps.tasks.events(task.id).find((event) => event.type === "submitted")?.payload?.promptId === "string",
+            );
+        result.scanned = candidates.length;
+        for (const task of candidates) {
+            let found: string | undefined;
+            try {
+                found = await findComfyPromptByClientId(this.url, task.id, AbortSignal.timeout(20_000));
+            } catch {
+                result.unreachable++;
+                continue;
+            }
+            if (found) {
+                this.resume(task.id);
+                result.resumed++;
+            } else {
+                const message = `引擎进程重启后本任务仍停留在执行中，但 ComfyUI 的 /queue 与 /history 都没有 clientId=${task.id} 的对应记录；本次没有产出任何媒体，可直接重跑。`;
+                this.updateTask(task.id, { status: "failed", error: message });
+                this.deps.tasks.addEvent(task.id, "error", { error: message, orphanReaped: true });
+                result.failed++;
+            }
+        }
+        return result;
+    }
+
     /** unknown 的收敛宽限：提交是毫秒级往返，超过这个窗口仍查不到就说明这次提交没落地。 */
     private static readonly UNKNOWN_RECONCILE_GRACE_MS = 60_000;
 
@@ -531,6 +633,20 @@ export class ComfyUiBackend {
                     if (recovered.kind === "gone") throw new Error(`ComfyUI 已重启，队列与 history 中都找不到本任务（promptId=${promptId}）；本次未产出任何媒体，可直接重跑。`);
                     throw new ComfyUnavailableError(promptId, read.code);
                 }
+                if (read.kind === "missing") {
+                    // 走恢复观察意味着进程刚重启；history 404 通常是 ComfyUI 重启清空了记录。
+                    // 按 clientId 复查一次，确认执行确实没了就明确收敛，别空转到 1 小时超时。
+                    let alive: string | undefined;
+                    try {
+                        alive = await findComfyPromptByClientId(comfyUrl, taskId, controller.signal);
+                    } catch {
+                        // 网络抖动：保留任务继续观察（下一轮 offline recovery 会处理）。
+                        continue;
+                    }
+                    if (!alive || alive !== promptId) {
+                        throw new Error(`ComfyUI 已重启，队列与 history 中都找不到本任务（clientId=${taskId}，promptId=${promptId}）；本次未产出任何媒体，可直接重跑。`);
+                    }
+                }
                 if (read.kind === "history") {
                     const item = exactHistoryEntry(read.history, promptId);
                     const statusStr = item?.status?.status_str;
@@ -599,7 +715,8 @@ export class ComfyUiBackend {
      * 下一段每步都从磁盘重读权重——实测同一段从 41s/it 退化到 617s/it（3'41" → 10'33"）。
      * 连续生成模式（keepModelCache）根本不会走到这里，条件缓存自然保留。
      */
-    private async releaseComfyModels(comfyUrl: string) {
+    /** 供执行器 OOM 重试复用：POST /free 彻底释放执行缓存和模型。 */
+    async releaseComfyModels(comfyUrl: string) {
         const response = await fetch(`${comfyUrl}/free`, {
             method: "POST",
             headers: { "content-type": "application/json" },
@@ -2463,9 +2580,9 @@ export async function submitComfyPrompt(options: {
         options.signal.throwIfAborted();
         try {
             const response = await fetch(`${options.comfyUrl}/prompt`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: options.workflow, client_id: options.clientId }), signal: options.signal });
-            if (!response.ok) { const details = (await response.text()).trim().replace(/\s+/g, " ").slice(0, 4000); throw new Error(`ComfyUI /prompt failed: HTTP ${response.status}${details ? `: ${details}` : ""}`); }
+            if (!response.ok) { const raw = (await response.text()).trim().replace(/\s+/g, " ").slice(0, 4000); const details = formatComfyPromptErrorDetails(raw); throw new Error(`ComfyUI /prompt failed: HTTP ${response.status}${details ? `: ${details}` : ""}`); }
             const body = await response.json() as { prompt_id?: string; node_errors?: unknown };
-            if (!body.prompt_id) throw new Error(body.node_errors ? JSON.stringify(body.node_errors) : "ComfyUI did not return prompt_id");
+            if (!body.prompt_id) throw new Error(body.node_errors ? formatComfyNodeErrors(body.node_errors) : "ComfyUI did not return prompt_id");
             return { prompt_id: body.prompt_id, ...(body.node_errors === undefined ? {} : { node_errors: body.node_errors }) };
         } catch (error) {
             const code = notSentCode(error);

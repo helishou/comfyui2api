@@ -115,6 +115,11 @@ function workflowFilePath(name: string): string {
     return fullPath;
 }
 
+/** 节点图编辑器的布局旁挂文件：坐标不属于 workflow 执行数据，单独存，不改 workflow 本体。 */
+function layoutSidecarPath(name: string): string {
+    return `${workflowFilePath(name)}.layout.json`;
+}
+
 function workflowSourcePath(name: string) {
     return `${workflowFilePath(name)}.source`;
 }
@@ -332,6 +337,36 @@ export class WorkflowStore {
         if (Array.isArray(workflow.nodes)) convertComfyWorkflowToApi(workflow);
         await fs.writeFile(filePath, JSON.stringify(workflow, null, 2), "utf8");
         return { workflow };
+    }
+
+    /** 节点图布局（坐标/尺寸）：存旁挂文件，不写进 workflow 执行图。 */
+    async getLayout(name: string): Promise<Record<string, { x: number; y: number; w: number; h: number }>> {
+        try {
+            const parsed = JSON.parse(await fs.readFile(layoutSidecarPath(name), "utf8")) as Record<string, unknown>;
+            const out: Record<string, { x: number; y: number; w: number; h: number }> = {};
+            for (const [id, value] of Object.entries(parsed)) {
+                const row = value as Record<string, unknown>;
+                if (row && ["x", "y", "w", "h"].every((key) => typeof row[key] === "number" && Number.isFinite(row[key]))) {
+                    out[id] = { x: row.x as number, y: row.y as number, w: row.w as number, h: row.h as number };
+                }
+            }
+            return out;
+        } catch {
+            return {};
+        }
+    }
+
+    async saveLayout(name: string, layout: Record<string, { x: number; y: number; w: number; h: number }>): Promise<{ ok: boolean; count: number }> {
+        // 只接受「节点 id → 数值坐标」的扁平对象，防写入任意结构。
+        const clean: Record<string, { x: number; y: number; w: number; h: number }> = {};
+        for (const [id, value] of Object.entries(layout ?? {})) {
+            if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) continue;
+            const row = value as Record<string, unknown>;
+            if (!row || !["x", "y", "w", "h"].every((key) => typeof row[key] === "number" && Number.isFinite(row[key]))) continue;
+            clean[id] = { x: row.x as number, y: row.y as number, w: Math.max(80, row.w as number), h: Math.max(36, row.h as number) };
+        }
+        await fs.writeFile(layoutSidecarPath(name), `${JSON.stringify(clean, null, 2)}\n`, "utf8");
+        return { ok: true, count: Object.keys(clean).length };
     }
 
     getFieldDefinitionsByIds(ids: string[]): Array<WorkflowField & { sourceWorkflow: string }> {

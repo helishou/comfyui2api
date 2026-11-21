@@ -189,6 +189,8 @@ export type WorkflowFieldCfg = {
     max?: number;
     step?: number;
     optionalWhenEmpty?: boolean;
+    /** 派生公式：值由 from 声明的标准角色经 expr 算出（服务端沙箱求值） */
+    derive?: { from: string[]; expr: string };
 };
 export type StandardFieldRole = {
     role: string;
@@ -266,12 +268,23 @@ export type OmniCandidate = {
     reason?: string;
 };
 
+export type OmniTestCase = {
+    id: string;
+    prompt: string;
+    scenario: InputScenario;
+    /** 期望工作流；留空 = 只记录实际路由，不判通过 */
+    expected: string;
+};
+
 export type OmniConfig = {
     enabled: boolean;
     model?: string;
     indexPrompt: string;
+    /** 解析/路由的思考等级；留空跟随全局解析设置 */
+    reasoningEffort?: string;
     candidates: OmniCandidate[];
     defaultByScenario?: Partial<Record<InputScenario, string>>;
+    testCases?: OmniTestCase[];
 };
 export type EngineModel = {
     id: string;
@@ -300,9 +313,34 @@ export type EngineModel = {
     field_count: number;
 };
 export type LogSummary = { workflow: string; total: number; succeeded: number; failed: number; running: number; lastAt: string; lastStatus: string };
+export type WorkflowStat = {
+    workflow: string; total: number; succeeded: number; failed: number; other: number;
+    successRate: number | null; avgMs: number | null; minMs: number | null; maxMs: number | null;
+    timedCount: number; lastAt: string; lastStatus: string;
+};
+export type StandardParamOption = { key: string; label: string; values: Array<{ value: string; count: number }> };
+export type WorkflowStatsResponse = {
+    data: WorkflowStat[];
+    availableParams: StandardParamOption[];
+    summary: { workflows: number; total: number; succeeded: number; successRate: number | null; avgMs: number | null };
+    total: number;
+    scanned: number;
+    truncated: boolean;
+    maxScan: number;
+};
 export type RunningHubField = { id?: string; nodeId: string; fieldName: string; fieldValue?: unknown; fieldType?: string; label?: string; enabled?: boolean; required?: boolean; source?: "constant" | "prompt" | "image" | "video" | "audio" | "param"; paramKey?: string; index?: number };
 export type RunningHubProfile = { id: string; name?: string; workflowId?: string; site?: string; fields?: RunningHubField[]; workflowJson?: unknown; updatedAt?: string };
 export type RunningHubSession = { connected: boolean; source?: string; expiresAt?: string | null; site?: string };
+/** 风格配方：底模 id 口径 = publicModel().id = alias || name。 */
+export type StyleRecipe = {
+    id: string;
+    label: string;
+    baseModelId: string;
+    loraSlots: Array<{ name: string; strength: number }>;
+    missing?: string[];
+    missingModel?: boolean;
+    missingLoras?: string[];
+};
 export type GenerationLog = {
     id: string;
     status: string;
@@ -313,15 +351,25 @@ export type GenerationLog = {
     error: string | null;
     createdAt: string;
     durationMs?: number;
+    /** 输入参考图的文件名引用（不复制图片本体），按 file 调 /api/logs/input-image 读取。 */
+    references?: Array<{ type?: string; name?: string; file?: string; storageKey?: string; url?: string }>;
     outputs?: Array<{ url: string; mimeType?: string; storageKey?: string; name?: string }>;
     params?: Record<string, unknown>;
 };
 
 export const api = {
     health: () =>
-        call<{ ok: boolean; service?: string; comfyui: string; data_dir: string; media_dir?: string; started_at?: string; dist_mtime?: string | null; stale?: boolean }>("/health"),
+        call<{ ok: boolean; service?: string; comfyui: string; data_dir: string; media_dir?: string; started_at?: string; dist_mtime?: string | null; stale?: boolean; stats_max_scan_logs?: number }>("/health"),
     workflows: () => call<{ data: WorkflowSummary[] }>("/api/workflows"),
     workflow: (name: string) => call<WorkflowDetail>(`/api/workflows/${encodeURIComponent(name)}`),
+    /** 节点图布局（旁挂 .layout.json，不写 workflow 本体）。 */
+    graphLayout: (name: string) => call<{ layout: Record<string, { x: number; y: number; w: number; h: number }> }>(`/api/workflows/${encodeURIComponent(name)}/layout`),
+    saveGraphLayout: (name: string, layout: Record<string, { x: number; y: number; w: number; h: number }>) =>
+        call<{ ok: boolean; count: number }>(`/api/workflows/${encodeURIComponent(name)}/layout`, { method: "PUT", body: JSON.stringify({ layout }) }),
+    /** 节点图连线：列出 / 增删（写回 workflow，改执行语义）。 */
+    graphLinks: (name: string) => call<{ links: Array<{ key: string; from: string; to: string; inputName: string }> }>(`/api/workflows/${encodeURIComponent(name)}/graph-links`),
+    editGraphLink: (name: string, edit: { op: "add" | "remove"; from: string; to: string; inputName: string; fromSlot?: number }) =>
+        call<{ ok?: boolean; links: Array<{ key: string; from: string; to: string; inputName: string }> }>(`/api/workflows/${encodeURIComponent(name)}/graph-links`, { method: "PUT", body: JSON.stringify({ edit }) }),
     nodes: (name: string) => call<{ nodes: FlatNode[] }>(`/api/workflows/${encodeURIComponent(name)}/nodes`),
     upload: (name: string, workflow: unknown) => call<{ name: string }>("/api/workflows", { method: "POST", body: JSON.stringify({ name, workflow }) }),
     saveConfig: (name: string, config: WorkflowConfig) => call<{ name: string }>(`/api/workflows/${encodeURIComponent(name)}/config`, { method: "PUT", body: JSON.stringify(config) }),
@@ -387,18 +435,33 @@ export const api = {
     },
     removeLogs: (ids: string[]) => call<{ removed: number }>("/api/logs", { method: "DELETE", body: JSON.stringify({ ids }) }),
     logsSummary: () => call<{ data: LogSummary[] }>("/api/logs/summary"),
+    stats: (filter: Record<string, string | undefined> = {}) => {
+        const query = new URLSearchParams(Object.entries(filter).filter(([, value]) => value !== undefined && value !== "") as Array<[string, string]>).toString();
+        return call<WorkflowStatsResponse>(`/api/stats/workflows${query ? `?${query}` : ""}`);
+    },
+    statsParams: (filter: Record<string, string | undefined> = {}) => {
+        const query = new URLSearchParams(Object.entries(filter).filter(([, value]) => value !== undefined && value !== "") as Array<[string, string]>).toString();
+        return call<{ data: StandardParamOption[] }>(`/api/stats/params${query ? `?${query}` : ""}`);
+    },
     models: (capability?: string) => call<{ data: EngineModel[] }>(`/api/models${capability ? `?capability=${capability}` : ""}`),
     saveModel: (id: string, patch: Partial<Pick<EngineModel, "name" | "alias" | "exposed" | "description" | "tags" | "capability" | "workflows" | "routing" | "params" | "omni">>) =>
         call<EngineModel>(`/api/models/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(patch) }),
     createModel: (payload: { name: string; workflows: string[]; capability?: ModelCapability; routing?: Partial<Record<InputScenario, string>>; params?: Partial<Record<InputScenario, Record<string, unknown>>>; exposed?: boolean; alias?: string; description?: string; origin?: "omni"; omni?: OmniConfig }) =>
         call<EngineModel>("/api/models", { method: "POST", body: JSON.stringify(payload) }),
-    analyzeOmni: (payload: { workflows?: string[]; hint?: string; model?: string; capability?: ModelCapability }) =>
+    analyzeOmni: (payload: { workflows?: string[]; hint?: string; model?: string; capability?: ModelCapability; reasoningEffort?: string }) =>
         call<{ recommendations: OmniCandidate[]; indexPrompt: string; llm: { model: string; ms: number; error?: string }; scope?: { capability: string | null; requested: number; matched: number } }>("/api/models/omni/analyze", { method: "POST", body: JSON.stringify(payload) }),
-    routeOmni: (payload: { prompt: string; scenario: InputScenario; candidates: OmniCandidate[]; indexPrompt: string; model?: string }) =>
+    routeOmni: (payload: { prompt: string; scenario: InputScenario; candidates: OmniCandidate[]; model?: string; reasoningEffort?: string }) =>
         call<{ workflow: string | null; matchedTriggers: string[]; reason: string; llm: { model: string; ms: number; error?: string } }>("/api/models/omni/route-preview", { method: "POST", body: JSON.stringify(payload) }),
     deleteModel: (id: string) => call<{ ok: boolean }>(`/api/models/${encodeURIComponent(id)}`, { method: "DELETE" }),
     duplicateModel: (id: string) => call<EngineModel>(`/api/models/${encodeURIComponent(id)}/duplicate`, { method: "POST", body: JSON.stringify({}) }),
 
+    /** 风格配方库：按底模 id 隔离（publicModel().id = alias || name）。 */
+    styleRecipes: (baseModelId?: string) =>
+        call<{ data: StyleRecipe[] }>(`/api/style-recipes${baseModelId ? `?baseModelId=${encodeURIComponent(baseModelId)}` : ""}`),
+    saveStyleRecipe: (recipe: { id?: string; label: string; baseModelId: string; loraSlots: Array<{ name: string; strength: number }> }) =>
+        call<StyleRecipe>("/api/style-recipes", { method: "POST", body: JSON.stringify(recipe) }),
+    deleteStyleRecipe: (id: string) =>
+        call<{ ok: boolean; id: string }>(`/api/style-recipes/${encodeURIComponent(id)}`, { method: "DELETE" }),
     runninghub: () => call<{ config: RunningHubConfigView; status: Record<string, unknown>; session: RunningHubSession }>("/api/runninghub"),
     saveRunningHub: (config: Partial<RunningHubConfigView>) => call<{ config: RunningHubConfigView; status: Record<string, unknown> }>("/api/runninghub/config", { method: "PUT", body: JSON.stringify(config) }),
     runningHubSession: (action: "import" | { token: string } | "disconnect", site?: string) =>
@@ -425,7 +488,7 @@ export const api = {
     /** 试用页要用「客户端看到的」模型列表，所以直接打 /v1/models，不走 /api/models。 */
     exposedModels: () => call<{ object: string; data: ExposedModel[] }>("/v1/models"),
     exposedModelDetail: (id: string) => call<ExposedModelDetail>(`/v1/models/${encodeURIComponent(id)}`),
-    llmState: () => call<{ settings: { defaultModel: string; timeoutMs: number; reasoningEffort: string; omniAnalyzePrompt?: string; omniIndexPrompt?: string; omniRoutePrompt?: string }; models: Array<{ id: string; qualifiedId: string; channel: string }> }>("/api/llm"),
+    llmState: () => call<{ settings: { defaultModel: string; timeoutMs: number; reasoningEffort: string; omniAnalyzePrompt?: string; omniIndexPrompt?: string; omniRoutePrompt?: string }; defaults: { analyze: string; index: string; route: string }; models: Array<{ id: string; qualifiedId: string; channel: string }> }>("/api/llm"),
     saveLlmSettings: (payload: { defaultModel?: string; timeoutMs?: number; reasoningEffort?: string; omniAnalyzePrompt?: string | null; omniIndexPrompt?: string | null; omniRoutePrompt?: string | null }) =>
         call<{ defaultModel: string; timeoutMs: number; reasoningEffort: string }>("/api/llm", { method: "PUT", body: JSON.stringify(payload) }),
     llmPreview: (name: string, payload: { prompt: string; model?: string }) =>
@@ -459,6 +522,7 @@ export const api = {
             "comfy.offlinePollMs": number;
             "comfy.submitAttempts": number;
             "comfy.submitRetryMs": number;
+            "stats.maxScanLogs": number;
         };
         diagnostics: {
             comfyuiUrl: string;
@@ -475,9 +539,10 @@ export const api = {
         "comfy.offlinePollMs": number;
         "comfy.submitAttempts": number;
         "comfy.submitRetryMs": number;
+        "stats.maxScanLogs": number;
     }>) => call<{
         applied: Record<string, unknown>;
-        values: { "comfyui.localRootDir": string; "comfyui.releaseBeforeRepeat": boolean; "text.exposeModels": boolean; "comfy.offlineGraceMs": number; "comfy.offlinePollMs": number; "comfy.submitAttempts": number; "comfy.submitRetryMs": number };
+        values: { "comfyui.localRootDir": string; "comfyui.releaseBeforeRepeat": boolean; "text.exposeModels": boolean; "comfy.offlineGraceMs": number; "comfy.offlinePollMs": number; "comfy.submitAttempts": number; "comfy.submitRetryMs": number; "stats.maxScanLogs": number };
     }>("/api/settings", { method: "PUT", body: JSON.stringify(payload) }),
     localComfyWorkflows: () => call<{ data: Array<{ instance: string; relativePath: string; name: string; bytes: number; modifiedAt: number; ui: boolean }> }>("/api/comfyui/local-workflows"),
     importComfyui: (instance: string, relativePath: string) => call<{ name: string }>("/api/workflows/import-comfyui", { method: "POST", body: JSON.stringify({ instance, relativePath }) }),

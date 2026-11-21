@@ -1,8 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { basename as pathBasename, join as pathJoin } from "node:path";
 
 import { loadInstances, saveInstances, validateInstance } from "../comfyui/instances.js";
 import { readLocalComfyWorkflow } from "../comfyui/local-workflow-file.js";
+import type { WorkflowField } from "../contracts.js";
 import { buildModelViews, createModel, deleteModel, duplicateModel, syncModels, updateModel, workflowCapability, type InputScenario, type ModelCapability, type ModelPatch, type SyncedModelInput } from "../models/registry.js";
 import type { Engine } from "./engine.js";
 
@@ -14,7 +16,13 @@ import { handleWorkflowApi, type ApiResult } from "./workflow-api.js";
 import { clearMockLog, debugState, mockImageSize, mockMediaFile, readMockLog, setDebugState, type MockKind } from "./debug-mode.js";
 import { channelById, deleteTextChannel, fetchChannelModels, listTextChannels, normalizeHeaders, normalizeEffort, publicTextChannel, saveTextChannel, testChannel, textModelViews } from "./text-channels.js";
 import { analyzeOmniWorkflows, analyzeWorkflowFields, clearCompileCache, compilePrompt, minRequiredImages, readLlmSettings, routeOmniModel, workflowLlmOf, writeLlmSettings } from "./llm.js";
+import { DEFAULT_ANALYZE_PROMPT, DEFAULT_INDEX_PROMPT, DEFAULT_ROUTE_PROMPT } from "./omni-prompts.js";
 import { handleSettings } from "./settings-api.js";
+import { handleStyleRecipes } from "./style-recipes-api.js";
+import {
+    buildOverall, buildParamOptions, buildWorkflowStats, effectiveStatsMaxScan, PARAM_LABELS,
+    prepareStatLogs, type StatFilter,
+} from "./log-stats.js";
 
 /**
  * 控制面里"非工作流"的三组接口：ComfyUI 实例、生成日志、RunningHub。
@@ -281,6 +289,7 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
             workflows,
             ...(typeof payload.hint === "string" ? { hint: payload.hint } : {}),
             ...(typeof payload.model === "string" && payload.model ? { modelRef: payload.model } : {}),
+            ...(typeof payload.reasoningEffort === "string" && payload.reasoningEffort ? { reasoningEffort: payload.reasoningEffort } : {}),
         });
         return {
             status: 200,
@@ -299,8 +308,8 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
                 scenario: (["text", "single", "multi"].includes(String(payload.scenario)) ? payload.scenario : "text") as InputScenario,
                 ...(typeof payload.referenceCount === "number" ? { referenceCount: payload.referenceCount } : {}),
                 candidates: Array.isArray(payload.candidates) ? payload.candidates : [],
-                indexPrompt: String(payload.indexPrompt ?? ""),
                 ...(typeof payload.model === "string" && payload.model ? { modelRef: payload.model } : {}),
+                ...(typeof payload.reasoningEffort === "string" && payload.reasoningEffort ? { reasoningEffort: payload.reasoningEffort } : {}),
             }),
         };
     }
@@ -332,6 +341,91 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
         if (method === "DELETE") {
             return deleteModel(engine, id) ? { status: 200, body: { ok: true } } : err(404, `模型不存在：${id}`);
         }
+    }
+    return null;
+}
+
+/** 统计页：从 query 解析基础过滤 + 标准参数值筛选（params JSON 或 ?seed=… 直写都收）。 */
+function statFilterOf(url: URL): StatFilter {
+    const get = (key: string) => url.searchParams.get(key) || undefined;
+    const standard: Record<string, string> = {};
+    const raw = get("params");
+    if (raw) {
+        try {
+            const parsed = JSON.parse(raw) as Record<string, unknown>;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                for (const [key, value] of Object.entries(parsed)) {
+                    if (value === undefined || value === null || value === "") continue;
+                    standard[key] = String(value);
+                }
+            }
+        } catch {
+            // 非法 JSON 当没传，不让一个坏参数把整页打挂。
+        }
+    }
+    for (const key of Object.keys(PARAM_LABELS)) {
+        const value = get(key);
+        if (value) standard[key] = value;
+    }
+    const sort = get("sort");
+    return {
+        from: get("from"), to: get("to"), status: get("status"), model: get("model"),
+        platform: get("platform"), q: get("q"), standard,
+        sort: sort === "count" || sort === "recent" ? sort : "avg",
+    };
+}
+
+/** 工作流字段按名字现取现解析并缓存，供标准角色绑定用；历史日志也能算。 */
+function workflowFieldsOf(engine: Engine, workflow: string): WorkflowField[] {
+    if (!workflow) return [];
+    const config = engine.persistence.getWorkflowConfig(workflow);
+    if (!config?.fieldsJson) return [];
+    try {
+        const parsed = JSON.parse(config.fieldsJson) as unknown;
+        return Array.isArray(parsed) ? parsed as WorkflowField[] : [];
+    } catch {
+        return [];
+    }
+}
+
+/** 统计接口共用：读一批日志 + 按角色归一化；超过上限的部分不参与统计，并明确上报。 */
+function preparedStats(engine: Engine, filter: StatFilter) {
+    const maxScan = effectiveStatsMaxScan(engine.settings);
+    const found = engine.persistence.listGenerationLogs({
+        from: filter.from, to: filter.to, status: filter.status as never,
+        model: filter.model, platform: filter.platform, q: filter.q,
+        limit: maxScan + 1,
+    });
+    const truncated = found.length > maxScan;
+    const logs = truncated ? found.slice(0, maxScan) : found;
+    return {
+        prepared: prepareStatLogs(logs, (workflow) => workflowFieldsOf(engine, workflow), filter),
+        scanned: logs.length,
+        truncated,
+        maxScan,
+    };
+}
+
+async function handleStats(engine: Engine, method: string, path: string, url: URL, _body: ControlBody): Promise<ApiResult | null> {
+    if (method !== "GET") return null;
+    if (path === "/api/stats/workflows") {
+        const filter = statFilterOf(url);
+        const { prepared, scanned, truncated, maxScan } = preparedStats(engine, filter);
+        const rows = buildWorkflowStats(prepared, filter);
+        // 可选项基于基础过滤后的全量日志，不受当前参数筛选影响。
+        const availableParams = buildParamOptions(prepared);
+        return {
+            status: 200,
+            body: {
+                data: rows, availableParams, summary: buildOverall(rows), total: rows.length,
+                scanned, truncated, maxScan,
+            },
+        };
+    }
+    if (path === "/api/stats/params") {
+        const filter = statFilterOf(url);
+        const { prepared, scanned, truncated, maxScan } = preparedStats(engine, filter);
+        return { status: 200, body: { data: buildParamOptions(prepared), scanned, truncated, maxScan } };
     }
     return null;
 }
@@ -382,6 +476,30 @@ async function handleLogs(engine: Engine, method: string, path: string, url: URL
         const ids = Array.isArray(payload.ids) ? payload.ids.map(String) : payload.id ? [String(payload.id)] : [];
         if (!ids.length) return err(400, "缺少要删除的日志 id");
         return { status: 200, body: { removed: engine.persistence.deleteGenerationLogs(ids) } };
+    }
+    if (path === "/api/logs/input-image" && method === "GET") {
+        // 输入参考图的轻量复用：日志只存了上传时落盘的文件名，这里按文件名去
+        // ComfyUI input/ 读原件（不复制、不入库）；文件还在就返回，被清了就 404 → 前端标「丢失」。
+        const name = url.searchParams.get("file") || "";
+        const safe = name ? pathBasename(name) : "";
+        if (!safe || safe !== name) return err(400, "文件名不合法");
+        const inputDir = engine.bridge.localH3DirectConfig().inputDir;
+        if (!inputDir) return err(404, "本地 ComfyUI 未配置");
+        const target = pathJoin(inputDir, safe);
+        let bytes: Buffer;
+        try {
+            bytes = await fs.readFile(target);
+        } catch {
+            return err(404, "本地文件已丢失");
+        }
+        const mime = /\.jpe?g$/i.test(safe) ? "image/jpeg"
+            : /\.png$/i.test(safe) ? "image/png"
+            : /\.webp$/i.test(safe) ? "image/webp"
+            : /\.gif$/i.test(safe) ? "image/gif"
+            : /\.wav$/i.test(safe) ? "audio/wav"
+            : /\.mp3$/i.test(safe) ? "audio/mpeg"
+            : "application/octet-stream";
+        return { status: 200, raw: bytes, mimeType: mime };
     }
     return null;
 }
@@ -659,6 +777,8 @@ async function handleLlm(engine: Engine, method: string, path: string, url: URL,
             status: 200,
             body: {
                 settings: readLlmSettings(engine),
+                // 内置默认模板原样下发，控制台把它显示在输入框里供查看/基于它修改。
+                defaults: { analyze: DEFAULT_ANALYZE_PROMPT, index: DEFAULT_INDEX_PROMPT, route: DEFAULT_ROUTE_PROMPT },
                 models: textModelViews(engine).map((item) => ({ id: item.id, qualifiedId: item.qualifiedId, channel: item.channelName })),
                 channels: listTextChannels(engine).map(publicTextChannel),
             },
@@ -785,7 +905,7 @@ async function handleLlm(engine: Engine, method: string, path: string, url: URL,
 }
 
 export async function handleControlApi(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
-    for (const handler of [handleDebug, handleTextChannels, handleLlm, handleSettings, handleInstances, handleComfyImport, handleLogs, handleRunningHub, handleModels]) {
+    for (const handler of [handleDebug, handleTextChannels, handleLlm, handleSettings, handleStyleRecipes, handleInstances, handleComfyImport, handleStats, handleLogs, handleRunningHub, handleModels]) {
         const result = await handler(engine, method, path, url, body);
         if (result) return result;
     }

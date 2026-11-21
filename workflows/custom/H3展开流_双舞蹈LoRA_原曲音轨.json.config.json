@@ -1,0 +1,220 @@
+{
+  "title": "H3展开流-双舞蹈LoRA（原曲音轨版）",
+  "backend": "",
+  "operation": "video",
+  "description": "",
+  "fields": [
+    {
+      "id": "reference_image_1",
+      "node": "nf_image_0",
+      "input": "image",
+      "name": "参考图1",
+      "type": "image",
+      "role": "input_image"
+    },
+    {
+      "id": "prompt",
+      "node": "nf_ref_condition",
+      "input": "prompt",
+      "name": "提示词",
+      "type": "text",
+      "required": true,
+      "isPrompt": true,
+      "role": "prompt",
+      "default": "<Picture 1> 她缓缓抬头，风把头发吹起\n画面不要额外字幕、文字、水印或Logo。"
+    },
+    {
+      "id": "width",
+      "node": "nf_ref_condition",
+      "input": "width",
+      "name": "宽",
+      "type": "number",
+      "role": "width",
+      "default": 864
+    },
+    {
+      "id": "height",
+      "node": "nf_ref_condition",
+      "input": "height",
+      "name": "高",
+      "type": "number",
+      "role": "height",
+      "default": 480
+    },
+    {
+      "id": "frames",
+      "node": "nf_ref_condition",
+      "input": "length",
+      "name": "帧数",
+      "type": "number",
+      "role": "frames",
+      "default": 124
+    },
+    {
+      "id": "seed",
+      "node": "nf_noise",
+      "input": "noise_seed",
+      "name": "种子",
+      "type": "number",
+      "role": "seed",
+      "default": 12345
+    },
+    {
+      "id": "steps",
+      "node": "nf_scheduler",
+      "input": "steps",
+      "name": "步数",
+      "type": "number",
+      "role": "steps",
+      "default": 8
+    },
+    {
+      "id": "sampler",
+      "node": "nf_sampler",
+      "input": "sampler_name",
+      "name": "采样器",
+      "type": "dropdown",
+      "default": "er_sde"
+    },
+    {
+      "id": "reference_image_2",
+      "node": "nf_image_1",
+      "input": "image",
+      "name": "参考图片 2",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_3",
+      "node": "nf_image_2",
+      "input": "image",
+      "name": "参考图片 3",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_4",
+      "node": "nf_image_3",
+      "input": "image",
+      "name": "参考图片 4",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_5",
+      "node": "nf_image_4",
+      "input": "image",
+      "name": "参考图片 5",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_6",
+      "node": "nf_image_5",
+      "input": "image",
+      "name": "参考图片 6",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_7",
+      "node": "nf_image_6",
+      "input": "image",
+      "name": "参考图片 7",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_8",
+      "node": "nf_image_7",
+      "input": "image",
+      "name": "参考图片 8",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_9",
+      "node": "nf_image_8",
+      "input": "image",
+      "name": "参考图片 9",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_video_1",
+      "node": "nf_video_0",
+      "input": "video",
+      "name": "参考视频 1",
+      "type": "video",
+      "required": false,
+      "role": "input_video",
+      "optionalWhenEmpty": true
+    },
+    {
+      "id": "reference_video_2",
+      "node": "nf_video_1",
+      "input": "video",
+      "name": "参考视频 2",
+      "type": "video",
+      "required": false,
+      "role": null,
+      "optionalWhenEmpty": true
+    },
+    {
+      "id": "reference_audio_1",
+      "node": "nf_audio_0",
+      "input": "audio",
+      "name": "参考音频 1",
+      "type": "audio",
+      "required": false,
+      "role": "input_audio",
+      "optionalWhenEmpty": true
+    },
+    {
+      "id": "reference_audio_2",
+      "node": "nf_audio_1",
+      "input": "audio",
+      "name": "参考音频 2",
+      "type": "audio",
+      "required": false,
+      "role": null,
+      "optionalWhenEmpty": true
+    },
+    {
+      "id": "h3FullSigma",
+      "node": "nf_sigma_custom",
+      "input": "sigmas",
+      "name": "自定义 Sigma 序列（留空用调度器）",
+      "type": "text",
+      "required": false,
+      "default": "1, 0.988235, 0.972973, 0.952381, 0.923077, 0.878049, 0.8, 0.631579, 0.42, 0.18, 0"
+    }
+  ],
+  "mediaInputs": {},
+  "miniCards": {},
+  "outputNodes": [
+    "nf_output"
+  ],
+  "previewNodeId": "nf_preview",
+  "durationTarget": {
+    "nodeId": "nf_ref_condition",
+    "input": "length",
+    "unit": "frames"
+  },
+  "llm": {
+    "enabled": true,
+    "model": "opencode-go::deepseek-v4.1-flash",
+    "promptFormat": "ref2va",
+    "maxOutputTokens": 6000,
+    "timeoutMs": 60000,
+    "reasoningEffort": "off"
+  }
+}

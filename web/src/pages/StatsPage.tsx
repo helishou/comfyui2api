@@ -1,0 +1,228 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+    App as AntApp, Alert, Button, DatePicker, Empty, Input, Select, Space, Statistic, Tag, Tooltip, Typography,
+} from "antd";
+import type { ColumnsType } from "antd/es/table";
+import { ReloadOutlined } from "@ant-design/icons";
+import dayjs, { type Dayjs } from "dayjs";
+
+import { api, type WorkflowStat, type WorkflowStatsResponse } from "../api";
+import { PrefTable } from "../components/PrefTable";
+import { formatDuration } from "../lib/format-duration";
+import { formatLocalTime } from "../lib/local-time";
+
+const { RangePicker } = DatePicker;
+
+const STATUS_OPTIONS = [
+    { value: "success", label: "成功" },
+    { value: "failed", label: "失败" },
+    { value: "cancelled", label: "已取消" },
+    { value: "running", label: "运行中" },
+    { value: "queued", label: "排队中" },
+];
+
+const SORT_OPTIONS = [
+    { value: "avg", label: "平均时长（慢→快）" },
+    { value: "count", label: "运行次数" },
+    { value: "recent", label: "最近运行" },
+];
+
+type Filters = {
+    range: [Dayjs, Dayjs] | null;
+    status?: string;
+    platform?: string;
+    model?: string;
+    q?: string;
+    paramKey?: string;
+    paramValue?: string;
+    sort: string;
+};
+
+const EMPTY_FILTERS: Filters = { range: null, sort: "avg" };
+
+export function StatsPage() {
+    const { message } = AntApp.useApp();
+    const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
+    const [result, setResult] = useState<WorkflowStatsResponse | null>(null);
+    const [loading, setLoading] = useState(false);
+    const [refresh, setRefresh] = useState(0);
+
+    // 过滤条件随 refresh 一起被 React 批处理，effect 里拿到的 filters 一定是最新一版。
+    useEffect(() => {
+        let active = true;
+        const query: Record<string, string> = { sort: filters.sort };
+        if (filters.range?.[0] && filters.range?.[1]) {
+            query.from = filters.range[0].startOf("day").toISOString();
+            query.to = filters.range[1].endOf("day").toISOString();
+        }
+        if (filters.status) query.status = filters.status;
+        if (filters.platform) query.platform = filters.platform;
+        if (filters.model) query.model = filters.model;
+        if (filters.q) query.q = filters.q;
+        if (filters.paramKey && filters.paramValue) {
+            query.params = JSON.stringify({ [filters.paramKey]: filters.paramValue });
+        }
+        setLoading(true);
+        api.stats(query)
+            .then((value) => { if (active) setResult(value); })
+            .catch((error: Error) => { if (active) message.error(error.message); })
+            .finally(() => { if (active) setLoading(false); });
+        return () => { active = false; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [refresh]);
+
+    const apply = (patch: Partial<Filters>) => {
+        setFilters((prev) => ({ ...prev, ...patch }));
+        setRefresh((value) => value + 1);
+    };
+    const chooseParam = (key?: string) => {
+        setFilters((prev) => ({ ...prev, paramKey: key, paramValue: undefined }));
+        setRefresh((value) => value + 1);
+    };
+    const reset = () => {
+        setFilters(EMPTY_FILTERS);
+        setRefresh((value) => value + 1);
+    };
+
+    const paramOptions = useMemo(() => {
+        const found = result?.availableParams.find((item) => item.key === filters.paramKey);
+        return (found?.values ?? []).map((item) => ({ value: item.value, label: `${item.value}（${item.count} 次）` }));
+    }, [result, filters.paramKey]);
+
+    const columns: ColumnsType<WorkflowStat> = [
+        {
+            title: "工作流", dataIndex: "workflow", width: 320,
+            render: (value: string) => (
+                <Tooltip title={value} mouseEnterDelay={0.4}>
+                    <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{value}</span>
+                </Tooltip>
+            ),
+        },
+        { title: "次数", dataIndex: "total", width: 90, align: "right" },
+        {
+            title: "成功", dataIndex: "succeeded", width: 80, align: "right",
+            render: (value: number) => <span style={{ color: value ? "#4ade80" : undefined }}>{value}</span>,
+        },
+        {
+            title: "失败", dataIndex: "failed", width: 80, align: "right",
+            render: (value: number) => <span style={{ color: value ? "#f87171" : undefined }}>{value}</span>,
+        },
+        {
+            title: "成功率", dataIndex: "successRate", width: 100, align: "right",
+            render: (value: number | null) => value === null ? "—" : `${value}%`,
+        },
+        {
+            title: "平均时长", dataIndex: "avgMs", width: 110, align: "right",
+            render: (value: number | null) => <Typography.Text strong>{formatDuration(value)}</Typography.Text>,
+        },
+        { title: "最短", dataIndex: "minMs", width: 110, align: "right", render: (value: number | null) => formatDuration(value) },
+        { title: "最长", dataIndex: "maxMs", width: 110, align: "right", render: (value: number | null) => formatDuration(value) },
+        { title: "最近运行", dataIndex: "lastAt", width: 170, render: (value: string) => formatLocalTime(value) },
+    ];
+
+    const summary = result?.summary;
+    const activeParam = filters.paramKey && filters.paramValue
+        ? `${result?.availableParams.find((item) => item.key === filters.paramKey)?.label ?? filters.paramKey} = ${filters.paramValue}`
+        : null;
+
+    return (
+        <div className="engine-page">
+            <Typography.Title level={4} style={{ marginTop: 0 }}>工作流统计</Typography.Title>
+            <Typography.Paragraph type="secondary" style={{ marginTop: -8 }}>
+                按生成日志聚合各工作流的运行次数与耗时；标准参数从日志字段按角色归一化，可对历史记录直接筛选。
+            </Typography.Paragraph>
+
+            <div className="filter-bar" style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+                <RangePicker
+                    value={filters.range as unknown as [Dayjs, Dayjs]}
+                    allowEmpty={[true, true]}
+                    presets={[
+                        { label: "今天", value: [dayjs().startOf("day"), dayjs()] },
+                        { label: "近 7 天", value: [dayjs().subtract(6, "day").startOf("day"), dayjs()] },
+                        { label: "近 30 天", value: [dayjs().subtract(29, "day").startOf("day"), dayjs()] },
+                    ]}
+                    onChange={(value) => apply({ range: value?.[0] && value?.[1] ? [value[0], value[1]] : null })}
+                />
+                <Select
+                    allowClear placeholder="状态" style={{ width: 120 }} options={STATUS_OPTIONS}
+                    value={filters.status} onChange={(value) => apply({ status: value })}
+                />
+                <Select
+                    allowClear showSearch placeholder="标准参数" style={{ width: 150 }}
+                    options={(result?.availableParams ?? []).map((item) => ({ value: item.key, label: item.label }))}
+                    value={filters.paramKey} onChange={chooseParam}
+                />
+                <Select
+                    allowClear showSearch placeholder="参数值" style={{ width: 200 }}
+                    options={paramOptions} value={filters.paramValue}
+                    disabled={!filters.paramKey || !paramOptions.length}
+                    onChange={(value) => apply({ paramValue: value })}
+                    notFoundContent="该参数暂无可用值"
+                />
+                <Input
+                    allowClear placeholder="平台" style={{ width: 130 }} value={filters.platform}
+                    onChange={(event) => setFilters((prev) => ({ ...prev, platform: event.target.value || undefined }))}
+                    onPressEnter={() => apply({})}
+                    onBlur={() => apply({})}
+                />
+                <Input
+                    allowClear placeholder="模型" style={{ width: 160 }} value={filters.model}
+                    onChange={(event) => setFilters((prev) => ({ ...prev, model: event.target.value || undefined }))}
+                    onPressEnter={() => apply({})}
+                    onBlur={() => apply({})}
+                />
+                <Input
+                    allowClear placeholder="关键词" style={{ width: 160 }} value={filters.q}
+                    onChange={(event) => setFilters((prev) => ({ ...prev, q: event.target.value || undefined }))}
+                    onPressEnter={() => apply({})}
+                    onBlur={() => apply({})}
+                />
+                <Select style={{ width: 180 }} options={SORT_OPTIONS} value={filters.sort} onChange={(value) => apply({ sort: value })} />
+                <Space>
+                    <Button type="primary" icon={<ReloadOutlined />} loading={loading} onClick={() => apply({})}>查询</Button>
+                    <Button onClick={reset}>重置</Button>
+                </Space>
+            </div>
+
+            {activeParam && (
+                <div style={{ marginBottom: 12 }}>
+                    <Tag closable onClose={() => chooseParam(undefined)} color="blue">参数筛选：{activeParam}</Tag>
+                </div>
+            )}
+
+            {result?.truncated && (
+                <Alert
+                    type="warning"
+                    showIcon
+                    style={{ marginBottom: 12 }}
+                    message="统计结果不完整"
+                    description={
+                        <>本次只扫描了最近 {result.scanned} 条匹配日志（上限 {result.maxScan} 条），更早的记录未计入。
+                            需要全量统计请到「杂项设置 → 统计扫描上限」调大后刷新。</>
+                    }
+                />
+            )}
+
+            <div className="stat-row" style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", marginBottom: 16 }}>
+                <div className="stat-card"><Statistic title="工作流数" value={summary?.workflows ?? 0} /></div>
+                <div className="stat-card"><Statistic title="运行次数" value={summary?.total ?? 0} /></div>
+                <div className="stat-card">
+                    <Statistic title="成功率" value={summary?.successRate ?? 0} suffix="%" valueStyle={{ color: "#4ade80" }} />
+                </div>
+                <div className="stat-card">
+                    <Statistic title="平均时长" value={formatDuration(summary?.avgMs)} />
+                </div>
+            </div>
+
+            <PrefTable<WorkflowStat>
+                tableKey="workflow-stats"
+                rowKey="workflow"
+                loading={loading}
+                columns={columns}
+                dataSource={result?.data ?? []}
+                pagination={{ pageSize: 20, showSizeChanger: true, showTotal: (total) => `共 ${total} 个工作流` }}
+                locale={{ emptyText: <Empty description="没有符合条件的生成记录" /> }}
+            />
+        </div>
+    );
+}

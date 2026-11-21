@@ -2,7 +2,7 @@
   "nf_start": {
     "class_type": "NanFengH3ReleaseAtStartV15",
     "inputs": {
-      "unet_name": "H3\\minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+      "unet_name": "H3\\Cobijada_H3_Hybrid_Uncensored_pruned_hybrid_int8_convrot_pruned.safetensors",
       "clip_name": "qwen3vl_32b_minimax_h3_ultra_uncensored_heretic_int8_convrot.safetensors",
       "video_vae_name": "H3\\minimax_h3_video_vae_int8_convrot.safetensors",
       "audio_vae_name": "H3\\minimax_h3_audio_vae_fp32.safetensors",
@@ -46,7 +46,7 @@
     "class_type": "MiniMaxH3MemoryEfficientSageAttentionPatch",
     "inputs": {
       "model": [
-        "nf_model",
+        "lora_mgr_2",
         0
       ]
     },
@@ -727,6 +727,47 @@
         "nf_scheduler",
         0
       ]
+    }
+  },
+  "nf_prune": {
+    "class_type": "VHS_PruneOutputs",
+    "inputs": {
+      "filenames": [
+        "nf_output",
+        0
+      ],
+      "options": "Intermediate and Utility"
+    },
+    "_meta": {
+      "title": "只保留带音频mp4(删中间文件)"
+    }
+  },
+  "lora_mgr_1": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "nf_model",
+        0
+      ],
+      "lora_name": "Minimax\\minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+      "strength_model": 0.85
+    },
+    "_meta": {
+      "title": "LoRA 1"
+    }
+  },
+  "lora_mgr_2": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "lora_mgr_1",
+        0
+      ],
+      "lora_name": "Minimax\\丝袜质感.safetensors",
+      "strength_model": 0.6
+    },
+    "_meta": {
+      "title": "LoRA 2"
     }
   }
 }

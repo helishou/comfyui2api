@@ -193,18 +193,26 @@ export function resolveRoleBindings(fields: WorkflowField[]): Partial<Record<Sta
     return out;
 }
 
-/** 覆盖率：哪些标准参数这个工作流能吃、哪些吃不到（给发现接口和前端提示用）。 */
-export function roleCoverage(fields: WorkflowField[]) {
+/** 覆盖率：哪些标准参数这个工作流能吃、哪些吃不到（给发现接口和前端提示用）。
+ *  extraDeriveRoles：派生字段依赖的标准角色（derive.from）——它们没有直连字段，
+ *  但仍算 supported（调用方传 seconds/size 就会被 derive 消费），field 回填派生字段 id。 */
+export function roleCoverage(fields: WorkflowField[], extraDeriveRoles: string[] = []) {
     const bindings = resolveRoleBindings(fields);
-    const roles = STANDARD_ROLES.map((role) => ({
-        role,
-        label: ROLE_SPECS[role].label,
-        openai_param: ROLE_SPECS[role].openai ?? null,
-        bound: Boolean(bindings[role]),
-        field: bindings[role]?.fieldId ?? null,
-        field_name: bindings[role]?.fieldName ?? null,
-        via: bindings[role]?.via ?? null,
-    }));
+    const deriveRoleSet = new Set(extraDeriveRoles);
+    const deriveField = fields.find((field) => field.derive && field.derive.from.some((role) => deriveRoleSet.has(role)));
+    const roles = STANDARD_ROLES.map((role) => {
+        const binding = bindings[role];
+        const viaDerive = deriveRoleSet.has(role);
+        return {
+            role,
+            label: ROLE_SPECS[role].label,
+            openai_param: ROLE_SPECS[role].openai ?? null,
+            bound: Boolean(binding) || viaDerive,
+            field: binding?.fieldId ?? (viaDerive ? deriveField?.id ?? null : null),
+            field_name: binding?.fieldName ?? (viaDerive ? deriveField?.name ?? null : null),
+            via: binding?.via ?? (viaDerive ? "derive" as const : null),
+        };
+    });
     const openaiParams = [...new Set(roles.map((role) => role.openai_param).filter(Boolean))] as string[];
     return {
         roles,

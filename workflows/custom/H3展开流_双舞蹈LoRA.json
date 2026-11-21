@@ -2,7 +2,7 @@
   "nf_start": {
     "class_type": "NanFengH3ReleaseAtStartV15",
     "inputs": {
-      "unet_name": "H3\\minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+      "unet_name": "H3\\Cobijada_H3_Hybrid_Uncensored_pruned_hybrid_int8_convrot_pruned.safetensors",
       "clip_name": "qwen3vl_32b_minimax_h3_ultra_uncensored_heretic_int8_convrot.safetensors",
       "video_vae_name": "H3\\minimax_h3_video_vae_int8_convrot.safetensors",
       "audio_vae_name": "H3\\minimax_h3_audio_vae_fp32.safetensors",
@@ -733,7 +733,7 @@
     "class_type": "LoraLoaderModelOnly",
     "inputs": {
       "model": [
-        "nf_model",
+        "lora_turbo",
         0
       ],
       "lora_name": "Minimax\\DANCE-minimax-h3.safetensors",
@@ -755,6 +755,33 @@
     },
     "_meta": {
       "title": "LoRA 2"
+    }
+  },
+  "lora_turbo": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "nf_model",
+        0
+      ],
+      "lora_name": "Minimax\\minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+      "strength_model": 0.85
+    },
+    "_meta": {
+      "title": "LoRA turbo ref2v0.1"
+    }
+  },
+  "nf_prune": {
+    "class_type": "VHS_PruneOutputs",
+    "inputs": {
+      "filenames": [
+        "nf_output",
+        0
+      ],
+      "options": "Intermediate and Utility"
+    },
+    "_meta": {
+      "title": "只保留带音频mp4(删中间文件)"
     }
   }
 }

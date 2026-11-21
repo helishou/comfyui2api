@@ -14,6 +14,7 @@ import crypto from "node:crypto";
 import type { Engine } from "./engine.js";
 import type { WorkflowConfig, WorkflowField, WorkflowLlmConfig } from "../contracts.js";
 import { STANDARD_ROLES } from "../workflows/standard-fields.js";
+import { deriveTemplate } from "../workflows/derive-expr.js";
 import { resolveTextModel, forwardChat, textModelViews, applyReasoningEffort, normalizeEffort } from "./text-channels.js";
 import { isLoraStrengthField, LORA_DEFAULT_STRENGTH, stripLoraTriggers } from "../workflows/lora-fields.js";
 import { DEFAULT_ANALYZE_PROMPT, DEFAULT_INDEX_PROMPT, DEFAULT_ROUTE_PROMPT, fillOmniPrompt } from "./omni-prompts.js";
@@ -28,7 +29,7 @@ import type { OmniCandidate, InputScenario } from "../models/registry.js";
  */
 export function minRequiredImages(
     workflow: Record<string, unknown>,
-    fields: Array<{ id?: string; name?: string; input?: string; node?: string; type?: string; required?: boolean }> = [],
+    fields: Array<{ id?: string; name?: string; input?: string; node?: string; type?: string; required?: boolean; reuseFrom?: string }> = [],
 ): number {
     try {
         const asFields = fields.map((f) => ({
@@ -38,6 +39,7 @@ export function minRequiredImages(
             node: String(f.node ?? ""),
             type: String(f.type ?? ""),
             required: f.required,
+            reuseFrom: f.reuseFrom,
         }));
         const cap = workflowImageInputs(workflow, asFields as never);
         // counts 是「可合法执行的张数」升序数组；最小可用值即最少需要的张数。
@@ -48,7 +50,12 @@ export function minRequiredImages(
         // 仅对恰好 2 槽且 2 个不同节点特判；多槽(≥3)流是「可选批量参考图」，仍用 min。
         const slotCount = cap.fields.length;
         const distinctNodes = new Set(cap.fields.map((f) => (f as { node?: string }).node ?? "")).size;
-        if (slotCount === 2 && distinctNodes === 2 && min < 2) return 2;
+        if (slotCount === 2 && distinctNodes === 2 && min < 2) {
+            // 从属槽声明了 reuseFrom（如终极资产图：单图自动复制到两槽）——1 张即可，
+            // 不要把门槛抬到 2；双图流（首尾帧等）没有这个标记，仍保持 2 张的硬要求。
+            if ((cap.fields as Array<{ reuseFrom?: string }>).some((f) => f.reuseFrom)) return Math.max(1, min);
+            return 2;
+        }
         return Number.isFinite(min) ? min : 0;
     } catch {
         return 0;
@@ -144,8 +151,9 @@ export function workflowLlmOf(engine: Engine, config: WorkflowConfig | null | un
         model: own?.model || settings.defaultModel || undefined,
         instructions: own?.instructions ?? undefined,
         timeoutMs: own?.timeoutMs ?? settings.timeoutMs,
-        maxOutputTokens: own?.maxOutputTokens ?? 900,
+        maxOutputTokens: own?.maxOutputTokens ?? 2400,
         reasoningEffort: own?.reasoningEffort !== undefined ? normalizeEffort(own.reasoningEffort) : settings.reasoningEffort,
+        promptFormat: own?.promptFormat ?? undefined,
     };
 }
 
@@ -257,13 +265,82 @@ const COMPILE_SYSTEM = `你是提示词编译器，把用户的自然语言请�
 只输出一个 JSON 对象，不要 markdown、不要解释、不要多余文字。格式：
 {"prompt": "优化后的提示词", "params": {"字段id或字段名": 值}, "notes": "一句话说明改了什么"}
 规则：
-1. prompt 是可直接送进模型的最终描述：补全主体/动作/风格/光线/镜头等缺失要素，保留用户的语言与意图；不要出现"优化后""根据你的要求"之类的话；控制在 300 字以内（越短越快）。
+1. prompt 是可直接送进模型的最终描述：补全主体/动作/风格/光线/镜头等缺失要素，保留用户的语言、意图与**全部显式要求**；不要出现"优化后""根据你的要求"之类的话。**不要为了速度压缩、概括或删减用户给出的细节**；只删掉已经成功写进 params 的参数词（比例、分辨率档位、扩边像素等）。
 2. params 里只能用下面列出的字段；值类型必须匹配（number 就写数字，boolean 写 true/false，dropdown 只能取 options 里的值）。不确定就不要填，别编造。
 3. 用户已明确给出的参数不要改写。
 4. 标了 kind=loraStrength 的字段是 LoRA 强度：值必须落在 0~1（常规 0.6~0.9，默认 0.8），绝不要写 2、7 这种数。
 5. 当 kind=loraStrength 字段的名字出现在用户输入里，那是触发词（用来开关这个 LoRA）：把它从 prompt 里删掉，只通过该字段的强度表达，prompt 里不要残留这个名称。
 6. 用户明确写出的画幅比例（3:2、16:9、1:1、9:16 等）和分辨率档位（1K/2K/4K、1080p 等）是**参数，不是画面描述**：若可用字段里有 role=aspect_ratio 或名字含 Aspect/比例/画幅的下拉字段，必须按 options 里最接近的项写进 params；若有 megapixels/百万像素、resolution/分辨率档位字段，按 1K≈1、2K≈2、4K≈8（百万像素）或对应档位名写进 params。写进 params 后，把这些比例/档位词从 prompt 里删除（例如"美女，3:2，4k高清"应变成"一位美女，高清细节"）。只有找不到对应字段时才把它们留在 prompt 当风格词。
 7. 只输出 JSON。`;
+
+/**
+ * MiniMax H3 Ref2VA 官方六段格式（references/ref-en.txt）。
+ * 只替换 prompt 内容的写法，JSON 信封、字段校验与普通编译完全一致。
+ */
+const REF2VA_SYSTEM = `你是 MiniMax H3 Ref2VA 提示词编译器。只输出一个 JSON 对象，不要 markdown、不要解释、不要多余文字。格式：
+{"prompt": "六段 Ref2VA 正文（换行用 \\n 转义，必须是合法 JSON 字符串）", "params": {"字段id或字段名": 值}, "notes": "一句话说明改了什么"}
+
+prompt 必须是 MiniMax H3 Ref2VA 官方标准格式：只含以下六个裸标题，按此顺序，不增不减、不加编号、不加 markdown，标题后接内容：
+subject_definitions:
+summary:
+retention_analysis:
+detailed_description:
+overall_soundscape:
+non_diegetic_music:
+
+正文规则（全部英文散文；对白保留原文语言写在 <d>[Language] ...</d>，画面内可见文字保留原文）：
+1. subject_definitions: 每个需追踪的引用物一行，格式 <Subject N> / <Picture N> / <Video N> / <Audio N>，说明它代表什么、来自哪个素材、主要特征。仅用于定义人物/场景/服装/风格的图片必须写进对应 <Subject N>，不要单列 <Picture N>；<Picture N> 单列只用于首帧/关键帧/尾帧/构图锚点。只声明本次实际提供的引用，不要凭空编造标签。
+2. summary: 一到两句，以 [reference generation] / [video editing + audio reuse] / [video continuation] 等方括号任务类型开头（多类型用 + 连接，不重复），概述本段视频与引用关系；不要写成梗概或分集大纲，不要超过 150 词。
+3. retention_analysis: 每个引用标签一行，含出现的 [Shot N] 与固定英文关系词：fully_preserved / partially_preserved / attribute_transfer / weak_reference；音频用 fully_copy / partially_copy / reference / weak_reference。不要引入新标签。
+4. detailed_description: 350-500 英文词；先用一两句写整体风格，再按播放顺序写 [Shot 1]、[Shot N] At MM:SS.mmm（后续镜头带切点时间）；每镜写清构图、主体位置与外观、环境与光线、动作与状态变化、运镜、同步声音、引用生效点。同一标签全篇含义一致；说话人写 <Subject N> (Sx) 并配 <d>[Language] ...</d>；保持用户给的所有时长、镜头数、数字与时间码，不改写。
+5. overall_soundscape / non_diegetic_music: 各一行；分别写环境物理声与观众-only 配乐，没有就写 N/A；完整对白只出现在 detailed_description 的 <d> 标签里。
+
+params 规则与普通编译相同：只能用下面列出的字段；值类型必须匹配（number 写数字，boolean 写 true/false，dropdown 只能取 options 里的值）；不确定就不填，别编造。用户已明确给出的参数不要改写。标了 kind=loraStrength 的字段是 LoRA 强度：触发词从 prompt 删除，强度只进字段且落在 0~1。用户写的画幅比例/分辨率档位若命中对应字段，写进 params 并从正文删除。
+只输出 JSON。`;
+
+/** MiniMax H3 T2VA / I2VA / FL2VA / L2VA 官方三段格式（references/base-en.txt）。 */
+const BASE_ALIGNMENT: Record<Exclude<NonNullable<WorkflowLlmConfig["promptFormat"]>, "ref2va">, string> = {
+    t2va: "",
+    i2va: "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.",
+    fl2va: "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot N) aligns with the S.SS-second mark of the target video.",
+    l2va: "How the reference pictures align with the target video — <Picture 1> (from [Shot N]) aligns with the S.SS-second mark of the target video.",
+};
+
+const BASE_PATH_RULE: Record<Exclude<NonNullable<WorkflowLlmConfig["promptFormat"]>, "ref2va">, string> = {
+    t2va: "No reference image: build the whole audiovisual timeline from the user's text; you may add consistent scene, character, action and sound details.",
+    i2va: "The first frame is the actual 0.00-second frame of [Shot 1]. First establish its style, subjects, composition and scene anchors, then develop forward: first-frame anchor → action onset → continuous development → result or reaction. Keep identity, clothing, colors, key props and spatial relationships consistent with the reference.",
+    fl2va: "Picture 1 is the opening and Picture 2 the ending. Describe first-frame state → observable intermediate changes → progressively narrowing differences → last-frame state. Prefer a single shot for continuous interpolation; reach Picture 2 by the final [Shot N] at the end of the video.",
+    l2va: "The picture anchors only the final [Shot N]. Infer a plausible earlier state, then write explicit action and transition path → gradual convergence → last-frame landing on its exact composition and object state.",
+};
+
+function baseSystemOf(mode: Exclude<NonNullable<WorkflowLlmConfig["promptFormat"]>, "ref2va">) {
+    const alignment = BASE_ALIGNMENT[mode];
+    return `你是 MiniMax H3 ${mode.toUpperCase()} 提示词编译器。只输出一个 JSON 对象，不要 markdown、不要解释、不要多余文字。格式：
+{"prompt": "官方三段式正文（换行用 \\n 转义，必须是合法 JSON 字符串）", "params": {"字段id或字段名": 值}, "notes": "一句话说明改了什么"}
+
+prompt 的正文规则（全部英文散文；对白保留原文语言写在 <d>[Language] ...</d>，画面内可见文字用英文双引号照抄原文）：
+${BASE_PATH_RULE[mode]}
+
+以上规则只用于写作，**严禁把规则文字、模式名或解释写进 prompt**。prompt 的排布：
+${alignment ? `第一行必须是这句对齐指令（S.SS 为实际时长两位小数，N 为实际末镜序号），随后空一行：\n${alignment}\n\n` : "没有对齐指令行，直接从 integrated_multimodal_description: 开始。"}然后只含以下三个裸标题，按此顺序，不增不减、不加编号、不加 markdown：
+integrated_multimodal_description:
+overall_soundscape:
+non_diegetic_music:
+
+1. integrated_multimodal_description: 按播放顺序写视觉、动作、镜头、说话人、对白与同步声。[Shot 1] 不加时间码，一句内先写风格与初始构图；后续镜头写 [Shot N] At MM:SS.mmm，切点时间严格递增且不超过视频时长。运镜写成句子，写法=运动类型+幅度+速度（如 pushes in with small amplitude at slow speed）。说话人首次出现给稳定 (S1)/(S2)，对白只把语言标签与原话放进 <d>，跨切点用 <scenetrans>，尾部截断用 <cutoff>，旁白用 says in an off-screen voiceover 并注明嘴唇不动。
+2. overall_soundscape: 1-4 句英文写环境声、动作声、非语言人声；对白、歌唱、剧情内音乐不重复；只有用户明确要求全程无声才写 N/A。
+3. non_diegetic_music: 1-3 句英文写观众-only 配乐的乐器、速度、节奏与变化，不用抽象情绪词；没有就写 N/A。
+保留用户给的所有时长、镜头数、数字、时间码与原话，不翻译、不改写对白。
+
+params 规则：只能用下面列出的字段；值类型必须匹配（number 写数字，boolean 写 true/false，dropdown 只能取 options 里的值）；不确定就不填，别编造。用户已明确给出的参数不要改写。标了 kind=loraStrength 的字段：触发词从 prompt 删除，强度只进字段且落在 0~1。画幅比例/分辨率档位命中字段时写进 params 并从正文删除。
+只输出 JSON。`;
+}
+
+export function compileSystemOf(llm: WorkflowLlmConfig) {
+    if (llm.promptFormat === "ref2va") return REF2VA_SYSTEM;
+    if (llm.promptFormat && llm.promptFormat in BASE_ALIGNMENT) return baseSystemOf(llm.promptFormat);
+    return COMPILE_SYSTEM;
+}
 
 /** 生成前调用：拿到优化提示词 + 字段值。失败就返回原提示词（不抛）。 */
 export async function compilePrompt(
@@ -292,8 +369,9 @@ export async function compilePrompt(
             options.workflow ?? options.config.title ?? "",
             options.llm.model ?? "",
             options.llm.reasoningEffort ?? "",
+            options.llm.promptFormat ?? "",
             options.llm.instructions ?? "",
-            options.llm.maxOutputTokens ?? 600,
+            options.llm.maxOutputTokens ?? 2400,
             original,
             options.provided ?? {},
             fields.map((field) => fieldLine(field)),
@@ -323,10 +401,10 @@ export async function compilePrompt(
     try {
         const { json, call } = await chatJson(engine, {
             modelRef: options.llm.model ?? "",
-            system: COMPILE_SYSTEM,
+            system: compileSystemOf(options.llm),
             user,
             timeoutMs: options.llm.timeoutMs ?? 12_000,
-            maxOutputTokens: options.llm.maxOutputTokens ?? 600,
+            maxOutputTokens: options.llm.maxOutputTokens ?? 2400,
             reasoningEffort: options.llm.reasoningEffort,
         });
         const compiled = typeof json.prompt === "string" && json.prompt.trim() ? json.prompt.trim() : original;
@@ -405,7 +483,7 @@ export function sanitizeParams(fields: WorkflowField[], raw: unknown): Record<st
 
 const ANALYZE_SYSTEM = `你是 ComfyUI 工作流配置助手。根据节点清单，挑出「值得暴露给调用方当参数」的输入（提示词、尺寸、种子、步数、采样器、时长、音色、下拉选项等）。
 只输出一个 JSON 对象，不要 markdown、不要解释。格式：
-{"fields":[{"node":"节点id","input":"输入名","name":"中文短名","type":"text|number|slider|boolean|dropdown|image|audio|video","role":"标准角色或省略","default":"可选默认值","options":["可选"],"isPrompt":true|false,"reason":"为什么"}]}
+{"fields":[{"node":"节点id","input":"输入名","name":"中文短名","type":"text|number|slider|boolean|dropdown|image|audio|video","role":"标准角色或省略","default":"可选默认值","options":["可选"],"isPrompt":true|false,"deriveRole":"可选:该输入代表的标准角色","deriveFrom":["可选:派生依赖的标准角色"],"reason":"为什么"}]}
 规则：
 1. node 与 input 必须来自给定清单，不要编造；一个输入最多出现一次。
 2. 提示词那个字段 isPrompt=true 且 role="prompt"；只有语义明确时才给 role。
@@ -413,7 +491,8 @@ const ANALYZE_SYSTEM = `你是 ComfyUI 工作流配置助手。根据节点清�
 4. 只输出 JSON，字段数量不超过给定上限。
 5. 用清单里的「标题=」和「→节点.输入名」判断语义：Primitive 等常量节点要按它喂给的目标输入名/标题起名（例：→生成器.output_MP、标题=统一输出MP → name 应为「输出倍率」），不要用类名起「浮点参数/布尔开关1」这种废名；reason 要引用目标输入的实际用途。
 6. 【最重要】必须找出正向提示词并标 role="prompt" isPrompt=true。正向提示词不一定叫 CLIPTextEncode/提示词——常见形态：JjkText、PrimitiveStringMultiline、StringFunction 拼接节点，或输出指向「→SetNode:Main_Positive_Prompt_Text / Positive / 正向」这类广播名的长文本 widget。清单里这种「一长段自然语言 + →SetNode(...Positive...)」的文本就是要找的正向提示词，务必选中。反之输出指向 Negative/负面 的才是 role="negative_prompt"。
-7. 跳过 SaveImage/SaveVideo/VHS_VideoCombine 等输出节点的 filename_prefix/format/codec 这类技术参数——它们是存储设置，不是调用方要调的生成参数。`;
+7. 跳过 SaveImage/SaveVideo/VHS_VideoCombine 等输出节点的 filename_prefix/format/codec 这类技术参数——它们是存储设置，不是调用方要调的生成参数。
+8. 【派生字段】有些输入本身不适合让用户直接填，而应由标准参数算出：帧数可由「秒数×帧率」得到、宽/高可由分辨率 size 得到、秒数可由「帧数/帧率」得到。若某输入明显是这类（名字/去向像 frames/帧数、width/宽、height/高、duration/时长），且图里另有对应的源参数输入，就给它标 deriveRole（该输入代表的标准角色：frames/width/height/duration）和 deriveFrom（依赖的标准角色数组，只能从 {duration,fps,frames,size,width,height} 里挑，如帧数=["duration","fps"]、宽=["size"]）。你**只判依赖、不要写公式**，公式由代码生成。deriveFrom 里的角色需要时也可由别的字段提供；拿不准就不标，绝不编造。`;
 
 /** 导入/首次配置时调用：分析工作流图，建议可配置字段。 */
 export async function analyzeWorkflowFields(
@@ -567,6 +646,17 @@ export function sanitizeSuggestedFields(
         seen.add(key);
         const options = Array.isArray(record.options) ? record.options.map((value) => String(value)).filter(Boolean).slice(0, 200) : undefined;
         const role = typeof record.role === "string" && (STANDARD_ROLES as readonly string[]).includes(record.role) ? record.role : undefined;
+        // 派生字段：LLM 只判「代表哪个标准角色 + 依赖哪些标准角色」，公式由代码模板生成。
+        // deriveFrom 严格白名单，模板生成不了就不写（宁缺毋滥），避免 LLM 瞎写算式。
+        const DERIVABLE_ROLES = new Set(["duration", "fps", "frames", "size", "width", "height"]);
+        const deriveFrom = Array.isArray(record.deriveFrom)
+            ? [...new Set(record.deriveFrom.map((v) => String(v).trim()).filter((v) => DERIVABLE_ROLES.has(v)))].slice(0, 4)
+            : [];
+        const deriveRole = typeof record.deriveRole === "string" && DERIVABLE_ROLES.has(record.deriveRole) ? record.deriveRole : "";
+        const expr = deriveRole && deriveFrom.length ? deriveTemplate(deriveRole, deriveFrom) : null;
+        const derive = expr ? { from: deriveFrom, expr } : undefined;
+        const reasonParts = typeof record.reason === "string" ? [record.reason.slice(0, 160)] : [];
+        if (derive) reasonParts.push(`可由 ${deriveFrom.join("×")} 派生（公式 ${expr}）`);
         out.push({
             id: `f_${node}_${input}`.replace(/[^a-zA-Z0-9_]/g, "").slice(0, 40),
             node,
@@ -579,7 +669,8 @@ export function sanitizeSuggestedFields(
             ...(role ? { role } : {}),
             ...(typeof record.min === "number" ? { min: record.min } : {}),
             ...(typeof record.max === "number" ? { max: record.max } : {}),
-            reason: typeof record.reason === "string" ? record.reason.slice(0, 160) : undefined,
+            ...(derive ? { derive } : {}),
+            reason: reasonParts.join("；").slice(0, 200) || undefined,
         });
         if (out.length >= limit) break;
     }
@@ -693,6 +784,8 @@ export async function analyzeOmniWorkflows(engine: Engine, options: {
     workflows: OmniWorkflowSummary[];
     hint?: string;
     modelRef?: string;
+    /** 该全能模型指定的思考等级；优先于全局解析设置 */
+    reasoningEffort?: string;
 }): Promise<{ recommendations: OmniCandidate[]; indexPrompt: string; llm: { model: string; ms: number; error?: string } }> {
     const settings = readLlmSettings(engine);
     const modelRef = options.modelRef || settings.defaultModel;
@@ -715,7 +808,7 @@ export async function analyzeOmniWorkflows(engine: Engine, options: {
             timeoutMs: Math.max(settings.timeoutMs, 30_000),
             // 全量分析一次输出更多字段，给足 token（每个流约 5 项 × 20 字 + 理由）
             maxOutputTokens: Math.max(4000, options.workflows.length * 180),
-            reasoningEffort: settings.reasoningEffort,
+            reasoningEffort: normalizeEffort(options.reasoningEffort) || settings.reasoningEffort,
         });
         const byName = new Map<string, OmniCandidate>();
         for (const raw of Array.isArray(json.recommendations) ? json.recommendations : []) {
@@ -775,6 +868,19 @@ export function matchOmniWorkflow(returned: string, candidates: OmniCandidate[])
     ));
 }
 
+/** 字面触发词匹配：大小写不敏感的包含匹配；返回命中的候选与实际命中的词。
+ * 路由先走这一步，命中就不必打解析模型；没命中则由调用方按场景默认回退。 */
+export function literalTriggerHits(prompt: string, candidates: OmniCandidate[]): Array<{ candidate: OmniCandidate; triggers: string[] }> {
+    const p = prompt.toLowerCase();
+    const out: Array<{ candidate: OmniCandidate; triggers: string[] }> = [];
+    for (const c of candidates) {
+        if (!c.enabled || !c.workflow) continue;
+        const hit = (c.triggers ?? []).filter((t) => t.trim() && p.includes(t.trim().toLowerCase()));
+        if (hit.length) out.push({ candidate: c, triggers: hit });
+    }
+    return out;
+}
+
 /** 全能模型运行时：按用户提示词 + 触发词 + 索引提示词，从勾选中选出本次工作流。 */
 export async function routeOmniModel(engine: Engine, options: {
     prompt: string;
@@ -782,8 +888,9 @@ export async function routeOmniModel(engine: Engine, options: {
     /** 用户本次实际提供的参考图张数；用于按工作流需求硬过滤。 */
     referenceCount?: number;
     candidates: OmniCandidate[];
-    indexPrompt: string;
     modelRef?: string;
+    /** 该全能模型指定的思考等级；优先于全局解析设置 */
+    reasoningEffort?: string;
 }): Promise<{ workflow: string | null; matchedTriggers: string[]; reason: string; llm: { model: string; ms: number; error?: string } }> {
     // 按用户实际上传的参考图张数硬过滤：需要更多图的流直接不参与路由。
     // 没有精确张数时按 scenario 推断（text=0、single=1、multi=2 作为下限）。
@@ -802,9 +909,11 @@ export async function routeOmniModel(engine: Engine, options: {
     const settings = readLlmSettings(engine);
     const modelRef = options.modelRef || settings.defaultModel;
     const lines = enabled.map((item) => `- ${item.workflow}${item.triggers.length ? `｜触发词：${item.triggers.join("、")}` : ""}${item.reason ? `｜用途：${item.reason}` : ""}`);
+    // 只注入候选清单：indexPrompt 那份索引表的首句是「按用户提示词里的触发词匹配工作流」，
+    // 与本模板核心规则「理解意图、不要字面匹配」直接冲突，曾把弱模型带偏成字面匹配+回退。
+    // 候选清单已含触发词与用途，足够路由，不要再注入索引表。
     const system = fillOmniPrompt(settings.omniRoutePrompt || DEFAULT_ROUTE_PROMPT, {
         CANDIDATES: lines.join("\n"),
-        INDEX: options.indexPrompt || "",
         SCENARIO: options.scenario,
     });
     const user = `入参场景：${options.scenario}\n用户提示词：${options.prompt.slice(0, 1200)}`;
@@ -815,7 +924,7 @@ export async function routeOmniModel(engine: Engine, options: {
             user,
             timeoutMs: settings.timeoutMs,
             maxOutputTokens: 500,
-            reasoningEffort: settings.reasoningEffort,
+            reasoningEffort: normalizeEffort(options.reasoningEffort) || settings.reasoningEffort,
         });
         const workflow = String(json.workflow ?? "").trim();
         // LLM 有时把触发词/标题/indexPrompt 里的短名当成 workflow 返回（如「MiniMax H3」而非

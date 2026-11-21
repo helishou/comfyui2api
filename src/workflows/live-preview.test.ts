@@ -2,9 +2,26 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-    clearWorkflowLivePreview, decodeKjPreviewMessage, previewImageRefFromOutput,
+    clearWorkflowLivePreview, decodeKjPreviewMessage, detectFramePreviewNodeId, detectNodePreviewNodeId, previewImageRefFromOutput,
     publishWorkflowLivePreview, readWorkflowLivePreview,
 } from "./live-preview.js";
+
+test("未声明预览桥时，图里恰好一个 KJ 桥才自动采用，多个不猜", () => {
+    const one = { nf_preview: { class_type: "NanFengH3KJPreviewBridgeV15" }, nf_output: { class_type: "VHS_VideoCombine" } };
+    assert.equal(detectFramePreviewNodeId(one), "nf_preview");
+    assert.equal(detectFramePreviewNodeId({ "141": { class_type: "ModelPreviewOverrideKJ" } }), "141");
+    assert.equal(detectFramePreviewNodeId({ ...one, other: { class_type: "ModelPreviewOverrideKJ" } }), "");
+    assert.equal(detectFramePreviewNodeId({ nf_output: { class_type: "VHS_VideoCombine" } }), "");
+});
+
+test("未声明预览节点时，图里恰好一个 PreviewImage 才自动采用，多个不猜", () => {
+    assert.equal(detectNodePreviewNodeId({ "137": { class_type: "PreviewImage" }, out: { class_type: "SaveImage" } }), "137");
+    assert.equal(detectNodePreviewNodeId({ "2": { class_type: "PreviewImage" } }), "2");
+    assert.equal(detectNodePreviewNodeId({ a: { class_type: "PreviewImage" }, b: { class_type: "PreviewImage" } }), "");
+    // PreviewAny 是文本预览、KJ 注意力节点不是画面预览，都不能当预览帧来源
+    assert.equal(detectNodePreviewNodeId({ p: { class_type: "PreviewAny" } }), "");
+    assert.equal(detectNodePreviewNodeId({ p: { class_type: "PathchSageAttentionKJ" } }), "");
+});
 
 test("kj_preview_override 只在声明了唯一桥节点且已提交 prompt 时收", () => {
     const message = {

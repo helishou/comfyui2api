@@ -4,8 +4,9 @@ import { Readable } from "node:stream";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { RuntimeTask } from "../contracts.js";
+import type { RuntimeTask, WorkflowField } from "../contracts.js";
 import { effectiveComfyOfflineGraceMs, effectiveComfyOfflinePollMs } from "../comfyui/offline-recovery.js";
+import { effectiveStatsMaxScan } from "./log-stats.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
 import { absoluteMediaUrl, fieldValuesFor, fieldValuesForDetailed, standardAliasMap, type ParamReport, type UploadedMedia } from "./openai-mapping.js";
@@ -14,10 +15,12 @@ import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-convers
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { handleControlApi } from "./control-api.js";
 import { videoPoster } from "./media-poster.js";
+import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import { isMocked, mockDelay, mockImageSize, mockMediaFile, recordMock } from "./debug-mode.js";
 import { applyReasoningEffort, channelById, forwardChat, resolveTextModel, textModelViews, textModelsExposed } from "./text-channels.js";
-import { compilePrompt, routeOmniModel, workflowLlmOf } from "./llm.js";
+import { compilePrompt, literalTriggerHits, routeOmniModel, workflowLlmOf } from "./llm.js";
 import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel, ROUTE_UNSUPPORTED } from "../models/registry.js";
+import { bindStyleRecipeStore } from "../models/style-recipe.js";
 import { CONSOLE_HTML } from "./console.js";
 
 /** 前端构建产物：`npm run build:web` 生成 `<包>/dist/web`，serve 直接托管。 */
@@ -252,16 +255,29 @@ async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 
             const fallback = omni.defaultByScenario?.[resolved.scenario];
             if (fallback && fallback !== ROUTE_UNSUPPORTED) workflow = fallback;
             if (prompt.trim()) {
-                const routed = await routeOmniModel(engine, {
-                    prompt,
-                    scenario: resolved.scenario,
-                    referenceCount,
-                    candidates: omni.candidates,
-                    indexPrompt: omni.indexPrompt,
-                    modelRef: omni.model,
-                });
-                if (routed.workflow) workflow = routed.workflow;
-                omniInfo = { workflow, matchedTriggers: routed.matchedTriggers, reason: routed.reason, ms: routed.llm.ms, model: routed.llm.model, ...(routed.llm.error ? { error: routed.llm.error } : {}) };
+                // 先做触发词字面命中（大小写不敏感包含匹配），不依赖解析模型：
+                // 命中唯一 → 直接选；多个命中 → 只让解析模型在命中的候选里裁决；
+                // 都没命中 → 按规则回退到场景默认，不能让解析模型自己"选第一个"
+                // （历史上弱模型会在无命中时乱选通用文生图流，把场景默认覆盖掉）。
+                const enabled = omni.candidates.filter((c) => c.enabled && c.workflow && (c.minImages ?? 0) <= referenceCount);
+                const hits = literalTriggerHits(prompt, enabled);
+                if (hits.length === 1) {
+                    workflow = hits[0].candidate.workflow;
+                    omniInfo = { workflow, matchedTriggers: hits[0].triggers, reason: "触发词字面命中，未经解析", ms: 0, model: "" };
+                } else if (hits.length > 1) {
+                    const routed = await routeOmniModel(engine, {
+                        prompt,
+                        scenario: resolved.scenario,
+                        referenceCount,
+                        candidates: hits.map((h) => h.candidate),
+                        modelRef: omni.model,
+                        reasoningEffort: omni.reasoningEffort,
+                    });
+                    if (routed.workflow) workflow = routed.workflow;
+                    omniInfo = { workflow, matchedTriggers: routed.matchedTriggers, reason: routed.reason, ms: routed.llm.ms, model: routed.llm.model, ...(routed.llm.error ? { error: routed.llm.error } : {}) };
+                } else {
+                    omniInfo = { workflow, matchedTriggers: [], reason: "触发词未命中，按规则使用场景默认工作流", ms: 0, model: "" };
+                }
             } else {
                 omniInfo = { workflow, matchedTriggers: [], reason: "本次没有提示词，使用场景默认工作流", ms: 0, model: "" };
             }
@@ -307,12 +323,14 @@ function mergeModelParams(params: Record<string, unknown>, values: Record<string
 }
 
 /** 参数报告 → 响应里的扩展字段（客户端可用来确认自定义参数到底进没进去）。 */
-function paramReportFields(report: ParamReport) {
+function paramReportFields(report: ParamReport, values?: Record<string, unknown>) {
     const out: Record<string, unknown> = {};
     if (report.used.length) out.params_used = report.used;
     if (report.ignored.length) out.params_ignored = report.ignored;
     if (report.standard_mapped.length) out.standard_mapped = report.standard_mapped;
     if (report.standard_unsupported.length) out.standard_unsupported = report.standard_unsupported;
+    // 实验性能力标记：用过动态 LoRA 的请求会回这个字段，客户端/日志据此分辨。
+    if (values && values.__loras !== undefined) out.experimental = ["dynamicLoras"];
     return out;
 }
 
@@ -367,6 +385,51 @@ function mediaOf(task: RuntimeTask, baseUrl: string) {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+type PreviewFrameLike = { dataUrl: string; mime?: string; step?: number; total?: number };
+
+/** 与控制面 /api/tasks/:id 同一份实时预览：H3 bridge 内存帧优先，其次工作流 KJ 帧。 */
+function livePreviewOf(engine: Engine, taskId: string): PreviewFrameLike | null {
+    return engine.bridge.getLivePreview(taskId) || readWorkflowLivePreview(taskId) || null;
+}
+
+/** dataUrl → 字节，禁止把几 MB 的 base64 直接塞进轮询 JSON。 */
+function decodePreviewFrame(frame: PreviewFrameLike): { bytes: Buffer; mime: string } | null {
+    const match = /^data:([^;,]*)(;base64)?,([\s\S]*)$/.exec(frame.dataUrl);
+    if (!match) return null;
+    const mime = match[1] || frame.mime || "application/octet-stream";
+    let bytes: Buffer;
+    try {
+        bytes = match[2] ? Buffer.from(match[3], "base64") : Buffer.from(decodeURIComponent(match[3]));
+    } catch {
+        return null;
+    }
+    if (!bytes.length || bytes.length > 32 * 1024 * 1024) return null;
+    return { bytes, mime };
+}
+
+/** 轮询只给元数据与 URL，不给 base64（几 MB 的帧会把 1s 轮询撑爆）。 */
+function previewRefOf(engine: Engine, taskId: string, baseUrl: string) {
+    const frame = livePreviewOf(engine, taskId);
+    if (!frame) return null;
+    const url = `${baseUrl.replace(/\/$/, "")}/v1/videos/${encodeURIComponent(taskId)}/preview`;
+    return {
+        preview_url: url,
+        preview: {
+            mime: frame.mime || /^data:([^;,]*)/.exec(frame.dataUrl)?.[1] || "application/octet-stream",
+            ...(frame.step !== undefined ? { step: frame.step } : {}),
+            ...(frame.total !== undefined ? { total: frame.total } : {}),
+            ...("source" in frame ? { source: frame.source } : {}),
+            url,
+        },
+    };
+}
+
+/** 已完成的视频给一张首帧封面（与控制台产物预览同一个 /media/:key/poster）。 */
+function posterUrlOf(media: Array<{ storage_key?: string }>, baseUrl: string) {
+    const key = String(media[0]?.storage_key ?? "");
+    return key ? absoluteMediaUrl(baseUrl, `/media/${encodeURIComponent(key)}/poster`) : null;
+}
+
 /**
  * 模型详情：客户端（画布）不再需要自己转换工作流图或推断图片槽位，
  * 直接读这里的能力描述即可——这是「只走协议」的关键一步。
@@ -385,12 +448,17 @@ export function modelDetailOf(detail: WorkflowDetail) {
     const configured = detail.config?.fields ?? [];
     // 没有默认值的字段（例如 std_seed / std_steps / std_cfg）用图里的实际值兜底，
     // 否则客户端面板只能显示空格子，用户不知道这个模型当前是什么参数。
-    const fields = configured.map((field) => {
+    const allFields = configured.map((field) => {
         if (field.default !== undefined && field.default !== null && field.default !== "") return field;
         const literal = graphLiteralOf(workflow, field.node, field.input);
         return literal === undefined ? field : { ...field, default: literal };
     });
-    const media = workflowMediaInputs(workflow, fields, detail.config?.outputNodes);
+    // 派生字段只是「标准参数 → 工作流输入」的内部注入落点，不是调用方能填的参数：
+    // 宽高由 size 算、帧数由 seconds×fps 算，调用方只传 size/seconds 即可。
+    // 因此从对外发现面（fields / parameter_spec / standard_aliases）隐藏它，
+    // 但 roleCoverage 仍用 allFields 算——这样 size/seconds 等标准参数照样显示 supported。
+    const fields = allFields.filter((field) => !(field as WorkflowField).derive);
+    const media = workflowMediaInputs(workflow, allFields, detail.config?.outputNodes);
     return {
         // OpenAI 的 Model 对象必备字段（SDK 会校验）：object / created / owned_by
         object: "model" as const,
@@ -421,9 +489,16 @@ export function modelDetailOf(detail: WorkflowDetail) {
             ...("step" in field && field.step !== undefined ? { step: field.step } : {}),
         })),
         standard_aliases: standardAliasMap(fields),
-        // 标准参数支持矩阵：哪些 OpenAI 参数这个模型能吃、落到哪个字段（给客户端/画布看）
+        // 标准参数支持矩阵：哪些 OpenAI 参数这个模型能吃、落到哪个字段（给客户端/画布看）。
+        // 用 allFields（含 derive 字段）算：派生字段虽对外隐藏，但它绑定/依赖的 standard role
+        // （如 size/seconds）仍应显示 supported，否则调用方会以为这些参数不能传。
         standard_params: (() => {
-            const coverage = roleCoverage(fields);
+            // 派生字段依赖的标准角色（duration/size/…）虽无直连字段，也要显示为 supported。
+            // 注意 derive 表达式里的变量名 `size` 对应 STANDARD_ROLES 的 size_option/aspect_ratio，
+            // 这两个角色的 openai_param 都是 size；duration/fps/frames/width/height 同名直接用。
+            const deriveRoles = [...new Set(allFields.flatMap((field) => (field as WorkflowField).derive?.from ?? []))];
+            const coverageRoles = deriveRoles.flatMap((role) => role === "size" ? ["size_option", "aspect_ratio"] : [role]);
+            const coverage = roleCoverage(allFields, coverageRoles);
             return {
                 supported: coverage.supported,
                 missing: coverage.missing,
@@ -532,6 +607,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 // ComfyUI 掉线观察窗口（runtime_settings > env > 默认，与 bridge 同一入口）
                 comfy_offline_grace_ms: effectiveComfyOfflineGraceMs(engine.settings),
                 comfy_offline_poll_ms: effectiveComfyOfflinePollMs(engine.settings),
+                // 统计页一次最多扫描的生成日志条数（runtime_settings > env > 默认）
+                stats_max_scan_logs: effectiveStatsMaxScan(engine.settings),
             });
         }
 
@@ -577,6 +654,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 throw new HttpError(400, "请求体必须是 JSON 对象");
             }
         };
+        // /v1/* 请求里的 styleRecipeId 要按当前 engine 的设置查配方，先绑一次。
+        bindStyleRecipeStore(engine.settings);
         const apiResult = await handleControlApi(engine, method, path, url, readJsonBody);
         if (apiResult) {
             if ("body" in apiResult) return send(res, apiResult.status, apiResult.body);
@@ -691,7 +770,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     model: detail.name,
                     workflow: detail.workflow ? detail.name : detail.name,
                     values,
-                    ...paramReportFields(mapped.report),
+                    ...paramReportFields(mapped.report, mapped.values),
                     ...llmReportOf(prefetch.report),
                 });
             }
@@ -714,12 +793,18 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 }
                 const mockTaskId = `mock-${crypto.randomUUID()}`;
                 recordMock(engine, { kind: "image", path, model: detail.name, taskId: mockTaskId, bytes, prompt: typeof json.prompt === "string" ? json.prompt : null }, `size=${imageSize.width}x${imageSize.height}`);
+                const rawMockSeed = Number(json.seed);
+                // mock 不经过执行器：-1 随机哨兵就地解掉，固定 seed 原样回传。
+                const mockSeed = Number.isFinite(rawMockSeed) && rawMockSeed >= 0
+                    ? Math.floor(rawMockSeed)
+                    : Math.floor(Math.random() * 1125899906842624);
                 return send(res, 200, {
                     created: Math.floor(Date.now() / 1000),
                     data,
                     task_id: mockTaskId,
                     mock: true,
-                    ...paramReportFields(mapped.report),
+                    seed: mockSeed,
+                    ...paramReportFields(mapped.report, mapped.values),
                 });
             }
             // OpenAI 的 n = 要几张图：一张图不够就再跑一次（同参数），上限 4 次避免一次请求打满显卡。
@@ -750,11 +835,19 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 if (!bytes) throw new HttpError(502, "产物不在媒体库，无法返回 b64_json");
                 data.push({ b64_json: bytes.toString("base64"), revised_prompt: typeof json.prompt === "string" ? json.prompt : null });
             }
+            // seed 回执取第一轮的 task.result（n>1 时再跑的轮次不覆盖）；-1 随机哨兵绝不外泄。
+            const resultSeed = (task.result as { seed?: unknown } | null)?.seed;
+            const rawSeed = json.seed === undefined || json.seed === null ? NaN : Number(json.seed);
+            const imageSeed = typeof resultSeed === "number" && Number.isFinite(resultSeed)
+                ? resultSeed
+                : (Number.isFinite(rawSeed) && rawSeed >= 0 ? Math.floor(rawSeed) : undefined);
+            console.log(`[gateway] image model=${detail.name} task=${task.id} n=${picked.length} seed=${imageSeed ?? "-"}`);
             return send(res, 200, {
                 created: Math.floor(Date.now() / 1000),
                 data,
                 task_id: task.id,
-                ...paramReportFields(mapped.report),
+                ...(imageSeed !== undefined ? { seed: imageSeed } : {}),
+                ...paramReportFields(mapped.report, mapped.values),
                 ...llmReportOf(prefetch.report),
             });
         }
@@ -770,7 +863,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (json.dry_run === true) {
                 return send(res, 200, {
                     object: "params_preview", model: detail.name, values: prefetch.values,
-                    ...paramReportFields(mapped.report), ...llmReportOf(prefetch.report),
+                    ...paramReportFields(mapped.report, mapped.values), ...llmReportOf(prefetch.report),
                 });
             }
             // 调试模式：造一个已完成的任务，GET /v1/videos/{id} 与 /content 都能正常读到假产物
@@ -790,7 +883,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     size: typeof json.size === "string" ? json.size : null,
                     created_at: Math.floor(Date.now() / 1000),
                     mock: true,
-                    ...paramReportFields(mapped.report),
+                    ...paramReportFields(mapped.report, mapped.values),
                 });
             }
             const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
@@ -801,8 +894,27 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 seconds: typeof json.seconds === "string" || typeof json.seconds === "number" ? String(json.seconds) : null,
                 size: typeof json.size === "string" ? json.size : null,
                 created_at: Math.floor(Date.now() / 1000),
-                ...paramReportFields(mapped.report),
+                ...paramReportFields(mapped.report, mapped.values),
             });
+        }
+
+        // 视频实时预览：返回当前帧的原始字节，客户端可直接 <img>/<video src>，不必解析轮询里的 base64。
+        const videoPreviewMatch = /^\/v1\/videos\/([^/]+)\/preview$/.exec(path);
+        if (videoPreviewMatch && method === "GET") {
+            const id = decodeURIComponent(videoPreviewMatch[1]);
+            if (!engine.tasks.get(id)) throw new HttpError(404, "任务不存在", { code: "video_not_found" });
+            const frame = livePreviewOf(engine, id);
+            if (!frame) throw new HttpError(404, "当前没有可用的预览帧", { code: "preview_not_ready" });
+            const decoded = decodePreviewFrame(frame);
+            if (!decoded) throw new HttpError(502, "预览帧格式非法", { code: "preview_invalid" });
+            const origin = String(req.headers.origin ?? "");
+            res.writeHead(200, {
+                "content-type": decoded.mime,
+                "content-length": String(decoded.bytes.length),
+                "cache-control": "no-store",
+                ...(origin ? { "access-control-allow-origin": origin, "access-control-allow-credentials": "true", vary: "Origin" } : {}),
+            });
+            return res.end(decoded.bytes);
         }
 
         const videoMatch = /^\/v1\/videos\/([^/]+)(\/content)?$/.exec(path);
@@ -842,6 +954,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 completed_at: task.status === "succeeded" ? Math.floor(new Date(task.updatedAt ?? task.createdAt).getTime() / 1000) : null,
                 urls: media.map((item) => item.url),
                 media,
+                ...(previewRefOf(engine, task.id, baseUrlOf(req)) ?? {}),
+                ...(task.status === "succeeded" && posterUrlOf(media, baseUrlOf(req)) ? { poster_url: posterUrlOf(media, baseUrlOf(req)) } : {}),
             });
         }
 
@@ -978,7 +1092,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (json.dry_run === true) {
                 return send(res, 200, {
                     object: "params_preview", model: detail.name, values: prefetch.values,
-                    ...paramReportFields(mapped.report), ...llmReportOf(prefetch.report),
+                    ...paramReportFields(mapped.report, mapped.values), ...llmReportOf(prefetch.report),
                 });
             }
             if (isMocked(engine)) {
@@ -1035,6 +1149,14 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 if (!task) throw new HttpError(404, "任务不存在");
                 const cancelled = engine.tasks.cancel(id);
                 engine.bridge.cancel(id);
+                // 长片分段父任务本身不直接提交 ComfyUI：取消要落到它名下的分段子任务上。
+                for (const status of ["running", "queued"] as const) {
+                    for (const child of engine.tasks.list({ status })) {
+                        if (!child.id.startsWith(`${id}-seg`)) continue;
+                        engine.tasks.cancel(child.id);
+                        engine.bridge.cancel(child.id);
+                    }
+                }
                 return send(res, 200, { id: cancelled.id, status: cancelled.status });
             }
             if (method === "GET") {

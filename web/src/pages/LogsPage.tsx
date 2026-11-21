@@ -90,6 +90,34 @@ function isAudio(output: OutputLike) {
     return /audio|(wav|mp3|flac|m4a|ogg)/i.test(`${output.storageKey ?? ""}${output.url}${output.name ?? ""}`);
 }
 
+/** 输入参考图：按文件名读本地 ComfyUI input 原件；不在了就显示「丢失」。 */
+function InputRefPreview({ refItem, index }: { refItem: { type?: string; name?: string; file?: string; storageKey?: string }; index: number }) {
+    const [lost, setLost] = useState(false);
+    const label = refItem.name || `输入 ${index + 1}`;
+    const href = refItem.file
+        ? `/api/logs/input-image?file=${encodeURIComponent(refItem.file)}`
+        : refItem.storageKey ? mediaUrl(`/media/${refItem.storageKey}`) : "";
+    if (!href || lost) {
+        return (
+            <div className="log-thumb log-thumb-lost" title={`${label}：本地文件已丢失`}>
+                <span>丢失</span>
+                <small>{label}</small>
+            </div>
+        );
+    }
+    const isAudio = /\.wav$|\.mp3$|\.flac$|\.m4a$/i.test(refItem.file || "");
+    if (isAudio) {
+        return (
+            <a className="log-thumb log-thumb-audio" href={href} target="_blank" rel="noreferrer" title={label}>♪</a>
+        );
+    }
+    return (
+        <a href={href} target="_blank" rel="noreferrer" title={`${label}（本地原件）`}>
+            <img className="log-thumb" src={href} alt={label} loading="lazy" onError={() => setLost(true)} />
+        </a>
+    );
+}
+
 /** 视频缩略图：先试服务端首帧 PNG，404/抽帧失败再退回 <video> 元数据首帧。 */
 function VideoThumb({ href, className, label }: { href: string; className: string; label: string }) {
     const [failed, setFailed] = useState(false);
@@ -440,13 +468,29 @@ export function LogsPage() {
                         {
                             title: "工作流 / 模型",
                             dataIndex: "model",
-                            ellipsis: true,
+                            width: 210,
                             render: (value: string | null, row) => {
-                                const name = value ?? row.workflow ?? "—";
+                                const model = value ?? "—";
+                                const workflow = row.workflow ?? null;
+                                // omni 模型下 model 是「全能图片模型P」，真实的路由结果在 workflow 里——
+                                // 只显示 model 会把「这条到底路由到哪个工作流」藏掉，这里把它显式露出来。
+                                const showWorkflow = workflow && workflow !== model;
+                                const shortWorkflow = showWorkflow
+                                    ? String(workflow).replace(/^custom\//, "").replace(/\.json$/, "")
+                                    : null;
                                 return (
-                                    <Tooltip title={name}>
-                                        <span className="mono-inline">{name}</span>
-                                    </Tooltip>
+                                    <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                                        <Tooltip title={model}>
+                                            <span className="mono-inline" style={{ fontSize: 12 }}>{model}</span>
+                                        </Tooltip>
+                                        {shortWorkflow ? (
+                                            <Tooltip title={`实际路由工作流：${workflow}`}>
+                                                <Typography.Text type="secondary" style={{ fontSize: 11, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                                    ↳ {shortWorkflow}
+                                                </Typography.Text>
+                                            </Tooltip>
+                                        ) : null}
+                                    </div>
                                 );
                             },
                         },
@@ -558,6 +602,17 @@ export function LogsPage() {
                                 {(opened.outputs ?? []).map((output, index) => (
                                     <OutputPreview key={index} output={output} index={index} className="drawer-output" />
                                 ))}
+                            </div>
+                        ) : null}
+
+                        {(opened.references ?? []).length ? (
+                            <div>
+                                <Typography.Text type="secondary">输入参考图（本地原件，文件已清理则标「丢失」）</Typography.Text>
+                                <div className="drawer-outputs" style={{ marginTop: 4 }}>
+                                    {(opened.references ?? []).map((refItem, index) => (
+                                        <InputRefPreview key={index} refItem={refItem} index={index} />
+                                    ))}
+                                </div>
                             </div>
                         ) : null}
 

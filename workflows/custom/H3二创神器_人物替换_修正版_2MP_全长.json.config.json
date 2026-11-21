@@ -1,18 +1,28 @@
 {
- "title": "H3二创神器_人物替换_修正版_2MP_全长",
- "backend": "",
- "operation": "",
- "description": "",
- "fields": [
-  {
-   "id": "std_prompt",
-   "node": "138",
-   "input": "value",
-   "name": "提示词",
-   "type": "text",
-   "role": "prompt"
+  "title": "H3二创神器_人物替换_修正版_2MP_全长",
+  "backend": "",
+  "operation": "",
+  "description": "",
+  "fields": [
+    {
+      "id": "std_prompt",
+      "node": "138",
+      "input": "value",
+      "name": "提示词",
+      "type": "text",
+      "role": "prompt"
+    }
+  ],
+  "mediaInputs": {},
+  "miniCards": {},
+  "previewNodeId": "",
+  "durationTarget": null,
+  "llm": {
+    "enabled": true,
+    "model": "opencode-go::deepseek-v4.1-flash",
+    "promptFormat": "ref2va",
+    "maxOutputTokens": 6000,
+    "timeoutMs": 60000,
+    "reasoningEffort": "off"
   }
- ],
- "mediaInputs": {},
- "miniCards": {}
 }

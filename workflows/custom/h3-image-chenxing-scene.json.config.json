@@ -1,8 +1,8 @@
 {
-  "title": "H3图像·尘星场景（OLDX skill LLM 解析）",
+  "title": "H3图像·尘星增强 + OLDX场景美学（OLDX skill LLM 解析）",
   "backend": "",
   "operation": "",
-  "description": "MiniMax H3 Image INT8 文生图 + KOOK 尘星场景美化 LoRA；提示词由 OLDX Scene 规则前置解析生成",
+  "description": "MiniMax H3 Image INT8 文生图 + 尘星增强 LoRA + OLDX 场景美学 LoRA；提示词由 OLDX Scene 规则前置解析生成",
   "fields": [
     {
       "id": "prompt",
@@ -60,12 +60,23 @@
       "id": "f_lora_chenxing",
       "node": "27",
       "input": "strength_model",
-      "name": "尘星",
+      "name": "尘星增强",
       "type": "slider",
       "min": 0,
       "max": 1,
       "step": 0.05,
-      "default": 0.8
+      "default": 0.4
+    },
+    {
+      "id": "f_lora_scene",
+      "node": "37",
+      "input": "strength_model",
+      "name": "OLDX 场景美学",
+      "type": "slider",
+      "min": 0,
+      "max": 1,
+      "step": 0.05,
+      "default": 1
     }
   ],
   "mediaInputs": {},

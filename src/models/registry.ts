@@ -29,15 +29,28 @@ export type OmniCandidate = {
     minImages?: number;
 };
 
+/** 全能模型的解析用例：切解析模型后逐条跑，看是否仍路由到期望工作流。 */
+export type OmniTestCase = {
+    id: string;
+    prompt: string;
+    scenario: InputScenario;
+    /** 期望命中的工作流名；留空只记录实际结果，不判通过。 */
+    expected: string;
+};
+
 export type OmniConfig = {
     enabled: boolean;
     /** LLM 解析时用的模型；空=跟随全局默认解析模型。 */
     model?: string;
     /** 给 LLM 的索引提示词：可从一键分析生成，也可手改。 */
     indexPrompt: string;
+    /** 该全能模型解析/路由时用的思考等级（off/minimal/low/medium/high）；留空跟随全局解析设置。 */
+    reasoningEffort?: string;
     candidates: OmniCandidate[];
     /** 各入参场景（text/single/multi）的默认工作流；留空回落到 model.routing。 */
     defaultByScenario?: Partial<Record<InputScenario, string>>;
+    /** 解析回归用例，随模型配置持久化。 */
+    testCases?: OmniTestCase[];
 };
 
 /** 场景路由里"这个场景不支持"的哨兵值，与画布 `WORKFLOW_ROUTE_UNSUPPORTED` 同义。 */
@@ -102,10 +115,20 @@ function asOmni(value: unknown): OmniConfig | undefined {
         enabled: Boolean(record.enabled),
         ...(typeof record.model === "string" && record.model ? { model: record.model } : {}),
         indexPrompt: String(record.indexPrompt ?? ""),
+        ...(typeof record.reasoningEffort === "string" && record.reasoningEffort ? { reasoningEffort: record.reasoningEffort } : {}),
         candidates,
         ...(record.defaultByScenario && typeof record.defaultByScenario === "object"
             ? { defaultByScenario: record.defaultByScenario as OmniConfig["defaultByScenario"] }
             : {}),
+        ...(Array.isArray(record.testCases) ? {
+            testCases: record.testCases.flatMap((item, index) => {
+                const row = item as Record<string, unknown>;
+                const prompt = String(row.prompt ?? "").trim();
+                if (!prompt) return [];
+                const scenario = ["text", "single", "multi"].includes(String(row.scenario)) ? String(row.scenario) as InputScenario : "text";
+                return [{ id: typeof row.id === "string" && row.id ? row.id : `case-${index + 1}`, prompt, scenario, expected: String(row.expected ?? "") }];
+            }),
+        } : {}),
     };
 }
 

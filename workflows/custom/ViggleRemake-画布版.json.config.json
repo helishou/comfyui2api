@@ -1,30 +1,40 @@
 {
- "title": "Viggle Remake 人物替换（画布版）",
- "backend": "comfyui",
- "operation": "video",
- "description": "API 版 Viggle Remake：源视频在 AD-素材准备节点内定时长/分段（24fps，17n+5 帧），参考图与提示词由画布参数传入。",
- "fields": [
-  {
-   "id": "prompt",
-   "node": "11",
-   "input": "prompt",
-   "name": "提示词（六段式英文）",
-   "type": "text",
-   "required": true,
-   "isPrompt": true,
-   "default": "",
-   "role": "prompt"
-  },
-  {
-   "id": "reference_image",
-   "node": "20",
-   "input": "image",
-   "name": "参考图（人物）",
-   "type": "image",
-   "required": true,
-   "role": "input_image"
+  "title": "Viggle Remake 人物替换（画布版）",
+  "backend": "comfyui",
+  "operation": "video",
+  "description": "API 版 Viggle Remake：源视频在 AD-素材准备节点内定时长/分段（24fps，17n+5 帧），参考图与提示词由画布参数传入。",
+  "fields": [
+    {
+      "id": "prompt",
+      "node": "11",
+      "input": "prompt",
+      "name": "提示词（六段式英文）",
+      "type": "text",
+      "required": true,
+      "isPrompt": true,
+      "default": "",
+      "role": "prompt"
+    },
+    {
+      "id": "reference_image",
+      "node": "20",
+      "input": "image",
+      "name": "参考图（人物）",
+      "type": "image",
+      "required": true,
+      "role": "input_image"
+    }
+  ],
+  "mediaInputs": {},
+  "miniCards": {},
+  "previewNodeId": "",
+  "durationTarget": null,
+  "llm": {
+    "enabled": true,
+    "model": "opencode-go::deepseek-v4.1-flash",
+    "promptFormat": "ref2va",
+    "maxOutputTokens": 6000,
+    "timeoutMs": 60000,
+    "reasoningEffort": "off"
   }
- ],
- "mediaInputs": {},
- "miniCards": {}
 }

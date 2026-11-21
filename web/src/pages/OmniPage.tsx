@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, App as AntApp, Button, Card, Input, Select, Space, Switch, Table, Tag, Typography } from "antd";
 import { DeleteOutlined, PlusOutlined, ThunderboltOutlined } from "@ant-design/icons";
 
-import { api, type EngineModel, type InputScenario, type ModelCapability, type OmniCandidate, type OmniConfig, type WorkflowSummary } from "../api";
+import { api, type EngineModel, type InputScenario, type ModelCapability, type OmniCandidate, type OmniConfig, type OmniTestCase, type WorkflowSummary } from "../api";
 import { OperationProgress, type OperationEvent } from "../components/OperationProgress";
 
 const SCENARIOS: Array<{ value: InputScenario; label: string }> = [
@@ -17,26 +17,40 @@ type Draft = {
     capability?: ModelCapability;
     enabled: boolean;
     model: string;
+    /** 留空 = 跟随全局解析设置 */
+    reasoningEffort: string;
     indexPrompt: string;
     candidates: OmniCandidate[];
     defaults: Partial<Record<InputScenario, string>>;
+    testCases: OmniTestCase[];
 };
 
 function emptyDraft(): Draft {
-    return { name: "", enabled: true, model: "", indexPrompt: "", candidates: [], defaults: {} };
+    return { name: "", enabled: true, model: "", reasoningEffort: "", indexPrompt: "", candidates: [], defaults: {}, testCases: [] };
 }
 
-function draftFromModel(model: EngineModel): Draft {
+/**
+ * 候选列表 = 引擎当前工作流（现场派生）+ 用户保存的覆盖（触发词/勾选/理由）。
+ * 新加的工作流无需手动切换「模型用途」即自动入列，用户改过的项原样保留。
+ */
+function draftFromModel(model: EngineModel, workflows: WorkflowSummary[]): Draft {
     const omni = model.omni;
+    const capability = model.capability ?? model.capability_resolved;
+    const names = capability
+        ? workflows.filter((item) => item.capability === capability).map((item) => item.name)
+        : workflows.map((item) => item.name);
+    const saved = new Map((omni?.candidates ?? []).map((item) => [item.workflow, item]));
     return {
         id: model.id,
         name: model.name,
-        capability: model.capability ?? model.capability_resolved,
+        capability,
         enabled: Boolean(omni?.enabled),
         model: omni?.model ?? "",
+        reasoningEffort: omni?.reasoningEffort ?? "",
         indexPrompt: omni?.indexPrompt ?? "",
-        candidates: omni?.candidates ?? [],
+        candidates: names.map((name) => saved.get(name) ?? { workflow: name, triggers: [], enabled: true }),
         defaults: omni?.defaultByScenario ?? model.routing ?? {},
+        testCases: (omni?.testCases ?? []).map((item, index) => ({ ...item, id: item.id || `case-${index + 1}` })),
     };
 }
 
@@ -54,11 +68,21 @@ export function OmniPage() {
     const [routeScenario, setRouteScenario] = useState<InputScenario>("text");
     const [routing, setRouting] = useState(false);
     const [routeResult, setRouteResult] = useState<{ workflow: string | null; matchedTriggers: string[]; reason: string; llm: { model: string; ms: number; error?: string } } | null>(null);
+    // 解析用例的跑批结果（按用例 id 对应；切换解析模型/候选后清空，避免看着旧结果）
+    type CaseResult = { workflow: string | null; matchedTriggers: string[]; reason: string; ms: number; model: string; error?: string; ok: boolean; expected: string };
+    const [caseResults, setCaseResults] = useState<Record<string, CaseResult>>({});
+    const [runningCases, setRunningCases] = useState(false);
+    const caseSummary = useMemo(() => {
+        const judged = draft.testCases.filter((item) => item.expected.trim() && caseResults[item.id]);
+        const passed = judged.filter((item) => caseResults[item.id].ok).length;
+        return { judged: judged.length, passed, recorded: Object.keys(caseResults).length };
+    }, [draft.testCases, caseResults]);
     const [saving, setSaving] = useState(false);
     // 内置提示词模板的可编辑覆盖（空=用引擎内置默认）
     const [tplAnalyze, setTplAnalyze] = useState("");
     const [tplIndex, setTplIndex] = useState("");
     const [tplRoute, setTplRoute] = useState("");
+    const [tplDefault, setTplDefault] = useState({ analyze: "", index: "", route: "" });
     const [savingTpl, setSavingTpl] = useState(false);
     const [operation, setOperation] = useState<{
         open: boolean;
@@ -97,9 +121,12 @@ export function OmniPage() {
                 setModels(modelResult.data.filter((item) => item.origin === "omni" || item.omni));
                 setWorkflows(workflowResult.data);
                 setLlmModels(llmResult.models);
-                setTplAnalyze(llmResult.settings.omniAnalyzePrompt ?? "");
-                setTplIndex(llmResult.settings.omniIndexPrompt ?? "");
-                setTplRoute(llmResult.settings.omniRoutePrompt ?? "");
+                const defaults = llmResult.defaults ?? { analyze: "", index: "", route: "" };
+                setTplDefault(defaults);
+                // 没设覆盖时显示引擎内置默认原文，让用户看得见、也能基于它改。
+                setTplAnalyze(llmResult.settings.omniAnalyzePrompt || defaults.analyze);
+                setTplIndex(llmResult.settings.omniIndexPrompt || defaults.index);
+                setTplRoute(llmResult.settings.omniRoutePrompt || defaults.route);
             })
             .catch((error: Error) => message.error(error.message));
     }, [message]);
@@ -134,6 +161,7 @@ export function OmniPage() {
     };
 
     const pick = (model: EngineModel | null) => {
+        setCaseResults({});
         if (!model) {
             setDraft({
                 ...emptyDraft(),
@@ -141,14 +169,17 @@ export function OmniPage() {
                 defaults: { text: workflowNames[0], single: workflowNames[0], multi: workflowNames[0] },
             });
         } else {
-            setDraft(draftFromModel(model));
+            setDraft(draftFromModel(model, workflows));
         }
         setAnalysis(null);
         setRouteResult(null);
         setCandidateQuery("");
     };
 
-    const patch = (value: Partial<Draft>) => setDraft((current) => ({ ...current, ...value }));
+    const patch = (value: Partial<Draft>) => {
+        if ("model" in value || "reasoningEffort" in value || "candidates" in value || "capability" in value) setCaseResults({});
+        setDraft((current) => ({ ...current, ...value }));
+    };
 
     const patchCandidate = (workflow: string, value: Partial<OmniCandidate>) => {
         setDraft((current) => ({
@@ -171,6 +202,7 @@ export function OmniPage() {
                 ...(draft.capability ? { capability: draft.capability } : {}),
                 ...(hint.trim() ? { hint: hint.trim() } : {}),
                 ...(draft.model ? { model: draft.model } : {}),
+                ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
             });
             const byWorkflow = new Map(result.recommendations.map((item) => [item.workflow, item]));
             setDraft((current) => ({
@@ -216,13 +248,119 @@ export function OmniPage() {
                 prompt: routePrompt.trim(),
                 scenario: routeScenario,
                 candidates: draft.candidates,
-                indexPrompt: draft.indexPrompt,
                 ...(draft.model ? { model: draft.model } : {}),
+                ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
             }));
         } catch (error) {
             message.error(error instanceof Error ? error.message : String(error));
         } finally {
             setRouting(false);
+        }
+    };
+
+    const addCase = (fromTrial: boolean) => {
+        if (fromTrial && !routePrompt.trim()) {
+            message.warning("先在「试跑索引」写一句提示词");
+            return;
+        }
+        const next: OmniTestCase = {
+            id: `case-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            prompt: fromTrial ? routePrompt.trim() : "",
+            scenario: fromTrial ? routeScenario : "text",
+            expected: "",
+        };
+        patch({ testCases: [...draft.testCases, next] });
+    };
+
+    const updateCase = (id: string, value: Partial<OmniTestCase>) => {
+        setCaseResults((current) => {
+            if (!current[id]) return current;
+            const next = { ...current };
+            delete next[id];
+            return next;
+        });
+        setDraft((current) => ({
+            ...current,
+            testCases: current.testCases.map((item) => (item.id === id ? { ...item, ...value } : item)),
+        }));
+    };
+
+    const deleteCase = (id: string) => {
+        setCaseResults((current) => {
+            if (!current[id]) return current;
+            const next = { ...current };
+            delete next[id];
+            return next;
+        });
+        patch({ testCases: draft.testCases.filter((item) => item.id !== id) });
+    };
+
+    const runCases = async () => {
+        const cases = draft.testCases.filter((item) => item.prompt.trim());
+        if (!cases.length) {
+            message.warning("先添加至少一条解析用例（写一句用户提示词）");
+            return;
+        }
+        if (!draft.candidates.some((item) => item.enabled)) {
+            message.warning("至少勾选一个候选工作流");
+            return;
+        }
+        const judged = cases.filter((item) => item.expected.trim());
+        setRunningCases(true);
+        setCaseResults({});
+        startOperation("解析用例回归", `${cases.length} 条用例 · ${draft.model || "全局默认模型"}${draft.reasoningEffort ? ` · 思考 ${draft.reasoningEffort}` : ""}`, [
+            { label: "开始", message: `用当前解析模型逐条路由${judged.length ? `，其中 ${judged.length} 条有期望工作流` : "（全部只记录实际结果）"}`, at: Date.now() },
+        ]);
+        const results: Record<string, CaseResult> = {};
+        try {
+            for (const [index, item] of cases.entries()) {
+                const result = await api.routeOmni({
+                    prompt: item.prompt.trim(),
+                    scenario: item.scenario,
+                    candidates: draft.candidates,
+                    ...(draft.model ? { model: draft.model } : {}),
+                    ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
+                });
+                const expected = item.expected.trim();
+                results[item.id] = {
+                    ...result.llm,
+                    workflow: result.workflow,
+                    matchedTriggers: result.matchedTriggers,
+                    reason: result.reason,
+                    expected,
+                    ok: expected ? result.workflow === expected : true,
+                };
+                setCaseResults({ ...results });
+                setOperation((current) => current ? {
+                    ...current,
+                    percent: Math.round(((index + 1) / cases.length) * 100),
+                    events: [...current.events, {
+                        label: `用例 ${index + 1}`,
+                        message: `${item.prompt.trim().slice(0, 30)} → ${result.workflow ? titleOf(result.workflow) : "未命中"}${expected ? (result.workflow === expected ? " ✅" : ` ❌ 期望 ${titleOf(expected)}`) : ""}${result.llm.error ? ` · ${result.llm.error}` : ""}`,
+                        at: Date.now(),
+                        tone: result.llm.error ? "error" : (expected && result.workflow !== expected ? "error" : "success"),
+                    }],
+                } : current);
+            }
+            const passed = judged.length ? judged.filter((item) => results[item.id]?.ok).length : 0;
+            const allOk = judged.length > 0 && passed === judged.length;
+            finishOperation(allOk ? "success" : "error", {
+                label: "用例跑完",
+                message: judged.length
+                    ? `通过 ${passed}/${judged.length}${cases.length > judged.length ? `，另 ${cases.length - judged.length} 条仅记录` : ""}`
+                    : `已记录 ${cases.length} 条实际结果（未设期望）`,
+                at: Date.now(),
+                tone: allOk ? "success" : "error",
+            });
+            if (!judged.length) message.info("用例跑完了：都没设期望工作流，只记录了实际路由结果");
+            else if (allOk) message.success(`解析用例：通过 ${passed}/${judged.length}`);
+            else message.warning(`解析用例：通过 ${passed}/${judged.length}`);
+        } catch (error) {
+            const text = error instanceof Error ? error.message : String(error);
+            finishOperation("error", { label: "用例中断", message: text, at: Date.now(), tone: "error" });
+            message.error(text);
+        } finally {
+            setRunningCases(false);
         }
     };
 
@@ -240,9 +378,11 @@ export function OmniPage() {
         const omni: OmniConfig = {
             enabled: draft.enabled,
             ...(draft.model ? { model: draft.model } : {}),
+            ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
             indexPrompt: draft.indexPrompt,
             candidates: draft.candidates,
             defaultByScenario: draft.defaults,
+            testCases: draft.testCases,
         };
         setSaving(true);
         try {
@@ -263,13 +403,15 @@ export function OmniPage() {
     const savePrompts = async () => {
         setSavingTpl(true);
         try {
-            // 空文本传 null = 清空覆盖、恢复引擎内置默认模板。
+            // 与内置默认完全相同的项传 null = 不写覆盖，将来引擎升级默认仍能自动跟进。
+            const override = (value: string, fallback: string) =>
+                value.trim() === fallback.trim() ? null : (value.trim() || null);
             await api.saveLlmSettings({
-                omniAnalyzePrompt: tplAnalyze.trim() || null,
-                omniIndexPrompt: tplIndex.trim() || null,
-                omniRoutePrompt: tplRoute.trim() || null,
+                omniAnalyzePrompt: override(tplAnalyze, tplDefault.analyze),
+                omniIndexPrompt: override(tplIndex, tplDefault.index),
+                omniRoutePrompt: override(tplRoute, tplDefault.route),
             });
-            message.success("提示词模板已保存；留空的项恢复内置默认");
+            message.success("提示词模板已保存；与内置默认相同的项不写入覆盖");
         } catch (error) {
             message.error(error instanceof Error ? error.message : String(error));
         } finally {
@@ -286,7 +428,11 @@ export function OmniPage() {
             || item.triggers.some((trigger) => trigger.toLowerCase().includes(query)),
         );
     }, [candidateQuery, draft.candidates, titleOf]);
-    const enabledCandidateCount = draft.candidates.filter((item) => item.enabled).length;
+    const enabledWorkflowNames = useMemo(
+        () => draft.candidates.filter((item) => item.enabled).map((item) => item.workflow),
+        [draft.candidates],
+    );
+    const enabledCandidateCount = enabledWorkflowNames.length;
     const setAllCandidates = (enabled: boolean) => setDraft((current) => ({
         ...current,
         candidates: current.candidates.map((item) => ({ ...item, enabled })),
@@ -381,6 +527,25 @@ export function OmniPage() {
                                     onChange={(value) => patch({ model: value ?? "" })}
                                     options={llmModels.map((item) => ({ value: item.qualifiedId, label: `${item.id}（${item.channel}）` }))}
                                 />
+                                <Button type="link" size="small" onClick={() => document.getElementById("omni-cases")?.scrollIntoView({ behavior: "smooth", block: "center" })}>编辑 / 跑解析用例 ↓</Button>
+                            </Space>
+                            <Space wrap>
+                                <Typography.Text style={{ width: 70 }}>思考等级</Typography.Text>
+                                <Select
+                                    allowClear
+                                    style={{ width: 220 }}
+                                    placeholder="跟随全局解析设置"
+                                    value={draft.reasoningEffort || undefined}
+                                    onChange={(value) => patch({ reasoningEffort: value ?? "" })}
+                                    options={[
+                                        { value: "off", label: "关闭思考（off）" },
+                                        { value: "minimal", label: "minimal" },
+                                        { value: "low", label: "low" },
+                                        { value: "medium", label: "medium" },
+                                        { value: "high", label: "high" },
+                                    ]}
+                                />
+                                <Typography.Text type="secondary" style={{ fontSize: 12 }}>只作用于这个全能模型的索引分析与路由；留空跟随全局解析设置</Typography.Text>
                             </Space>
                             <Space direction="vertical" size={4} style={{ width: "100%" }}>
                                 <Typography.Text>索引提示词（可修改）</Typography.Text>
@@ -443,7 +608,7 @@ export function OmniPage() {
                                         style={{ width: 260 }}
                                         value={draft.defaults[scenario.value] || undefined}
                                         onChange={(value) => patch({ defaults: { ...draft.defaults, [scenario.value]: value ?? undefined } })}
-                                        options={workflowNames.map((name) => ({ value: name, label: titleOf(name) }))}
+                                        options={enabledWorkflowNames.map((name) => ({ value: name, label: titleOf(name) }))}
                                     />
                                 </Space>
                             ))}
@@ -471,22 +636,69 @@ export function OmniPage() {
                         </Space>
                     </Card>
 
-                    <Card size="small" title="内置提示词模板" extra={<Button size="small" type="primary" loading={savingTpl} onClick={savePrompts}>保存模板</Button>}>
+                    <Card id="omni-cases" size="small" title={`解析用例（${draft.testCases.length} 条）`} extra={<Space size={4} wrap>
+                        <Button size="small" icon={<PlusOutlined />} onClick={() => addCase(false)}>添加用例</Button>
+                        <Button size="small" onClick={() => addCase(true)}>从试跑加入</Button>
+                        <Button size="small" type="primary" loading={runningCases} onClick={runCases}>跑全部用例</Button>
+                    </Space>}>
                         <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                            留空即使用引擎内置默认模板。占位符：解析用 {'{{WORKFLOWS}}'}/{'{{HINT}}'}；索引用 {'{{INDEX}}'}/{'{{HINT}}'}；路由用 {'{{CANDIDATES}}'}/{'{{INDEX}}'}/{'{{SCENARIO}}'}。
+                            切换「解析模型」或「思考等级」后直接点「跑全部用例」：用当前草稿里的模型、思考等级和候选清单逐条路由，不需要先保存。设了期望工作流的用例才判通过，没设的只记录实际结果。
+                        </Typography.Text>
+                        {caseSummary.recorded ? (
+                            <Alert style={{ marginTop: 8 }} showIcon
+                                type={caseSummary.judged ? (caseSummary.passed === caseSummary.judged ? "success" : "warning") : "info"}
+                                message={caseSummary.judged
+                                    ? `通过 ${caseSummary.passed}/${caseSummary.judged}${caseSummary.recorded > caseSummary.judged ? `，另 ${caseSummary.recorded - caseSummary.judged} 条仅记录` : ""}`
+                                    : `已记录 ${caseSummary.recorded} 条实际结果（未设期望）`}
+                            />
+                        ) : null}
+                        <div style={{ marginTop: 8 }}>
+                            {draft.testCases.length ? (
+                                <Table
+                                    size="small"
+                                    rowKey="id"
+                                    dataSource={draft.testCases}
+                                    pagination={false}
+                                    scroll={{ x: 980 }}
+                                    columns={[
+                                        { title: "#", width: 44, render: (_: unknown, __: OmniTestCase, i: number) => i + 1 },
+                                        { title: "用户提示词", width: 210, render: (_: unknown, c: OmniTestCase) => <Input.TextArea autoSize={{ minRows: 1, maxRows: 4 }} value={c.prompt} onChange={(e) => updateCase(c.id, { prompt: e.target.value })} placeholder="写一句用户会怎么说话" /> },
+                                        { title: "场景", width: 120, render: (_: unknown, c: OmniTestCase) => <Select size="small" style={{ width: 110 }} value={c.scenario} onChange={(value) => updateCase(c.id, { scenario: value })} options={SCENARIOS} /> },
+                                        { title: "期望工作流", width: 190, render: (_: unknown, c: OmniTestCase) => <Select size="small" allowClear style={{ width: 180 }} placeholder="留空=只记录" value={c.expected || undefined} onChange={(value) => updateCase(c.id, { expected: value ?? "" })} options={enabledWorkflowNames.map((name) => ({ value: name, label: titleOf(name) }))} /> },
+                                        { title: "实际结果", width: 230, render: (_: unknown, c: OmniTestCase) => {
+                                            const result = caseResults[c.id];
+                                            if (!result) return <Typography.Text type="secondary">—</Typography.Text>;
+                                            return <Space direction="vertical" size={0}>
+                                                {c.expected.trim() ? <Tag color={result.ok ? "green" : "red"}>{result.ok ? "通过" : "失败"}</Tag> : <Tag>仅记录</Tag>}
+                                                <Typography.Text style={{ fontSize: 11 }}>{result.workflow ? titleOf(result.workflow) : "未命中"} · {result.ms}ms · {result.model}{result.error ? ` · ${result.error}` : ""}</Typography.Text>
+                                            </Space>;
+                                        } },
+                                        { title: "操作", width: 60, render: (_: unknown, c: OmniTestCase) => <Button type="link" size="small" danger icon={<DeleteOutlined />} onClick={() => deleteCase(c.id)} /> },
+                                    ] as any}
+                                />
+                            ) : <Typography.Text type="secondary">还没有用例，点右上角「添加用例」，或从「试跑索引」把当前提示词加进来。</Typography.Text>}
+                        </div>
+                    </Card>
+
+                    <Card size="small" title="内置提示词模板" extra={<Space size={4}>
+                            <Button size="small" onClick={() => { setTplAnalyze(tplDefault.analyze); setTplIndex(tplDefault.index); setTplRoute(tplDefault.route); }}>恢复内置默认</Button>
+                            <Button size="small" type="primary" loading={savingTpl} onClick={savePrompts}>保存模板</Button>
+                        </Space>}>
+                        <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                            下面是引擎内置默认模板，可直接基于它修改；保存后成为覆盖，想恢复默认点「恢复内置默认」或清空该项后保存。占位符：解析用 {'{{WORKFLOWS}}'}/{'{{HINT}}'}；索引用 {'{{INDEX}}'}/{'{{HINT}}'}；路由用 {'{{CANDIDATES}}'}/{'{{INDEX}}'}/{'{{SCENARIO}}'}。
                         </Typography.Text>
                         <Space direction="vertical" size={6} style={{ width: "100%", marginTop: 8 }}>
                             <div>
                                 <Typography.Text type="secondary">解析模板（一次性通览全部工作流，分配全局唯一的专属触发词）</Typography.Text>
-                                <Input.TextArea rows={6} value={tplAnalyze} onChange={(e) => setTplAnalyze(e.target.value)} placeholder="留空=内置默认" />
+                                <Input.TextArea autoSize={{ minRows: 6, maxRows: 20 }} value={tplAnalyze} onChange={(e) => setTplAnalyze(e.target.value)} placeholder="留空=内置默认" />
                             </div>
                             <div>
                                 <Typography.Text type="secondary">索引模板（把触发词汇总成路由表）</Typography.Text>
-                                <Input.TextArea rows={4} value={tplIndex} onChange={(e) => setTplIndex(e.target.value)} placeholder="留空=内置默认" />
+                                <Input.TextArea autoSize={{ minRows: 4, maxRows: 10 }} value={tplIndex} onChange={(e) => setTplIndex(e.target.value)} placeholder="留空=内置默认" />
                             </div>
                             <div>
                                 <Typography.Text type="secondary">路由模板（运行时按提示词选工作流）</Typography.Text>
-                                <Input.TextArea rows={5} value={tplRoute} onChange={(e) => setTplRoute(e.target.value)} placeholder="留空=内置默认" />
+                                <Input.TextArea autoSize={{ minRows: 5, maxRows: 16 }} value={tplRoute} onChange={(e) => setTplRoute(e.target.value)} placeholder="留空=内置默认" />
                             </div>
                         </Space>
                     </Card>

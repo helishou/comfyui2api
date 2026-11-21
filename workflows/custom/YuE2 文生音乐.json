@@ -1,0 +1,120 @@
+{
+  "15": {
+    "class_type": "CheckpointLoaderSimple",
+    "inputs": {
+      "ckpt_name": "yue2_3b_bf16.safetensors"
+    }
+  },
+  "23": {
+    "class_type": "YuE2GenerateABC",
+    "inputs": {
+      "clip": [
+        "15",
+        1
+      ],
+      "style": "流行抒情, 温柔女声, 简洁编曲",
+      "lyrics": "",
+      "seed": 20261026,
+      "mode": "full",
+      "max_abc_tokens": 8192,
+      "temperature": 0.7,
+      "top_p": 0.9,
+      "top_k": 30,
+      "repetition_penalty": 1.005,
+      "penalty_window": 100
+    }
+  },
+  "40": {
+    "class_type": "SaveText",
+    "inputs": {
+      "text": [
+        "23",
+        0
+      ],
+      "filename_prefix": "yue2_plan",
+      "format": "txt"
+    }
+  },
+  "28": {
+    "class_type": "YuE2GenerateMusic",
+    "inputs": {
+      "clip": [
+        "15",
+        1
+      ],
+      "style": "流行抒情, 温柔女声, 简洁编曲",
+      "lyrics": "",
+      "abc": "",
+      "seed": 20261027,
+      "mode": "full",
+      "max_duration": 30.0,
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 100,
+      "repetition_penalty": 1.2
+    }
+  },
+  "5": {
+    "class_type": "EmptyYuE2LatentAudio",
+    "inputs": {
+      "seconds": [
+        "28",
+        1
+      ],
+      "batch_size": 1
+    }
+  },
+  "8": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "15",
+        0
+      ],
+      "seed": 20261027,
+      "steps": 32,
+      "cfg": 1.0,
+      "sampler_name": "dpm_2",
+      "scheduler": "sgm_uniform",
+      "positive": [
+        "28",
+        0
+      ],
+      "negative": [
+        "28",
+        0
+      ],
+      "latent_image": [
+        "5",
+        0
+      ],
+      "denoise": 1.0
+    }
+  },
+  "17": {
+    "class_type": "VAEDecodeAudioTiled",
+    "inputs": {
+      "samples": [
+        "8",
+        0
+      ],
+      "vae": [
+        "15",
+        2
+      ],
+      "tile_size": 1920,
+      "overlap": 128
+    }
+  },
+  "10": {
+    "class_type": "SaveAudioAdvanced",
+    "inputs": {
+      "audio": [
+        "17",
+        0
+      ],
+      "filename_prefix": "audio/yue2_music",
+      "format": "flac"
+    }
+  }
+}

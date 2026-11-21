@@ -74,13 +74,16 @@
   "mediaInputs": {},
   "miniCards": {},
   "runningHubProfileId": "b93c9290-3a19-4a7c-a813-aa7fe1b8cf4e",
+  "llm": {
+    "enabled": true,
+    "model": "cc-proxy::deepseek/deepseek-v4.1-flash",
+    "instructions": "这是 Qwen 扩图流：用户说扩哪里、扩多少时，把像素数写进对应字段——左扩边=f_1792382160381_tros、上扩边=f_1792382160382_hebl、右扩边=f_1792382160383_m83l、下扩边=f_1792382160384_ofbl，单位像素、0~2048；「四周/四边」四个都填同一数，「左右」只填左右，「上下」只填上下。只填用户明确给出的数字，没给数值就留空，不编造。prompt 只保留画面内容与编辑意图（如移除某物、保留风格），删掉方向、像素数和「扩图/放大」等参数词；不要改用户明确给的内容要求。只输出 JSON。",
+    "timeoutMs": 30000,
+    "reasoningEffort": "off"
+  },
   "outputNodes": [
     "967"
   ],
   "previewNodeId": "",
-  "durationTarget": null,
-  "llm": {
-    "enabled": false,
-    "model": "cc-proxy::deepseek/deepseek-v4.1-flash"
-  }
+  "durationTarget": null
 }

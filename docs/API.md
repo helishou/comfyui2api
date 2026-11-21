@@ -1,0 +1,279 @@
+# comfyui2api 接入文档
+
+给第三方客户端用的协议面说明。引擎把 ComfyUI / RunningHub 工作流包成 OpenAI 兼容接口；**接入只需要本文的 `/v1/*` 与 `/media/*`，不需要知道画布、工作流文件或 ComfyUI 节点**。管理面 (`/api/*`) 是本地运维用的，不属于接入协议。
+
+文中示例来自本机实测（引擎 `:8300`，26 个模型）。
+
+## 1. 连通与鉴权
+
+- 默认监听 `127.0.0.1:8189`（`COMFYUI2API_PORT`）；画布 dev 栈用 `8300`。
+- 启动参数 `serve --token xxx` 或环境变量 `COMFYUI2API_TOKEN` 一旦设置，**所有 `/v1`、`/api`、`/media` 请求都要带令牌**：`Authorization: Bearer xxx` 或 `?token=xxx`。`GET /health` 与控制台静态页面免鉴权。
+- 令牌没设时不要把这个端口暴露到本机之外。
+
+```bash
+curl -s http://127.0.0.1:8300/health
+# {"ok":true,"service":"comfyui2api","comfyui":"http://127.0.0.1:8188",...,"stale":false}
+```
+
+`stale:true` 表示磁盘上的构建比进程新，服务端跑的是旧代码（仅诊断提示）。
+
+## 2. 模型发现
+
+```bash
+curl -s http://127.0.0.1:8300/v1/models
+# {"object":"list","data":[{"id":"2.1","capability":"image","model_type":"image",...}]}
+```
+
+- `id`：提交生成请求时的 `model`。同名跨渠道的文字模型写成 `渠道名::模型名`。
+- `capability` / `model_type`：`image|video|audio|text|workflow`。客户端可按 `model_type` 自动分配协议。
+- `media_inputs`：`{images, videos, audios}` 的槽位声明。带参考图请求前先看这里，槽位为 0 的模型会拒绝图生图请求（`route_unsupported`）。
+- `routing`：按 `text` / `single` / `multi`（参考图张数）分派到不同工作流；`params` 是按场景的字段覆盖。
+- 文字模型默认**不在** `/v1/models` 列出（`text.exposeModels` 默认关），但 `/v1/chat/completions` 仍可用。
+
+详情端点给出这个模型真正能吃的参数，客户端应数据驱动渲染，不要硬编码能力表：
+
+```bash
+curl -s http://127.0.0.1:8300/v1/models/2.1
+# { "id":"custom/2.1文生图-加速开关 (1).json", "parameter_spec":[{ "id":"f_...","name":"输入提示词","type":"text","options":[...],"default":... }],
+#   "standard_params":{"supported":[...],"missing":[...],"roles":{...}}, "media_inputs":{...} }
+```
+
+`id` 含 `/`、空格、中文时整段 URL 编码（`quote(id, safe='')`），详情里的 `id` 是绑定工作流名，和列表里的短名可以不同。**执行时提交的仍是列表里的 `model` 名**。`parameter_spec[].id` 才是 `params{}` 的键，显示名不行。
+
+## 3. 统一调用约定
+
+**参数三层**（优先级从低到高）：
+
+1. 标准参数：`prompt`/`negative_prompt`/`size`/`seed`/`steps`/`cfg_scale`/`seconds`/`fps`/`frames`/`quality`/`style`/`language`/`voice` 等，按字段 `role` 落到节点；`size:"1024x768"` 会优先精确命中，否则折算到比例下拉。
+2. 模型字段：`params: {"<parameter_spec.id>": value}`，同名 input 命中多个节点时全改。
+3. 节点级：`overrides: {"<节点id>.<输入名>": value}`，最精确、跨工作流通用。
+
+未知顶层键（SDK 的 `extra_body` 摊到 body 顶层）也会被当作字段 id / 显示名 / input 名尝试匹配。落不到任何字段的键不报错，在回执里列出。完整角色映射表与参数落图细节见本文第 8 节。
+
+**`dry_run:true` 是参数调试闸门**：四个生成端点都支持，只回映射结果、不烧显卡：
+
+```bash
+curl -s -X POST http://127.0.0.1:8300/v1/images/generations \
+  -H 'content-type: application/json' \
+  -d '{"model":"2.1","prompt":"一只猫","dry_run":true}'
+# {"object":"params_preview","model":"custom/2.1文生图-加速开关 (1).json","workflow":"...",
+#  "values":{"f_1792051098530_tj4x":"一只猫"},
+#  "standard_mapped":[{"param":"prompt","mapped_to":"f_...","note":"输入提示词"}]}
+```
+
+回执键：`params_used` / `params_ignored` / `standard_mapped` / `standard_unsupported`；图片端点的响应体还带 `task_id`，音频端点的 `dry_run` 响应体没有、真跑时在响应头 `x-task-id`。有值时才出现。把 `values` 里的落点核对对了再去掉 `dry_run` 真跑。
+
+## 4. 端点
+
+### 图片：`POST /v1/images/generations`、`POST /v1/images/edits`
+
+JSON body。文生图用 `generations`；带参考图用 `edits`（multipart，`image` 字段重复传多张，按 `media_inputs.images` 声明顺序填槽）。
+
+```json
+{"model":"2.1","prompt":"一只猫","size":"1024x768","seed":42,"n":1,"response_format":"url"}
+```
+
+同步返回，不是轮询：
+
+```json
+{"created":1760000000,"data":[{"url":"http://127.0.0.1:8300/media/output%3A...","revised_prompt":"一只猫"}],"task_id":"..."}
+```
+
+- `response_format:"b64_json"` 时 `data[].b64_json` 给 base64 原文。
+- `n` 最多 4：引擎一次执行出一张，多张就重复跑；超过 4 直接 400。
+- 带图请求先确认模型 `media_inputs.images` 有槽位，否则 400 `route_unsupported`。
+
+### 视频：`POST /v1/videos` → `GET /v1/videos/{id}` → `GET /v1/videos/{id}/content`
+
+`POST` 返回 **202**：`{"id":"<taskId>","object":"video","status":"queued",...}`。轮询详情：
+
+```json
+{"id":"...","object":"video","status":"completed","progress":1,"model":"...","urls":["http://.../media/..."],"media":[{"url":"...","storage_key":"...","mime_type":"video/mp4","filename":"..."}]}
+```
+
+`status` 是 OpenAI 词表 `queued / in_progress / completed / failed`（引擎内部 `running/succeeded/cancelled` 已被转换）。完成后 `GET /v1/videos/{id}/content` 回视频字节；未完成回 409 `video_not_ready`。
+
+参考素材与 `seconds`/`size`/`seed` 等参数同图片端点；工作流时长以 `durationTarget` 配置为准，不吃工作流默认帧数。
+
+**视频预览**（生成过程中看当前采样帧，不必等成片）：
+
+- `GET /v1/videos/{id}` 在预览帧存在时带 `preview_url` 和 `preview: {mime, step, total, source?, url}`。`source=step` 是 KJ 逐帧桥，`source=node` 是工作流里 `PreviewImage` 节点的完成帧（图里恰好一个预览节点时自动识别，多个或没有就无预览）。轮询里**不含** base64，避免每次拉几 MB。
+- `GET /v1/videos/{id}/preview` 回当前帧原始字节，`content-type` 按帧自身（`image/jpeg` / `image/webp` / `video/mp4` 都可能），`cache-control: no-store`；直接给 `<img>` / `<video src>` 用即可。无帧时 404 `preview_not_ready`，任务不存在 404 `video_not_found`，坏帧 502 `preview_invalid`。
+- 该端点按请求 `Origin` 回显 CORS 头，浏览器跨域 fetch 也能取；鉴权仍按全局 token（`?token=` 或 Bearer）。
+- 预览帧只在任务运行期间保留（内存、约 2 分钟 TTL），任务终态清除；错过了就看完成后的 `poster_url`——`GET /media/{storageKey}/poster` 是成品首帧 PNG（ffmpeg 抽帧，失败回 404）。
+
+### 音频：`POST /v1/audio/speech`
+
+同步回**音频字节**（不是 JSON），头里带 `x-task-id`、`x-params-used`、`x-params-ignored`；`content-type` 由产物决定。
+
+### 文字：`POST /v1/chat/completions`
+
+OpenAI 兼容上游原样转发，`stream:true` 走 SSE，以 `data: [DONE]` 结束。客户端可带 `reasoning_effort` / `reasoning` / `thinking` 控制思考等级；引擎按渠道配置的写法转换，上游 401/403 折成 **502**，不会把你自己的 key 误报成错的。
+
+### 任务与媒体
+
+- `GET /v1/tasks/{id}`：`{id,status,progress,model,error,media[],created_at,updated_at}`（内部状态词表）。
+- `POST /v1/tasks/{id}/cancel`：取消任务（多段任务会取消其子任务）。
+- `GET /media/{storageKey}`：产物字节。storageKey 含 `/`、`:`、中文时整段编码。带 `Origin` 时会回显 CORS 头；`GET /media/{key}/poster` 是视频首帧 PNG。
+- `GET /v1/events`：SSE 事件流，含 `after` 游标，可用来代替轮询。
+
+## 5. 错误、降级与超时
+
+错误统一形状：
+
+```json
+{"error":{"message":"模型不存在：xxx","type":"invalid_request_error","code":"model_not_found"}}
+```
+
+常见 `code`：`model_required`、`model_not_found`、`route_unsupported`（图生图模型没带参考图，400）、`n_too_large`、`video_not_found`、`video_not_ready`、`preview_not_ready`、`preview_invalid`、`upstream_error` / `upstream_unreachable`（502）、`workflow_missing`（404）。鉴权失败回 401。
+
+**LLM 前置解析失败不阻断生图**：工作流开了前置解析时，解析出错（没模型/超时/坏 JSON）会退回「原样提示词 + 空参数」，图照出；全能模型路由失败退回场景默认工作流。错误原因写在响应的 `llm.error` 和生成日志里。调试 mock 开启时解析会主动短路，不打真实文字渠道。
+
+**提交超时 ≠ 没提交**：图片/音频是同步端点，客户端读超时（如 90s）时任务通常已在引擎里 `running`。**不要重提**——执行队列单跑，第二个提交会中断前一个。先查 `GET /api/tasks?limit=8` 按 `createdAt` 找任务，或记下响应头/回执里的 `task_id` 继续轮询。同步端点超时会回 504 并带 `task_id`。
+
+## 6. 接入自检清单
+
+1. `GET /health` 看 `ok:true`、`stale:false`（有 token 先带上）。
+2. `GET /v1/models` 按 `capability` / `model_type` 选模型，记下 `media_inputs`。
+3. `GET /v1/models/{id}` 读 `parameter_spec` / `standard_params.supported`，渲染参数控件。
+4. 用同一个 `model` 打一次 `dry_run:true`，核对 `values` 和 `standard_mapped`。
+5. 去掉 `dry_run` 真跑一次，图片/音频用 `task_id` 查任务，视频按 202 → 轮询 → `/content` 走完。
+6. 用 `GET /media/{storageKey}` 验证产物字节可下载（客户端可能在 Node 里直接 fetch，URL 必须是绝对地址）。
+
+中文模型名 + 长提示词建议用 Python `urllib` / `requests` 显式 UTF-8 发包；git-bash 的 `curl -d` / `-F` 会把中文按 GBK 发出去，报「模型不存在」。
+
+## 7. 控制面（运维参考，非接入必需）
+
+`GET|POST /api/models`、`GET|PUT|DELETE /api/models/{id}`；`/api/workflows*`；`GET /api/tasks`；`GET /api/logs`；`GET|PUT /api/debug`；`/api/text-channels*`；`GET|PUT /api/settings`；`GET|PUT /api/llm`；`GET /api/stats/*`。工作流名在 `/api/workflows/{name}` 里要带目录和 `.json` 并整段编码。控制台入口 `http://127.0.0.1:<port>/`。
+
+## 8. 参数寻址与协议符合度（实现细节）
+
+### 自定义参数怎么走 OpenAI 协议
+
+OpenAI 协议本身不拦额外字段：`/v1/images/generations` 收的是自由 JSON，SDK 的 `extra_body` 就是把键摊到 body 顶层。
+所以「自定义参数暴露不出来」是个误判——**缺的是寻址规则，不是协议通道**。引擎给了三条（参考 Comfyui2api 的 overrides/params 设计）：
+
+```jsonc
+POST /v1/images/generations
+{
+  "model": "2.1",
+  "prompt": "一只猫",
+
+  // ① 未知顶层键：写字段 id / 显示名 / 图里的 input 键都行（extra_body 就是这一层）
+  "加速": true,
+
+  // ② params：显式点名，键同上；同名 input 命中多个节点时全改
+  "params": { "Template": "测试模板", "strength_model": 0.8 },
+
+  // ③ overrides：节点级，`节点id.输入名`，跨工作流通用、语义最准
+  "overrides": { "11.megapixels": 2 }
+}
+```
+
+优先级：`overrides` > `params` > `fields` > 未知顶层键 > 标准别名（`size`/`seed`/`steps`/`seconds`）。
+落不到任何字段的键**不报错、也不瞎塞**，进 `params_ignored` 明确告诉你。
+
+响应里带回执，别靠猜：
+
+```jsonc
+{
+  "data": [...],
+  "params_used":    [{ "key": "overrides.11.megapixels", "field": "f_1792158785162_1f4k", "via": "overrides" }],
+  "params_ignored": ["Seed"]            // 这个工作流没有 seed 字段，直说
+}
+```
+
+**调参前先预演**（不跑图、不吃显存）：
+
+```jsonc
+POST /v1/images/generations  { "model": "2.1", "prompt": "猫", "dry_run": true, "params": { "加速": true } }
+→ { "object": "params_preview", "values": { "f_1792051098530_tj4x": "猫", "f_1792051243703_p1oc": true }, ... }
+```
+
+**让客户端知道能传什么**：`GET /v1/models/{id}` 现在返回
+
+- `parameter_spec[]`：每个字段的 `id / name / type / default / node / input`，外加 `address{field,name,input,node_input}` 四种寻址写法；
+- `standard_aliases`：`prompt / width / height / seed / steps / duration` 各自落到哪个字段（`null` = 这个工作流没有该能力）。
+
+自建前端照着 `parameter_spec` 渲染表单即可；成品客户端（LobeChat / Cherry Studio 等）只认标准字段，
+这时候要么用 `params` 手填，要么直接用引擎自带的工作流页——那一页本来就是全参数表单。
+
+### OpenAI 协议符合度（实测）
+
+用官方 `openai` Python SDK（2.24.0）对着引擎逐项跑过（脚本：`scripts/openai-compliance.py`，起假 ComfyUI，全程只走 HTTP）：
+
+| 调用 | 结果 | 说明 |
+| --- | --- | --- |
+| `models.list()` | ✅ | `object=model`、`owned_by=comfyui2api` |
+| `models.retrieve(id)` | ✅ | Model 必备三字段齐全，同时保留 `fields` 等业务扩展 |
+| `images.generate(...)` | ✅ | 返回 `created` + `data[].url`，另带 `task_id` |
+| `images.generate(response_format="b64_json")` | ✅ | 直接从媒体库读字节转 base64，不再只给 URL |
+| `images.generate(n=2)` | ✅ | 真的再跑一次图（不是静默少给）；`n>4` → `400 n_too_large` |
+| `images.edit(...)` | ✅ | multipart `image` / `mask` 全收 |
+| `audio.speech.create(...)` | ✅ | 返回二进制音频 |
+| `videos.create / retrieve` | ✅ | 状态按 OpenAI 词表映射：`queued / in_progress / completed / failed` |
+| `videos.download_content(id)` | ✅ | `GET /v1/videos/{id}/content` 返回字节 + `content-disposition` |
+| `chat.completions.create(...)` | ✅ | `driver=openai` 的模型原样转发（含 `stream:true` SSE） |
+| 错误体 | ✅ | `{error:{message,type:"invalid_request_error",code}}` |
+
+刻意不做的部分（不是漏）：
+
+- **不用 `n` 复跑工作流之外的东西**：引擎按「一次执行 = 一次出图」，所以 `n` 是串行多跑几次；ComfyUI 的 batch 语义不另外翻译。
+- **`/v1/embeddings`、`/v1/audio/transcriptions`、`/v1/files`、`/v1/responses` 不实现**：引擎是生成侧，不是通用网关；需要这些能力请直接接上游。
+- **`user`、`style`、`quality` 等不影响图图的字段**：能透传给上游渠道就透传；走本地工作流时忽略（工作流没有对应入口）。
+
+
+
+## 9. 实验性功能：动态 LoRA
+
+> **实验性**：接口和落图行为可能调整。默认不启用——只有请求里显式带 `loras` 才生效，不带时与旧行为完全一致。
+
+按请求传入 LoRA 列表，引擎在本次执行的**图副本**上追加 LoRA 链（保留工作流原有的 LoRA 节点，新 LoRA 按传入顺序接在链尾），
+不需要在工作流里预置节点，也不会写回磁盘上的工作流文件。
+
+```http
+POST /v1/images/generations
+{
+  "model": "...",
+  "prompt": "一只猫",
+  "loras": [
+    { "name": "xxx.safetensors", "strength": 0.8 },
+    { "name": "yyy.safetensors", "strength": 1.35 }
+  ]
+}
+```
+
+- 适用范围：`/v1/images/generations`、`/v1/images/edits`、`/v1/videos`、`/v1/audio/*`。控制台工作流页的 `POST /api/workflows/{name}/run` 暂不支持（它只接 fields）。
+- 也可写在 `params.loras`；两种写法等价，顶层优先。
+- 字段别名：名称认 `name / lora_name / file / lora`，强度认 `strength / strength_model / weight`（字符串数字也可以）。
+- 强度范围 `0–2`，缺省 `0.8`；跑飞的收敛到边界并给出告警。一次最多 12 个，坏项跳过并告警，不会拖垮整次生成。
+- `dry_run:true` 的回参里能看到 `values.__loras` 与 `experimental: ["dynamicLoras"]`；真实请求也带这个实验标记。
+- 任务与生成日志里记 `dynamic_loras` / `params.dynamicLora`，包含实际落图的节点 id、名称、强度、追加位置 `appendedTo`、保留的原 LoRA `existingLoraIds` 与告警，可据此核对是否真的挂上。
+- 前提：工作流图里要有模型源（`UNETLoader` / `CheckpointLoader` 等）及其下游消费者；找不到会明确报错，不会静默跳过。
+- 控制台「试用」页模型参数里有「动态 LoRA（实验性）」录入区，可直接增删并点「预演参数」核对。
+
+## 10. 风格配方库（保存/应用/删除）
+
+把当前的一组动态 LoRA 连同底模存成配方，下次一键回填。配方落在引擎自己的 `runtime_settings`（key `styles.recipes`），与画布数据库无关。
+
+- `GET /api/style-recipes?baseModelId=<可选>` → `{ data: StyleRecipe[] }`
+- `POST /api/style-recipes` → body `{ id?, label, baseModelId, loraSlots: [{name, strength}] }`，返回保存后的配方
+- `DELETE /api/style-recipes/{id}` → `{ ok, id }`
+
+`StyleRecipe = { id, label, baseModelId, loraSlots, missing, missingModel, missingLoras }`。`baseModelId` 口径固定为 `/v1/models` 里的 `id`（= `alias || name`）；别名改动后旧配方仍能读出，只是 `missing` 里提示底模失配，**不会自动改写或替换**。底模/LoRA 缺失同样只报不换，`loraSlots` 原样保留。每条配方最多 10 个 LoRA（全局动态上限仍是 12，不受影响）。
+
+生成请求可以直接带配方 id，服务端按 `(styleRecipeId, model)` 查库并展开成同一条动态 LoRA 通道：
+
+```http
+POST /v1/images/generations
+{
+  "model": "<publicModel().id>",
+  "prompt": "一只猫",
+  "styleRecipeId": "<配方 id>"
+}
+```
+
+- 也可写在 `params.styleRecipeId`；显式传了 `loras` 时以 `loras` 为准，不再展开配方。
+- 配方 id 匹配不到对应底模的配方时静默忽略，行为与不带该字段完全一致。
+- 应用链路复用 `parseDynamicLoras` / `applyDynamicLoras`：**追加**到工作流原 LoRA 链尾，不会用 `setLoraChain` 覆盖预置链。H3 的 `loraSlots` 属于 bridge/runtime-params，不走这里。
+- 控制台「试用」页动态 LoRA 区提供保存/选择应用/删除入口；应用只回填输入框，改完再生成。

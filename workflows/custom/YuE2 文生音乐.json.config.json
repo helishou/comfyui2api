@@ -1,0 +1,71 @@
+{
+  "title": "YuE2 文生音乐",
+  "backend": "",
+  "operation": "",
+  "description": "YuE2 文生音乐/写歌。本机已注册节点：YuE2GenerateABC / YuE2GenerateMusic / EmptyYuE2LatentAudio。注意：歌词留空时走 off 模式可能仍有哼唱（实测约 36.7%），纯音乐需走「ABC 规划→Vocal 转 Ins→裁剪→melody 模式渲染」的确定性路线，见技能 yue2-music 的 comfyui-runtime.md。",
+  "fields": [
+    {
+      "id": "std_prompt",
+      "node": "23",
+      "input": "style",
+      "name": "曲风/歌词风格",
+      "type": "text",
+      "role": "prompt",
+      "default": null
+    },
+    {
+      "id": "f_lyrics",
+      "node": "28",
+      "input": "lyrics",
+      "name": "歌词（留空=纯音乐/无词）",
+      "type": "text",
+      "role": null,
+      "default": ""
+    },
+    {
+      "id": "f_style_render",
+      "node": "28",
+      "input": "style",
+      "name": "渲染曲风",
+      "type": "text",
+      "role": null,
+      "default": "流行抒情, 温柔女声, 简洁编曲"
+    },
+    {
+      "id": "std_seed",
+      "node": "28",
+      "input": "seed",
+      "name": "随机种子",
+      "type": "number",
+      "role": "seed",
+      "default": null
+    },
+    {
+      "id": "std_duration",
+      "node": "28",
+      "input": "max_duration",
+      "name": "时长（秒）",
+      "type": "number",
+      "role": "duration",
+      "default": 30
+    },
+    {
+      "id": "f_mode",
+      "node": "28",
+      "input": "mode",
+      "name": "生成模式",
+      "type": "dropdown",
+      "options": [
+        "full",
+        "melody"
+      ],
+      "role": null,
+      "default": "full"
+    }
+  ],
+  "mediaInputs": {},
+  "miniCards": {},
+  "outputNodes": [
+    "10"
+  ]
+}

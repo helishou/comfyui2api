@@ -12,6 +12,7 @@ import {
     Input,
     InputNumber,
     Modal,
+    Popover,
     Progress,
     Segmented,
     Select,
@@ -41,6 +42,14 @@ import { groupRunFields } from "../lib/run-fields";
 const FIELD_TYPES: WorkflowFieldCfg["type"][] = ["text", "number", "boolean", "image", "video", "audio", "dropdown"];
 const PROMPT_HINT = /prompt|text|description|instruction|台词|提示/i;
 const MEDIA_TYPES: Array<WorkflowFieldCfg["type"]> = ["image", "video", "audio"];
+/** 派生公式可用的标准角色（与后端 derive-expr / standard-params 的白名单一致） */
+const DERIVE_ROLES = ["duration", "fps", "frames", "size", "width", "height"];
+const DERIVE_EXAMPLES: Array<{ label: string; from: string[]; expr: string }> = [
+    { label: "帧数=秒×帧率", from: ["duration", "fps"], expr: "round(duration*fps)" },
+    { label: "帧数=H3网格", from: ["duration"], expr: "frames17(duration)" },
+    { label: "宽=分辨率", from: ["size"], expr: "size.width" },
+    { label: "高=分辨率", from: ["size"], expr: "size.height" },
+];
 
 /** 媒体字段：选本地文件 → 上传进引擎媒体库 → 用 /media/<key> 作为字段值。 */
 function MediaPicker({ kind, value, onChange }: { kind: "image" | "video" | "audio"; value?: string; onChange: (url?: string) => void }) {
@@ -701,6 +710,60 @@ export function WorkflowPage() {
                     render: (_, field, index) => defaultValueInput(field, index, ""),
                 },
                 {
+                    title: "派生公式",
+                    width: 120,
+                    render: (_, field, index) => {
+                        const derive = field.derive;
+                        const setDerive = (next?: { from: string[]; expr: string }) => updateField(index, { derive: next });
+                        const editor = (
+                            <Space direction="vertical" size={6} style={{ width: 320 }}>
+                                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                    由标准参数算出本字段值；留空=不派生。变量只能取 from 里的角色。
+                                </Typography.Text>
+                                <Select
+                                    size="small"
+                                    mode="multiple"
+                                    style={{ width: "100%" }}
+                                    placeholder="依赖的标准角色（from）"
+                                    value={derive?.from ?? []}
+                                    onChange={(from: string[]) => setDerive({ from, expr: derive?.expr ?? "" })}
+                                    options={DERIVE_ROLES.map((value) => ({ value, label: value }))}
+                                />
+                                <Input
+                                    size="small"
+                                    placeholder="公式，如 round(duration*fps)"
+                                    value={derive?.expr ?? ""}
+                                    onChange={(event) => {
+                                        const expr = event.target.value;
+                                        setDerive(expr ? { from: derive?.from ?? [], expr } : undefined);
+                                    }}
+                                />
+                                <Select
+                                    size="small"
+                                    style={{ width: "100%" }}
+                                    placeholder="插入常用公式"
+                                    value={undefined}
+                                    onChange={(expr: string) => {
+                                        const example = DERIVE_EXAMPLES.find((item) => item.expr === expr);
+                                        if (example) setDerive({ from: example.from, expr: example.expr });
+                                    }}
+                                    options={DERIVE_EXAMPLES.map((item) => ({ value: item.expr, label: item.label }))}
+                                />
+                                <Button size="small" danger disabled={!derive} onClick={() => setDerive(undefined)}>清除</Button>
+                            </Space>
+                        );
+                        return (
+                            <Popover content={editor} title="派生公式" trigger="click" placement="bottomRight">
+                                {derive?.expr ? (
+                                    <Tag color="blue" style={{ cursor: "pointer", margin: 0 }}>{derive.expr}</Tag>
+                                ) : (
+                                    <Button size="small" type="dashed" style={{ fontSize: 12 }}>＋派生</Button>
+                                )}
+                            </Popover>
+                        );
+                    },
+                },
+                {
                     title: "建议",
                     width: 78,
                     render: (_, field) => {
@@ -1140,6 +1203,8 @@ export function WorkflowPage() {
                                             outputNodes={config.outputNodes ?? []}
                                             onSelect={(nodeId) => setSelectedNode(nodeId)}
                                             activeId={selectedNode}
+                                            workflowName={name}
+                                            onGraphChanged={() => loadRef.current()}
                                         />
                                         {activeNode ? nodePanel : null}
                                     </div>

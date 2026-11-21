@@ -18,7 +18,8 @@
       "input": "image",
       "name": "Image",
       "type": "image",
-      "role": null
+      "role": null,
+      "reuseFrom": "f_1792478168938_d9vz"
     },
     {
       "id": "f_1792997272880_h0s9",
@@ -60,9 +61,9 @@
   "mediaInputs": {},
   "miniCards": {},
   "runningHubProfileId": "994297b6-e45e-4307-8eb6-07e12b2b6d19",
-  "previewNodeId": "",
-  "durationTarget": null,
   "outputNodes": [
     "743"
-  ]
+  ],
+  "previewNodeId": "743",
+  "durationTarget": null
 }

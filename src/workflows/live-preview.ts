@@ -28,6 +28,29 @@ export type WorkflowLivePreviewFrame = Omit<WorkflowLivePreview, "updatedAt">;
 const FRAME_TTL_MS = 2 * 60 * 1000;
 const MAX_ENTRIES = 256;
 
+/** KJ 逐帧预览桥：这些节点会向本任务的 clientId 广播 kj_preview_override。 */
+const FRAME_PREVIEW_BRIDGES = new Set(["NanFengH3KJPreviewBridgeV15", "ModelPreviewOverrideKJ"]);
+
+/**
+ * 工作流没有显式声明 previewNodeId 时的兜底：图里恰好一个逐帧桥才采用。
+ * 多于一个不猜——同一 ComfyUI 上并发任务的帧无法区分，宁可没有预览也不串台。
+ */
+export function detectFramePreviewNodeId(graph: Record<string, unknown>): string {
+    const hits = Object.entries(graph)
+        .filter(([, node]) => FRAME_PREVIEW_BRIDGES.has(String((node as { class_type?: unknown } | null)?.class_type ?? "")))
+        .map(([id]) => id);
+    return hits.length === 1 ? hits[0] : "";
+}
+
+/** 节点完成帧（非逐帧）：图里恰好一个 PreviewImage 才自动采用，多个同样不猜。 */
+const NODE_PREVIEW_CLASSES = new Set(["PreviewImage"]);
+export function detectNodePreviewNodeId(graph: Record<string, unknown>): string {
+    const hits = Object.entries(graph)
+        .filter(([, node]) => NODE_PREVIEW_CLASSES.has(String((node as { class_type?: unknown } | null)?.class_type ?? "")))
+        .map(([id]) => id);
+    return hits.length === 1 ? hits[0] : "";
+}
+
 const frames = new Map<string, WorkflowLivePreview>();
 
 function prune(now: number) {

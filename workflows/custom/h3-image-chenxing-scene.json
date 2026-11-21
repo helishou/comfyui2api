@@ -162,7 +162,7 @@
     "class_type": "MiniMaxH3SigmaShift",
     "inputs": {
       "model": [
-        "27",
+        "37",
         0
       ],
       "shift_video": 1,
@@ -212,6 +212,17 @@
         0
       ],
       "lora_name": "KOOK-Minimax-H3-image-尘星.safetensors",
+      "strength_model": 0.4
+    }
+  },
+  "37": {
+    "class_type": "LoraLoaderBypassModelOnly",
+    "inputs": {
+      "model": [
+        "27",
+        0
+      ],
+      "lora_name": "Minimax\\Oldx-场景美学-minimaxh3image.safetensors",
       "strength_model": 1
     }
   }

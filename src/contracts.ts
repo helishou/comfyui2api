@@ -147,6 +147,22 @@ export type WorkflowField = {
      * 让下游的“可选输入”分支退回原始行为。用于视频续写这类“有就用、没有就当首段”的加载器。
      */
     optionalWhenEmpty?: boolean;
+    /**
+     * 复用另一个字段的值：本字段为空、来源字段有值时，自动把来源值复制过来。
+     * 用于“各司其职的双槽”流（如终极资产图：头部+全身）——只传一张图时两槽共用同一张，
+     * 传两张时各自用各自的。只影响显式声明了 reuseFrom 的字段，其它工作流零影响。
+     */
+    reuseFrom?: string;
+    /**
+     * 派生公式：本字段的值不由同名 OpenAI 参数直接写入，而是由 from 声明的**标准角色**
+     * 的原始请求值，经受限表达式 expr 计算得到。用于工作流需要的参数可由标准参数推导的场景：
+     * - 帧数 = 秒数 × 帧率：{ from:["duration","fps"], expr:"round(duration*fps)" }
+     * - 宽/高 = 从 size 解析：{ from:["size"], expr:"size.width" }
+     *
+     * expr 在服务端沙箱求值（白名单函数 + 白名单变量，非任意 JS），见 derive-expr.ts。
+     * 只影响显式声明 derive 的字段，其它工作流零影响；与 role/reuseFrom 独立。
+     */
+    derive?: { from: string[]; expr: string };
 };
 
 export type WorkflowRunTarget = "local" | "cloud" | "hybrid";
@@ -165,6 +181,8 @@ export type WorkflowLlmConfig = {
     maxOutputTokens?: number;
     /** 解析专用思考等级（off/minimal/low/medium/high）；留空跟随全局/渠道默认 */
     reasoningEffort?: string;
+    /** 提示词输出格式：ref2va=官方六段；t2va/i2va/fl2va/l2va=基础三段；留空为普通自然语言 */
+    promptFormat?: "ref2va" | "t2va" | "i2va" | "fl2va" | "l2va";
 };
 
 export type WorkflowConfig = {

@@ -108,6 +108,42 @@ test("H3 参考槽位缺失时保留 MiniMaxH3ReferenceToVideo 并断开空槽",
     assert.doesNotThrow(() => validatePromptGraph(prepared));
 });
 
+test("Viggle Remake 缺 ref_2..ref_4 时保留 RemakeConditioning 并断开空槽", () => {
+    const graph = {
+        "1": { class_type: "LoadImage", inputs: { image: "ref1.png" } },
+        "2": { class_type: "LoadImage", inputs: { image: "" } },
+        "10": { class_type: "VHS_LoadVideo", inputs: { video: "source.mp4" } },
+        "6": {
+            class_type: "RemakeConditioning",
+            inputs: {
+                source: ["10", 0],
+                audio: ["10", 2],
+                prompt: "test",
+                ref_1: ["1", 0],
+                ref_2: ["2", 0],
+            },
+        },
+        "14": { class_type: "VAEDecode", inputs: { samples: ["6", 1] } },
+        "17": { class_type: "SaveVideo", inputs: { video: ["14", 0] } },
+    };
+    const fields = [
+        { id: "ref_1", node: "1", input: "image", name: "参考图 1", type: "image" as const, required: true },
+        { id: "ref_2", node: "2", input: "image", name: "参考图 2", type: "image" as const },
+        { id: "source", node: "10", input: "video", name: "源视频", type: "video" as const, required: true },
+    ];
+    const prepared = removeEmptyMediaNodes(graph as any, fields, {});
+    assert.equal(prepared["2"], undefined, "空参考图加载器应被剪掉");
+    assert.ok(prepared["6"], "RemakeConditioning 不能因可选参考缺失被级联删除");
+    assert.deepEqual((prepared["6"] as { inputs: Record<string, unknown> }).inputs, {
+        source: ["10", 0],
+        audio: ["10", 2],
+        prompt: "test",
+        ref_1: ["1", 0],
+    });
+    assert.ok(prepared["17"]);
+    assert.doesNotThrow(() => validatePromptGraph(prepared));
+});
+
 test("必选参考图缺失时仍然报错，不会静默跑空槽", () => {
     const graph = {
         "51": { class_type: "LoadImage", inputs: { image: null } },

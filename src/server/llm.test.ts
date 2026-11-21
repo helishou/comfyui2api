@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
-import { buildOmniIndexPrompt, clearCompileCache, compilePrompt, extractJson, fallbackOmniTriggers, matchOmniWorkflow, nodeSummary, sanitizeParams, stripLoraTriggers } from "./llm.js";
+import { buildOmniIndexPrompt, clearCompileCache, compilePrompt, compileSystemOf, extractJson, fallbackOmniTriggers, literalTriggerHits, matchOmniWorkflow, nodeSummary, sanitizeParams, stripLoraTriggers } from "./llm.js";
 
 /**
  * LLM 前置解析：假文字上游按 system 提示词回固定 JSON，
@@ -142,6 +142,45 @@ async function boot() {
     });
     return { root, engine, server, upstream, call };
 }
+
+test("compileSystemOf：ref2va 走官方六段 system，普通解析不受影响", () => {
+    const plain = compileSystemOf({ enabled: true });
+    const ref = compileSystemOf({ enabled: true, promptFormat: "ref2va" });
+    assert.notEqual(plain, ref);
+    const headings = ["subject_definitions:", "summary:", "retention_analysis:", "detailed_description:", "overall_soundscape:", "non_diegetic_music:"];
+    for (const h of headings) {
+        assert.ok(ref.includes(h), `缺少 Ref2VA 段：${h}`);
+        assert.ok(!plain.includes(h), `普通 system 不应含 Ref2VA 段：${h}`);
+    }
+    assert.ok(ref.includes("fully_preserved") && ref.includes("attribute_transfer") && ref.includes("fully_copy"));
+    assert.ok(ref.includes("<d>[Language]") && ref.includes("350-500"));
+    assert.ok(ref.indexOf("subject_definitions:") < ref.indexOf("summary:") && ref.indexOf("summary:") < ref.indexOf("retention_analysis:"));
+});
+
+test("compileSystemOf：默认编译器不再压 300 字，保留用户全部显式要求", () => {
+    const sys = compileSystemOf({ enabled: true });
+    assert.ok(!sys.includes("300 字"), "默认 system 不应再写死 300 字上限");
+    assert.ok(sys.includes("不要为了速度压缩、概括或删减"), "默认 system 必须明确保留细节");
+    assert.ok(sys.includes("全部显式要求"));
+});
+
+test("compileSystemOf：t2va/i2va/fl2va/l2va 各走官方三段式与自己的对齐指令", () => {
+    const modes = ["t2va", "i2va", "fl2va", "l2va"] as const;
+    for (const mode of modes) {
+        const sys = compileSystemOf({ enabled: true, promptFormat: mode });
+        assert.ok(sys.includes("integrated_multimodal_description:"), `${mode} 缺主字段`);
+        assert.ok(sys.includes("overall_soundscape:") && sys.includes("non_diegetic_music:"), `${mode} 缺音频字段`);
+        assert.ok(!sys.includes("subject_definitions:"), `${mode} 不应套 Ref2VA 六段`);
+        assert.ok(sys.includes(mode.toUpperCase()), `${mode} system 未标明模式`);
+    }
+    const t2va = compileSystemOf({ enabled: true, promptFormat: "t2va" });
+    assert.ok(!t2va.includes("For the target video, at 0.00 seconds"), "T2VA 没有对齐指令行");
+    assert.ok(t2va.includes("直接从 integrated_multimodal_description: 开始"));
+    assert.ok(compileSystemOf({ enabled: true, promptFormat: "i2va" }).includes("严禁把规则文字"));
+    assert.ok(compileSystemOf({ enabled: true, promptFormat: "i2va" }).includes("For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced."));
+    assert.ok(compileSystemOf({ enabled: true, promptFormat: "fl2va" }).includes("Picture 2 (from Shot N) aligns with the S.SS-second mark"));
+    assert.ok(compileSystemOf({ enabled: true, promptFormat: "l2va" }).includes("<Picture 1> (from [Shot N]) aligns with the S.SS-second mark"));
+});
 
 test("extractJson：剥 ```json 代码块 / 从解释文字里抠对象", () => {
     assert.deepEqual(extractJson('```json\n{"a":1}\n```'), { a: 1 });
@@ -398,6 +437,72 @@ test("全能模型：兜底触发词与全量索引提示词不含未勾选工�
 });
 
 
+test("全能模型路由：system 提示词不再注入「按触发词匹配」的索引表", async () => {
+    const ctx = await boot();
+    try {
+        const SENTINEL = "索引表注入哨兵_按触发词匹配工作流";
+        const resp = await ctx.call("/api/models/omni/route-preview", {
+            method: "POST",
+            body: JSON.stringify({
+                prompt: "生成资产图",
+                scenario: "single",
+                indexPrompt: `${SENTINEL}\n画一张图 → 2.1文生图`,
+                candidates: [
+                    { workflow: "custom/2.1文生图-加速开关 (1).json", triggers: ["画一张图"], enabled: true },
+                    { workflow: "custom/图生四视图.json", triggers: ["生成角色四视图"], enabled: true },
+                ],
+            }),
+        });
+        assert.equal(resp.status, 200, await resp.text());
+        const routeCall = ctx.upstream.calls.find((c) => c.system.includes("候选工作流") || c.system.includes("路由器"));
+        assert.ok(routeCall, "应发出一次路由 LLM 请求");
+        assert.equal(routeCall!.system.includes(SENTINEL), false, "索引表不得注入路由 system 提示词");
+        assert.ok(routeCall!.system.includes("不要只做字符串匹配"), "核心的意图匹配规则必须保留");
+        assert.ok(routeCall!.system.includes("custom/2.1文生图-加速开关 (1).json"), "候选清单仍要注入");
+    } finally {
+        ctx.server.close();
+        await ctx.upstream.close();
+    }
+});
+
+test("全能模型思考等级：逐模型覆盖全局，路由与解析请求都按所设等级发出", async () => {
+    const ctx = await boot();
+    try {
+        const candidates = [{ workflow: "custom/2.1文生图.json", triggers: ["画一张图"], enabled: true }];
+        const routeWith = async (reasoningEffort?: string) => {
+            const resp = await ctx.call("/api/models/omni/route-preview", {
+                method: "POST",
+                body: JSON.stringify({
+                    prompt: "画一张图", scenario: "text", candidates,
+                    ...(reasoningEffort ? { reasoningEffort } : {}),
+                }),
+            });
+            const text = await resp.text();
+            assert.equal(resp.status, 200, text);
+            return ctx.upstream.calls.at(-1)!.body;
+        };
+
+        // 不传：全局默认也不干预，不发 reasoning_effort
+        assert.equal((await routeWith()).reasoning_effort, undefined);
+
+        // 逐模型指定 low / off：分别发等级值和关闭写法
+        assert.equal((await routeWith("low")).reasoning_effort, "low");
+        assert.equal((await routeWith("off")).reasoning_effort, "none");
+
+        // 一键分析同样吃这个逐模型思考等级
+        const resp = await ctx.call("/api/models/omni/analyze", {
+            method: "POST",
+            body: JSON.stringify({ workflows: [], reasoningEffort: "high" }),
+        });
+        const text = await resp.text();
+        assert.equal(resp.status, 200, text);
+        assert.equal(ctx.upstream.calls.at(-1)!.body.reasoning_effort, "high");
+    } finally {
+        ctx.server.close();
+        await ctx.upstream.close();
+    }
+});
+
 test("全能模型路由：LLM 返回触发词/短名时归一化匹配到候选", () => {
     const cands = [
         { workflow: "MiniMax_H3_T2I.json", triggers: ["MiniMax H3"], enabled: true },
@@ -485,6 +590,23 @@ test("字段分析节点清单：文本节点经 SetNode 广播正向提示词�
     const textLine = lines.find((line) => line.startsWith("817"))!;
     assert.ok(textLine.includes("→818."), textLine);
     assert.ok(textLine.includes("Main_Positive_Prompt_Text"), `应带出两跳 SetNode 语义：${textLine}`);
+});
+
+test("literalTriggerHits 字面命中：大小写不敏感、多命中返回多个、空触发词不计", () => {
+    const cands = [
+    { workflow: "Z-Image.json", triggers: ["Z-Image文生图", "文字生成一张图"], enabled: true },
+    { workflow: "seevr图像放大.json", triggers: ["seevr放大", "图像超分放大"], enabled: true },
+    { workflow: "空词.json", triggers: ["", "   "], enabled: true },
+    { workflow: "未勾选.json", triggers: ["Z-Image文生图"], enabled: false },
+    ] as any[];
+    const hits = literalTriggerHits("用 Z-IMAGE文生图 出一张", cands);
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].candidate.workflow, "Z-Image.json");
+    assert.deepEqual(hits[0].triggers, ["Z-Image文生图"]);
+    const multi = literalTriggerHits("先把 seevr放大 做完再 Z-Image文生图", cands);
+    assert.equal(multi.length, 2);
+    assert.deepEqual(literalTriggerHits("随便聊聊", cands), []);
+    assert.deepEqual(literalTriggerHits("Z-Image文生图", []), []);
 });
 
 

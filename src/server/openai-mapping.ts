@@ -1,5 +1,7 @@
 import type { WorkflowConfig, WorkflowField } from "../contracts.js";
-import { applyStandardParams, type StandardReport } from "./standard-params.js";
+import { resolveBoundStyleRecipeLoras } from "../models/style-recipe.js";
+import type { DynamicLora } from "../workflows/dynamic-lora.js";
+import { applyStandardParams, applyDerivedFields, type StandardReport } from "./standard-params.js";
 
 /** 自定义参数落点报告：哪些键生效、哪些键没处可放。 */
 export type ParamReport = {
@@ -20,6 +22,10 @@ const STANDARD_KEYS = new Set([
     "dry_run", "extra_body", "metadata", "X-Async",
     "cfg", "cfg_scale", "guidance", "guidance_scale", "aspect_ratio", "fps", "frames",
     "output_format", "background", "moderation", "output_compression", "partial_images", "input_fidelity",
+    // 动态 LoRA 是独立通道（[{name,strength}]），不按字段寻址，交给执行器现场补图
+    "loras",
+    // 风格配方 id 同样不是字段：在下面展开成 __loras，不走字段寻址
+    "styleRecipeId",
 ]);
 
 /** 工作流字段值：field.id → value（与执行器内部约定一致）。 */
@@ -114,6 +120,7 @@ export function customParamValues(fields: WorkflowField[], request: Record<strin
     const params = request.params;
     if (params && typeof params === "object" && !Array.isArray(params)) {
         for (const [key, value] of Object.entries(params as Record<string, unknown>)) {
+            if (key === "loras" || key === "styleRecipeId") continue; // 独立通道，不当字段寻址
             const targets = resolveFieldSelector(fields, key);
             if (!targets.length) { report.ignored.push(`params.${key}`); continue; }
             targets.forEach((field) => put({ key: `params.${key}`, via: "params" }, field, value));
@@ -152,12 +159,15 @@ function toDataUrl(mimeType: string, data: Buffer) {
  * 真正的权威入口是 `fields`（field.id → value）；没有对应字段的键一律忽略，
  * 不猜测节点输入名，避免把参数注入到不相干节点。
  */
+export type StyleRecipeResolver = (recipeId: string, baseModelId: string) => DynamicLora[] | undefined;
+
 export function fieldValuesFor(
     config: WorkflowConfig,
     request: Record<string, unknown>,
     uploads: UploadedMedia[] = [],
+    resolveStyleRecipe?: StyleRecipeResolver,
 ): FieldValues {
-    return fieldValuesForDetailed(config, request, uploads).values;
+    return fieldValuesForDetailed(config, request, uploads, resolveStyleRecipe).values;
 }
 
 /** 同 fieldValuesFor，但把「哪些自定义参数生效 / 哪些没处可放」一并返回。 */
@@ -165,6 +175,7 @@ export function fieldValuesForDetailed(
     config: WorkflowConfig,
     request: Record<string, unknown>,
     uploads: UploadedMedia[] = [],
+    resolveStyleRecipe?: StyleRecipeResolver,
 ): { values: FieldValues; report: ParamReport } {
     const fields = config.fields ?? [];
     // 第一层：标准参数按「字段角色」翻译（prompt / size / seed / voice / quality …）
@@ -206,12 +217,39 @@ export function fieldValuesForDetailed(
         if (field && !has(field.id)) values[field.id] = Number(seconds);
     }
 
-    // 自定义参数（overrides / params / fields / 未知顶层键）优先于上面的标准别名：
-    // 显式写了字段名的调用方，意图比 "size=1024x1024" 更具体。
+    // 字段派生公式：标准参数 → 本字段值（如帧数=秒数×帧率、宽高=size）。
+    // 放在 standard + fallback 之后，derive 覆盖同字段的 role 直接映射；
+    // 下面的自定义显式参数（overrides/params/fields）仍在最后覆盖，保持「显式最优先」。
+    const derived = applyDerivedFields(fields, request);
+    for (const [id, value] of Object.entries(derived.values)) values[id] = value;
+
+    // 自定义参数（overrides / params / fields / 未知顶层键）优先于上面的标准别名与派生：
+    // 显式写了字段名的调用方，意图比 "size=1024x1024" 或公式推导更具体。
     const custom = customParamValues(fields, request);
     for (const [id, value] of Object.entries(custom.values)) {
         // 显式点名字段的调用方意图更具体，压过 size / seed 这类便捷别名
         values[id] = value;
+    }
+
+    // 动态 LoRA（实验性）：把列表原样塞进隐藏键，执行器在补图阶段解析并重建 LoRA 链。
+    // __ 前缀不会命中任何工作流字段，也不会被注入 ComfyUI 节点输入。
+    // 同时认顶层 loras 与 params.loras 两种写法（SDK extra_body 可能摊到任一层）。
+    const paramsObject = request.params && typeof request.params === "object" && !Array.isArray(request.params)
+        ? request.params as Record<string, unknown>
+        : undefined;
+    const loras = request.loras ?? paramsObject?.loras;
+    if (loras !== undefined && loras !== null) values.__loras = loras;
+
+    // 风格配方：按 (recipeId, 底模 id) 查库，展开成同一条 __loras 通道，
+    // 后面的执行链完全复用动态 LoRA（追加到工作流原链，不覆盖预置 LoRA）。
+    // 底模 id 口径 = 客户端看到的 publicModel().id = alias || name；
+    // 显式传了 loras 时以它为准，避免覆盖调用方意图。
+    const styleRecipeId = request.styleRecipeId ?? paramsObject?.styleRecipeId;
+    if (loras === undefined && styleRecipeId !== undefined && styleRecipeId !== null && styleRecipeId !== "") {
+        const qualified = String(request.model ?? "");
+        const baseModelId = qualified.includes("::") ? qualified.slice(qualified.lastIndexOf("::") + 2) : qualified;
+        const expanded = (resolveStyleRecipe ?? resolveBoundStyleRecipeLoras)(String(styleRecipeId), baseModelId);
+        if (expanded?.length) values.__loras = expanded;
     }
 
     // 媒体槽按声明顺序填：显式 files 优先（multipart），其次 JSON 里的图片/音频/视频引用。
@@ -233,12 +271,21 @@ export function fieldValuesForDetailed(
         });
     }
 
+    // 各司其职的双槽流（如终极资产图：头部+全身）：只传一张图时，从属槽会自动复用
+    // 主槽的图（config.fields 上显式声明 reuseFrom 才生效）。传了两张时各有值，不覆盖。
+    for (const field of fields) {
+        const reuseFrom = (field as WorkflowField).reuseFrom;
+        if (!reuseFrom || has(field.id)) continue;
+        const source = values[reuseFrom];
+        if (typeof source === "string" && source) values[field.id] = source;
+    }
+
     return {
         values,
         report: {
             ...custom.report,
-            standard_mapped: standard.applied,
-            standard_unsupported: standard.ignored,
+            standard_mapped: [...standard.applied, ...derived.applied],
+            standard_unsupported: [...standard.ignored, ...derived.ignored],
         },
     };
 }

@@ -4,6 +4,7 @@ import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom"
 import {
     ApiOutlined,
     AppstoreOutlined,
+    BarChartOutlined,
     BugOutlined,
     CloudServerOutlined,
     DashboardOutlined,
@@ -35,6 +36,7 @@ import { PlaygroundPage } from "./pages/PlaygroundPage";
 import { TextModelsPage } from "./pages/TextModelsPage";
 import { InstancesPage } from "./pages/InstancesPage";
 import { LogsPage } from "./pages/LogsPage";
+import { StatsPage } from "./pages/StatsPage";
 import { ModelsPage } from "./pages/ModelsPage";
 import { OmniPage } from "./pages/OmniPage";
 import { SyncPage } from "./pages/SyncPage";
@@ -46,6 +48,7 @@ const NAV = [
     { key: "try", path: "/try", icon: <ExperimentOutlined />, label: "试用", group: "工作台" },
     { key: "tasks", path: "/tasks", icon: <ThunderboltOutlined />, label: "任务", group: "工作台" },
     { key: "logs", path: "/logs", icon: <HistoryOutlined />, label: "生成日志", group: "工作台" },
+    { key: "stats", path: "/stats", icon: <BarChartOutlined />, label: "统计", group: "工作台" },
     { key: "models", path: "/models", icon: <ClusterOutlined />, label: "模型", group: "模型与资源" },
     { key: "omni", path: "/omni", icon: <AppstoreOutlined />, label: "全能模型", group: "模型与资源" },
     { key: "text", path: "/text", icon: <MessageOutlined />, label: "文字模型", group: "模型与资源" },
@@ -231,6 +234,7 @@ export function App() {
                         <Route path="/instances" element={<InstancesPage key={nonce} />} />
                         <Route path="/sync" element={<SyncPage key={nonce} />} />
                         <Route path="/logs" element={<LogsPage key={nonce} />} />
+                        <Route path="/stats" element={<StatsPage key={nonce} />} />
                         <Route path="/text" element={<TextModelsPage key={nonce} />} />
                         <Route path="/debug" element={<DebugPage key={nonce} />} />
                         <Route path="/settings" element={<SettingsPage key={nonce} />} />

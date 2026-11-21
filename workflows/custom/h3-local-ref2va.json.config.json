@@ -249,5 +249,13 @@
   "mediaInputs": {},
   "miniCards": {},
   "previewNodeId": "",
-  "durationTarget": null
+  "durationTarget": null,
+  "llm": {
+    "enabled": true,
+    "model": "opencode-go::deepseek-v4.1-flash",
+    "promptFormat": "ref2va",
+    "maxOutputTokens": 6000,
+    "timeoutMs": 60000,
+    "reasoningEffort": "off"
+  }
 }

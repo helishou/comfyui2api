@@ -108,8 +108,11 @@ function findInsertion(graph: ApiGraph): { source: [string, number]; consumers: 
 /**
  * 按槽位重建 LoRA 链。返回新图（不改入参）。
  * 槽位为空 = 删除全部 LoRA，把下游接回模型源。
+ *
+ * `idPrefix` 供按请求动态注入 LoRA 时用：给每次运行一条独立的节点 id 命名空间，
+ * 避免和工作流里已有节点（或并发请求）撞 id。默认前缀保持控制台行为不变。
  */
-export function setLoraChain(graph: ApiGraph, slots: LoraSlot[]): ApiGraph {
+export function setLoraChain(graph: ApiGraph, slots: LoraSlot[], idPrefix = "lora_mgr_"): ApiGraph {
     const next: ApiGraph = JSON.parse(JSON.stringify(graph));
     const { source, consumers } = findInsertion(next);
     if (!source[0]) throw new Error("找不到模型源节点（UNETLoader / CheckpointLoader），无法加 LoRA");
@@ -120,7 +123,10 @@ export function setLoraChain(graph: ApiGraph, slots: LoraSlot[]): ApiGraph {
     const valid = slots.filter((slot) => slot && String(slot.name || "").trim());
     let tail: [string, number] = source;
     valid.forEach((slot, index) => {
-        const id = `lora_mgr_${index + 1}`;
+        const base = `${idPrefix}${index + 1}`;
+        let id = base;
+        let suffix = 2;
+        while (id in next) id = `${base}_${suffix++}`;
         next[id] = {
             class_type: "LoraLoaderModelOnly",
             inputs: { model: tail, lora_name: String(slot.name).trim(), strength_model: Number(slot.strength ?? 1) },

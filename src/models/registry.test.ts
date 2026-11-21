@@ -158,6 +158,10 @@ test("全能模型：omni 配置随模型持久化读回", () => {
                 { workflow: "b.json", triggers: ["四视图"], enabled: false },
             ],
             defaultByScenario: { text: "a.json", single: "b.json" },
+            testCases: [
+                { id: "case-1", prompt: "把图补边扩宽", scenario: "single", expected: "a.json" },
+                { id: "case-2", prompt: "生成角色四视图", scenario: "text", expected: "b.json" },
+            ],
         },
     });
     const entry = listModelEntries(engine).find((item) => item.id === created.id);
@@ -167,6 +171,10 @@ test("全能模型：omni 配置随模型持久化读回", () => {
     assert.equal(entry.omni?.candidates.length, 2);
     assert.deepEqual(entry.omni?.candidates[0].triggers, ["扩图"]);
     assert.equal(entry.omni?.defaultByScenario?.single, "b.json");
+    assert.deepEqual(entry.omni?.testCases, [
+        { id: "case-1", prompt: "把图补边扩宽", scenario: "single", expected: "a.json" },
+        { id: "case-2", prompt: "生成角色四视图", scenario: "text", expected: "b.json" },
+    ]);
 });
 
 

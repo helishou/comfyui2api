@@ -90,15 +90,6 @@ export function LlmSection(props: LlmSectionProps) {
                         />
                     </Space>
                     <Space size={4}>
-                        <Typography.Text type="secondary">额外指令</Typography.Text>
-                        <Input
-                            style={{ width: 320 }}
-                            placeholder="例如：必须保留服装颜色，风格偏写实"
-                            value={config.llm?.instructions ?? ""}
-                            onChange={(event) => update({ llm: { ...(config.llm ?? { enabled: false }), enabled: Boolean(config.llm?.enabled), instructions: event.target.value } })}
-                        />
-                    </Space>
-                    <Space size={4}>
                         <Typography.Text type="secondary">思考等级</Typography.Text>
                         <Select
                             style={{ width: 150 }}
@@ -117,13 +108,26 @@ export function LlmSection(props: LlmSectionProps) {
                     </Space>
                     <Button size="small" loading={llmBusy === "fields"} onClick={runLlmFields}>LLM 分析字段</Button>
                 </Space>
+                <Space direction="vertical" size={4} style={{ width: "100%" }}>
+                    <Typography.Text type="secondary">
+                        额外指令（引擎硬截 500 字，超出部分会被静默丢弃；右下角看字数）
+                    </Typography.Text>
+                    <Input.TextArea
+                        style={{ width: "100%" }}
+                        autoSize={{ minRows: 5, maxRows: 16 }}
+                        showCount={{ formatter: ({ count }) => `${count} / 500` }}
+                        placeholder="例如：必须保留服装颜色，风格偏写实"
+                        value={config.llm?.instructions ?? ""}
+                        onChange={(event) => update({ llm: { ...(config.llm ?? { enabled: false }), enabled: Boolean(config.llm?.enabled), instructions: event.target.value } })}
+                    />
+                </Space>
                 <Space size={8} wrap>
-                    <Input
-                        style={{ width: 460 }}
-                        placeholder="试跑：写一句用户会怎么说话"
+                    <Input.TextArea
+                        style={{ width: 460, minWidth: 320 }}
+                        autoSize={{ minRows: 2, maxRows: 8 }}
+                        placeholder="试跑：写一句用户会怎么说话（可换行贴长提示词）"
                         value={llmProbe}
                         onChange={(event) => setLlmProbe(event.target.value)}
-                        onPressEnter={runLlmPreview}
                     />
                     <Button size="small" loading={llmBusy === "preview"} onClick={runLlmPreview}>试跑解析</Button>
                     <Typography.Text type="secondary" style={{ fontSize: 11 }}>只跑解析，不执行工作流</Typography.Text>

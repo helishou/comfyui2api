@@ -2523,11 +2523,11 @@
         }
       },
       "widgets_values": [
-        "moss_image_sft_bf16.safetensors",
+        "moss_image_sft_int8_convrot.safetensors",
         "default"
       ],
       "widgets_values_named": {
-        "unet_name": "moss_image_sft_bf16.safetensors",
+        "unet_name": "moss_image_sft_int8_convrot.safetensors",
         "weight_dtype": "default"
       },
       "color": "#2e4254"

@@ -7,7 +7,7 @@
  * 模板里的占位符在分析/路由时用字符串替换注入，不用模板引擎：
  *   {{WORKFLOWS}}  工作流清单（解析）
  *   {{HINT}}       用户补充要求（可选）
- *   {{INDEX}}      索引/路由表（索引、路由）
+ *   {{INDEX}}      索引表（仅索引模板用；路由模板刻意不再注入，见下）
  *   {{CANDIDATES}} 候选工作流清单（路由）
  *   {{SCENARIO}}   入参场景 text/single/multi（路由）
  */
@@ -64,9 +64,8 @@ export const DEFAULT_ROUTE_PROMPT = `你是「全能模型」的路由器。根�
 【输出】只输出一个 JSON 对象，不要 markdown、不要解释：
 {"workflow":"候选工作流名","matchedTriggers":["命中的触发词"],"reason":"一句话理由"}
 
-【候选与索引】
-{{CANDIDATES}}
-{{INDEX}}`;
+【候选工作流】
+{{CANDIDATES}}`;
 
 export type OmniPromptKind = "analyze" | "index" | "route";
 

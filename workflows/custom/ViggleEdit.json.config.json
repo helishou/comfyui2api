@@ -1,0 +1,103 @@
+{
+  "title": "Viggle 视频编辑（H3 Remake Edit）",
+  "backend": "",
+  "operation": "video",
+  "description": "源视频 + 1–4 张参考图 + 六段式英文提示词：保留动作、镜头、构图与源音轨，只改人、物、背景、天气、光照、服装、风格。输出帧数按源片自动对齐 17n+5（90–345 帧，即 3.75–14.4s），超出请先切段。",
+  "fields": [
+    {
+      "id": "prompt",
+      "node": "6",
+      "input": "prompt",
+      "name": "提示词（六段式英文）",
+      "type": "text",
+      "required": true,
+      "isPrompt": true,
+      "default": "",
+      "role": "prompt"
+    },
+    {
+      "id": "ref_1",
+      "node": "20",
+      "input": "image",
+      "name": "参考图 1（Picture 1）",
+      "type": "image",
+      "required": true,
+      "role": "input_image"
+    },
+    {
+      "id": "ref_2",
+      "node": "21",
+      "input": "image",
+      "name": "参考图 2（Picture 2）",
+      "type": "image"
+    },
+    {
+      "id": "ref_3",
+      "node": "22",
+      "input": "image",
+      "name": "参考图 3（Picture 3）",
+      "type": "image"
+    },
+    {
+      "id": "ref_4",
+      "node": "23",
+      "input": "image",
+      "name": "参考图 4（Picture 4）",
+      "type": "image"
+    },
+    {
+      "id": "source",
+      "node": "10",
+      "input": "video",
+      "name": "源视频",
+      "type": "video",
+      "required": true,
+      "role": "input_video"
+    },
+    {
+      "id": "pins",
+      "node": "6",
+      "input": "pins",
+      "name": "钉源帧（pins）",
+      "type": "text",
+      "default": "",
+      "description": "留空=不钉关键帧；每张参考图一个源帧号，逗号分隔，例如 96,190"
+    },
+    {
+      "id": "short_edge",
+      "node": "6",
+      "input": "short_edge",
+      "name": "短边分辨率",
+      "type": "number",
+      "default": 480,
+      "min": 480,
+      "max": 736,
+      "step": 32
+    },
+    {
+      "id": "seed",
+      "node": "7",
+      "input": "seed",
+      "name": "种子",
+      "type": "number",
+      "default": -1,
+      "min": 0,
+      "max": 1125899906842624,
+      "step": 1,
+      "role": "seed"
+    }
+  ],
+  "outputNodes": [
+    "17"
+  ],
+  "mediaInputs": {},
+  "miniCards": {},
+  "llm": {
+    "enabled": true,
+    "model": "opencode-go::deepseek-v4.1-flash",
+    "promptFormat": "ref2va",
+    "maxOutputTokens": 6000,
+    "timeoutMs": 60000,
+    "reasoningEffort": "off"
+  }
+}

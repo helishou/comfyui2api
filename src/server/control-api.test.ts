@@ -89,6 +89,69 @@ test("运行历史按工作流聚合", async () => {
     }
 });
 
+test("统计接口：按工作流聚合时长 + 标准参数值筛选 + 可选项", async () => {
+    const app = await boot();
+    try {
+        app.engine.persistence.upsertWorkflowConfig("A.json", {
+            fieldsJson: JSON.stringify([{ id: "f_seed", node: "1", input: "seed", name: "种子", type: "number", role: "seed" }]),
+        } as never);
+        const mk = (workflow: string, seed: number, durationMs: number) =>
+            app.engine.persistence.createGenerationLog({
+                status: "success", platform: "workflow", workflow, durationMs,
+                params: { fields: { f_seed: seed, seed } },
+            } as never);
+        mk("A.json", 1, 1000);
+        mk("A.json", 2, 3000);
+        mk("B.json", 1, 5000);
+
+        const all = await (await app.call("/api/stats/workflows")).json() as {
+            data: Array<{ workflow: string; total: number; avgMs: number; minMs: number; maxMs: number }>;
+            availableParams: Array<{ key: string; values: Array<{ value: string; count: number }> }>;
+            summary: { total: number; avgMs: number };
+        };
+        assert.equal(all.summary.total, 3);
+        assert.equal(all.summary.avgMs, 3000);
+        const a = all.data.find((row) => row.workflow === "A.json")!;
+        assert.deepEqual([a.total, a.avgMs, a.minMs, a.maxMs], [2, 2000, 1000, 3000]);
+        const seed = all.availableParams.find((item) => item.key === "seed")!;
+        assert.deepEqual(seed.values, [{ value: "1", count: 2 }, { value: "2", count: 1 }]);
+
+        const filtered = await (await app.call("/api/stats/workflows?seed=2")).json() as {
+            data: Array<{ workflow: string; avgMs: number }>;
+            availableParams: Array<{ key: string; values: unknown[] }>;
+        };
+        assert.deepEqual(filtered.data.map((row) => row.workflow), ["A.json"], "按 seed 值只留命中的日志");
+        assert.equal(filtered.data[0].avgMs, 3000);
+        assert.equal(filtered.availableParams.find((item) => item.key === "seed")!.values.length, 2, "可选项不被当前筛选收窄");
+    } finally {
+        await app.close();
+    }
+});
+
+test("统计上限：运行时可调、超限明确上报、限额写回规范化", async () => {
+    const app = await boot();
+    try {
+        app.engine.settings.set("stats.maxScanLogs", 100);
+        for (let i = 0; i < 101; i += 1) {
+            app.engine.persistence.createGenerationLog({ status: "success", platform: "workflow", workflow: "A", durationMs: 1000 } as never);
+        }
+        const stats = await (await app.call("/api/stats/workflows")).json() as {
+            scanned: number; truncated: boolean; maxScan: number; summary: { total: number };
+        };
+        assert.deepEqual([stats.scanned, stats.truncated, stats.maxScan, stats.summary.total], [100, true, 100, 100]);
+        const health = await (await app.call("/health")).json() as { stats_max_scan_logs: number };
+        assert.equal(health.stats_max_scan_logs, 100);
+
+        const saved = await app.call("/api/settings", { method: "PUT", body: JSON.stringify({ "stats.maxScanLogs": "999999" }) });
+        const savedBody = await saved.json() as { values: Record<string, number> };
+        assert.equal(savedBody.values["stats.maxScanLogs"], 100000, "超界值钳到上限");
+        const restored = await app.call("/api/settings", { method: "PUT", body: JSON.stringify({ "stats.maxScanLogs": "" }) });
+        assert.equal((await restored.json() as { values: Record<string, number> }).values["stats.maxScanLogs"], 20000, "空串回默认");
+    } finally {
+        await app.close();
+    }
+});
+
 test("RunningHub：配置读写（密钥掩码）、档案增删", async () => {
     const app = await boot();
     try {

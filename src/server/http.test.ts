@@ -3,10 +3,12 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
 
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
+import { clearWorkflowLivePreview, publishWorkflowLivePreview } from "../workflows/live-preview.js";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489", "hex");
 
@@ -144,6 +146,163 @@ test("服务：图片同步生成 → /media 取回；视频异步 → 轮询到
         const taskBody = await task.json() as { object: string; status: string };
         assert.equal(taskBody.object, "task");
         assert.equal(taskBody.status, "succeeded");
+    } finally {
+        (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket;
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        engine.close();
+        await comfy.close();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("服务：视频实时预览 → /v1/videos/:id/preview 给原始帧，完成后给封面 URL", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "comfyui2api-preview-"));
+    const engine = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") } });
+    const server = createEngineServer(engine, {});
+    const base = await listen(server);
+    let taskId = "";
+    try {
+        const task = engine.tasks.create("video", { prompt: "预览" }, {});
+        taskId = task.id;
+        const previewPath = `/v1/videos/${task.id}/preview`;
+        const before = await api(base)(previewPath);
+        assert.equal(before.status, 404);
+        assert.equal(((await before.json()) as { error: { code: string } }).error.code, "preview_not_ready");
+
+        const frameBytes = Buffer.from("preview-jpeg-bytes");
+        publishWorkflowLivePreview([task.id], {
+            dataUrl: `data:image/jpeg;base64,${frameBytes.toString("base64")}`,
+            mime: "image/jpeg", step: 3, total: 10, source: "step",
+        });
+
+        const polled = await (await api(base)(`/v1/videos/${task.id}`)).json() as {
+            preview_url: string; preview: { mime: string; step: number; total: number; url: string; dataUrl?: string };
+        };
+        assert.equal(polled.preview_url, `${base}${previewPath}`);
+        assert.equal(polled.preview.mime, "image/jpeg");
+        assert.equal(polled.preview.step, 3);
+        assert.equal(polled.preview.total, 10);
+        assert.equal(polled.preview.url, `${base}${previewPath}`);
+        assert.equal(polled.preview.dataUrl, undefined, "轮询不能把 base64 塞进 JSON");
+
+        const frame = await api(base)(previewPath, { headers: { origin: "http://example.test" } });
+        assert.equal(frame.status, 200);
+        assert.equal(frame.headers.get("content-type"), "image/jpeg");
+        assert.equal(frame.headers.get("access-control-allow-origin"), "http://example.test");
+        assert.deepEqual(Buffer.from(await frame.arrayBuffer()), frameBytes);
+
+        // KJ 逐帧预览也可能是 video/mp4，mime 必须按帧自身返回
+        publishWorkflowLivePreview([task.id], { dataUrl: `data:video/mp4;base64,${Buffer.from("mp4").toString("base64")}`, mime: "video/mp4" });
+        assert.equal((await api(base)(previewPath)).headers.get("content-type"), "video/mp4");
+
+        clearWorkflowLivePreview([task.id]);
+        assert.equal((await api(base)(previewPath)).status, 404);
+        const missing = await api(base)("/v1/videos/nope/preview");
+        assert.equal(missing.status, 404);
+        assert.equal(((await missing.json()) as { error: { code: string } }).error.code, "video_not_found");
+
+        const stored = await engine.media.storeStream(Readable.from([Buffer.from("mp4")]), { category: "output", mimeType: "video/mp4" });
+        engine.tasks.update(task.id, { status: "succeeded", result: { media: [{ storageKey: stored.storageKey, url: `/media/${stored.storageKey}`, mimeType: "video/mp4" }] } });
+        const done = await (await api(base)(`/v1/videos/${task.id}`)).json() as { status: string; poster_url?: string };
+        assert.equal(done.status, "completed");
+        assert.equal(done.poster_url, `${base}/media/${encodeURIComponent(stored.storageKey)}/poster`);
+    } finally {
+        clearWorkflowLivePreview([taskId]);
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        engine.close();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+/** 记录提交给 ComfyUI 的 /prompt 正文，用来核对动态 LoRA 真的补进了执行图。 */
+async function startRecordingComfy() {
+    const prompts: Array<Record<string, any>> = [];
+    const server = http.createServer((req, res) => {
+        const url = new URL(req.url ?? "/", "http://127.0.0.1");
+        const json = (body: unknown) => {
+            const text = JSON.stringify(body);
+            res.writeHead(200, { "content-type": "application/json", "content-length": String(Buffer.byteLength(text)) });
+            res.end(text);
+        };
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        req.on("end", () => {
+            if (url.pathname === "/prompt") {
+                try { prompts.push(JSON.parse(Buffer.concat(chunks).toString())); } catch { /* 忽略坏包 */ }
+                return json({ prompt_id: "p1" });
+            }
+            if (url.pathname.startsWith("/history")) {
+                return json({
+                    p1: {
+                        outputs: { "3": { images: [{ filename: "o.png", subfolder: "", type: "output" }] } },
+                        status: { status_str: "success", completed: true },
+                    },
+                });
+            }
+            if (url.pathname === "/view") {
+                res.writeHead(200, { "content-type": "image/png", "content-length": String(PNG.length) });
+                return res.end(PNG);
+            }
+            return json({});
+        });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    return { url: `http://127.0.0.1:${port}`, prompts, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+}
+
+test("服务：动态 LoRA（实验性）按请求补图，dry_run 回实验标记", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "comfyui2api-dynlora-"));
+    const comfy = await startRecordingComfy();
+    const engine = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: comfy.url });
+    const server = createEngineServer(engine, { syncTimeoutMs: 30_000 });
+    const base = await listen(server);
+    const originalWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
+    (globalThis as { WebSocket?: unknown }).WebSocket = undefined;
+    const loras = [
+        { name: "A.safetensors", strength: 0.75 },
+        { name: "B.safetensors", strength: 1.35 },
+    ];
+    try {
+        fs.mkdirSync(path.join(root, "workflows"), { recursive: true });
+        fs.writeFileSync(path.join(root, "workflows", "lora-pipe.json"), JSON.stringify({
+            "1": { class_type: "UNETLoader", inputs: { unet_name: "h3.safetensors" } },
+            "4": { class_type: "LoraLoaderModelOnly", inputs: { model: ["1", 0], lora_name: "BASE.safetensors", strength_model: 1 } },
+            "2": { class_type: "MiniMaxH3MemoryEfficientSageAttentionPatch", inputs: { model: ["4", 0] } },
+            "3": { class_type: "SaveImage", inputs: { images: ["2", 0] } },
+        }));
+
+        const dry = await api(base)("/v1/images/generations", {
+            method: "POST",
+            body: JSON.stringify({ model: "lora-pipe.json", prompt: "猫", loras, dry_run: true }),
+        });
+        assert.equal(dry.status, 200);
+        const dryBody = await dry.json() as { experimental?: string[]; values: Record<string, unknown>; params_ignored?: string[] };
+        assert.deepEqual(dryBody.experimental, ["dynamicLoras"]);
+        assert.deepEqual(dryBody.values.__loras, loras);
+        assert.ok(!(dryBody.params_ignored ?? []).some((key) => key.includes("loras")), "loras 不应落进 ignored");
+
+        const real = await api(base)("/v1/images/generations", {
+            method: "POST",
+            body: JSON.stringify({ model: "lora-pipe.json", prompt: "猫", loras }),
+        });
+        const text = await real.text();
+        assert.equal(real.status, 200, text);
+        assert.deepEqual((JSON.parse(text) as { experimental?: string[] }).experimental, ["dynamicLoras"]);
+        assert.ok(comfy.prompts.length >= 1, "至少提交了一次 /prompt");
+        const prompt = comfy.prompts[0].prompt as Record<string, any>;
+        // 工作流原有 LoRA 必须原样保留，请求里的 LoRA 接在它后面
+        assert.equal(prompt["4"]?.class_type, "LoraLoaderModelOnly");
+        assert.equal(prompt["4"]?.inputs?.lora_name, "BASE.safetensors");
+        assert.equal(prompt["4"]?.inputs?.strength_model, 1);
+        assert.equal(prompt.dyn_lora_1?.class_type, "LoraLoaderModelOnly");
+        assert.deepEqual(prompt.dyn_lora_1?.inputs?.model, ["4", 0]);
+        assert.equal(prompt.dyn_lora_1?.inputs?.lora_name, "A.safetensors");
+        assert.equal(prompt.dyn_lora_1?.inputs?.strength_model, 0.75);
+        assert.deepEqual(prompt.dyn_lora_2?.inputs?.model, ["dyn_lora_1", 0]);
+        assert.equal(prompt.dyn_lora_2?.inputs?.lora_name, "B.safetensors");
+        assert.equal(prompt.dyn_lora_2?.inputs?.strength_model, 1.35);
+        assert.deepEqual(prompt["2"]?.inputs?.model, ["dyn_lora_2", 0], "原下游必须接到 LoRA 链末端");
     } finally {
         (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket;
         await new Promise<void>((resolve) => server.close(() => resolve()));

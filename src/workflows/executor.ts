@@ -1,15 +1,20 @@
 import { comfyWorkflowSwitch } from "../comfyui/workflow-switch.js";
+import { createReadStream } from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import type { RunningHubBackend } from "../runtime/runninghub.js";
 import { ComfyExecutionClock, comfyTimeoutMessage, readComfyQueueState, resolveComfyTimeoutMs } from "../comfyui/execution-clock.js";
 import type { WorkflowConfig, WorkflowField, RuntimeTask, EnginePersistence } from "../contracts.js";
 import type { ComfyUiBackend } from "../comfyui/bridge.js";
-import { collectOutputMedia } from "../comfyui/bridge.js";
+import { collectOutputMedia, extractComfyErrorMessage, formatComfyNodeErrors, formatComfyPromptErrorDetails } from "../comfyui/bridge.js";
 import type { MediaStore, TaskStore } from "../contracts.js";
 import type { EngineEventBus } from "../events.js";
 import { redactInlineMedia } from "../runtime/redact-inline-media.js";
 import { workflowGenerationSettingsSnapshot } from "../canvas/generation-settings.js";
 import { convertComfyWorkflowToApi, removeUiNotes } from "./comfyui-workflow-conversion.js";
 import { applyWorkflowDuration } from "./duration.js";
+import { applyDynamicLoras, parseDynamicLoras, type DynamicLora } from "./dynamic-lora.js";
 import { isLoraStrengthField, normalizeLoraStrength } from "./lora-fields.js";
 import { applyVideoContinuation, type VideoContinuationSummary } from "./video-continuation.js";
 import { findH3ContinuationLatent, h3ContinuationFolder, normalizeH3ContinuationSlot, type H3ContinuationIdentity } from "../comfyui/continuation-seed.js";
@@ -19,12 +24,26 @@ import {
 } from "./latent-continuation.js";
 import { applyV15VideoReference, applyVideoReferenceFallback, type VideoReferenceFallbackSummary } from "./video-fallback.js";
 import {
-    clearWorkflowLivePreview, decodeKjPreviewMessage, previewImageRefFromOutput,
+    applySegmentWindow, concatSegmentFiles, isRemakeConditioningGraph, planRemakeSegments, probeSourceFrames,
+    type LongVideoPlan,
+} from "./long-video.js";
+import {
+    clearWorkflowLivePreview, decodeKjPreviewMessage, detectFramePreviewNodeId, detectNodePreviewNodeId, previewImageRefFromOutput,
     publishWorkflowLivePreview,
 } from "./live-preview.js";
 
 type RunParams = Record<string, unknown>;
 type FieldValues = Record<string, unknown>;
+/** 动态 LoRA（实验性）本次运行的落图事实，进任务事件与生成日志。 */
+type DynamicLoraReport = {
+    experimental: true;
+    applied: DynamicLora[];
+    nodeIds: string[];
+    warnings: string[];
+    /** 追加到了哪些已有 LoRA 链末端；空数组表示图里原本没有 LoRA。 */
+    appendedTo: string[];
+    existingLoraIds: string[];
+};
 
 /**
  * 按用户指定的输出节点裁剪 ComfyUI 的 outputs（结构是 节点ID → 该节点产物）。
@@ -65,7 +84,18 @@ type RunResult = {
      * 有值表示结果来自抢救，仍然算成功。
      */
     warning?: string;
+    /** 本次实际落图的 seed：-1 随机哨兵已被替换，固定 seed 原样回传；50bit 整数不截断。 */
+    seed?: number;
 };
+
+/** OOM 判据与 backend/src/error-taxonomy.ts 的 DEVICE_OUT_OF_MEMORY 保持一致。 */
+function isComfyOomError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+    return /OOM|out of memory|OutOfMemory|显存不足|CUDA error/i.test(message);
+}
+
+/** 与 backend/src/error-taxonomy.ts fixForCode(DEVICE_OUT_OF_MEMORY).summary 同一文案。 */
+const COMFY_OOM_FIX = "降低分辨率/帧数或释放显存后作为新意图提交；原样重提必定再次 OOM";
 
 /**
  * 整体工作流失败时，尝试从指定的输出节点抢救已有产物。
@@ -499,8 +529,12 @@ function isOptionalMediaLink(workflow: Record<string, unknown>, classType: strin
     if (classType === "QwenImagePromptOptimizer" && /^图像_\d{2}$/.test(inputName)) return true;
     // ComfyUI declares every image input on this prompt enhancer optional. Removing
     // an unused LoadImage must clear that link, not delete the prompt/output chain.
-    return classType === "TE_Qwen_Image_2_1_Prompt_Enhancer"
-        && (workflow[String(link[0])] as WfNode)?.class_type === "LoadImage";
+    if (classType === "TE_Qwen_Image_2_1_Prompt_Enhancer"
+        && (workflow[String(link[0])] as WfNode)?.class_type === "LoadImage") return true;
+    // Viggle Remake 的 ref_2..ref_4 在节点里是可选用参考图：画布只传 1 张时对应 LoadImage
+    // 会被剪掉，这里只能断开连线；否则 RemakeConditioning 被级联删除，整图裁到没有输出节点。
+    if (classType === "RemakeConditioning" && /^ref_[2-9]$/.test(inputName)) return true;
+    return false;
 }
 
 /**
@@ -812,6 +846,8 @@ export class WorkflowExecutor {
         clientId: string;
         promptText: string;
         persistedFieldValues: FieldValues;
+        /** 输入参考图的落盘文件名引用（不复制图片本体），写进生成日志。 */
+        inputRefs: Array<Record<string, string>>;
         projectId: string | undefined;
         nodeId: string | undefined;
         name: string | undefined;
@@ -827,6 +863,10 @@ export class WorkflowExecutor {
         llmReport?: Record<string, unknown>;
         /** 全能模型路由信息：原始请求模型名 + omni 路由详情，写进生成日志。 */
         routeInfo?: { requestedModel: string; omni: Record<string, unknown> };
+        /** 动态 LoRA（实验性）本次运行的落图事实。 */
+        dynamicLora?: DynamicLoraReport;
+        /** 本次实际落图 seed（随机已解哨兵 / 固定原样），供网关回执与日志使用。 */
+        seed?: number;
     }> {
         // Compile the current authoritative source on every run, including UI graphs
         // saved before this version. Never write the derived prompt back to the store.
@@ -836,6 +876,9 @@ export class WorkflowExecutor {
         const incomingValues = { ...(fieldValues as Record<string, unknown>) };
         const llmReport = incomingValues.__llm as Record<string, unknown> | undefined;
         delete incomingValues.__llm;
+        // 动态 LoRA（实验性）走独立隐藏键，不能混进字段值被 buildParams 注入节点。
+        const rawDynamicLoras = incomingValues.__loras;
+        delete incomingValues.__loras;
         const rawRoute = incomingValues.__route as { requestedModel?: unknown; omni?: unknown } | undefined;
         delete incomingValues.__route;
         const routeInfo = rawRoute && typeof rawRoute === "object"
@@ -961,10 +1004,31 @@ export class WorkflowExecutor {
         }
         const promptText = buildPrompt(config.fields, processedValues) || config.title;
         const persistedFieldValues = redactInlineMedia(effectiveFieldValues);
-        // 处理 seed=-1 随机化
+        // 输入参考图的轻量引用：只记上传后落盘的 ComfyUI 文件名，不复制图片本体。
+        // 显示时按文件名去 ComfyUI input/ 读，文件还在就显示、被清了就标记丢失。
+        const inputRefs: Array<Record<string, string>> = [];
+        for (const field of config.fields || []) {
+            if (!isImageField(field, workflowJson)) continue;
+            const staged = processedValues[field.id];
+            if (typeof staged === "string" && !staged.startsWith("data:") && !/^https?:\/\//.test(staged) && !staged.startsWith("/media/")) {
+                inputRefs.push({ type: "image", name: field.name || field.id, file: staged });
+            }
+        }
+        // 处理 seed=-1 随机化：-1 是「让引擎随机」的哨兵，绝不原样回传；
+        // 把实际落图值记住，供网关回执与画布「实际提交配置」日志使用（seed=0 合法，用 ?? 不用 ||）。
+        let actualSeed: number | undefined;
         for (const field of config.fields || []) {
             if ((field.id === "seed" || field.id === "noise_seed") && processedValues[field.id] === -1) {
-                processedValues[field.id] = Math.floor(Math.random() * 1125899906842624);
+                const randomSeed = Math.floor(Math.random() * 1125899906842624);
+                processedValues[field.id] = randomSeed;
+                actualSeed = randomSeed;
+            }
+        }
+        if (actualSeed === undefined) {
+            for (const field of config.fields || []) {
+                if (field.id !== "seed" && field.id !== "noise_seed") continue;
+                const fixed = processedValues[field.id];
+                if (typeof fixed === "number" && Number.isFinite(fixed) && fixed >= 0) { actualSeed = fixed; break; }
             }
         }
         this.updateCanvasImageWorkflowSettingsLog(parentTaskId, name, config.fields || [], processedValues);
@@ -981,6 +1045,23 @@ export class WorkflowExecutor {
                 if (!multiNodeParams[nodeId]) multiNodeParams[nodeId] = {};
                 (multiNodeParams[nodeId] as Record<string, unknown>)[field.input] = value;
             }
+        }
+
+        // 动态 LoRA（实验性）：按本次请求传入的 [{name,strength}] 在图的副本上重建 LoRA 链。
+        // 必须在 injectParams 之前：新增的 LoRA 节点要进入 prepared，才会被提交给 ComfyUI。
+        let dynamicLora: DynamicLoraReport | undefined;
+        if (rawDynamicLoras !== undefined) {
+            const parsed = parseDynamicLoras(rawDynamicLoras);
+            const applied = applyDynamicLoras(workflowJson, parsed.loras);
+            workflowJson = applied.workflow;
+            dynamicLora = {
+                experimental: true,
+                applied: applied.applied,
+                nodeIds: applied.nodeIds,
+                warnings: parsed.warnings,
+                appendedTo: applied.appendedTo,
+                existingLoraIds: applied.existingLoraIds,
+            };
         }
 
         const params = buildParams(config.fields, processedValues, workflowJson);
@@ -1053,14 +1134,23 @@ export class WorkflowExecutor {
         // 预览桥节点只做展示，节点被裁剪/改号时降级为「无预览」，绝不阻断生成。
         // 本地链 convertComfyWorkflowToApi 与 removeEmptyMediaNodes 都保持节点原 id。
         const requestedPreviewNodeId = typeof config.previewNodeId === "string" ? config.previewNodeId : "";
-        const previewNodeId = requestedPreviewNodeId && Object.hasOwn(prepared, requestedPreviewNodeId) ? requestedPreviewNodeId : "";
-        if (requestedPreviewNodeId && !previewNodeId) {
+        const configuredPreviewNodeId = requestedPreviewNodeId && Object.hasOwn(prepared, requestedPreviewNodeId) ? requestedPreviewNodeId : "";
+        // 未声明预览桥的工作流：图里恰好有一个 KJ 逐帧桥时自动采用。
+        // 新增 H3 视频工作流不必再手工配 previewNodeId；多于一个则不猜，防止并发串台。
+        const autoFramePreviewNodeId = configuredPreviewNodeId ? "" : detectFramePreviewNodeId(prepared);
+        // 没有逐帧桥时，图里恰好一个 PreviewImage 就取它的节点完成帧（source=node）。
+        const autoNodePreviewNodeId = configuredPreviewNodeId || autoFramePreviewNodeId ? "" : detectNodePreviewNodeId(prepared);
+        const previewNodeId = configuredPreviewNodeId || autoFramePreviewNodeId || autoNodePreviewNodeId;
+        if (requestedPreviewNodeId && !configuredPreviewNodeId) {
             this.tasks.addEvent(task.id, "preview_node_missing", { requestedNodeId: requestedPreviewNodeId });
+        } else if (!requestedPreviewNodeId && previewNodeId) {
+            this.tasks.addEvent(task.id, "preview_node_auto", { nodeId: previewNodeId });
         }
         if (llmReport) this.tasks.addEvent(task.id, "llm_preparse", llmReport);
+        if (dynamicLora) this.tasks.addEvent(task.id, "dynamic_loras", dynamicLora);
         this.controllers.set(task.id, controller);
         this.events?.publish({ type: "task.updated", entityId: task.id, payload: task });
-        return { task, prepared, url, controller, clientId, promptText, persistedFieldValues, projectId, nodeId, name, configTitle: config.title, outputNodes: Array.isArray(config.outputNodes) ? config.outputNodes : [], previewNodeId, parentTaskId, ...(latentV15SlotFolder ? { latentV15SlotFolder } : {}), llmReport, routeInfo };
+        return { task, prepared, url, controller, clientId, promptText, persistedFieldValues, inputRefs, projectId, nodeId, name, configTitle: config.title, outputNodes: Array.isArray(config.outputNodes) ? config.outputNodes : [], previewNodeId, parentTaskId, ...(latentV15SlotFolder ? { latentV15SlotFolder } : {}), llmReport, routeInfo, dynamicLora, seed: actualSeed };
     }
 
     /**
@@ -1076,6 +1166,8 @@ export class WorkflowExecutor {
         clientId: string;
         promptText: string;
         persistedFieldValues: FieldValues;
+        /** 输入参考图的落盘文件名引用（不复制图片本体），写进生成日志。 */
+        inputRefs: Array<Record<string, string>>;
         projectId: string | undefined;
         nodeId: string | undefined;
         name: string | undefined;
@@ -1092,18 +1184,79 @@ export class WorkflowExecutor {
         llmReport?: Record<string, unknown>;
         /** 全能模型路由信息：原始请求模型名 + omni 路由详情，写进生成日志。 */
         routeInfo?: { requestedModel: string; omni: Record<string, unknown> };
+        /** 动态 LoRA（实验性）本次运行的落图事实。 */
+        dynamicLora?: DynamicLoraReport;
+        /** 本次实际落图 seed，写进 RunResult / task.result 供网关与画布日志读取。 */
+        seed?: number;
     }): Promise<RunResult> {
-        const { task, prepared, url, controller, clientId, promptText, persistedFieldValues, projectId, nodeId, name, configTitle, outputNodes, previewNodeId, parentTaskId, latentV15SlotFolder, llmReport, routeInfo } = ctx;
+        const { task, prepared, url, controller, clientId, promptText, persistedFieldValues, inputRefs, projectId, nodeId, name, configTitle, outputNodes, previewNodeId, parentTaskId, latentV15SlotFolder, llmReport, routeInfo, dynamicLora, seed } = ctx;
         const runStartedAt = Date.now();
         // 画布任务（image/video/audio）已经写过一条更完整的生成日志时，这里不再重复写。
         // 否则同一次生图会在日志面板出现「生图」+「工作流」两条几乎一致的记录：
         // 同一 nodeId、同一 prompt、同一产物 storageKey，只有耗时和任务 ID 不同。
         // 父日志（platform:"canvas-image"）字段更全：模型、参考图、loopInputImages、t2i/i2i。
         const skipLog = Boolean(parentTaskId);
+        // 生成日志的公共字段：运行中与终态共用，终态只补结果字段，保证同一条记录从
+        // running 演进到 success/failed/cancelled —— 日志页因此能看到「正在运行中」。
+        const baseFields = {
+            projectId: projectId || "workflow",
+            nodeId,
+            runtimeTaskId: task.id,
+            platform: "workflow",
+            workflow: name || "unknown",
+            ...(routeInfo ? { model: routeInfo.requestedModel } : {}),
+            prompt: promptText,
+            references: inputRefs,
+            inputCounts: {},
+            startedAt: new Date(runStartedAt).toISOString(),
+        };
+        const baseParams: Record<string, unknown> = {
+            fields: persistedFieldValues,
+            configTitle,
+            ...(llmReport ? { llm: llmReport } : {}),
+            ...(routeInfo ? { omni: routeInfo.omni } : {}),
+            ...(dynamicLora ? { dynamicLora } : {}),
+        };
+        let logId: string | undefined;
+        let oomRetried = false;
         try {
             this.tasks.update(task.id, { status: "running", progress: 0.05 });
-            const finalResult = await this.executeWorkflow(task, prepared, url, controller, clientId, outputNodes, name,
-                previewNodeId ? { nodeId: previewNodeId, taskIds: [task.id, parentTaskId] } : undefined);
+            // 任务一开始就落一条 running 日志；否则日志页在运行期间根本看不到这个任务，
+            // 只有跑完才突然冒出一条 success/failed（实测库里 running 记录恒为 0）。
+            if (!skipLog) {
+                try {
+                    logId = this.db?.createGenerationLog({
+                        ...baseFields,
+                        status: "running",
+                        durationMs: 0,
+                        outputs: [],
+                        params: baseParams,
+                    })?.id;
+                } catch (error) {
+                    // 日志写失败不能拖垮生成本身，终态再补写一条完整记录。
+                    console.warn(`[workflows:run] running 生成日志写入失败: ${error instanceof Error ? error.message : String(error)}`);
+                }
+            }
+            const previewTarget = previewNodeId ? { nodeId: previewNodeId, taskIds: [task.id, parentTaskId] } : undefined;
+            const runOnce = () => this.executeWorkflow(task, prepared, url, controller, clientId, outputNodes, name, previewTarget);
+            let finalResult: Awaited<ReturnType<typeof runOnce>> & { seed?: number };
+            try {
+                finalResult = await runOnce();
+            } catch (firstError) {
+                // OOM：先 POST /free 彻底释放模型与执行缓存，再原样重跑一次。只重试一次，避免死循环。
+                if (!isComfyOomError(firstError) || oomRetried || controller.signal.aborted) throw firstError;
+                oomRetried = true;
+                const firstMessage = firstError instanceof Error ? firstError.message : String(firstError);
+                this.tasks.addEvent(task.id, "oom_retry", { attempt: 1, error: firstMessage });
+                try {
+                    await this.bridge.releaseComfyModels(url);
+                } catch (freeError) {
+                    console.warn(`[workflows:run] OOM 后释放模型失败: ${freeError instanceof Error ? freeError.message : String(freeError)}`);
+                }
+                finalResult = await runOnce();
+            }
+            // seed 在 prepareRun 里已解随机哨兵，写进 RunResult → task.result → 网关/画布日志。
+            if (seed !== undefined) finalResult = { ...finalResult, seed };
             // 必须在标记成功之前归一槽位：父任务一旦成功，下一段立刻按 clip_00001 取种子。
             // 归一失败不判任务失败（视频已产出），留事件并让下一段取种时给出明确报错。
             if (latentV15SlotFolder) {
@@ -1127,17 +1280,8 @@ export class WorkflowExecutor {
             if (llmReport) this.tasks.addEvent(task.id, "generation_timing", timing);
             this.tasks.update(task.id, { status: "succeeded", progress: 1, result: finalResult });
             this.events?.publish({ type: "task.completed", entityId: task.id, payload: finalResult });
-            if (!skipLog) this.db?.createGenerationLog({
-                projectId: projectId || "workflow",
-                nodeId,
-                status: "success",
-                platform: "workflow",
-                workflow: name || "unknown",
-                ...(routeInfo ? { model: routeInfo.requestedModel } : {}),
-                prompt: promptText,
-                references: [],
-                inputCounts: {},
-                startedAt: new Date(runStartedAt).toISOString(),
+            const successResult = {
+                status: "success" as const,
                 finishedAt: timing.finishedAt,
                 durationMs: timing.totalMs,
                 outputs: finalResult.media.map((m) => ({
@@ -1146,17 +1290,22 @@ export class WorkflowExecutor {
                     mimeType: m.mimeType,
                     name: m.filename,
                 })),
-                params: {
-                    fields: persistedFieldValues,
-                    configTitle,
-                    ...(llmReport ? { llm: llmReport } : {}),
-                    ...(routeInfo ? { omni: routeInfo.omni } : {}),
-                    timing,
-                },
-            });
+                params: { ...baseParams, timing },
+            };
+            if (logId) {
+                this.db?.updateGenerationLog(logId, successResult);
+            } else if (!skipLog) {
+                // running 阶段没写成功（db 不可用/抛错）时的兜底，保持原有行为。
+                this.db?.createGenerationLog({ ...baseFields, ...successResult });
+            }
             return { taskId: task.id, ...finalResult };
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
+            let message = error instanceof Error ? error.message : String(error);
+            // OOM 重试仍失败：用 error-taxonomy 的中文 fix 覆盖写回执，原始错误留在事件里。
+            if (oomRetried && isComfyOomError(error)) {
+                this.tasks.addEvent(task.id, "oom_retry_exhausted", { originalError: message, fix: COMFY_OOM_FIX });
+                message = COMFY_OOM_FIX;
+            }
             await this.releaseAfterRun(url);
             if (this.tasks.get(task.id)?.status !== "cancelled") {
                 this.tasks.update(task.id, { status: "failed", error: message });
@@ -1167,29 +1316,22 @@ export class WorkflowExecutor {
             const generationMs = Date.now() - runStartedAt;
             const failureTiming = { llmMs, generationMs, totalMs: llmMs + generationMs, finishedAt: failedAt };
             if (llmReport) this.tasks.addEvent(task.id, "generation_timing", failureTiming);
-            if (!skipLog) this.db?.createGenerationLog({
-                projectId: projectId || "workflow",
-                nodeId,
-                status: "failed",
-                platform: "workflow",
-                workflow: name || "unknown",
-                ...(routeInfo ? { model: routeInfo.requestedModel } : {}),
-                prompt: promptText,
-                references: [],
-                inputCounts: {},
-                startedAt: new Date(runStartedAt).toISOString(),
+            // 取消的任务记为 cancelled（原先统一记 failed，与任务表状态不一致）。
+            const finalStatus: "cancelled" | "failed" =
+                this.tasks.get(task.id)?.status === "cancelled" ? "cancelled" : "failed";
+            const failedResult = {
+                status: finalStatus,
                 finishedAt: failedAt,
                 durationMs: failureTiming.totalMs,
                 outputs: [],
                 error: message,
-                params: {
-                    fields: persistedFieldValues,
-                    configTitle,
-                    ...(llmReport ? { llm: llmReport } : {}),
-                    ...(routeInfo ? { omni: routeInfo.omni } : {}),
-                    timing: failureTiming,
-                },
-            });
+                params: { ...baseParams, timing: failureTiming },
+            };
+            if (logId) {
+                this.db?.updateGenerationLog(logId, failedResult);
+            } else if (!skipLog) {
+                this.db?.createGenerationLog({ ...baseFields, ...failedResult });
+            }
             throw error;
         } finally {
             this.controllers.delete(task.id);
@@ -1241,6 +1383,96 @@ export class WorkflowExecutor {
     }
 
     /**
+     * 长片自动分段（只对视频改片链生效）：RemakeConditioning 单次最多吃 345 帧（14.375s），
+     * 源片更长时按 17n+5 网格切段、逐段各跑一次工作流再拼接，避免静默截短成 14 秒。
+     * 其它工作流、已在单段上限内、或源片不是 data URL 时返回 null，走原路径零影响。
+     */
+    private async planLongVideoRun(
+        workflowJson: Record<string, unknown>,
+        config: WorkflowConfig,
+        fieldValues: FieldValues,
+    ): Promise<{ plan: LongVideoPlan; sourceFieldId: string; source: string } | null> {
+        if (isCloudRun(config) || !isRemakeConditioningGraph(workflowJson)) return null;
+        const field = (config.fields || []).find((item) => item.type === "video");
+        if (!field) return null;
+        const value = fieldValues[field.id];
+        if (typeof value !== "string" || !value.trim()) return null;
+        const frames = await probeSourceFrames(value);
+        if (!frames) return null;
+        const plan = planRemakeSegments(frames);
+        if (plan.segments.length < 2) return null;
+        return { plan, sourceFieldId: field.id, source: value };
+    }
+
+    /** 分段生成：父任务只负责进度与终态，每段仍是一次完整工作流运行（各自留任务与日志）。 */
+    private async runLongVideo(options: {
+        parent: RuntimeTask;
+        workflowJson: Record<string, unknown>;
+        config: WorkflowConfig;
+        fieldValues: FieldValues;
+        clientId: string;
+        comfyUrl?: string;
+        name?: string;
+        plan: LongVideoPlan;
+    }): Promise<void> {
+        const { parent, workflowJson, config, fieldValues, clientId, comfyUrl, name, plan } = options;
+        const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "long-video-run-"));
+        const files: string[] = [];
+        const segmentMedia: Array<Record<string, unknown>> = [];
+        const finished: Array<Record<string, unknown>> = [];
+        try {
+            for (const segment of plan.segments) {
+                const current = this.tasks.get(parent.id);
+                if (!current || current.status === "cancelled") throw new Error("长片分段任务已取消");
+                const childId = `${parent.id}-seg${segment.index + 1}`;
+                this.tasks.update(parent.id, {
+                    status: "running",
+                    progress: Math.min(0.95, 0.05 + 0.9 * (segment.index / plan.segments.length)),
+                });
+                const windowed = applySegmentWindow(workflowJson, segment);
+                // 子任务 id 固定为 <父任务>-segN：取消父任务时按这个前缀能找到并中断正在跑的分段。
+                const result = await this.run(windowed.workflow, config, fieldValues, clientId, comfyUrl, name, childId, undefined, undefined, parent.id);
+                const video = result.media.find((item) => String(item.mimeType || "").startsWith("video/"));
+                if (!video?.storageKey) throw new Error(`第 ${segment.index + 1} 段没有返回视频`);
+                const file = path.join(dir, `seg-${String(segment.index + 1).padStart(3, "0")}.mp4`);
+                await fsp.writeFile(file, await this.media.read(video.storageKey));
+                files.push(file);
+                segmentMedia.push({ segment: segment.index + 1, start: segment.start, frames: segment.frames, ...video });
+                finished.push({ index: segment.index + 1, start: segment.start, frames: segment.frames, taskId: result.taskId });
+            }
+            if (!files.length) throw new Error("长片分段没有产出任何视频");
+            const combined = path.join(dir, `long-video-${parent.id}.mp4`);
+            if (files.length > 1) await concatSegmentFiles(files, combined);
+            else await fsp.copyFile(files[0], combined);
+            const stored = await this.media.storeStream(createReadStream(combined), {
+                name: `long-video-${parent.id}.mp4`, mimeType: "video/mp4", category: "output",
+            });
+            const latest = this.tasks.get(parent.id);
+            if (!latest || latest.status === "cancelled") return;
+            this.tasks.update(parent.id, {
+                status: "succeeded",
+                progress: 1,
+                result: {
+                    media: [{ url: this.media.url(stored), storageKey: stored.storageKey, mimeType: stored.mimeType, filename: `long-video-${parent.id}.mp4` }, ...segmentMedia],
+                    segments: finished,
+                    longVideo: {
+                        totalFrames: plan.totalFrames, segments: plan.segments.length,
+                        droppedFrames: plan.droppedFrames, keptSourceAudio: true,
+                    },
+                },
+            });
+            this.tasks.addEvent(parent.id, "result", { longVideo: { segments: plan.segments.length } });
+        } catch (error) {
+            const latest = this.tasks.get(parent.id);
+            if (latest && latest.status !== "cancelled") {
+                this.tasks.update(parent.id, { status: "failed", error: error instanceof Error ? error.message : String(error) });
+            }
+        } finally {
+            await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        }
+    }
+
+    /**
      * 后台运行：准备完成后立即返回 taskId，ComfyUI 执行在后台进行。
      * 用于 HTTP /api/workflows/:name/run——避免长连接（生图可能耗时数分钟）被中断导致
      * 前端收到 "Failed to fetch" 而后端实际已提交 ComfyUI，进而用户误以为失败重复点击、堆积任务。
@@ -1271,6 +1503,17 @@ export class WorkflowExecutor {
         if (isCloudRun(config)) {
             const started = await this.runOnRunningHub(config, fieldValues, clientTaskId, false) as { taskId: string };
             return { taskId: started.taskId };
+        }
+        const longVideo = await this.planLongVideoRun(workflowJson, config, fieldValues);
+        if (longVideo) {
+            const taskId = clientTaskId || crypto.randomUUID();
+            const parent = this.tasks.create(taskId, "workflow",
+                { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: longVideo.plan },
+                { model: name ?? "", longVideo: longVideo.plan },
+            );
+            this.tasks.update(parent.id, { model: name ?? undefined, executor: "comfyui" });
+            void this.runLongVideo({ parent, workflowJson, config, fieldValues, clientId, comfyUrl, name, plan: longVideo.plan });
+            return { taskId: parent.id };
         }
         const submission = (async () => {
             const ctx = await this.prepareRun(workflowJson, config, fieldValues, clientId, comfyUrl, name, clientTaskId, projectId, nodeId, parentTaskId);
@@ -1337,6 +1580,20 @@ export class WorkflowExecutor {
         if (!task || !["queued", "running"].includes(task.status)) throw new Error(`任务状态 ${task?.status || "unknown"} 不可取消`);
         const updated = this.tasks.cancel(id);
         this.events?.publish({ type: "task.updated", entityId: id, payload: updated });
+        // 取消时 executeWorkflow 的等待链可能被 abort 静默打断、终态落库走不到；
+        // 这里兜底把 running 生成日志收敛成 cancelled，避免日志页永久卡「运行中」。
+        if (this.db) {
+            const runningLog = this.db.listGenerationLogs({ runtimeTaskId: id, status: "running", limit: 1 })[0];
+            if (runningLog) {
+                const now = new Date().toISOString();
+                this.db.updateGenerationLog(runningLog.id, {
+                    status: "cancelled",
+                    finishedAt: now,
+                    durationMs: Date.now() - new Date(runningLog.startedAt).getTime(),
+                    error: "任务已取消",
+                });
+            }
+        }
         return updated;
     }
 
@@ -1473,12 +1730,13 @@ export class WorkflowExecutor {
                     throw workflowRequestError("提交 ComfyUI 工作流", promptEndpoint, error);
                 }
                 if (!response.ok) {
-                    const details = (await response.text()).trim().replace(/\s+/g, " ").slice(0, 4000);
+                    const raw = (await response.text()).trim().replace(/\s+/g, " ").slice(0, 4000);
+                    const details = formatComfyPromptErrorDetails(raw);
                     throw new Error(`ComfyUI /prompt failed: HTTP ${response.status}${details ? `: ${details}` : ""}`);
                 }
                 const body = await response.json() as { prompt_id?: string; node_errors?: unknown };
                 if (!body.prompt_id) {
-                    throw new Error(body.node_errors ? JSON.stringify(body.node_errors) : "ComfyUI did not return prompt_id");
+                    throw new Error(body.node_errors ? formatComfyNodeErrors(body.node_errors) : "ComfyUI did not return prompt_id");
                 }
                 return { ...body, prompt_id: body.prompt_id };
             }, controller.signal);
@@ -1558,7 +1816,8 @@ export class WorkflowExecutor {
                     if (statusStr === "error" || statusStr === "failed") {
                         const rescued = outputNodes.length ? await rescueOutputsFromFailure(item?.outputs, outputNodes, comfyUrl, this.media, controller) : null;
                         if (rescued) return { promptId, outputs: rescued.outputs, media: rescued.media, status: { status_str: "success", completed: true }, warning: `工作流整体失败（${statusStr}），已采用指定输出节点的产物` };
-                        throw new Error(`ComfyUI 执行失败：${statusStr}`);
+                        // 带上 ComfyUI 的节点异常详情：OOM 等关键字要靠它判重试，不能只剩「error」。
+                        throw new Error(`ComfyUI 执行失败：${statusStr}：${extractComfyErrorMessage(item?.status)}`);
                     }
                     // An output node finishing is not the prompt finishing.
                     if (statusStr === "success" || item?.status?.completed === true) {

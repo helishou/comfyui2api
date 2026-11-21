@@ -6,6 +6,7 @@ import {
     effectiveComfyOfflineGraceMs, effectiveComfyOfflinePollMs, effectiveSubmitAttempts, effectiveSubmitRetryMs,
     resolveComfyOfflineGraceMs, resolveComfyOfflinePollMs, resolveSubmitAttempts, resolveSubmitRetryMs,
 } from "../comfyui/offline-recovery.js";
+import { effectiveStatsMaxScan, resolveStatsMaxScan } from "./log-stats.js";
 
 /**
  * 杂项设置：runtime_settings 里那些没有专门页面管理的引擎级开关。
@@ -22,6 +23,7 @@ export const MISC_KEYS = [
     "comfy.offlinePollMs",
     "comfy.submitAttempts",
     "comfy.submitRetryMs",
+    "stats.maxScanLogs",
 ] as const;
 
 const err = (status: number, message: string): ApiResult => ({ status, body: { error: { message } } });
@@ -36,6 +38,7 @@ function valuesOf(engine: Engine) {
         "comfy.offlinePollMs": effectiveComfyOfflinePollMs(engine.settings),
         "comfy.submitAttempts": effectiveSubmitAttempts(engine.settings),
         "comfy.submitRetryMs": effectiveSubmitRetryMs(engine.settings),
+        "stats.maxScanLogs": effectiveStatsMaxScan(engine.settings),
     };
 }
 
@@ -82,15 +85,16 @@ export async function handleSettings(engine: Engine, method: string, path: strin
             }
         }
 
-        // 时延旋钮：用纯函数钳制后写回规范化值，页面回读看到的即生效值。
+        // 数值旋钮：用纯函数钳制后写回规范化值，页面回读看到的即生效值。
         // 传空串/undefined 走 resolve 的默认值分支（相当于「恢复默认」）。
-        const timing: Array<[key: string, resolve: (raw: unknown) => number]> = [
+        const numeric: Array<[key: string, resolve: (raw: unknown) => number]> = [
             ["comfy.offlineGraceMs", resolveComfyOfflineGraceMs],
             ["comfy.offlinePollMs", resolveComfyOfflinePollMs],
             ["comfy.submitAttempts", resolveSubmitAttempts],
             ["comfy.submitRetryMs", resolveSubmitRetryMs],
+            ["stats.maxScanLogs", resolveStatsMaxScan],
         ];
-        for (const [key, resolve] of timing) {
+        for (const [key, resolve] of numeric) {
             if (!Object.prototype.hasOwnProperty.call(payload, key)) continue;
             const normalized = resolve(payload[key]);
             engine.settings.set(key, normalized);

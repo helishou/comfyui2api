@@ -5,7 +5,7 @@ import { App as AntApp, Button, Checkbox, Dropdown, Input, Modal, Popconfirm, Se
 import { CheckOutlined, CloseOutlined, CloudUploadOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
 import { Link } from "react-router-dom";
 
-import { api, type WorkflowSummary, type ModelCapability } from "../api";
+import { api, type WorkflowSummary, type ModelCapability, type EngineModel } from "../api";
 
 type LocalFile = { instance: string; relativePath: string; name: string; bytes: number; modifiedAt: number; ui: boolean };
 
@@ -27,6 +27,7 @@ const CAP_META: Record<string, { color: string; label: string }> = {
 export function LibraryPage() {
     const { message } = AntApp.useApp();
     const [rows, setRows] = useState<WorkflowSummary[]>([]);
+    const [models, setModels] = useState<EngineModel[]>([]);
     const [loading, setLoading] = useState(false);
     const [keyword, setKeyword] = useState("");
     const [cap, setCap] = useState<"all" | ModelCapability>("all");
@@ -81,9 +82,10 @@ export function LibraryPage() {
 
     const load = useCallback(() => {
         setLoading(true);
-        api.workflows()
-            .then((value) => {
-                setRows(value.data);
+        Promise.all([api.workflows(), api.models().catch(() => ({ data: [] as EngineModel[] }))])
+            .then(([workflows, modelResult]) => {
+                setRows(workflows.data);
+                setModels(modelResult.data);
                 setSelected([]);
             })
             .catch((error: Error) => message.error(error.message))
@@ -109,6 +111,23 @@ export function LibraryPage() {
         }
         return result;
     }, [rows]);
+
+    // 工作流 → 挂在哪些 omni 模型下、触发词、是否启用。让用户在工作流库一眼看出
+    // 这个流会不会被全能模型路由选中，不必翻 DB。
+    const omniIndex = useMemo(() => {
+        const index = new Map<string, Array<{ model: string; triggers: string[]; enabled: boolean }>>();
+        for (const model of models) {
+            const omni = model.omni;
+            if (!omni?.enabled) continue;
+            for (const cand of omni.candidates ?? []) {
+                if (!cand.workflow) continue;
+                const list = index.get(cand.workflow) ?? [];
+                list.push({ model: model.name, triggers: cand.triggers ?? [], enabled: !!cand.enabled });
+                index.set(cand.workflow, list);
+            }
+        }
+        return index;
+    }, [models]);
 
     const loadLocal = () => {
         setLocalLoading(true);
@@ -266,6 +285,35 @@ export function LibraryPage() {
                         render: (value: string | undefined) => {
                             const meta = CAP_META[value ?? "workflow"] ?? CAP_META.workflow;
                             return <Tag color={meta.color}>{meta.label}</Tag>;
+                        },
+                    },
+                    {
+                        title: "全能触发词",
+                        width: 180,
+                        render: (_, row) => {
+                            const items = omniIndex.get(row.name) ?? [];
+                            if (!items.length) return <Typography.Text type="secondary">—</Typography.Text>;
+                            const allTriggers = items.flatMap((item) => item.triggers);
+                            const anyEnabled = items.some((item) => item.enabled);
+                            const shown = allTriggers.slice(0, 2);
+                            const tip = (
+                                <div style={{ maxWidth: 420 }}>
+                                    {items.map((item, i) => (
+                                        <div key={i} style={{ marginBottom: 6 }}>
+                                            <b>{item.model}</b> · {item.enabled ? <span style={{ color: "#52c41a" }}>启用</span> : <span style={{ color: "#999" }}>禁用</span>}
+                                            <div>{item.triggers.join(" / ") || "（无触发词）"}</div>
+                                        </div>
+                                    ))}
+                                </div>
+                            );
+                            return (
+                                <Tooltip title={tip}>
+                                    <Space size={4} wrap style={{ opacity: anyEnabled ? 1 : 0.5 }}>
+                                        {shown.map((t, i) => <Tag key={i} bordered={false} style={{ margin: 0, fontSize: 11 }}>{t}</Tag>)}
+                                        {allTriggers.length > shown.length ? <Typography.Text type="secondary">+{allTriggers.length - shown.length}</Typography.Text> : null}
+                                    </Space>
+                                </Tooltip>
+                            );
                         },
                     },
                     { title: "运行位置", width: 100, render: (_, row) => row.config?.runTarget ?? "local" },

@@ -1,0 +1,450 @@
+{
+  "197": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_4b_fp8_scaled.safetensors",
+      "type": "krea2",
+      "device": "default"
+    }
+  },
+  "199": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "197",
+        0
+      ],
+      "text": [
+        "818",
+        0
+      ]
+    }
+  },
+  "200": {
+    "class_type": "ConditioningZeroOut",
+    "inputs": {
+      "conditioning": [
+        "199",
+        0
+      ]
+    }
+  },
+  "201": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "qwen_image_vae.safetensors"
+    }
+  },
+  "203": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "809",
+        0
+      ],
+      "vae": [
+        "201",
+        0
+      ]
+    }
+  },
+  "206": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "209",
+        0
+      ],
+      "lora_name": "krea2\\TJFilmStyleKrea2_V2.safetensors",
+      "strength_model": 1
+    }
+  },
+  "207": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "206",
+        0
+      ],
+      "lora_name": "krea2\\realism_engine_krea2_v3.1.safetensors",
+      "strength_model": 0.45
+    }
+  },
+  "209": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "825",
+        0
+      ],
+      "lora_name": "krea2\\Krea_2_zidiusArt_Melancholy.safetensors",
+      "strength_model": 0.35
+    }
+  },
+  "210": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "207",
+        0
+      ],
+      "lora_name": "krea2\\krea2-Cc-MJ-影视柔光.safetensors",
+      "strength_model": 0.6
+    }
+  },
+  "211": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "210",
+        0
+      ],
+      "lora_name": "krea2\\grainscape_krea2.safetensors",
+      "strength_model": 0.7
+    }
+  },
+  "215": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "krea2_turbo_fp8_scaled.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "216": {
+    "class_type": "ConditioningKrea2Rebalance",
+    "inputs": {
+      "conditioning": [
+        "199",
+        0
+      ],
+      "preset": "balanced",
+      "per_layer_weights": "1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.5, 5.0, 1.1, 4.0, 1.0",
+      "multiplier": 1,
+      "renormalize": true
+    }
+  },
+  "231": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "512",
+        0
+      ],
+      "text": [
+        "818",
+        0
+      ]
+    }
+  },
+  "232": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "512",
+        0
+      ],
+      "text": ""
+    }
+  },
+  "233": {
+    "class_type": "VAEEncode",
+    "inputs": {
+      "pixels": [
+        "236",
+        0
+      ],
+      "vae": [
+        "201",
+        0
+      ]
+    }
+  },
+  "235": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "827",
+        0
+      ],
+      "positive": [
+        "231",
+        0
+      ],
+      "negative": [
+        "232",
+        0
+      ],
+      "latent_image": [
+        "516",
+        0
+      ],
+      "seed": 72260784548308,
+      "steps": 35,
+      "cfg": 4,
+      "sampler_name": "er_sde",
+      "scheduler": "simple",
+      "denoise": 1
+    }
+  },
+  "236": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "235",
+        0
+      ],
+      "vae": [
+        "517",
+        0
+      ]
+    }
+  },
+  "237": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "203",
+        0
+      ],
+      "filename_prefix": "2采"
+    }
+  },
+  "508": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "moss_image_sft_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "509": {
+    "class_type": "ModelSamplingAuraFlow",
+    "inputs": {
+      "model": [
+        "508",
+        0
+      ],
+      "shift": 5,
+      "sampling": "flow"
+    }
+  },
+  "512": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3.5_9b_int8_convrot.safetensors",
+      "type": "moss_image",
+      "device": "default"
+    }
+  },
+  "515": {
+    "class_type": "ResolutionSelector",
+    "inputs": {
+      "aspect_ratio": "16:9 (Widescreen)",
+      "megapixels": 2,
+      "multiple": 16
+    }
+  },
+  "516": {
+    "class_type": "EmptyFlux2LatentImage",
+    "inputs": {
+      "width": [
+        "515",
+        0
+      ],
+      "height": [
+        "515",
+        1
+      ],
+      "batch_size": 1
+    }
+  },
+  "517": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "flux2-vae.safetensors"
+    }
+  },
+  "799": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "509",
+        0
+      ],
+      "lora_name": "anireal_moss_lora_v1.safetensors",
+      "strength_model": 0.9
+    }
+  },
+  "801": {
+    "class_type": "EmptyLatentImage",
+    "inputs": {
+      "width": [
+        "515",
+        0
+      ],
+      "height": [
+        "515",
+        1
+      ],
+      "batch_size": 1
+    }
+  },
+  "807": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "799",
+        0
+      ],
+      "lora_name": "rda moss base1.0.safetensors",
+      "strength_model": 0.8
+    }
+  },
+  "809": {
+    "class_type": "KSamplerAdvanced",
+    "inputs": {
+      "model": [
+        "821",
+        0
+      ],
+      "positive": [
+        "216",
+        0
+      ],
+      "negative": [
+        "200",
+        0
+      ],
+      "latent_image": [
+        "233",
+        0
+      ],
+      "add_noise": "enable",
+      "noise_seed": 455062468923307,
+      "steps": 8,
+      "cfg": 1,
+      "sampler_name": "er_sde",
+      "scheduler": "beta",
+      "start_at_step": 6,
+      "end_at_step": 10000,
+      "return_with_leftover_noise": "disable"
+    }
+  },
+  "811": {
+    "class_type": "SkipLayerGuidanceDiTSimple",
+    "inputs": {
+      "model": [
+        "824",
+        0
+      ],
+      "double_layers": "",
+      "single_layers": "22",
+      "start_percent": 0,
+      "end_percent": 0.5
+    }
+  },
+  "812": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "236",
+        0
+      ],
+      "filename_prefix": "一采"
+    }
+  },
+  "817": {
+    "class_type": "JjkText",
+    "inputs": {
+      "text": "A vertical photorealistic portrait photograph of a young woman in a Japanese school-inspired outfit sitting on a traditional tatami room floor, with a warm wooden interior and soft beige tones. The subject is positioned in the center of the frame, wearing a cream knit cardigan over a navy sailor-style uniform collar, a dark pleated skirt, and semi-transparent black tights. She has long straight black hair with full bangs, black cat ears headband, white ribbon hair accessories on both sides, pale natural makeup, soft facial features, large warm amber eyes, and a calm cute expression. Her right hand is raised with one finger gently touching her lips in a quiet playful pose, while her left hand rests naturally on the tatami floor. Behind her, a traditional Japanese sliding shoji door with wooden lattice panels fills the background, creating a simple symmetrical architectural pattern. On the right side of the frame, a black leather school bag sits on the floor beside a pair of polished black loafers neatly placed together. The lower part of the image shows the textured tatami mat extending toward the camera with subtle woven details. The lighting is soft indoor natural light coming from the front and side, producing gentle shadows, warm skin tones, and a cozy quiet atmosphere. The composition uses a full-body seated portrait perspective, shallow depth of field, realistic fabric textures, natural proportions, documentary cosplay photography style, muted warm color palette, detailed hair strands, soft cinematic photography."
+    }
+  },
+  "818": {
+    "class_type": "StringFunction|pysssss",
+    "inputs": {
+      "action": "append",
+      "tidy_tags": "yes",
+      "text_a": [
+        "819",
+        0
+      ],
+      "text_b": [
+        "817",
+        0
+      ],
+      "text_c": [
+        "820",
+        0
+      ]
+    }
+  },
+  "819": {
+    "class_type": "JjkText",
+    "inputs": {
+      "text": ""
+    }
+  },
+  "820": {
+    "class_type": "JjkText",
+    "inputs": {
+      "text": ""
+    }
+  },
+  "821": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "211",
+        0
+      ],
+      "lora_name": "krea2\\Krea2_失眠熊_提示词-smx_step1000.safetensors",
+      "strength_model": 0
+    }
+  },
+  "822": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+    }
+  },
+  "824": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "807",
+        0
+      ],
+      "lora_name": "三渲2lora_MOSS.safetensors",
+      "strength_model": 1.15
+    }
+  },
+  "825": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "215",
+        0
+      ],
+      "lora_name": "krea2\\三渲2lora_KREA2.safetensors",
+      "strength_model": 1
+    }
+  },
+  "827": {
+    "class_type": "SpectrumMOSSImageAdaptive",
+    "inputs": {
+      "model": [
+        "811",
+        0
+      ],
+      "warmup_steps": 7,
+      "detail_guard_steps": 1,
+      "tail_actual_steps": 1,
+      "post_guard_horizon_cap": 2,
+      "window_size": 2,
+      "flex_window": 0.5,
+      "cache_device": "main_device",
+      "error_tolerance": 1,
+      "debug": false,
+      "warn_unverified_sampler": false
+    }
+  }
+}

@@ -19,6 +19,8 @@ export function SettingsPage() {
         "comfy.offlineGraceMs": null, "comfy.offlinePollMs": null, "comfy.submitAttempts": null, "comfy.submitRetryMs": null,
     });
     const [savingTiming, setSavingTiming] = useState(false);
+    const [statsScanDraft, setStatsScanDraft] = useState<number | null>(null);
+    const [savingStatsScan, setSavingStatsScan] = useState(false);
 
     const refresh = useCallback(() => {
         setLoading(true);
@@ -32,6 +34,7 @@ export function SettingsPage() {
                     "comfy.submitAttempts": value.values["comfy.submitAttempts"],
                     "comfy.submitRetryMs": value.values["comfy.submitRetryMs"],
                 });
+                setStatsScanDraft(value.values["stats.maxScanLogs"]);
             })
             .catch((error: Error) => message.error(error.message))
             .finally(() => setLoading(false));
@@ -80,6 +83,22 @@ export function SettingsPage() {
             .then(() => { message.success("已恢复默认"); refresh(); })
             .catch((error: Error) => message.error(error.message))
             .finally(() => setSavingTiming(false));
+    };
+
+    const statsScanDirty = values ? statsScanDraft !== values["stats.maxScanLogs"] : false;
+    const saveStatsScan = () => {
+        setSavingStatsScan(true);
+        api.saveSettings({ "stats.maxScanLogs": statsScanDraft ?? 20_000 })
+            .then((next) => { setState((prev) => prev ? { ...prev, values: next.values } : prev); message.success("统计扫描上限已保存，立即生效"); refresh(); })
+            .catch((error: Error) => message.error(error.message))
+            .finally(() => setSavingStatsScan(false));
+    };
+    const resetStatsScan = () => {
+        setSavingStatsScan(true);
+        api.saveSettings({ "stats.maxScanLogs": "" } as never)
+            .then(() => { message.success("已恢复默认"); refresh(); })
+            .catch((error: Error) => message.error(error.message))
+            .finally(() => setSavingStatsScan(false));
     };
 
     const timingFields: Array<{ key: TimingKey; label: string; hint: string; min: number; max: number; step: number }> = [
@@ -197,6 +216,32 @@ export function SettingsPage() {
                         </div>
                     ))}
                 </Space>
+            </Card>
+
+            <Card
+                title="统计扫描上限"
+                size="small"
+                loading={loading && !state}
+                extra={<Space><Button size="small" onClick={resetStatsScan} loading={savingStatsScan}>恢复默认</Button><Button size="small" type="primary" onClick={saveStatsScan} loading={savingStatsScan} disabled={!statsScanDirty}>保存</Button></Space>}
+            >
+                <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 0 }}>
+                    「统计」页一次最多读取的生成日志条数（100~100000，默认 20000）。改大能覆盖更久的历史，但一次读取更多日志会更慢；改动立即生效，无需重启。优先级：这里的值 &gt; 环境变量 &gt; 内置默认。
+                </Typography.Paragraph>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+                    <div style={{ flex: 1 }}>
+                        <Typography.Text strong>最大扫描日志数</Typography.Text>
+                        <div><Typography.Text type="secondary" style={{ fontSize: 12 }}>超出时统计页会明确提示结果不完整，不会静默给出偏低的平均值。</Typography.Text></div>
+                    </div>
+                    <InputNumber
+                        min={100}
+                        max={100_000}
+                        step={1000}
+                        value={statsScanDraft}
+                        onChange={setStatsScanDraft}
+                        style={{ width: 130 }}
+                        addonAfter="条"
+                    />
+                </div>
             </Card>
 
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>

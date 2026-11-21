@@ -10,7 +10,7 @@
       "input": "text",
       "name": "Text",
       "type": "text",
-      "default": "{\"summary\":{\"meta\":[\"winter fashion portrait\",\"soft-focus editorial\"],\"canvas\":\"single\",\"caption\":\"A dreamy winter fashion portrait of a young woman sitting in a snow-covered woodland, wearing an oversized ivory-white fluffy faux-fur coat over a pale pink lace dress, with long straight dark hair and fluffy white earmuffs decorated with a pale pink satin ribbon bow. Soft diffused daylight, gentle falling snowflakes, muted pastel palette with charcoal hair contrast, serene introspective mood, dark tree trunks in distant background, snow-covered ground.\"},\"items\":[{\"label\":\"character\",\"caption\":\"Young woman seated or kneeling in snow, head tilted downward with eyes closed, long straight dark hair with straight bangs, wearing oversized ivory-white fluffy faux-fur coat with wide sleeves and fur-trimmed collar, pale pink lace dress with decorative bows visible at chest and waist, fluffy white earmuffs with pale pink satin ribbon bow on right side, peaceful contemplative expression, snowflakes resting on hair and shoulders, subtle pink makeup.\",\"bbox\":[-208,-172,272,168]},{\"label\":\"text\",\"caption\":\"Small thin white uppercase watermark lettering, widely spaced, subtle against snowy background.\",\"text\":\"KOOK-MOSS SFT-观澜\",\"bbox\":[-268,-132,-238,128]},{\"label\":\"text\",\"caption\":\"Extremely small thin white uppercase copyright notice, widely spaced, along bottom edge.\",\"text\":\"COPYRIGHT © 2025 KOOK-MOSS SFT-观澜 ALL RIGHTS RESERVED\",\"bbox\":[252,-412,277,408]}],\"bbox_coord_space\":\"abs_centralized\",\"bbox_format\":\"yxyx\"}\n",
+      "default": "",
       "isPrompt": true,
       "role": "prompt"
     },
@@ -74,7 +74,7 @@
       "input": "text",
       "name": "Text",
       "type": "text",
-      "default": "mjfilm",
+      "default": "",
       "role": null
     },
     {
@@ -172,8 +172,7 @@
   "miniCards": {},
   "llm": {
     "enabled": true,
-    "instructions": "MOSS 原生 Layout：prompt 一行合法 JSON，严格照抄该字段默认值模板。顶层 bbox_coord_space=abs_centralized、bbox_format=yxyx；summary 保留 meta/canvas；items 固定 3 项，label 依次 character/text/text，bbox 依次精确为 [-208,-172,272,168]、[-268,-132,-238,128]、[252,-412,277,408]，禁止改动任何坐标或增删项；只改写 summary.caption、各 item.caption 与 text 项的 text（可见文字逐字保留含换行）；不要来源指代、markdown、解释；忽略 300 字限制；只按全局规则把比例/分辨率等参数写进 params（3:2→\"3:2 (Photo)\"，4K→megapixels=8），其余 params 留空，且这些词不得留在正文。",
-    "maxOutputTokens": 3000,
+    "instructions": "MOSS 原生 Layout：prompt 一行合法 JSON，照抄模板结构。顶层 bbox_coord_space=abs_centralized、bbox_format=yxyx 不得改。summary 的 meta 必须是字符串数组，canvas 只能是 single（禁写 9:16 等比例值），caption 写全局画面。items 按实际内容生成、最多 3 项，每项必须有 label/caption/bbox 三字段（禁用 name 等键），label 仅 object/character/text：默认只写 object 并在 caption 写场景视觉描述；要人物才写 character；禁止主动加 text 水印/版权字，仅用户明确要画面文字才加并逐字保留。bbox 为 yxyx=[y1,x1,y2,x2]（相对中心，y 在前），空景用满框 [-944,-528,944,528]，多主体再切框。禁来源指代/markdown；忽略 300 字限制；比例/分辨率写进 params（3:2→\"3:2 (Photo)\"，4K→megapixels=8），其余留空不进正文。",
     "timeoutMs": 45000
   },
   "outputNodes": [

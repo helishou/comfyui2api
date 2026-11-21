@@ -1,0 +1,157 @@
+{
+  "title": "3渲2",
+  "backend": "",
+  "operation": "",
+  "description": "从ComfyUI导入的三渲二双采流：MOSS一采(812)→Krea2二采(237)",
+  "fields": [
+    {
+      "id": "f_817_text",
+      "node": "817",
+      "input": "text",
+      "name": "正向提示词",
+      "type": "text",
+      "isPrompt": true,
+      "role": "prompt"
+    },
+    {
+      "id": "f_819_text",
+      "node": "819",
+      "input": "text",
+      "name": "正向附加A",
+      "type": "text"
+    },
+    {
+      "id": "f_820_text",
+      "node": "820",
+      "input": "text",
+      "name": "正向附加C",
+      "type": "text"
+    },
+    {
+      "id": "f_232_text",
+      "node": "232",
+      "input": "text",
+      "name": "负面提示词",
+      "type": "text",
+      "role": "negative_prompt"
+    },
+    {
+      "id": "f_515_aspect_ratio",
+      "node": "515",
+      "input": "aspect_ratio",
+      "name": "宽高比",
+      "type": "dropdown",
+      "default": "16:9 (Widescreen)",
+      "options": [
+        "16:9 (Widescreen)",
+        "9:16 (Portrait)",
+        "1:1 (Square)",
+        "4:3 (Standard)",
+        "3:2 (Photo)"
+      ],
+      "role": "aspect_ratio"
+    },
+    {
+      "id": "f_515_megapixels",
+      "node": "515",
+      "input": "megapixels",
+      "name": "分辨率档位",
+      "type": "slider",
+      "default": 2,
+      "role": "size_option"
+    },
+    {
+      "id": "f_235_steps",
+      "node": "235",
+      "input": "steps",
+      "name": "一采步数",
+      "type": "number",
+      "default": 35,
+      "role": "steps"
+    },
+    {
+      "id": "f_235_cfg",
+      "node": "235",
+      "input": "cfg",
+      "name": "一采CFG",
+      "type": "number",
+      "default": 4,
+      "role": "cfg"
+    },
+    {
+      "id": "f_235_seed",
+      "node": "235",
+      "input": "seed",
+      "name": "一采种子",
+      "type": "number",
+      "default": 72260784548308,
+      "role": "seed"
+    },
+    {
+      "id": "f_235_sampler_name",
+      "node": "235",
+      "input": "sampler_name",
+      "name": "一采采样器",
+      "type": "dropdown",
+      "default": "er_sde",
+      "options": [
+        "er_sde",
+        "euler",
+        "euler_cfg_pp",
+        "euler_ancestral",
+        "dpmpp_2m",
+        "dpmpp_2m_sde",
+        "dpmpp_sde",
+        "dpm_2",
+        "ddim",
+        "uni_pc",
+        "heun",
+        "lms",
+        "beta"
+      ]
+    },
+    {
+      "id": "f_809_noise_seed",
+      "node": "809",
+      "input": "noise_seed",
+      "name": "二采种子",
+      "type": "number",
+      "default": 455062468923307,
+      "role": "seed"
+    },
+    {
+      "id": "f_809_sampler_name",
+      "node": "809",
+      "input": "sampler_name",
+      "name": "二采采样器",
+      "type": "dropdown",
+      "default": "er_sde",
+      "options": [
+        "er_sde",
+        "euler",
+        "euler_cfg_pp",
+        "euler_ancestral",
+        "dpmpp_2m",
+        "dpmpp_2m_sde",
+        "dpmpp_sde",
+        "dpm_2",
+        "ddim",
+        "uni_pc",
+        "heun",
+        "lms",
+        "beta"
+      ]
+    }
+  ],
+  "mediaInputs": {},
+  "miniCards": {},
+  "llm": {
+    "enabled": true
+  },
+  "outputNodes": [
+    "812",
+    "237"
+  ],
+  "previewNodeId": "",
+  "durationTarget": null
+}

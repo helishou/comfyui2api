@@ -1,0 +1,97 @@
+{
+  "title": "2.1多视角环视全景",
+  "backend": "",
+  "operation": "",
+  "description": "Qwen Image Edit 2511 多视角环视全景：单张参考图 -> QwenMultiangleCameraNode 按水平/垂直视角与镜头远近生成多角度提示词 -> 子图内 Qwen 编辑流程（相机角度控制 LoRA + Lightning 4 步）出图。源图为 UI 格式并含一个子图定义，未经改写直接保存。",
+  "fields": [
+    {
+      "id": "std_input_image",
+      "node": "41",
+      "input": "image",
+      "name": "输入参考图",
+      "type": "image",
+      "options": [],
+      "isPrompt": false,
+      "role": "input_image"
+    },
+    {
+      "id": "std_prompt",
+      "node": "103",
+      "input": "prompt",
+      "name": "提示词（正向）",
+      "type": "text",
+      "isPrompt": true,
+      "role": "prompt"
+    },
+    {
+      "id": "std_seed",
+      "node": "105",
+      "input": "seed",
+      "name": "随机种子",
+      "type": "number",
+      "default": 654553246174758,
+      "randomEnabled": true,
+      "role": "seed"
+    },
+    {
+      "id": "std_steps",
+      "node": "105",
+      "input": "steps",
+      "name": "步数",
+      "type": "number",
+      "default": 4,
+      "min": 1,
+      "max": 40,
+      "role": "steps"
+    },
+    {
+      "id": "std_cfg",
+      "node": "105",
+      "input": "cfg",
+      "name": "CFG",
+      "type": "number",
+      "default": 1,
+      "min": 0,
+      "max": 10,
+      "step": 0.1,
+      "role": "cfg"
+    },
+    {
+      "id": "f_camera_horizontal_angle",
+      "node": "111",
+      "input": "horizontal_angle",
+      "name": "水平视角（方位角）",
+      "type": "slider",
+      "default": 77,
+      "min": 0,
+      "max": 360,
+      "step": 1
+    },
+    {
+      "id": "f_camera_vertical_angle",
+      "node": "111",
+      "input": "vertical_angle",
+      "name": "垂直视角（俯仰角）",
+      "type": "slider",
+      "default": 27,
+      "min": -30,
+      "max": 60,
+      "step": 1
+    },
+    {
+      "id": "f_camera_zoom",
+      "node": "111",
+      "input": "zoom",
+      "name": "镜头远近",
+      "type": "slider",
+      "default": 2.8,
+      "min": 0,
+      "max": 10,
+      "step": 0.1
+    }
+  ],
+  "mediaInputs": {},
+  "miniCards": {},
+  "previewNodeId": "",
+  "durationTarget": null
+}

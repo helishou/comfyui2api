@@ -1,4 +1,6 @@
 import type { WorkflowConfig } from "../contracts.js";
+import fs from "node:fs/promises";
+import { applyGraphLinkEdit, listGraphLinks, type GraphLinkEdit } from "../workflows/graph-links.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { detectRoles, roleCoverage } from "../workflows/standard-fields.js";
 import { fieldIdFor, suggestStandardFields } from "../workflows/standard-field-suggest.js";
@@ -271,7 +273,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             return error(405, "只支持 GET / POST …/standard-fields/detect / PUT");
         }
 
-        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|loras|open-in-comfyui|sync-comfyui|source)$/.exec(rest);
+        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|loras|layout|graph-links|open-in-comfyui|sync-comfyui|source)$/.exec(rest);
         const rawName = suffix ? rest.slice(0, -suffix[0].length) : rest;
         const name = decode(rawName);
         if (!name) return error(400, "缺少工作流名");
@@ -351,6 +353,44 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
                 Promise.resolve(findLoraChain(graph as never)),
             ]);
             return { status: 200, body: { available, current } };
+        }
+        if (suffix?.[1] === "layout" && method === "GET") {
+            return { status: 200, body: { layout: await engine.workflows.getLayout(name) } };
+        }
+        if (suffix?.[1] === "graph-links" && method === "GET") {
+            const detail = await engine.workflows.get(name);
+            return { status: 200, body: { links: listGraphLinks(detail.workflow as Record<string, unknown>) } };
+        }
+        if (suffix?.[1] === "graph-links" && method === "PUT") {
+            const payload = await body();
+            const detail = await engine.workflows.get(name);
+            const raw = detail.workflow as Record<string, unknown>;
+            const edit = payload.edit as GraphLinkEdit;
+            if (!edit || (edit.op !== "add" && edit.op !== "remove")) return error(400, "edit.op 必须是 add 或 remove");
+            const result = applyGraphLinkEdit(raw, edit);
+            if (!result.changed) return error(400, result.error ?? "连线未改动");
+            // 写回前校验：转换失败就不落盘。兼容性：UI 图和 API 图都支持。
+            let converted: Record<string, unknown>;
+            try {
+                converted = convertComfyWorkflowToApi(raw);
+            } catch (cause) {
+                return error(400, `改连线后的工作流无法转换，已拒绝写入：${cause instanceof Error ? cause.message : String(cause)}`);
+            }
+            if (!Object.keys(converted).length) return error(400, "改连线后的工作流为空，已拒绝写入");
+            // 备份原文件（只留一份 .bak，失败也不影响执行）
+            try {
+                const src = engine.workflows.getWorkflowPath(name);
+                await fs.copyFile(src, `${src}.bak`);
+            } catch { /* 备份失败不阻断 */ }
+            const saved = await engine.workflows.saveWorkflow(name, raw);
+            clearCompileCache();
+            return { status: 200, body: { ...saved, links: listGraphLinks(raw) } };
+        }
+        if (suffix?.[1] === "layout" && method === "PUT") {
+            const payload = await body();
+            const raw = payload.layout ?? payload;
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) return error(400, "layout 必须是对象");
+            return { status: 200, body: await engine.workflows.saveLayout(name, raw as Record<string, { x: number; y: number; w: number; h: number }>) };
         }
         if (suffix?.[1] === "loras" && method === "PUT") {
             // 按槽位重建 LoRA 链并保存工作流（增/删/改权重都走这里）。

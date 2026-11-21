@@ -1,5 +1,6 @@
 import type { WorkflowField } from "../contracts.js";
 import { resolveRoleBindings, type StandardRole } from "../workflows/standard-fields.js";
+import { evaluateDeriveExpr, type DeriveValue } from "../workflows/derive-expr.js";
 
 /**
  * OpenAI 标准参数 → 工作流字段值的「翻译层」。
@@ -297,4 +298,69 @@ export function applyStandardParams(fields: WorkflowField[], request: Record<str
     }
 
     return { values, applied, ignored, handled };
+}
+
+/**
+ * 从原始请求构建 derive 表达式的变量表。
+ * - 只放 derive.from 声明的角色，未声明的一律不放（求值时引用会报「未知变量」，正是白名单语义）。
+ * - size 解析成 {width,height} 对象；fps 缺省 24（与 duration.ts 的 durationToFrames 默认一致）。
+ * - 数值角色取原始请求值，不夹紧、不翻译——派生要的是「动参数本身」。
+ */
+export function deriveVars(request: Record<string, unknown>, from: string[]): Record<string, DeriveValue> {
+    const vars: Record<string, DeriveValue> = {};
+    const num = (fromKey: string, asKey = fromKey) => {
+        const raw = request[fromKey];
+        if (raw === undefined || raw === null || raw === "") return;
+        const value = Number(raw);
+        if (Number.isFinite(value)) vars[asKey] = value;
+    };
+    for (const role of from) {
+        switch (role) {
+            case "duration":
+                num("seconds", "duration");
+                if (vars.duration === undefined) num("duration");
+                break;
+            case "size": {
+                const parsed = parseSize(request.size);
+                if (parsed) vars.size = parsed;
+                break;
+            }
+            case "fps":
+                num("fps");
+                if (vars.fps === undefined) vars.fps = 24;
+                break;
+            default:
+                num(role);
+        }
+    }
+    return vars;
+}
+
+/**
+ * 应用字段派生公式：对每个声明了 derive 的字段，用 from 声明的标准角色原始值求值，
+ * 写进该字段值。**覆盖** applyStandardParams 可能已写入的同字段值（derive 就是最终算式）。
+ * 返回 applied/ignored 回执，交给上层并进 standard_mapped / standard_unsupported。
+ */
+export function applyDerivedFields(
+    fields: WorkflowField[],
+    request: Record<string, unknown>,
+): { values: Record<string, unknown>; applied: StandardReport[]; ignored: StandardReport[] } {
+    const values: Record<string, unknown> = {};
+    const applied: StandardReport[] = [];
+    const ignored: StandardReport[] = [];
+    for (const field of fields) {
+        const derive = field.derive;
+        if (!derive || !Array.isArray(derive.from) || typeof derive.expr !== "string") continue;
+        const vars = deriveVars(request, derive.from);
+        const result = evaluateDeriveExpr(derive.expr, vars);
+        if (result.ok) {
+            // 派生结果仍按字段自身的 min/max 夹紧，避免算出越界值进节点。
+            const value = asNumber(field, result.value) ?? result.value;
+            values[field.id] = value;
+            applied.push({ param: `derive:${field.id}`, mapped_to: field.id, note: `${derive.expr} → ${value}（${field.name ?? field.id}）` });
+        } else {
+            ignored.push({ param: `derive:${field.id}`, reason: `公式 ${derive.expr} 求值失败：${result.error}` });
+        }
+    }
+    return { values, applied, ignored };
 }

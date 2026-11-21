@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     Alert, App as AntApp, Button, Card, Collapse, Divider, Empty, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography,
 } from "antd";
-import { api, getToken, type ExposedModel, type ExposedModelDetail, type ModelFieldSpec } from "../api";
+import { api, getToken, type ExposedModel, type ExposedModelDetail, type ModelFieldSpec, type StyleRecipe } from "../api";
 import { AttemptCard, type Attempt, type Cap } from "../components/AttemptCard";
 import { JsonBlock } from "../lib/prompt-display";
 type ParamValue = string | number | boolean | undefined;
@@ -87,6 +87,12 @@ export function PlaygroundPage() {
     const [refs, setRefs] = useState<RefFile[]>([]);
     const [std, setStd] = useState<Record<string, ParamValue>>({});
     const [fieldValues, setFieldValues] = useState<Record<string, ParamValue>>({});
+    // 动态 LoRA（实验性）：每次请求现场传 [{name,strength}]，由执行器补进工作流图
+    const [loraRows, setLoraRows] = useState<Array<{ name: string; strength: number | undefined }>>([]);
+    // 风格配方：按当前底模 id 隔离，应用时把 loraSlots 回填到上面的动态 LoRA 区
+    const [recipes, setRecipes] = useState<StyleRecipe[]>([]);
+    const [recipeName, setRecipeName] = useState("");
+    const [selectedRecipe, setSelectedRecipe] = useState<string | undefined>(undefined);
     const [advanced, setAdvanced] = useState("");
     const [showAllFields, setShowAllFields] = useState(false);
     const [dryRun, setDryRun] = useState(false);
@@ -140,6 +146,7 @@ export function PlaygroundPage() {
     useEffect(() => {
         setStd({});
         setFieldValues({});
+        setLoraRows([]);
         setRefs([]);
         setDetail(null);
         if (!activeModel || cap === "text") return;
@@ -149,6 +156,50 @@ export function PlaygroundPage() {
             .catch((error: Error) => message.error(`读模型规格失败：${error.message}`))
             .finally(() => setDetailLoading(false));
     }, [activeModel, cap, message]);
+
+    // 风格配方按当前底模 id 拉取（跟 /v1/models 里的 id 同口径）
+    const loadRecipes = useCallback(() => {
+        if (!activeModel || cap === "text") { setRecipes([]); return; }
+        api.styleRecipes(activeModel)
+            .then((value) => setRecipes(value.data))
+            .catch((error: Error) => message.error(`读风格配方失败：${error.message}`));
+    }, [activeModel, cap, message]);
+    useEffect(() => { loadRecipes(); setSelectedRecipe(undefined); }, [loadRecipes]);
+
+    // 应用 = 把配方的 loraSlots 回填到动态 LoRA 区；生成请求仍走既有 loras 通道
+    const applyRecipe = (id: string) => {
+        const recipe = recipes.find((item) => item.id === id);
+        if (!recipe) return;
+        setLoraRows(recipe.loraSlots.map((slot) => ({ name: slot.name, strength: slot.strength })));
+        setSelectedRecipe(id);
+        setRecipeName(recipe.label);
+        message.success(`已应用配方「${recipe.label}」，可继续增删 LoRA 再生成`);
+    };
+    const saveRecipe = () => {
+        if (!activeModel) return;
+        const slots = loraRows
+            .map((row) => ({ name: row.name.trim(), strength: Number(row.strength ?? 0.8) }))
+            .filter((row) => row.name);
+        if (!slots.length) { message.warning("先添加至少一个 LoRA"); return; }
+        const label = recipeName.trim() || `配方 ${new Date().toLocaleString()}`;
+        api.saveStyleRecipe({ ...(selectedRecipe ? { id: selectedRecipe } : {}), label, baseModelId: activeModel, loraSlots: slots })
+            .then((saved) => {
+                setSelectedRecipe(saved.id);
+                setRecipeName(saved.label);
+                loadRecipes();
+                message.success(`已保存配方「${saved.label}」`);
+            })
+            .catch((error: Error) => message.error(`保存配方失败：${error.message}`));
+    };
+    const removeRecipe = (id: string) => {
+        api.deleteStyleRecipe(id)
+            .then(() => {
+                if (selectedRecipe === id) setSelectedRecipe(undefined);
+                loadRecipes();
+                message.success("配方已删除");
+            })
+            .catch((error: Error) => message.error(`删除配方失败：${error.message}`));
+    };
 
     const roles = detail?.standard_params?.roles ?? [];
     const paramBinding = useMemo(() => {
@@ -321,6 +372,13 @@ export function PlaygroundPage() {
         }
         const fields = cleanFields();
         if (Object.keys(fields).length) base.params = fields;
+        // 动态 LoRA（实验性）：图片/视频走独立 loras 通道，执行器现场补图
+        if (cap === "image" || cap === "video") {
+            const loras = loraRows
+                .map((row) => ({ name: row.name.trim(), strength: Number(row.strength ?? 0.8) }))
+                .filter((row) => row.name);
+            if (loras.length) base.loras = loras;
+        }
         if (asDryRun && cap !== "text") base.dry_run = true;
         if (advanced.trim()) {
             let extra: unknown;
@@ -837,6 +895,76 @@ export function PlaygroundPage() {
                                         </div>
                                     </>
                                 ) : null}
+
+                                <Divider style={{ margin: "2px 0" }} />
+                                <div>
+                                    <Space size={6} style={{ marginBottom: 6 }} wrap>
+                                        <Typography.Text style={{ fontSize: 12 }}>动态 LoRA</Typography.Text>
+                                        <Tag color="orange" style={{ marginInlineEnd: 0 }}>实验性</Tag>
+                                        <Typography.Text type="secondary" style={{ fontSize: 10 }}>
+                                            每次请求现场追加 LoRA 到原有链尾（保留工作流自带 LoRA）；强度 0–2
+                                        </Typography.Text>
+                                    </Space>
+                                    {loraRows.map((row, index) => (
+                                        <Space key={index} size={6} style={{ display: "flex", marginBottom: 6 }}>
+                                            <Input
+                                                size="small"
+                                                style={{ width: 250 }}
+                                                value={row.name}
+                                                placeholder="文件名，如 xxx.safetensors"
+                                                onChange={(event) => setLoraRows((prev) => prev.map((item, i) => i === index ? { ...item, name: event.target.value } : item))}
+                                            />
+                                            <InputNumber
+                                                size="small"
+                                                min={0}
+                                                max={2}
+                                                step={0.05}
+                                                value={row.strength}
+                                                onChange={(next) => setLoraRows((prev) => prev.map((item, i) => i === index ? { ...item, strength: next ?? undefined } : item))}
+                                            />
+                                            <Button size="small" type="text" danger onClick={() => setLoraRows((prev) => prev.filter((_, i) => i !== index))}>删除</Button>
+                                        </Space>
+                                    ))}
+                                    <Button size="small" type="dashed" onClick={() => setLoraRows((prev) => [...prev, { name: "", strength: 0.8 }])}>+ 添加 LoRA</Button>
+
+                                    <Divider style={{ margin: "6px 0" }} />
+                                    <Space size={6} wrap style={{ marginBottom: 6 }}>
+                                        <Typography.Text style={{ fontSize: 12 }}>风格配方</Typography.Text>
+                                        <Input
+                                            size="small"
+                                            style={{ width: 160 }}
+                                            value={recipeName}
+                                            placeholder="配方名（保存/改名）"
+                                            onChange={(event) => setRecipeName(event.target.value)}
+                                        />
+                                        <Select
+                                            size="small"
+                                            style={{ width: 200 }}
+                                            value={selectedRecipe}
+                                            placeholder="选择本底模的配方"
+                                            allowClear
+                                            onChange={(value) => { setSelectedRecipe(value); if (value) applyRecipe(value); }}
+                                            options={recipes.map((recipe) => ({
+                                                value: recipe.id,
+                                                label: recipe.missing?.length ? `${recipe.label} ⚠` : recipe.label,
+                                            }))}
+                                        />
+                                        <Button size="small" type="primary" onClick={saveRecipe}>保存当前 LoRA</Button>
+                                        <Button size="small" disabled={!selectedRecipe} onClick={() => selectedRecipe && applyRecipe(selectedRecipe)}>应用</Button>
+                                        <Button size="small" danger disabled={!selectedRecipe} onClick={() => selectedRecipe && removeRecipe(selectedRecipe)}>删除</Button>
+                                    </Space>
+                                    {recipes.find((recipe) => recipe.id === selectedRecipe)?.missing?.length ? (
+                                        <Alert
+                                            type="warning"
+                                            showIcon
+                                            style={{ marginBottom: 6, fontSize: 11 }}
+                                            message={recipes.find((recipe) => recipe.id === selectedRecipe)?.missing?.join("；") ?? ""}
+                                        />
+                                    ) : null}
+                                    <Typography.Text type="secondary" style={{ fontSize: 10, display: "block" }}>
+                                        配方按底模隔离、最多 10 条 LoRA；应用只回填动态区（追加到工作流原链）。H3 LoRA 不走这条链路。
+                                    </Typography.Text>
+                                </div>
 
                                 <Divider style={{ margin: "2px 0" }} />
                                 <div>
