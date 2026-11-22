@@ -18,14 +18,14 @@
       "id": "f_1793426961775_6s43",
       "node": "809",
       "input": "start_at_step",
-      "name": "Start at step",
+      "name": "二采起始步",
       "type": "number",
       "default": 6,
       "min": 0,
       "max": 12,
       "step": 1,
       "randomEnabled": false,
-      "role": "steps"
+      "role": null
     },
     {
       "id": "f_1793427055810_xgux",
@@ -85,7 +85,7 @@
       "type": "slider",
       "default": 0.7,
       "min": 0,
-      "max": 10,
+      "max": 2,
       "step": 0.1,
       "role": null
     },
@@ -96,11 +96,11 @@
       "name": "MOSS Steps",
       "type": "number",
       "default": 35,
-      "min": 0,
-      "max": 70,
+      "min": 1,
+      "max": 100,
       "step": 1,
       "randomEnabled": true,
-      "role": null
+      "role": "steps"
     },
     {
       "id": "f_1793973813979_fypp",
@@ -110,7 +110,7 @@
       "type": "slider",
       "default": 0,
       "min": 0,
-      "max": 10,
+      "max": 2,
       "step": 0.1,
       "role": null
     },
@@ -122,7 +122,7 @@
       "type": "slider",
       "default": 0.4,
       "min": 0,
-      "max": 10,
+      "max": 2,
       "step": 0.1,
       "role": null
     },
@@ -134,7 +134,7 @@
       "type": "slider",
       "default": 0.8,
       "min": 0,
-      "max": 10,
+      "max": 2,
       "step": 0.1,
       "role": null
     },
@@ -146,7 +146,7 @@
       "type": "number",
       "default": 42,
       "min": 0,
-      "max": 84,
+      "max": 4294967295,
       "step": 1,
       "randomEnabled": false,
       "role": "seed"
