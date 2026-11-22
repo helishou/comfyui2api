@@ -333,7 +333,11 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
         }
         if (method === "PUT") {
             try {
-                return { status: 200, body: updateModel(engine, id, await body()) };
+                const updated = updateModel(engine, id, await body());
+                // 回读完整 view：前端场景路由下拉读的是 routing_resolved，
+                // 只回裸 entry 会让「不支持（留空）」等切换在抽屉里显示旧值，看着像点不动。
+                const view = (await buildModelViews(engine)).find((item) => item.id === updated.id);
+                return { status: 200, body: maskModel(view ?? updated) };
             } catch (error) {
                 return err(400, error instanceof Error ? error.message : String(error));
             }

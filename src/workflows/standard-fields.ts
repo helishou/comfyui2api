@@ -39,7 +39,10 @@ export const ROLE_SPECS: Record<StandardRole, RoleSpec> = {
     size_option: { label: "分辨率选项", types: ["dropdown"], hints: /resolution|分辨率|尺寸|size/i, options: /^\s*\d{3,5}\s*[x×]\s*\d{3,5}/i, openai: "size" },
     aspect_ratio: { label: "画面比例", types: ["dropdown"], hints: /aspect|比例|ratio/i, options: /^\s*\d{1,2}\s*:\s*\d{1,2}/, openai: "size" },
     seed: { label: "随机种子", types: ["number"], hints: /seed|种子|随机数/i, openai: "seed" },
-    steps: { label: "步数", types: ["number", "slider"], hints: /steps?$|步数|采样步/i, openai: "steps" },
+    // `start_at_step` / `end_at_step` 是两段生成的区间起点，不是总步数：
+    // 只有节点输入名恰好是 steps 类才认，名字里含 start/end step 的必须排除，
+    // 否则「总步数」参数会落到二采起始步上（实测 30 被截成 12）。
+    steps: { label: "步数", types: ["number", "slider"], hints: /^(steps?|num_inference_steps|采样步数|步数)$|steps?$|步数|采样步/i, denies: /start|end|起始|结束|begin|final|from|to|init/i, openai: "steps" },
     cfg: { label: "CFG", types: ["number", "slider"], hints: /cfg/i, denies: /low.?cfg/i, openai: "cfg" },
     guidance: { label: "引导强度", types: ["number", "slider"], hints: /guidance|引导强度/i },
     fps: { label: "帧率", types: ["number"], hints: /fps|帧率/i },
