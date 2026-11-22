@@ -7,3 +7,9 @@ dist/
 Thumbs.db
 package-lock.json
 .smoke*/
+
+# 本地备份与工具产物，不入库
+workflows/_model_sync_backup/
+workflows/custom/_bf16_backup/
+workflows/custom/*.bak_*
+.hermes/
