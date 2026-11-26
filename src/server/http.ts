@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RuntimeTask, WorkflowField } from "../contracts.js";
 import { effectiveComfyOfflineGraceMs, effectiveComfyOfflinePollMs } from "../comfyui/offline-recovery.js";
+import { retentionOf } from "../storage/retention.js";
 import { effectiveStatsMaxScan } from "./log-stats.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
@@ -18,7 +19,7 @@ import { videoPoster } from "./media-poster.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import { isMocked, mockDelay, mockImageSize, mockMediaFile, recordMock } from "./debug-mode.js";
 import { applyReasoningEffort, channelById, forwardChat, resolveTextModel, textModelViews, textModelsExposed } from "./text-channels.js";
-import { compilePrompt, literalTriggerHits, routeOmniModel, workflowLlmOf } from "./llm.js";
+import { compilePrompt, literalTriggerHits, resolveMaxInputChars, routeOmniModel, softTriggerHits, workflowLlmOf } from "./llm.js";
 import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel, ROUTE_UNSUPPORTED } from "../models/registry.js";
 import { bindStyleRecipeStore } from "../models/style-recipe.js";
 import { CONSOLE_HTML } from "./console.js";
@@ -240,7 +241,19 @@ function baseUrlOf(req: http.IncomingMessage) {
 async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 0, prompt = ""): Promise<{
     detail: WorkflowDetail;
     params: Record<string, unknown>;
-    omni?: { workflow: string; matchedTriggers: string[]; reason: string; ms: number; model: string; error?: string };
+    omni?: {
+        workflow: string; matchedTriggers: string[]; reason: string; ms: number; model: string; error?: string;
+        /** 参与本次匹配的候选数（已按参考图张数过滤） */
+        candidates?: number;
+        /** 其中没有触发词、注定命不中的候选数：非 0 时提示用户去补触发词，而不是以为「提示词写得不对」 */
+        untrigged?: number;
+        /** 因为参考图张数不够被排除的候选数 */
+        excludedByImages?: number;
+        /** 字面命中的强度（命中触发词总字数），越大越具体 */
+        score?: number;
+        /** 本次选路依据：字面命中 / 弱命中（关键字符覆盖）/ 模型专属规则判定 / 都没命中走了场景默认 */
+        match?: "literal" | "soft" | "rule" | "default";
+    };
 }> {
     const raw = String(model ?? "").trim();
     if (!raw) throw new HttpError(400, "缺少 model");
@@ -259,11 +272,27 @@ async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 
                 // 命中唯一 → 直接选；多个命中 → 只让解析模型在命中的候选里裁决；
                 // 都没命中 → 按规则回退到场景默认，不能让解析模型自己"选第一个"
                 // （历史上弱模型会在无命中时乱选通用文生图流，把场景默认覆盖掉）。
-                const enabled = omni.candidates.filter((c) => c.enabled && c.workflow && (c.minImages ?? 0) <= referenceCount);
-                const hits = literalTriggerHits(prompt, enabled);
+                const allEnabled = omni.candidates.filter((c) => c.enabled && c.workflow);
+                const enabled = allEnabled.filter((c) => (c.minImages ?? 0) <= referenceCount);
+                // 诊断用计数：没有触发词的候选永远命中不到，参考图不够的候选被排除——
+                // 两者都要在 reason 里说清，否则用户只会看到「触发词未命中」，误以为是提示词写得不对。
+                const untrigged = enabled.filter((c) => !(c.triggers ?? []).some((t) => String(t ?? "").trim())).length;
+                const excludedByImages = allEnabled.length - enabled.length;
+                let hits = literalTriggerHits(prompt, enabled);
+                // 字面包含没命中时再走一次「关键字符覆盖」弱匹配：用户把触发词说成
+                // 「这张照片帮我补边扩图」这种中间插语气词的说法很常见，直接回退到场景默认
+                // 会让人以为索引坏了。弱命中同样多命中就交给裁决，不强行拍板。
+                let matchMode: "literal" | "soft" | "default" = hits.length ? "literal" : "default";
+                if (!hits.length) {
+                    const soft = softTriggerHits(prompt, enabled);
+                    if (soft.length) {
+                        hits = soft;
+                        matchMode = "soft";
+                    }
+                }
                 if (hits.length === 1) {
                     workflow = hits[0].candidate.workflow;
-                    omniInfo = { workflow, matchedTriggers: hits[0].triggers, reason: "触发词字面命中，未经解析", ms: 0, model: "" };
+                    omniInfo = { workflow, matchedTriggers: hits[0].triggers, reason: matchMode === "soft" ? "触发词弱命中（关键字符覆盖），未经解析" : "触发词字面命中，未经解析", ms: 0, model: "", score: hits[0].score, candidates: enabled.length, untrigged, excludedByImages, match: matchMode };
                 } else if (hits.length > 1) {
                     const routed = await routeOmniModel(engine, {
                         prompt,
@@ -274,9 +303,39 @@ async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 
                         reasoningEffort: omni.reasoningEffort,
                     });
                     if (routed.workflow) workflow = routed.workflow;
-                    omniInfo = { workflow, matchedTriggers: routed.matchedTriggers, reason: routed.reason, ms: routed.llm.ms, model: routed.llm.model, ...(routed.llm.error ? { error: routed.llm.error } : {}) };
+                    omniInfo = { workflow, matchedTriggers: routed.matchedTriggers, reason: routed.reason, ms: routed.llm.ms, model: routed.llm.model, ...(routed.llm.error ? { error: routed.llm.error } : {}), score: hits[0].score, candidates: enabled.length, untrigged, excludedByImages, match: matchMode };
+                } else if (String(omni.routeRule ?? "").trim()) {
+                    // 配了「模型专属路由规则」：零命中不直接回退，让解析模型按规则判一次。
+                    // 这是用户显式开启的语义判定（如文武双全模型按「有没有明显武打动作」分流）；
+                    // 没配规则时行为不变——仍然是触发词优先、零命中落场景默认，不无端打模型。
+                    const routed = await routeOmniModel(engine, {
+                        prompt,
+                        scenario: resolved.scenario,
+                        referenceCount,
+                        candidates: enabled,
+                        modelRef: omni.model,
+                        reasoningEffort: omni.reasoningEffort,
+                        routeRule: omni.routeRule,
+                    });
+                    if (routed.workflow) workflow = routed.workflow;
+                    omniInfo = {
+                        workflow,
+                        matchedTriggers: routed.matchedTriggers,
+                        reason: routed.llm.error
+                            ? `按模型路由规则判定失败（${routed.llm.error}），使用场景默认工作流`
+                            : (routed.reason || "按模型路由规则判定"),
+                        ms: routed.llm.ms, model: routed.llm.model,
+                        ...(routed.llm.error ? { error: routed.llm.error } : {}),
+                        candidates: enabled.length, untrigged, excludedByImages, match: "rule",
+                    };
                 } else {
-                    omniInfo = { workflow, matchedTriggers: [], reason: "触发词未命中，按规则使用场景默认工作流", ms: 0, model: "" };
+                    omniInfo = {
+                        workflow, matchedTriggers: [], ms: 0, model: "",
+                        reason: untrigged
+                            ? `触发词未命中（另有 ${untrigged} 个已勾选工作流没有触发词，命中不到，建议在「索引体检」里补齐），按规则使用场景默认工作流`
+                            : "触发词未命中，按规则使用场景默认工作流",
+                        candidates: enabled.length, untrigged, excludedByImages, match: "default",
+                    };
                 }
             } else {
                 omniInfo = { workflow, matchedTriggers: [], reason: "本次没有提示词，使用场景默认工作流", ms: 0, model: "" };
@@ -609,6 +668,11 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 comfy_offline_poll_ms: effectiveComfyOfflinePollMs(engine.settings),
                 // 统计页一次最多扫描的生成日志条数（runtime_settings > env > 默认）
                 stats_max_scan_logs: effectiveStatsMaxScan(engine.settings),
+                // 前置解析一次最多喂给模型的提示词字符数（env > 默认），超出才截断
+                llm_max_input_chars: resolveMaxInputChars(process.env.COMFYUI2API_LLM_MAX_INPUT_CHARS),
+                // 数据保留期：0 表示不清理（默认），非零表示删除该天数之前的日志/事件
+                retention_log_days: retentionOf(engine.settings).logDays,
+                retention_event_days: retentionOf(engine.settings).eventDays,
             });
         }
 
@@ -861,8 +925,11 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
             const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
             if (json.dry_run === true) {
+                // 视频/音频模型也要能看到选路结果：否则「到底路由到文戏还是武戏」只能靠真跑一次才知道。
+                const values: Record<string, unknown> = { ...prefetch.values };
+                if (resolved.omni) values.__route = { requestedModel: String(json.model ?? ""), omni: resolved.omni };
                 return send(res, 200, {
-                    object: "params_preview", model: detail.name, values: prefetch.values,
+                    object: "params_preview", model: detail.name, workflow: detail.name, values,
                     ...paramReportFields(mapped.report, mapped.values), ...llmReportOf(prefetch.report),
                 });
             }
@@ -885,6 +952,14 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     mock: true,
                     ...paramReportFields(mapped.report, mapped.values),
                 });
+            }
+            // 真跑也要带路由信息：dry_run 分支注入了 __route，真跑却直接传 prefetch.values，
+            // 实测视频日志的 model 与 params.omni 全空——日志页看不到选路依据，统计看板也统计不到。
+            if (resolved.omni) {
+                (prefetch.values as Record<string, unknown>).__route = {
+                    requestedModel: String(json.model ?? ""),
+                    omni: resolved.omni,
+                };
             }
             const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
                 prefetch.values, clientId, undefined, detail.name);
@@ -1090,8 +1165,11 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
             const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
             if (json.dry_run === true) {
+                // 视频/音频模型也要能看到选路结果：否则「到底路由到文戏还是武戏」只能靠真跑一次才知道。
+                const values: Record<string, unknown> = { ...prefetch.values };
+                if (resolved.omni) values.__route = { requestedModel: String(json.model ?? ""), omni: resolved.omni };
                 return send(res, 200, {
-                    object: "params_preview", model: detail.name, values: prefetch.values,
+                    object: "params_preview", model: detail.name, workflow: detail.name, values,
                     ...paramReportFields(mapped.report, mapped.values), ...llmReportOf(prefetch.report),
                 });
             }
@@ -1110,6 +1188,13 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     "x-params-ignored": String(mapped.report.ignored.length),
                 });
                 return res.end(bytes);
+            }
+            // 同视频：真跑必须把 __route 带进 values，否则音频日志缺 model / omni。
+            if (resolved.omni) {
+                (prefetch.values as Record<string, unknown>).__route = {
+                    requestedModel: String(json.model ?? ""),
+                    omni: resolved.omni,
+                };
             }
             const task = await runAndWait(engine, detail, prefetch.values, syncTimeoutMs);
             const first = mediaOf(task, baseUrlOf(req))[0];
@@ -1147,14 +1232,12 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (taskMatch[2] && method === "POST") {
                 const task = engine.tasks.get(id);
                 if (!task) throw new HttpError(404, "任务不存在");
-                const cancelled = engine.tasks.cancel(id);
-                engine.bridge.cancel(id);
+                const cancelled = engine.cancelTask(id) ?? task;
                 // 长片分段父任务本身不直接提交 ComfyUI：取消要落到它名下的分段子任务上。
                 for (const status of ["running", "queued"] as const) {
                     for (const child of engine.tasks.list({ status })) {
                         if (!child.id.startsWith(`${id}-seg`)) continue;
-                        engine.tasks.cancel(child.id);
-                        engine.bridge.cancel(child.id);
+                        engine.cancelTask(child.id);
                     }
                 }
                 return send(res, 200, { id: cancelled.id, status: cancelled.status });

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, App as AntApp, Button, Input, Layout, Menu, Popover, Space, Switch, Typography } from "antd";
+import { App as AntApp, Button, Input, Layout, Menu, Popover, Space, Switch, Typography } from "antd";
 import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import {
     ApiOutlined,
@@ -126,15 +126,18 @@ export function App() {
                     onClick={() => setCollapsed((value) => !value)}
                 />
                 <div className="brand">
-                    <span className="brand-dot" />
-                    comfyui2api
+                    <span className="brand-mark" aria-hidden />
+                    <span className="brand-text">
+                        <span className="brand-name">comfyui2api</span>
+                        <span className="brand-sub">媒体执行引擎</span>
+                    </span>
                 </div>
                 <span className={`status-pill ${health ? "" : "off"}`} title={healthError || undefined}>
                     <span className="dot" />
-                    {health ? `ComfyUI ${health.comfyui.replace(/^https?:\/\//, "")}` : healthError ? `连接失败` : "连接中…"}
+                    {health ? <>ComfyUI <code>{health.comfyui.replace(/^https?:\/\//, "")}</code></> : healthError ? `连接失败` : "连接中…"}
                 </span>
                 <span className="grow" />
-                <Space size={6}>
+                <div className="header-actions">
                     <Button type="text" icon={<SearchOutlined />} title="全局搜索（Ctrl/⌘+K）" onClick={() => setPaletteOpen(true)} />
                     <Popover
                         trigger="click"
@@ -185,7 +188,7 @@ export function App() {
                             message.success("已刷新");
                         }}
                     />
-                </Space>
+                </div>
             </Layout.Header>
             <Layout>
                 <Layout.Sider className="engine-sider" width={196} collapsedWidth={56} collapsed={collapsed} theme="dark">
@@ -206,21 +209,15 @@ export function App() {
                 </Layout.Sider>
                 <Layout.Content className="engine-content">
                     {health?.stale ? (
-                        <Alert
-                            type="error"
-                            showIcon
-                            style={{ marginBottom: 14 }}
-                            message="服务端在跑旧构建，页面可能空白或报错"
-                            description={
-                                <Space direction="vertical" size={4}>
-                                    <span>磁盘上的 dist 比这个进程新。在仓库根目录执行：</span>
-                                    <Typography.Text code copyable={{ text: "powershell -File scripts/dev-local-stop.ps1 && npm run dev:local" }}>
-                                        powershell -File scripts/dev-local-stop.ps1 &amp;&amp; npm run dev:local
-                                    </Typography.Text>
-                                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>只影响 8300/17370/17371/3001，不会动影策的 3000/8081。</Typography.Text>
-                                </Space>
-                            }
-                        />
+                        <div className="build-strip" role="status">
+                            <span className="build-strip__dot" />
+                            <span>服务端在跑旧构建，页面可能不是最新</span>
+                            <code>npm run dev:local</code>
+                            <span className="grow" />
+                            <Button size="small" type="text" onClick={() => setNonce((value) => value + 1)}>
+                                重新检测
+                            </Button>
+                        </div>
                     ) : null}
                     <Routes>
                         <Route path="/" element={<DashboardPage key={nonce} />} />

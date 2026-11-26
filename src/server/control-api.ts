@@ -5,7 +5,7 @@ import { basename as pathBasename, join as pathJoin } from "node:path";
 import { loadInstances, saveInstances, validateInstance } from "../comfyui/instances.js";
 import { readLocalComfyWorkflow } from "../comfyui/local-workflow-file.js";
 import type { WorkflowField } from "../contracts.js";
-import { buildModelViews, createModel, deleteModel, duplicateModel, syncModels, updateModel, workflowCapability, type InputScenario, type ModelCapability, type ModelPatch, type SyncedModelInput } from "../models/registry.js";
+import { buildModelViews, createModel, deleteModel, duplicateModel, listModelEntries, syncModels, updateModel, workflowCapability, type InputScenario, type ModelCapability, type ModelPatch, type OmniCandidate, type SyncedModelInput } from "../models/registry.js";
 import type { Engine } from "./engine.js";
 
 /** RunningHub 站点；不合法的值交给后端 normalizeSite 兜底成 default。 */
@@ -15,12 +15,12 @@ const siteOf = (value: unknown): RunningHubSiteValue | undefined =>
 import { handleWorkflowApi, type ApiResult } from "./workflow-api.js";
 import { clearMockLog, debugState, mockImageSize, mockMediaFile, readMockLog, setDebugState, type MockKind } from "./debug-mode.js";
 import { channelById, deleteTextChannel, fetchChannelModels, listTextChannels, normalizeHeaders, normalizeEffort, publicTextChannel, saveTextChannel, testChannel, textModelViews } from "./text-channels.js";
-import { analyzeOmniWorkflows, analyzeWorkflowFields, clearCompileCache, compilePrompt, minRequiredImages, readLlmSettings, routeOmniModel, workflowLlmOf, writeLlmSettings } from "./llm.js";
+import { analyzeOmniWorkflows, analyzeWorkflowFields, clearCompileCache, compilePrompt, diagnoseOmniIndex, minRequiredImages, readLlmSettings, routeOmniModel, workflowLlmOf, writeLlmSettings } from "./llm.js";
 import { DEFAULT_ANALYZE_PROMPT, DEFAULT_INDEX_PROMPT, DEFAULT_ROUTE_PROMPT } from "./omni-prompts.js";
 import { handleSettings } from "./settings-api.js";
 import { handleStyleRecipes } from "./style-recipes-api.js";
 import {
-    buildOverall, buildParamOptions, buildWorkflowStats, effectiveStatsMaxScan, PARAM_LABELS,
+    buildOverall, buildParamOptions, buildRoutingStats, buildWorkflowStats, effectiveStatsMaxScan, PARAM_LABELS,
     prepareStatLogs, type StatFilter,
 } from "./log-stats.js";
 
@@ -310,7 +310,63 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
                 candidates: Array.isArray(payload.candidates) ? payload.candidates : [],
                 ...(typeof payload.model === "string" && payload.model ? { modelRef: payload.model } : {}),
                 ...(typeof payload.reasoningEffort === "string" && payload.reasoningEffort ? { reasoningEffort: payload.reasoningEffort } : {}),
+                ...(typeof payload.routeRule === "string" && payload.routeRule.trim() ? { routeRule: payload.routeRule } : {}),
             }),
+        };
+    }
+
+    if (path === "/api/models/omni/diagnose" && method === "POST") {
+        // 索引体检：只读检查，不写配置、不调解析模型。前端用它回答
+        // 「为什么这个全能模型总走默认工作流 / 为什么新加的工作流选不到」。
+        const payload = await body();
+        let candidates: OmniCandidate[] = Array.isArray(payload.candidates) ? payload.candidates as OmniCandidate[] : [];
+        const payloadDefaults = payload.defaultByScenario && typeof payload.defaultByScenario === "object"
+            ? payload.defaultByScenario as Partial<Record<InputScenario, string>>
+            : undefined;
+        let defaultByScenario = payloadDefaults;
+        let indexPrompt = typeof payload.indexPrompt === "string" ? payload.indexPrompt : "";
+        let routeRule = typeof payload.routeRule === "string" ? payload.routeRule : "";
+        let modelName: string | null = null;
+        if (typeof payload.modelId === "string" && payload.modelId) {
+            const entry = listModelEntries(engine).find((item) => item.id === payload.modelId);
+            if (entry?.omni) {
+                modelName = entry.name;
+                if (!candidates.length) candidates = entry.omni.candidates ?? [];
+                if (!defaultByScenario) defaultByScenario = entry.omni.defaultByScenario ?? entry.routing;
+                if (!indexPrompt) indexPrompt = entry.omni.indexPrompt ?? "";
+                if (!routeRule) routeRule = entry.omni.routeRule ?? "";
+            }
+        }
+        const existing = (await engine.workflows.list()).map((item) => item.name);
+        const existingSet = new Set(existing);
+        // 只对「勾选了但没有触发词」的候选去读标题/描述，用来生成补齐建议：不编内容、按现有元数据兜底。
+        const summaries: Array<{ name: string; title?: string; description?: string; fields?: string[] }> = [];
+        for (const item of candidates) {
+            if (!item?.workflow || !item.enabled || !existingSet.has(item.workflow)) continue;
+            if ((item.triggers ?? []).some((trigger) => String(trigger ?? "").trim())) continue;
+            try {
+                const detail = await engine.workflows.get(item.workflow);
+                summaries.push({
+                    name: item.workflow,
+                    title: detail.config.title,
+                    description: detail.config.description,
+                    fields: (detail.config.fields ?? []).map((field) => field.name || field.input || field.id).filter(Boolean) as string[],
+                });
+            } catch { /* 失效候选由 existingWorkflows 报 error，不用在这里重复 */ }
+        }
+        return {
+            status: 200,
+            body: {
+                model: modelName,
+                ...diagnoseOmniIndex({
+                    candidates,
+                    ...(defaultByScenario ? { defaultByScenario } : {}),
+                    indexPrompt,
+                    routeRule,
+                    summaries,
+                    existingWorkflows: existing,
+                }),
+            },
         };
     }
 
@@ -425,6 +481,12 @@ async function handleStats(engine: Engine, method: string, path: string, url: UR
                 scanned, truncated, maxScan,
             },
         };
+    }
+    if (path === "/api/stats/routing") {
+        // 选路质量：literal/soft/rule 越高越好，default 表示「提示词没命中、退回场景默认」。
+        const filter = statFilterOf(url);
+        const { prepared, scanned, truncated, maxScan } = preparedStats(engine, filter);
+        return { status: 200, body: { data: buildRoutingStats(prepared), scanned, truncated, maxScan } };
     }
     if (path === "/api/stats/params") {
         const filter = statFilterOf(url);

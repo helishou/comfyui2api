@@ -285,6 +285,61 @@ function buildPrompt(fields: WorkflowField[], values: FieldValues): string | und
 }
 
 /**
+ * 空视频参考时，把 LoadVideo 分支从下游 ReferenceToVideo 断开。
+ * LoadVideo.file 是 required COMBO，直接删会产生「Exception when validating inner node」；
+ * 视频参考本可选，正确做法是从消费它的 ReferenceToVideo 节点移除对应 ref_videos 输入，
+ * 让 LoadVideo / GetVideoComponents 变成孤立节点被剪枝。
+ */
+function detachEmptyVideoReference(graph: Record<string, unknown>, loadVideoNodeId: string): void {
+    const linkIds = (inputs: Record<string, unknown>): string[] => {
+        const ids: string[] = [];
+        const collect = (v: unknown) => {
+            if (Array.isArray(v) && v.length >= 2 && typeof v[0] === "string") ids.push(v[0]);
+            else if (Array.isArray(v)) v.forEach(collect);
+        };
+        Object.values(inputs || {}).forEach(collect);
+        return ids;
+    };
+    // 从 LoadVideo 出发，只沿「视频分支节点」(LoadVideo/GetVideoComponents) 向下找消费者，
+    // 遇到 ReferenceToVideo 即停——不能一路走到采样/输出链，否则会把主链误删。
+    const consumers = new Set<string>([loadVideoNodeId]);
+    const isVideoBranch = (n: Record<string, any>) => /LoadVideo|GetVideoComponents/i.test(String(n.class_type || ""));
+    for (let pass = 0; pass < 6; pass += 1) {
+        let added = false;
+        for (const [id, node] of Object.entries(graph)) {
+            if (consumers.has(id) || !node || typeof node !== "object") continue;
+            if (!isVideoBranch(node as Record<string, any>)) continue;
+            const inputs = (node as Record<string, any>).inputs || {};
+            if (linkIds(inputs).some((linkId) => consumers.has(linkId))) {
+                consumers.add(id);
+                added = true;
+            }
+        }
+        if (!added) break;
+    }
+    // 在所有 ReferenceToVideo 节点里，断开指向这条分支的 ref_videos / ref_video_audios 输入。
+    for (const [id, node] of Object.entries(graph)) {
+        if (!node || typeof node !== "object") continue;
+        const n = node as Record<string, any>;
+        if (!/ReferenceToVideo|ReferenceVideo/i.test(String(n.class_type || ""))) continue;
+        const inputs = n.inputs as Record<string, unknown> | undefined;
+        if (!inputs) continue;
+        for (const key of Object.keys(inputs)) {
+            if (!key.startsWith("ref_videos.") && !key.startsWith("ref_video_audios.") && key !== "ref_videos" && key !== "ref_video_audios") continue;
+            const ids = linkIds({ [key]: inputs[key] });
+            if (ids.some((linkId) => consumers.has(linkId))) delete inputs[key];
+        }
+    }
+    // 删除整条孤立视频分支（LoadVideo + GetVideoComponents 等下游），
+    // 否则下游节点仍引用被删的 LoadVideo，裁剪校验会报「指向不存在的节点」。
+    for (const id of consumers) {
+        const n = graph[id] as Record<string, any> | undefined;
+        if (n && /ReferenceToVideo|ReferenceVideo/i.test(String(n.class_type || ""))) continue;
+        delete graph[id];
+    }
+}
+
+/**
  * 注入参数到 workflow JSON 副本
  * 对应 Python generate() L15098-15108
  */
@@ -303,6 +358,14 @@ export function injectParams(
                 // 原生 H3 把空媒体槽定义为必选 COMBO；保持其合法空值，不能删掉必需的 input。
                 if (node.class_type === "NanFengH3MultiReferenceGeneratorV15" && /^(图片[1-9]|视频[1-3]|音频[1-3])$/.test(inputName)) {
                     (node.inputs as Record<string, unknown>)[inputName] = "未选择";
+                } else if (node.class_type === "LoadVideo") {
+                    // 视频参考是可选的：LoadVideo.file 是 required COMBO，删掉它会导致
+                    // ComfyUI 校验失败（Exception when validating inner node）。正确做法是
+                    // 把这条视频分支从下游 ReferenceToVideo 的 ref_videos 输入上断开，
+                    // 让 LoadVideo / GetVideoComponents 变成孤立节点被剪枝，ReferenceToVideo
+                    // 照常用图片参考工作（它支持 0-N 个视频参考）。
+                    detachEmptyVideoReference(result, nodeId);
+                    delete result[nodeId];
                 } else delete (node.inputs as Record<string, unknown>)[inputName];
             } else {
                 (node.inputs as Record<string, unknown>)[inputName] = value;
@@ -374,6 +437,57 @@ function consumersAreOptionalH3Refs(workflow: Record<string, unknown>, id: strin
         }
     }
     return true;
+}
+
+/**
+ * 清理空视频参考裁剪后的悬空组件节点。
+ *
+ * 原生 H3 链路里每个参考视频由 injectParams 注入 LoadVideo(nf_video_N) + GetVideoComponents(nf_video_parts_N)，
+ * 后者引用前者。视频参考为空时，removeEmptyMediaNodes 会把 LoadVideo 当作空媒体加载器删掉，
+ * 但 GetVideoComponents 不在级联豁免名单之外——它可能因引用类型未被级联删除，
+ * 于是 validatePromptGraph 报「nf_video_parts_N 的 video 指向不存在的节点 nf_video_N」。
+ *
+ * 这里在校验前收尾：组件节点的 video 源已不存在 → 删掉组件节点，并摘掉存活节点上指向它的
+ * ref_videos.* / ref_video_audios.* 连线。只处理悬空的视频组件链，不动其它节点。
+ */
+export function detachDanglingVideoComponents(graph: Record<string, unknown>): void {
+    const isNode = (id: unknown): boolean => {
+        if (typeof id !== "string") return false;
+        const n = graph[id];
+        return !!n && typeof n === "object" && typeof (n as WfNode)?.class_type === "string";
+    };
+    const linkIds = (inputs: Record<string, unknown> | undefined, key: string): string[] => {
+        const value = inputs?.[key];
+        const ids: string[] = [];
+        const collect = (v: unknown) => {
+            if (Array.isArray(v) && v.length >= 2 && typeof v[0] === "string") ids.push(v[0]);
+            else if (Array.isArray(v)) v.forEach(collect);
+        };
+        collect(value);
+        return ids;
+    };
+    const danglingParts: string[] = [];
+    for (const [id, node] of Object.entries(graph)) {
+        if (!node || typeof node !== "object") continue;
+        const item = node as WfNode;
+        if (item?.class_type !== "GetVideoComponents") continue;
+        const sources = linkIds(item.inputs, "video");
+        // video 输入存在但指向的节点已被裁剪 → 该组件节点也要随之移除。
+        if (sources.length && sources.every(source => !isNode(source))) danglingParts.push(id);
+    }
+    if (!danglingParts.length) return;
+    for (const id of danglingParts) delete graph[id];
+    // 存活节点上指向已删组件的 ref_videos/ref_video_audios 连线一并摘掉，
+    // 让 MiniMaxH3ReferenceToVideo 这类可选槽按 0 个视频参考工作。
+    for (const node of Object.values(graph)) {
+        if (!node || typeof node !== "object") continue;
+        const inputs = (node as WfNode)?.inputs;
+        if (!inputs) continue;
+        for (const key of Object.keys(inputs)) {
+            if (!key.startsWith("ref_videos.") && !key.startsWith("ref_video_audios.")) continue;
+            if (linkIds(inputs, key).some(id => danglingParts.includes(id))) delete inputs[key];
+        }
+    }
 }
 
 /**
@@ -1111,6 +1225,9 @@ export class WorkflowExecutor {
             ),
         });
         const prepared = removeUiNotes(removeEmptyMediaNodes(full, config.fields, processedValues));
+        // 空视频参考裁剪后，原生 H3 的 GetVideoComponents 可能残留为指向已删 LoadVideo 的悬空节点，
+        // 校验前收尾清掉，避免「video 指向不存在的节点」误拦截（只清悬空视频组件链）。
+        detachDanglingVideoComponents(prepared);
         // 提交前静态校验：必须用「裁剪+清理后」的最终图 prepared，不能用裁剪前的 full；
         // 否则 removeEmptyMediaNodes 第 3 步已经清掉的悬空 input 会被误判为「指向已被裁剪的节点」。
         try {
@@ -1131,6 +1248,9 @@ export class WorkflowExecutor {
         const task = clientTaskId
             ? this.tasks.create(clientTaskId, "workflow", { workflow: "custom", fields: persistedFieldValues, prompt: promptText }, { ...params, ...(parentTaskId ? { parentTaskId } : {}) })
             : this.tasks.create("workflow", { workflow: "custom", fields: persistedFieldValues, prompt: promptText }, { ...params, ...(parentTaskId ? { parentTaskId } : {}) });
+        // 任务列表要能看出「这条跑的是哪个工作流」：子任务原先只把名字放在 params 里，
+        // tasks.model 一直为空，任务页「工作流」列整列显示「—」。
+        if (name) this.tasks.update(task.id, { model: String(name), executor: "comfyui" });
         // 预览桥节点只做展示，节点被裁剪/改号时降级为「无预览」，绝不阻断生成。
         // 本地链 convertComfyWorkflowToApi 与 removeEmptyMediaNodes 都保持节点原 id。
         const requestedPreviewNodeId = typeof config.previewNodeId === "string" ? config.previewNodeId : "";
@@ -1566,6 +1686,11 @@ export class WorkflowExecutor {
             await new Promise((resolve) => setTimeout(resolve, 1000));
         }
         throw new Error("RunningHub 任务超时（30 分钟）");
+    }
+
+    /** 本执行器是否正在跟踪该任务：取消必须由持有 controller/promptId 的一方下发。 */
+    owns(id: string) {
+        return this.comfyExecutions.has(id) || this.controllers.has(id) || this.backgroundSubmissions.has(id);
     }
 
     cancel(id: string) {

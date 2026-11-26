@@ -47,6 +47,27 @@ export function createEngine(options: EngineBuildOptions = {}) {
     return {
         dirs, db, tasks, media, settings, persistence, workflows, bridge, executor, runningHub, bus,
         workflowsDir: path.join(dirs.dataDir, "workflows"),
+        /**
+         * 取消任务的唯一入口。
+         *
+         * 三条执行路径各自持有 controller 与 promptId：工作流在 executor、内置预设与直接调用在 bridge、
+         * 云端在 runningHub。只调 `tasks.cancel` 改状态、再随手 abort 一个不存在的 controller，
+         * 结果是任务表显示已取消、ComfyUI 里的 prompt 照旧跑满显存直到自己结束
+         * （实测：21:19:28 标记取消，同一 prompt 一直跑到 21:27:26 才被外部中断）。
+         * 所以这里按「谁在跟踪这个任务」分发，匹配不到才退化为只收敛状态。
+         */
+        cancelTask(id: string) {
+            const task = tasks.get(id);
+            if (!task) return undefined;
+            if (!["queued", "running"].includes(task.status)) return task;
+            if (executor.owns(id)) return executor.cancel(id);
+            if (runningHub.owns(id)) return runningHub.cancel(id);
+            if (bridge.owns(id)) return bridge.cancel(id);
+            // 没有任何活跃执行（进程重启遗留）：只收敛状态，避免永远挂在 running。
+            const cancelled = tasks.cancel(id);
+            bus.publish({ type: "task.updated", entityId: id, payload: cancelled });
+            return cancelled;
+        },
         close() {
             try { db.close(); } catch { /* 已关闭 */ }
         },

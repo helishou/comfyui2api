@@ -3,7 +3,7 @@ import test from "node:test";
 
 import type { GenerationLog, WorkflowField } from "../contracts.js";
 import {
-    buildOverall, buildParamOptions, buildWorkflowStats, DEFAULT_STATS_MAX_SCAN, effectiveStatsMaxScan,
+    buildOverall, buildParamOptions, buildRoutingStats, buildWorkflowStats, DEFAULT_STATS_MAX_SCAN, effectiveStatsMaxScan,
     MAX_STATS_MAX_SCAN, MIN_STATS_MAX_SCAN, prepareStatLogs, resolveStatsMaxScan, standardParamsOfLog,
     type StatFilter,
 } from "./log-stats.js";
@@ -111,4 +111,30 @@ test("基础过滤：时段 / 状态 / 关键词", () => {
     assert.deepEqual(withTime.map((item) => item.log.workflow), ["A"]);
     const withQ = prepareStatLogs(logs, () => fields, { q: "BOOM" });
     assert.deepEqual(withQ.map((item) => item.log.workflow), ["B"]);
+});
+
+
+test("选路统计：老日志按 reason 文案回推，'按规则使用场景默认' 必须算回退而不是规则", () => {
+    const log = (id: string, params: Record<string, unknown>, durationMs = 1000): GenerationLog => ({
+        id, projectId: "", status: "success", platform: "workflow", workflow: "A.json", model: "全能图片模型P",
+        references: [], inputCounts: {}, startedAt: "", durationMs, outputs: [], params,
+        createdAt: `2026-11-${id.padStart(2, "0")}T00:00:00.000Z`, updatedAt: "",
+    } as GenerationLog);
+    const prepared = [
+        { log: log("1", { omni: { reason: "触发词字面命中，未经解析" } }), standard: {} },
+        { log: log("2", { omni: { reason: "触发词未命中，按规则使用场景默认工作流" } }), standard: {} },
+        { log: log("3", { omni: { match: "rule", reason: "按模型路由规则判定" } }), standard: {} },
+        { log: log("4", { omni: { reason: "触发词弱命中（关键字符覆盖），未经解析" } }), standard: {} },
+        { log: log("5", { omni: { reason: "本次没有提示词，使用场景默认工作流" } }), standard: {} },
+        { log: log("6", {}), standard: {} },
+    ];
+    const stats = buildRoutingStats(prepared as never);
+    assert.equal(stats.routed, 5, "没有 omni 的日志不计入命中率");
+    const byMode = Object.fromEntries(stats.modes.map((mode) => [mode.mode, mode.total]));
+    assert.equal(byMode.literal, 1);
+    assert.equal(byMode.default, 2, "两条场景默认都要算回退，不能被「按规则」三个字带成规则判定");
+    assert.equal(byMode.rule, 1);
+    assert.equal(byMode.soft, 1);
+    assert.equal(stats.fallbackRate, 40);
+    assert.equal(stats.byDay[0].fallbackRate !== null, true);
 });

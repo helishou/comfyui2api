@@ -801,8 +801,21 @@ export function WorkflowPage() {
         />
     );
 
+    const requiredMissingCount = config.fields.filter(
+        (field) => field.required && field.default === undefined && !String(values[field.id] ?? "").trim(),
+    ).length;
+
     const runPanel = (
         <Space direction="vertical" size={10} style={{ width: "100%" }}>
+            <div className="run-toolbar">
+                <span className="list-toolbar__count">
+                    {config.fields.length} 个字段{requiredMissingCount ? ` · ${requiredMissingCount} 个必填未填` : " · 必填已填齐"}
+                </span>
+                <span className="grow" />
+                <Button type="primary" icon={<PlayCircleOutlined />} loading={running} onClick={run}>
+                    执行
+                </Button>
+            </div>
             {config.fields.length === 0 ? (
                 <Alert
                     type="warning"
@@ -855,6 +868,7 @@ export function WorkflowPage() {
                                     <span className="run-media-grip">⋮⋮</span>
                                     <Space size={6} wrap>
                                         <Typography.Text type="secondary">{field.name || field.id}</Typography.Text>
+                                        {field.required ? <span className="req">*</span> : null}
                                         <MediaPicker
                                             kind={field.type as "image" | "video" | "audio"}
                                             value={values[field.id]}
@@ -866,6 +880,7 @@ export function WorkflowPage() {
                                 <Space key={field.id} size={6} wrap>
                                     <Typography.Text type="secondary" style={{ minWidth: 96, display: "inline-block" }}>
                                         {field.name || field.id}
+                                        {field.required ? <span className="req">*</span> : null}
                                     </Typography.Text>
                                     {field.type === "boolean" ? (
                                         <Switch size="small" checked={values[field.id] === "true"} onChange={(checked) => setValues((current) => ({ ...current, [field.id]: String(checked) }))} />
@@ -893,12 +908,9 @@ export function WorkflowPage() {
                     </Space>
                 </div>
             ))}
-            <Space>
-                <Button type="primary" icon={<PlayCircleOutlined />} loading={running} onClick={run}>
-                    执行
-                </Button>
-                <Typography.Text type="secondary">媒体字段可以拖动排序；顺序即注入模型的参考图顺序。</Typography.Text>
-            </Space>
+            <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                媒体字段可以拖动排序；顺序即注入模型的参考图顺序。
+            </Typography.Text>
             {task ? (
                 <Space direction="vertical" size={6} style={{ width: "100%" }}>
                     <Space>
@@ -966,30 +978,34 @@ export function WorkflowPage() {
             .catch((error: Error) => message.error(error.message));
 
     return (
-        <Space direction="vertical" size={12} style={{ width: "100%" }}>
-            <Space wrap>
-                <Link to="/library">
-                    <Button icon={<ArrowLeftOutlined />}>返回库</Button>
-                </Link>
-                <Typography.Title level={5} style={{ margin: 0 }}>
-                    {detail.config.title || name}
-                </Typography.Title>
-                <Typography.Text type="secondary" copyable={{ text: name }}>
-                    {name}
-                </Typography.Text>
-                {detail.source ? (
-                    <Tooltip title={`${detail.source.instance} · ${detail.source.relativePath}`}>
-                        <Tag color={detail.source.syncState === "changed" ? "orange" : detail.source.syncState === "missing" ? "red" : undefined}>
-                            {detail.source.syncState === "changed"
-                                ? "ComfyUI 里已改动"
-                                : detail.source.syncState === "missing"
-                                  ? "ComfyUI 原文件不在了"
-                                  : "与 ComfyUI 一致"}
-                        </Tag>
-                    </Tooltip>
-                ) : null}
-                {dirty ? <Tag color="orange">未保存</Tag> : null}
-                <Space size={6} style={{ marginLeft: "auto" }}>
+        <div className="engine-page">
+            <div className="page-header">
+                <div>
+                    <Space size={8} wrap>
+                        <Link to="/library">
+                            <Button size="small" icon={<ArrowLeftOutlined />}>返回库</Button>
+                        </Link>
+                        <Typography.Title level={4} style={{ margin: 0 }}>
+                            {detail.config.title || name}
+                        </Typography.Title>
+                        {detail.source ? (
+                            <Tooltip title={`${detail.source.instance} · ${detail.source.relativePath}`}>
+                                <Tag color={detail.source.syncState === "changed" ? "orange" : detail.source.syncState === "missing" ? "red" : undefined}>
+                                    {detail.source.syncState === "changed"
+                                        ? "ComfyUI 里已改动"
+                                        : detail.source.syncState === "missing"
+                                          ? "ComfyUI 原文件不在了"
+                                          : "与 ComfyUI 一致"}
+                                </Tag>
+                            </Tooltip>
+                        ) : null}
+                        {dirty ? <Tag color="orange">未保存</Tag> : null}
+                    </Space>
+                    <Typography.Text type="secondary" style={{ display: "block", marginTop: 4 }} copyable={{ text: name }}>
+                        {name} · {nodes.length} 个节点 · {config.fields.length} 个字段
+                    </Typography.Text>
+                </div>
+                <Space size={6} wrap>
                     {detail.source ? (
                         <Button icon={<SyncOutlined />} onClick={syncFromComfy} disabled={detail.source.syncState === "missing"} title="从本机 ComfyUI 的工作流文件重新读取节点图">
                             从 ComfyUI 同步
@@ -1005,18 +1021,21 @@ export function WorkflowPage() {
                         保存配置
                     </Button>
                 </Space>
-            </Space>
+            </div>
 
-            <Card size="small" title="基本配置">
-                <Space direction="vertical" size={8} style={{ width: "100%" }}>
-                    <Space wrap size={12}>
-                        <Space size={4}>
-                            <Typography.Text type="secondary">标题</Typography.Text>
-                            <Input id="cfg-title" style={{ width: 240 }} value={config.title ?? ""} onChange={(event) => update({ title: event.target.value })} onBlur={() => api.rename(name, config.title ?? "").catch((error: Error) => message.error(error.message))} />
-                        </Space>
-                        <Space size={4}>
-                            <Typography.Text type="secondary">运行位置</Typography.Text>
-                            <Select
+            <Card size="small" title="基本配置" extra={<Typography.Text type="secondary" style={{ fontSize: 11 }}>改动后点右上「保存配置」生效</Typography.Text>}>
+                <div className="config-grid">
+                    <div className="field">
+                        <div className="field__label">标题<span className="field__hint">失焦即写入</span></div>
+                        <Input id="cfg-title" value={config.title ?? ""} onChange={(event) => update({ title: event.target.value })} onBlur={() => api.rename(name, config.title ?? "").catch((error: Error) => message.error(error.message))} />
+                    </div>
+                    <div className="field">
+                        <div className="field__label">描述</div>
+                        <Input id="cfg-description" value={config.description ?? ""} onChange={(event) => update({ description: event.target.value })} placeholder="一句话说明这个工作流做什么" />
+                    </div>
+                    <div className="field">
+                        <div className="field__label">运行位置</div>
+                        <Select
                                 style={{ width: 140 }}
                                 value={config.runTarget ?? "local"}
                                 onChange={(runTarget) => update({ runTarget })}
@@ -1025,19 +1044,25 @@ export function WorkflowPage() {
                                     { value: "cloud", label: "RunningHub" },
                                     { value: "hybrid", label: "混合" },
                                 ]}
-                            />
-                        </Space>
-                        <Space size={4}>
-                            <Typography.Text type="secondary">描述</Typography.Text>
-                            <Input id="cfg-description" style={{ width: 320 }} value={config.description ?? ""} onChange={(event) => update({ description: event.target.value })} />
-                        </Space>
-                    </Space>
-                    <Space wrap size={12}>
-                        <Space size={4}>
-                            <Typography.Text type="secondary">输出节点</Typography.Text>
+                        />
+                    </div>
+                    <div className="field">
+                        <div className="field__label">RunningHub 档案<span className="field__hint">云端跑时使用</span></div>
+                        <Select
+                            id="cfg-rh-profile"
+                            allowClear
+                            placeholder="不选=用全局默认"
+                            value={config.runningHubProfileId ?? undefined}
+                            onChange={(runningHubProfileId) => update({ runningHubProfileId })}
+                            options={profiles.map((profile) => ({ value: profile.id, label: profile.name || profile.id }))}
+                        />
+                    </div>
+                    <div className="field field--wide">
+                        <div className="field__label">输出节点<span className="field__hint">不选 = 按图的叶子节点自动判定</span></div>
+                        <Space size={6} align="start">
                             <Select
                                 mode="multiple"
-                                style={{ minWidth: 260 }}
+                                style={{ minWidth: 320 }}
                                 placeholder="不选=图的叶子节点"
                                 value={config.outputNodes ?? []}
                                 onChange={(outputNodes) => update({ outputNodes })}
@@ -1049,62 +1074,61 @@ export function WorkflowPage() {
                                 onClick={() => update({ outputNodes: nodes.filter((node) => node.outputLike).map((node) => node.id) })}
                                 title="勾选所有会产出文件的节点"
                             >
-                                全选
+                                全选产出节点
                             </Button>
                             <Button size="small" type="text" onClick={() => update({ outputNodes: [] })} title="清空后按图的叶子节点自动判定">
                                 清空
                             </Button>
                         </Space>
-                        <Space size={4}>
-                            <Typography.Text type="secondary">预览节点</Typography.Text>
-                            <Select allowClear style={{ width: 190 }} placeholder="不设=自动" value={config.previewNodeId ?? undefined} onChange={(previewNodeId) => update({ previewNodeId })} options={nodeOptions} />
+                    </div>
+                    <div className="field">
+                        <div className="field__label">预览节点<span className="field__hint">不设 = 自动挑一个</span></div>
+                        <Select allowClear placeholder="不设=自动" value={config.previewNodeId ?? undefined} onChange={(previewNodeId) => update({ previewNodeId })} options={nodeOptions} />
+                    </div>
+                    <div className="field field--wide">
+                        <div className="field__label">时长目标<span className="field__hint">可选：把请求里的时长写到哪个数值输入</span></div>
+                        <Space size={10} wrap align="end">
+                            <div className="sub-field">
+                                <small>节点</small>
+                                <Select
+                                    allowClear
+                                    style={{ width: 220 }}
+                                    placeholder="选节点"
+                                    value={config.durationTarget?.nodeId}
+                                    onChange={(nodeId) => {
+                                        const node = nodes.find((item) => item.id === nodeId);
+                                        const input = node?.inputs.find((entry) => entry.type === "number")?.name ?? "";
+                                        update({ durationTarget: nodeId ? { nodeId, input, unit: config.durationTarget?.unit ?? "seconds" } : null });
+                                    }}
+                                    options={nodeOptions}
+                                />
+                            </div>
+                            <div className="sub-field">
+                                <small>输入名</small>
+                                <Select
+                                    allowClear
+                                    style={{ width: 170 }}
+                                    placeholder="数值输入"
+                                    value={config.durationTarget?.input}
+                                    onChange={(input) => update({ durationTarget: config.durationTarget ? { ...config.durationTarget, input } : null })}
+                                    options={(nodes.find((item) => item.id === config.durationTarget?.nodeId)?.inputs ?? []).filter((entry) => entry.type === "number").map((entry) => ({ value: entry.name, label: entry.name }))}
+                                />
+                            </div>
+                            <div className="sub-field">
+                                <small>单位</small>
+                                <Select
+                                    style={{ width: 120 }}
+                                    value={config.durationTarget?.unit ?? "seconds"}
+                                    onChange={(unit) => update({ durationTarget: config.durationTarget ? { ...config.durationTarget, unit } : null })}
+                                    options={[
+                                        { value: "seconds", label: "秒" },
+                                        { value: "frames", label: "帧" },
+                                    ]}
+                                />
+                            </div>
                         </Space>
-                        <Space size={4}>
-                            <Typography.Text type="secondary">RunningHub 档案</Typography.Text>
-                            <Select
-                                id="cfg-rh-profile"
-                                allowClear
-                                style={{ width: 200 }}
-                                placeholder="云端跑时用哪个档案"
-                                value={config.runningHubProfileId ?? undefined}
-                                onChange={(runningHubProfileId) => update({ runningHubProfileId })}
-                                options={profiles.map((profile) => ({ value: profile.id, label: profile.name || profile.id }))}
-                            />
-                        </Space>
-                    </Space>
-                    <Space wrap size={12}>
-                        <Typography.Text type="secondary">时长目标</Typography.Text>
-                        <Select
-                            allowClear
-                            style={{ width: 210 }}
-                            placeholder="节点"
-                            value={config.durationTarget?.nodeId}
-                            onChange={(nodeId) => {
-                                const node = nodes.find((item) => item.id === nodeId);
-                                const input = node?.inputs.find((entry) => entry.type === "number")?.name ?? "";
-                                update({ durationTarget: nodeId ? { nodeId, input, unit: config.durationTarget?.unit ?? "seconds" } : null });
-                            }}
-                            options={nodeOptions}
-                        />
-                        <Select
-                            allowClear
-                            style={{ width: 150 }}
-                            placeholder="输入名"
-                            value={config.durationTarget?.input}
-                            onChange={(input) => update({ durationTarget: config.durationTarget ? { ...config.durationTarget, input } : null })}
-                            options={(nodes.find((item) => item.id === config.durationTarget?.nodeId)?.inputs ?? []).filter((entry) => entry.type === "number").map((entry) => ({ value: entry.name, label: entry.name }))}
-                        />
-                        <Select
-                            style={{ width: 105 }}
-                            value={config.durationTarget?.unit ?? "seconds"}
-                            onChange={(unit) => update({ durationTarget: config.durationTarget ? { ...config.durationTarget, unit } : null })}
-                            options={[
-                                { value: "seconds", label: "seconds" },
-                                { value: "frames", label: "frames" },
-                            ]}
-                        />
-                    </Space>
-                </Space>
+                    </div>
+                </div>
             </Card>
 
             <LlmSection
@@ -1135,34 +1159,37 @@ export function WorkflowPage() {
                             key: "fields",
                             label: `字段（${config.fields.length}）`,
                             children: (
-                                <Space direction="vertical" size={8} style={{ width: "100%" }}>
-                                    <Segmented
-                                        size="small"
-                                        value={grouped ? "group" : "list"}
-                                        onChange={(value: string | number) => setGrouped(value === "group")}
-                                        options={[
-                                            { value: "list", label: "列表" },
-                                            { value: "group", label: "按节点分组" },
-                                        ]}
-                                    />
-                                    <Space wrap size={8}>
-                                        <Button size="small" onClick={autoDetectMediaFields}>
-                                            自动识别媒体字段
-                                        </Button>
-                                        <Button size="small" type="primary" ghost onClick={autoDetectStandardFields}>
-                                            自动识别标准字段
-                                        </Button>
+                                <Space direction="vertical" size={10} style={{ width: "100%" }}>
+                                    <div className="list-toolbar">
+                                        <Segmented
+                                            size="small"
+                                            value={grouped ? "group" : "list"}
+                                            onChange={(value: string | number) => setGrouped(value === "group")}
+                                            options={[
+                                                { value: "list", label: "列表" },
+                                                { value: "group", label: "按节点分组" },
+                                            ]}
+                                        />
+                                        <span className="grow" />
+                                        {coverage ? (
+                                            <span className="list-toolbar__count">{coverageText(coverage)}</span>
+                                        ) : null}
+                                        <Tooltip title="扫描图里的加载节点，把参考图 / 视频 / 音频补成媒体字段">
+                                            <Button size="small" onClick={autoDetectMediaFields}>
+                                                识别媒体字段
+                                            </Button>
+                                        </Tooltip>
+                                        <Tooltip title="按提示词、宽高、seed、steps、cfg 等常见角色，从已配字段里认出标准参数">
+                                            <Button size="small" onClick={autoDetectStandardFields}>
+                                                识别标准参数
+                                            </Button>
+                                        </Tooltip>
                                         <Tooltip title="从节点图里找「本来能改但没露出来」的输入（提示词 / 宽高 / seed / steps / cfg），补成字段并绑好角色">
-                                            <Button size="small" onClick={fillStandardFields}>
+                                            <Button size="small" type="primary" onClick={fillStandardFields}>
                                                 补齐标准字段
                                             </Button>
                                         </Tooltip>
-                                        {coverage ? (
-                                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                                                {coverageText(coverage)}
-                                            </Typography.Text>
-                                        ) : null}
-                                    </Space>
+                                    </div>
                                     {grouped
                                         ? groupedFields.map((group) => (
                                               <Card
@@ -1245,7 +1272,6 @@ export function WorkflowPage() {
                         },                    ]}
                 />
             </Card>
-
-        </Space>
+        </div>
     );
 }

@@ -288,3 +288,144 @@ export function buildOverall(rows: WorkflowStat[]) {
         avgMs: count ? Math.round(weighted / count) : null,
     };
 }
+
+
+/* ── 选路统计（全能模型的索引质量） ──────────────────────────────────────────
+ * 数据早就写在生成日志的 params.omni.match 里：literal / soft / rule / default。
+ * 之前没有任何聚合，所以「改完索引到底有没有变好」只能靠逐条翻日志。
+ */
+
+export type RoutingMode = "literal" | "soft" | "rule" | "default" | "none";
+
+export const ROUTING_LABELS: Record<RoutingMode, string> = {
+    literal: "字面命中",
+    soft: "弱命中",
+    rule: "规则判定",
+    default: "场景默认",
+    none: "无路由信息",
+};
+
+/** 只有前四种是「全能模型真的做了选路」；none 是工作流直调或老日志，不该算进命中率。 */
+function routingModeOf(log: GenerationLog): RoutingMode {
+    const omni = (log.params as Record<string, unknown> | undefined)?.omni as Record<string, unknown> | undefined;
+    const raw = typeof omni?.match === "string" ? omni.match : "";
+    if (raw === "literal" || raw === "soft" || raw === "rule" || raw === "default") return raw;
+    // match 字段是后加的，之前的历史日志只有 reason 文案；按文案回推，免得看板一开始就是空的。
+    // 顺序要紧：老文案「按规则使用场景默认工作流」里也含「规则」二字，先判回退再判规则，
+    // 否则 44 条回落记录会被算成「规则判定」，看板直接把索引质量报反。
+    if (omni) {
+        const reason = String(omni.reason ?? "");
+        if (reason.includes("场景默认") || reason.includes("未命中") || reason.includes("没有提示词")) return "default";
+        if (reason.includes("路由规则") || reason.includes("规则判定")) return "rule";
+        if (reason.includes("弱命中")) return "soft";
+        if (reason.includes("字面命中")) return "literal";
+    }
+    return "none";
+}
+
+export type RoutingStat = {
+    mode: RoutingMode;
+    label: string;
+    total: number;
+    succeeded: number;
+    /** 该方式在「有路由信息」的日志里占多少 */
+    share: number;
+    avgMs: number | null;
+};
+
+export type RoutingDayRow = { day: string; total: number; literal: number; soft: number; rule: number; fallback: number; fallbackRate: number | null };
+
+export type RoutingModelRow = {
+    model: string;
+    total: number;
+    fallback: number;
+    fallbackRate: number | null;
+    avgMs: number | null;
+};
+
+export type RoutingStats = {
+    /** 有路由信息的日志条数（分母） */
+    routed: number;
+    /** 完全按场景默认落地的比例：越低说明索引越有效 */
+    fallbackRate: number | null;
+    modes: RoutingStat[];
+    byDay: RoutingDayRow[];
+    byModel: RoutingModelRow[];
+};
+
+function avgOf(logs: GenerationLog[]): number | null {
+    const timed = logs.filter((log) => log.status === "success" && Number(log.durationMs) > 0);
+    if (!timed.length) return null;
+    return Math.round(timed.reduce((sum, log) => sum + Number(log.durationMs), 0) / timed.length);
+}
+
+export function buildRoutingStats(prepared: PreparedLog[]): RoutingStats {
+    const hasRouting = prepared.filter(({ log }) => routingModeOf(log) !== "none");
+    const routed = hasRouting.length;
+    const modeOrder: RoutingMode[] = ["literal", "soft", "rule", "default"];
+    const modes: RoutingStat[] = modeOrder.map((mode) => {
+        const logs = hasRouting.filter(({ log }) => routingModeOf(log) === mode).map(({ log }) => log);
+        const succeeded = logs.filter((log) => log.status === "success").length;
+        return {
+            mode,
+            label: ROUTING_LABELS[mode],
+            total: logs.length,
+            succeeded,
+            share: routed ? Math.round((logs.length / routed) * 1000) / 10 : 0,
+            avgMs: avgOf(logs),
+        };
+    });
+
+    const dayMap = new Map<string, { total: number; literal: number; soft: number; rule: number; fallback: number }>();
+    for (const { log } of hasRouting) {
+        const day = (log.createdAt || "").slice(0, 10);
+        const row = dayMap.get(day) ?? { total: 0, literal: 0, soft: 0, rule: 0, fallback: 0 };
+        const mode = routingModeOf(log);
+        row.total += 1;
+        if (mode === "default") row.fallback += 1;
+        else if (mode === "literal") row.literal += 1;
+        else if (mode === "soft") row.soft += 1;
+        else if (mode === "rule") row.rule += 1;
+        dayMap.set(day, row);
+    }
+    const byDay: RoutingDayRow[] = [...dayMap.entries()]
+        .map(([day, row]) => ({
+            day,
+            total: row.total,
+            literal: row.literal,
+            soft: row.soft,
+            rule: row.rule,
+            fallback: row.fallback,
+            fallbackRate: row.total ? Math.round((row.fallback / row.total) * 1000) / 10 : null,
+        }))
+        .sort((a, b) => b.day.localeCompare(a.day));
+
+    const modelMap = new Map<string, GenerationLog[]>();
+    for (const { log } of hasRouting) {
+        const key = log.model || "(未标模型)";
+        const list = modelMap.get(key) ?? [];
+        list.push(log);
+        modelMap.set(key, list);
+    }
+    const byModel: RoutingModelRow[] = [...modelMap.entries()]
+        .map(([model, logs]) => {
+            const fallback = logs.filter((log) => routingModeOf(log) === "default").length;
+            return {
+                model,
+                total: logs.length,
+                fallback,
+                fallbackRate: logs.length ? Math.round((fallback / logs.length) * 1000) / 10 : null,
+                avgMs: avgOf(logs),
+            };
+        })
+        .sort((a, b) => b.total - a.total);
+
+    const fallbackTotal = hasRouting.filter(({ log }) => routingModeOf(log) === "default").length;
+    return {
+        routed,
+        fallbackRate: routed ? Math.round((fallbackTotal / routed) * 1000) / 10 : null,
+        modes,
+        byDay,
+        byModel,
+    };
+}

@@ -84,8 +84,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         const task = engine.tasks.get(id);
         if (!task) return error(404, `任务不存在：${id}`);
         if (taskMatch[2] === "/cancel" && method === "POST") {
-            const cancelled = engine.tasks.cancel(id);
-            engine.bridge.cancel(id);
+            const cancelled = engine.cancelTask(id) ?? task;
             return { status: 200, body: taskSummary(cancelled) };
         }
         if (taskMatch[2] === "/reclaim" && method === "POST") {

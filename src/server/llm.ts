@@ -65,6 +65,31 @@ export function minRequiredImages(
 // 测试与调用方从 llm 侧拿同一套语义（实现在 workflows/lora-fields，执行器也要用）
 export { stripLoraTriggers };
 
+/** H3 Ref2VA / 三段式的官方裸标题：只认这些，别把正文里的普通英文行当标题。 */
+const REF_HEADINGS = new Set([
+    "subject_definitions",
+    "summary",
+    "retention_analysis",
+    "detailed_description",
+    "integrated_multimodal_description",
+    "overall_soundscape",
+    "non_diegetic_music",
+]);
+
+/**
+ * 模型常把官方标题写成「 detailed_description:」这种行首带空格的样子（实测 6 段式成稿会这样）。
+ * ComfyUI 只吃文本无所谓，但下游任何按行首标题切段/校验的逻辑都会认不出来，所以这里统一归位。
+ */
+export function normalizeRefHeadings(text: string): string {
+    if (!text) return text;
+    return text.split("\n").map((line) => {
+        const match = /^[ \t*#]+([a-z_]+):[* \t]*$/.exec(line);
+        if (match && REF_HEADINGS.has(match[1])) return `${match[1]}:`;
+        return line;
+    }).join("\n");
+}
+
+
 export type LlmSettings = {
     /** 不指定模型时用哪个（`模型名` 或 `渠道名::模型名`） */
     defaultModel: string;
@@ -102,6 +127,27 @@ export type FieldAnalyzeResult = {
 
 const SETTINGS_KEY = "llm.settings";
 const CACHE_LIMIT = 128;
+
+/**
+ * 解析输入的字符上限。旧实现把用户提示词硬切在 2000 字符，且不留任何痕迹：
+ * 一条 2.7 万字符的六段式成稿只喂进去开头的 subject_definitions，模型只能凭
+ * 前两句编出单镜画面，六镜内容全丢。这里改成只做极端保护，超限才截断，
+ * 并把截断事实写进 notes，日志里能看见。
+ */
+const DEFAULT_MAX_INPUT_CHARS = 60_000;
+export function resolveMaxInputChars(raw?: string | number | null): number {
+    const parsed = typeof raw === "number" ? raw : Number(String(raw ?? "").trim());
+    if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_MAX_INPUT_CHARS;
+    return Math.min(200_000, Math.max(2_000, Math.trunc(parsed)));
+}
+
+export type ClippedInput = { text: string; chars: number; truncated: boolean; limit: number };
+export function clipCompileInput(text: string, rawLimit?: string | number | null): ClippedInput {
+    const limit = resolveMaxInputChars(rawLimit);
+    if (text.length <= limit) return { text, chars: text.length, truncated: false, limit };
+    return { text: text.slice(0, limit), chars: text.length, truncated: true, limit };
+}
+
 const cache = new Map<string, { value: PromptCompileResult; at: number }>();
 /** 同一签名的并发请求只打一次上游（singleflight），避免重复计费/限流。 */
 const inFlight = new Map<string, Promise<PromptCompileResult>>();
@@ -389,11 +435,13 @@ export async function compilePrompt(
     }
 
     const compute = async (): Promise<PromptCompileResult> => {
+    const input = clipCompileInput(original, process.env.COMFYUI2API_LLM_MAX_INPUT_CHARS);
     const user = [
         `可用字段：`,
         ...fields.map((field) => fieldLine(field)),
         ``,
-        `用户输入：${original.slice(0, 2_000)}`,
+        `用户输入：${input.text}`,
+        input.truncated ? `（原文共 ${input.chars} 字符，超过解析上限 ${input.limit}，以上仅为前 ${input.limit} 字符）` : "",
         options.provided && Object.keys(options.provided).length ? `用户已指定参数：${JSON.stringify(options.provided).slice(0, 800)}` : "",
         options.llm.instructions ? `额外要求：${options.llm.instructions.slice(0, 500)}` : "",
     ].filter(Boolean).join("\n");
@@ -408,14 +456,23 @@ export async function compilePrompt(
             reasoningEffort: options.llm.reasoningEffort,
         });
         const compiled = typeof json.prompt === "string" && json.prompt.trim() ? json.prompt.trim() : original;
-        const stripped = stripLoraTriggers(compiled, fields);
+        const stripped = stripLoraTriggers(normalizeRefHeadings(compiled), fields);
+
         const prompt = stripped.prompt;
         const params = sanitizeParams(fields, json.params);
         const notes = [
             typeof json.notes === "string" ? json.notes.slice(0, 200) : "",
             stripped.removed.length ? `已把触发词「${stripped.removed.join("、")}」从提示词移到 LoRA 强度` : "",
         ].filter(Boolean).join("；");
-        const result: PromptCompileResult = { prompt, params, notes, llm: call };
+        const result: PromptCompileResult = {
+            prompt,
+            params,
+            notes: input.truncated
+                ? [notes, `提示词共 ${input.chars} 字符，超过解析上限 ${input.limit}，只解析了前 ${input.limit} 字符`].filter(Boolean).join("；")
+                : notes,
+            llm: call,
+        };
+
         cache.set(signature, { value: result, at: Date.now() });
         if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value as string);
         return result;
@@ -868,17 +925,262 @@ export function matchOmniWorkflow(returned: string, candidates: OmniCandidate[])
     ));
 }
 
-/** 字面触发词匹配：大小写不敏感的包含匹配；返回命中的候选与实际命中的词。
- * 路由先走这一步，命中就不必打解析模型；没命中则由调用方按场景默认回退。 */
-export function literalTriggerHits(prompt: string, candidates: OmniCandidate[]): Array<{ candidate: OmniCandidate; triggers: string[] }> {
-    const p = prompt.toLowerCase();
-    const out: Array<{ candidate: OmniCandidate; triggers: string[] }> = [];
+/** 字面匹配用的归一化：全半角统一、去空白与常见标点、小写。
+ * 目的：用户写「四 视图」「扩图（补边）」时，不该因为多一个空格或括号就漏命中，
+ * 把本来能确定的路由白白退回到场景默认。 */
+export function normalizeTriggerText(text: string): string {
+    return String(text ?? "")
+        .normalize("NFKC")
+        .toLowerCase()
+        .replace(/[\s\u3000]+/g, "")
+        .replace(/[…—–\-_+~`^*|\\/<>＜＞"'“”‘’《》【】\[\]{}()（），。、；：！？,.;:!?]/g, "");
+}
+
+/** 字面触发词匹配：大小写/空白/标点不敏感的包含匹配，返回命中的候选、命中的词与命中强度。
+ * 路由先走这一步，命中唯一就不必打解析模型；没命中则由调用方按场景默认回退。
+ * 强度 score = 命中触发词归一化后的总字数，用来给多命中排序（越具体越靠前）。 */
+export function literalTriggerHits(prompt: string, candidates: OmniCandidate[]): Array<{ candidate: OmniCandidate; triggers: string[]; score: number }> {
+    const raw = String(prompt ?? "").toLowerCase();
+    const normalized = normalizeTriggerText(prompt);
+    const out: Array<{ candidate: OmniCandidate; triggers: string[]; score: number }> = [];
     for (const c of candidates) {
-        if (!c.enabled || !c.workflow) continue;
-        const hit = (c.triggers ?? []).filter((t) => t.trim() && p.includes(t.trim().toLowerCase()));
-        if (hit.length) out.push({ candidate: c, triggers: hit });
+        if (!c?.enabled || !c.workflow) continue;
+        const hit: string[] = [];
+        let score = 0;
+        for (const trigger of c.triggers ?? []) {
+            const word = String(trigger ?? "").trim();
+            if (!word) continue;
+            const wordNorm = normalizeTriggerText(word);
+            if (wordNorm.length < 2) continue;
+            if (raw.includes(word.toLowerCase()) || (normalized && normalized.includes(wordNorm))) {
+                hit.push(word);
+                score += wordNorm.length;
+            }
+        }
+        if (hit.length) out.push({ candidate: c, triggers: hit, score });
     }
-    return out;
+    // 命中强度排序：多命中时最具体的候选排前面，解析模型与日志看到的第一个就是最贴合的。
+    return out.sort((a, b) => b.score - a.score);
+}
+
+/** 弱命中：字面包含没命中时，按「关键字符覆盖率」再判一次。
+ * 用户常把触发词说成「这张照片帮我补边扩图」——中间插了语气词，整串包含匹配就漏了，
+ * 于是白白回退到场景默认。这里对长度 ≥4 的触发词做两道确定性检查：
+ * 字符全部出现（覆盖率 100%）+ 相邻二元组覆盖 ≥60%。
+ * 弱命中只在没有任何字面命中时才启用；多弱命中仍然交给多命中裁决，不强行拍板。 */
+export function softTriggerHits(prompt: string, candidates: OmniCandidate[]): Array<{ candidate: OmniCandidate; triggers: string[]; score: number }> {
+    const normalized = normalizeTriggerText(prompt);
+    if (!normalized) return [];
+    const chars = new Set([...normalized]);
+    const out: Array<{ candidate: OmniCandidate; triggers: string[]; score: number }> = [];
+    for (const c of candidates) {
+        if (!c?.enabled || !c.workflow) continue;
+        const hit: string[] = [];
+        let score = 0;
+        for (const trigger of c.triggers ?? []) {
+            const word = String(trigger ?? "").trim();
+            const wordNorm = normalizeTriggerText(word);
+            if (wordNorm.length < 4) continue;
+            if (![...wordNorm].every((char) => chars.has(char))) continue;
+            const grams: string[] = [];
+            for (let index = 0; index < wordNorm.length - 1; index += 1) grams.push(wordNorm.slice(index, index + 2));
+            const gramRate = grams.length ? grams.filter((gram) => normalized.includes(gram)).length / grams.length : 1;
+            if (gramRate < 0.6) continue;
+            hit.push(word);
+            score += wordNorm.length;
+        }
+        if (hit.length) out.push({ candidate: c, triggers: hit, score });
+    }
+    return out.sort((a, b) => b.score - a.score);
+}
+
+export type OmniIndexIssue = {
+    level: "error" | "warn" | "info";
+    code: string;
+    message: string;
+    workflow?: string;
+    /** 建议动作：补齐触发词 / 勾选候选 / 改默认工作流 / 删掉失效候选 */
+    fix?: "fill-triggers" | "enable-candidate" | "fix-default" | "drop-candidate";
+    suggestedTriggers?: string[];
+};
+
+export type OmniIndexDiagnosis = {
+    /** 0~100：error 扣 25、warn 扣 5、info 扣 1 */
+    score: number;
+    stats: { candidates: number; enabled: number; withTriggers: number; untrigged: number; uniqueTriggers: number; duplicateTriggers: number };
+    issues: OmniIndexIssue[];
+    /** 按工作流给出的补齐建议（来自标题/描述兜底，不编内容） */
+    suggestedTriggers: Record<string, string[]>;
+};
+
+/** 过于宽泛的触发词：谁都能命中，等于谁也没命中。 */
+const GENERIC_TRIGGERS = new Set([
+    "文生图", "图生图", "出图", "生成图片", "生成图像", "图像编辑", "改图", "视频", "视频生成",
+    "生成视频", "图片", "照片", "放大", "超分", "修复", "高清", "编辑", "生成",
+]);
+
+/**
+ * 索引体检：把「路由为什么选错 / 为什么永远走默认」这类问题在保存前就暴露出来。
+ * 只做确定性检查（不调 LLM、不改任何配置），所以可以随时点、随时看。
+ */
+export function diagnoseOmniIndex(input: {
+    candidates: OmniCandidate[];
+    defaultByScenario?: Partial<Record<InputScenario, string>>;
+    indexPrompt?: string;
+    /** 用于生成补齐建议的标题/描述；缺省时按文件名兜底 */
+    summaries?: OmniWorkflowSummary[];
+    /** 引擎当前实际存在的工作流名；给出时检查候选是否已失效 */
+    existingWorkflows?: string[];
+    /** 模型专属路由规则；为空且候选很少时给一条"建议写规则"的提示 */
+    routeRule?: string;
+}): OmniIndexDiagnosis {
+    const issues: OmniIndexIssue[] = [];
+    const summaryByName = new Map((input.summaries ?? []).map((item) => [item.name, item]));
+    const existing = input.existingWorkflows ? new Set(input.existingWorkflows) : undefined;
+    const candidates = (input.candidates ?? []).filter((item) => item?.workflow);
+    const enabled = candidates.filter((item) => item.enabled);
+    const suggest = (workflow: string) => fallbackOmniTriggers(summaryByName.get(workflow) ?? { name: workflow });
+
+    // 触发词统计按归一化去重：大小写/空格不同不算两个词。
+    const owners = new Map<string, string[]>();
+    for (const item of enabled) {
+        for (const trigger of item.triggers ?? []) {
+            const key = normalizeTriggerText(trigger);
+            if (key.length < 2) continue;
+            const list = owners.get(key) ?? [];
+            list.push(item.workflow);
+            owners.set(key, list);
+        }
+    }
+    const duplicates = [...owners.entries()].filter(([, list]) => new Set(list).size > 1);
+    const uniqueTriggers = [...owners.values()].filter((list) => new Set(list).size === 1).length;
+
+    if (!candidates.length) {
+        issues.push({ level: "error", code: "no_candidates", message: "还没有候选工作流：先点「分析并生成推荐」，或在候选表里手动添加。" });
+    } else if (!enabled.length) {
+        issues.push({ level: "error", code: "no_enabled_candidates", message: "所有候选都没勾选，这个全能模型只会用场景默认工作流。", fix: "enable-candidate" });
+    }
+
+    const suggestedTriggers: Record<string, string[]> = {};
+    let untrigged = 0;
+    for (const item of enabled) {
+        const usable = (item.triggers ?? []).some((trigger) => normalizeTriggerText(trigger).length >= 2);
+        if (usable) continue;
+        untrigged += 1;
+        // 建议词不能和别人已有的触发词重复，也不能是「未分类工作流」这种占位词——否则补完还是错的。
+        const words = suggest(item.workflow)
+            .filter((word) => word !== "未分类工作流" && normalizeTriggerText(word).length >= 2 && !owners.has(normalizeTriggerText(word)))
+            .slice(0, 5);
+        if (words.length) suggestedTriggers[item.workflow] = words;
+        issues.push({
+            level: "warn",
+            code: "untrigged_candidate",
+            workflow: item.workflow,
+            message: `已勾选但没有触发词，提示词永远命中不到它：${shortOmniName(item.workflow)}`,
+            fix: "fill-triggers",
+            ...(words.length ? { suggestedTriggers: words } : {}),
+        });
+    }
+
+    for (const [key, list] of duplicates) {
+        const names = [...new Set(list)].map(shortOmniName);
+        issues.push({
+            level: "warn",
+            code: "duplicate_trigger",
+            message: `触发词「${key}」被 ${names.length} 个候选共用（${names.slice(0, 4).join("、")}），只能交给解析模型裁决。`,
+            fix: "fill-triggers",
+        });
+    }
+
+    for (const key of owners.keys()) {
+        if (!GENERIC_TRIGGERS.has(key)) continue;
+        issues.push({ level: "info", code: "generic_trigger", message: `触发词「${key}」过于宽泛，几乎任何提示词都会命中，建议换成更专属的说法。` });
+    }
+
+    const enabledNames = new Set(enabled.map((item) => item.workflow));
+    for (const scenario of ["text", "single", "multi"] as InputScenario[]) {
+        const value = input.defaultByScenario?.[scenario];
+        if (!value || value === "__unsupported__") continue;
+        if (enabledNames.has(value)) continue;
+        // 注意：路由里场景默认是直接赋值的，不要求在候选内——所以它不是「坏掉」，
+        // 而是「只能靠场景默认进入、触发词命中不到它」。这属于配置不一致，不该报 error。
+        issues.push({
+            level: "warn",
+            code: "default_not_enabled",
+            workflow: value,
+            message: `「${scenario}」场景的默认工作流不在已勾选候选里（${shortOmniName(value)}）：它能靠场景默认进入，但提示词命中不到它。`,
+            fix: "fix-default",
+        });
+    }
+
+    if (existing) {
+        for (const item of candidates) {
+            if (item.enabled && !existing.has(item.workflow)) {
+                issues.push({
+                    level: "error",
+                    code: "missing_workflow",
+                    workflow: item.workflow,
+                    message: `候选工作流已不存在（被改名或删除）：${item.workflow}`,
+                    fix: "drop-candidate",
+                });
+            }
+        }
+    }
+
+    const indexPrompt = String(input.indexPrompt ?? "");
+    if (indexPrompt.trim()) {
+        // 名字比对要宽松：索引表里写的是短名（去了 custom/ 与 .json），还常常省掉
+        // 末尾的括号后缀（「2.1文生图-加速开关」对「2.1文生图-加速开关 (1)」），
+        // 严格相等会把好好的条目误报成残留。
+        const looseName = (value: string) => normalizeTriggerText(value.replace(/[（(][^）)]*[）)]/g, ""));
+        const knownNames = enabled.map((item) => looseName(shortOmniName(item.workflow))).filter(Boolean);
+        const referenced = new Set<string>();
+        for (const match of indexPrompt.matchAll(/→\s*([^（(\n]+)/g)) referenced.add(match[1].trim());
+        const stale = [...referenced].filter((name) => {
+            if (!name) return false;
+            const loose = looseName(name);
+            if (!loose) return false;
+            return !knownNames.some((known) => known === loose || known.includes(loose) || loose.includes(known));
+        });
+        if (stale.length) {
+            issues.push({
+                level: "info",
+                code: "stale_index_prompt",
+                message: `索引提示词里还写着已不在候选中的工作流（下次「分析并生成推荐」会覆盖）：${stale.slice(0, 6).join("、")}`,
+            });
+        }
+    }
+
+    // 勾选得太窄时给个提示：没勾选的工作流永远不会被触发词路由到。
+    if (enabled.length && candidates.length > enabled.length) {
+        const ratio = enabled.length / candidates.length;
+        if (ratio <= 0.35) {
+            issues.push({
+                level: "info",
+                code: "narrow_candidates",
+                message: `只勾选了 ${enabled.length}/${candidates.length} 个候选，可索引范围很窄：没勾选的工作流永远不会被路由到（确认是有意为之就不用管）。`,
+            });
+        }
+    }
+
+    // 候选很少 + 没有专属规则 = 几乎只能靠几个字面词命中，其余全落场景默认。
+    // 这类模型（文戏/武戏二选一、图/视频分流）适合写一条判定口径，而不是硬凑触发词。
+    if (enabled.length && enabled.length <= 3 && !String(input.routeRule ?? "").trim()) {
+        issues.push({
+            level: "info",
+            code: "no_route_rule",
+            message: `只启用了 ${enabled.length} 个候选，建议写「路由规则」说清判定口径（如「有明显武打动作→武戏，对话情绪为主→文戏」）；否则提示词里没有触发词时会直接落场景默认。`,
+        });
+    }
+
+    const weight = { error: 25, warn: 5, info: 1 } as const;
+    const penalty = issues.reduce((sum, item) => sum + weight[item.level], 0);
+    return {
+        score: Math.max(0, 100 - penalty),
+        stats: { candidates: candidates.length, enabled: enabled.length, withTriggers: enabled.length - untrigged, untrigged, uniqueTriggers, duplicateTriggers: duplicates.length },
+        issues,
+        suggestedTriggers,
+    };
 }
 
 /** 全能模型运行时：按用户提示词 + 触发词 + 索引提示词，从勾选中选出本次工作流。 */
@@ -891,6 +1193,8 @@ export async function routeOmniModel(engine: Engine, options: {
     modelRef?: string;
     /** 该全能模型指定的思考等级；优先于全局解析设置 */
     reasoningEffort?: string;
+    /** 模型专属判定规则（用户手写）：注入路由 system，优先级最高 */
+    routeRule?: string;
 }): Promise<{ workflow: string | null; matchedTriggers: string[]; reason: string; llm: { model: string; ms: number; error?: string } }> {
     // 按用户实际上传的参考图张数硬过滤：需要更多图的流直接不参与路由。
     // 没有精确张数时按 scenario 推断（text=0、single=1、multi=2 作为下限）。
@@ -915,7 +1219,10 @@ export async function routeOmniModel(engine: Engine, options: {
     const system = fillOmniPrompt(settings.omniRoutePrompt || DEFAULT_ROUTE_PROMPT, {
         CANDIDATES: lines.join("\n"),
         SCENARIO: options.scenario,
-    });
+        RULE: String(options.routeRule ?? "").trim()
+            ? `【本模型专属判定规则（优先级最高，先按它判）】\n${String(options.routeRule).trim()}`
+            : "",
+    }).replace(/\n{3,}/g, "\n\n");
     const user = `入参场景：${options.scenario}\n用户提示词：${options.prompt.slice(0, 1200)}`;
     try {
         const { json, call } = await chatJson(engine, {
@@ -923,8 +1230,11 @@ export async function routeOmniModel(engine: Engine, options: {
             system,
             user,
             timeoutMs: settings.timeoutMs,
-            maxOutputTokens: 500,
-            reasoningEffort: normalizeEffort(options.reasoningEffort) || settings.reasoningEffort,
+            // 路由只输出三个字段的 JSON：思考预算一多就会把 max_tokens 烧在 reasoning 上、
+            // 正文被截断成半截 JSON（实测全局 high + 500 token → 「JSON 不完整」）。
+            // 所以这里不问全局要思考等级，只有模型显式配了才用。
+            maxOutputTokens: 1000,
+            reasoningEffort: normalizeEffort(options.reasoningEffort) || "off",
         });
         const workflow = String(json.workflow ?? "").trim();
         // LLM 有时把触发词/标题/indexPrompt 里的短名当成 workflow 返回（如「MiniMax H3」而非

@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-    App as AntApp, Alert, Button, DatePicker, Empty, Input, Select, Space, Statistic, Tag, Tooltip, Typography,
+    App as AntApp, Alert, Button, Card, DatePicker, Empty, Input, Select, Space, Statistic, Tag, Tooltip, Typography,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { ReloadOutlined } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
 
-import { api, type WorkflowStat, type WorkflowStatsResponse } from "../api";
+import { api, type RoutingModelRow, type RoutingStatsResponse, type WorkflowStat, type WorkflowStatsResponse } from "../api";
 import { PrefTable } from "../components/PrefTable";
 import { formatDuration } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
@@ -44,6 +44,7 @@ export function StatsPage() {
     const { message } = AntApp.useApp();
     const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
     const [result, setResult] = useState<WorkflowStatsResponse | null>(null);
+    const [routing, setRouting] = useState<RoutingStatsResponse | null>(null);
     const [loading, setLoading] = useState(false);
     const [refresh, setRefresh] = useState(0);
 
@@ -67,6 +68,10 @@ export function StatsPage() {
             .then((value) => { if (active) setResult(value); })
             .catch((error: Error) => { if (active) message.error(error.message); })
             .finally(() => { if (active) setLoading(false); });
+        // 选路质量与工作流统计同一套过滤条件，一起刷。
+        api.statsRouting(query)
+            .then((value) => { if (active) setRouting(value); })
+            .catch(() => { if (active) setRouting(null); });
         return () => { active = false; };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [refresh]);
@@ -213,6 +218,59 @@ export function StatsPage() {
                     <Statistic title="平均时长" value={formatDuration(summary?.avgMs)} />
                 </div>
             </div>
+
+            {routing?.data && routing.data.routed > 0 ? (
+                <Card
+                    size="small"
+                    title="选路方式（全能模型的索引质量）"
+                    style={{ marginBottom: 16 }}
+                    extra={
+                        <Space size={8} wrap>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                有路由信息 {routing.data.routed} 条
+                            </Typography.Text>
+                            <Tag color={(routing.data.fallbackRate ?? 0) >= 60 ? "red" : (routing.data.fallbackRate ?? 0) >= 30 ? "gold" : "green"}>
+                                走场景默认 {routing.data.fallbackRate ?? 0}%
+                            </Tag>
+                        </Space>
+                    }
+                >
+                    <Space direction="vertical" size={12} style={{ width: "100%" }}>
+                        <Space size={8} wrap>
+                            {routing.data.modes.map((mode) => (
+                                <Tag
+                                    key={mode.mode}
+                                    color={mode.mode === "default" ? "gold" : mode.mode === "soft" ? "blue" : mode.mode === "rule" ? "geekblue" : "green"}
+                                >
+                                    {mode.label} {mode.total}（{mode.share}%）
+                                </Tag>
+                            ))}
+                        </Space>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            「走场景默认」越低越好：它表示提示词没命中任何触发词，直接落回了场景默认工作流。要压低它，去「全能模型 → 索引体检」补触发词或写路由规则。
+                            注：弱命中与规则判定是 2026-11-25 才有的方式，更早的日志只会落在字面命中或场景默认。
+                        </Typography.Text>
+                        <PrefTable<RoutingModelRow>
+                            size="small"
+                            tableKey="routing-by-model"
+                            rowKey="model"
+                            dataSource={routing.data.byModel}
+                            pagination={false}
+                            scroll={{ y: 200 }}
+                            columns={[
+                                { title: "模型", dataIndex: "model", width: 260, render: (value: string) => <Tooltip title={value}><span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{value}</span></Tooltip> },
+                                { title: "路由次数", dataIndex: "total", width: 100, align: "right" as const },
+                                { title: "走默认", dataIndex: "fallback", width: 90, align: "right" as const },
+                                {
+                                    title: "默认占比", dataIndex: "fallbackRate", width: 100, align: "right" as const,
+                                    render: (value: number | null) => value === null ? "—" : <span style={{ color: value >= 60 ? "#f87171" : value >= 30 ? "#fbbf24" : "#4ade80" }}>{value}%</span>,
+                                },
+                                { title: "平均耗时", dataIndex: "avgMs", width: 110, align: "right" as const, render: (value: number | null) => formatDuration(value) },
+                            ]}
+                        />
+                    </Space>
+                </Card>
+            ) : null}
 
             <PrefTable<WorkflowStat>
                 tableKey="workflow-stats"

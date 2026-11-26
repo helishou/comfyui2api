@@ -20,6 +20,8 @@ const EXAMPLE: Record<Cap, string> = {
     audio: "你好，这是一段试用语音",
 };
 const MAX_REFS = 5;
+/** 记住每个能力上次选的模型：换页/刷新回来不用重选；模型下架后由 refresh 自动纠正 */
+const MODEL_MEMORY_KEY = "comfyui2api.playground.model";
 
 /** 对话类（chat/completions）专用参数 */
 const CHAT_PARAMS: Array<{ key: string; label: string; type: "number" | "text" | "select"; options?: string[]; placeholder?: string }> = [
@@ -79,7 +81,15 @@ export function PlaygroundPage() {
     const [models, setModels] = useState<ExposedModel[]>([]);
     const [loading, setLoading] = useState(false);
     const [cap, setCap] = useState<Cap>("text");
-    const [selected, setSelected] = useState<Record<Cap, string | undefined>>({ text: undefined, image: undefined, video: undefined, audio: undefined });
+    const [selected, setSelected] = useState<Record<Cap, string | undefined>>(() => {
+        try {
+            const raw = localStorage.getItem(MODEL_MEMORY_KEY);
+            const saved = raw ? (JSON.parse(raw) as Partial<Record<Cap, string | undefined>>) : {};
+            return { text: saved.text, image: saved.image, video: saved.video, audio: saved.audio };
+        } catch {
+            return { text: undefined, image: undefined, video: undefined, audio: undefined };
+        }
+    });
     const [detail, setDetail] = useState<ExposedModelDetail | null>(null);
     const [detailLoading, setDetailLoading] = useState(false);
     const [prompt, setPrompt] = useState("");
@@ -125,6 +135,14 @@ export function PlaygroundPage() {
     }, [message]);
 
     useEffect(() => { refresh(); }, [refresh]);
+
+    useEffect(() => {
+        try {
+            localStorage.setItem(MODEL_MEMORY_KEY, JSON.stringify(selected));
+        } catch {
+            // 隐私模式/配额满时只是记不住，不影响试用
+        }
+    }, [selected]);
 
     const byCap = useMemo(() => {
         const map: Record<Cap, ExposedModel[]> = { text: [], image: [], video: [], audio: [] };
@@ -224,6 +242,8 @@ export function PlaygroundPage() {
         const all = (detail?.parameter_spec ?? []).filter((spec) => !spec.is_prompt && !isMediaField(spec));
         return showAllFields ? all : all.filter((spec) => !coveredFields.has(spec.id));
     }, [detail, coveredFields, showAllFields]);
+
+    const requiredMissing = customFields.filter((spec) => spec.required && fieldValues[spec.id] === undefined).length;
 
     const standardParams = useMemo(() => {
         if (!detail) return [];
@@ -657,13 +677,11 @@ export function PlaygroundPage() {
                 ? <InputNumber size="small" style={{ width: "100%" }} value={value as number | undefined} onChange={(next) => setValue(next ?? undefined)} placeholder="默认" />
                 : <Input size="small" value={value as string | undefined} onChange={(event) => setValue(event.target.value)} placeholder="默认" />;
         return (
-            <div key={param}>
-                <Space size={4} style={{ marginBottom: 2 }}>
-                    <Typography.Text style={{ fontSize: 12 }}>{meta.label}</Typography.Text>
-                    <Typography.Text type="secondary" style={{ fontSize: 10 }}>
-                        {disabled ? "模型未绑定" : binding?.field ? `→ ${binding.field}` : ""}
-                    </Typography.Text>
-                </Space>
+            <div key={param} className="param-field">
+                <div className="param-field__label">
+                    <span>{meta.label}</span>
+                    <span className="param-field__meta">{disabled ? "模型未绑定" : binding?.field ? `→ ${binding.field}` : ""}</span>
+                </div>
                 <Tooltip title={disabled ? "该模型没有绑定这个字段，设了也会被忽略" : ""}>
                     <div style={{ opacity: disabled ? 0.55 : 1 }}>{control}</div>
                 </Tooltip>
@@ -675,121 +693,151 @@ export function PlaygroundPage() {
         ? `${CHAT_PARAMS.filter((param) => std[param.key] !== undefined).length} 个对话参数`
         : `${standardParams.length} 个标准参数 · ${customFields.length} 个模型字段`;
 
+    const modelGroups = useMemo(() => {
+        const groups = new Map<string, { label: string; options: Array<{ value: string; label: string }> }>();
+        for (const model of byCap[cap]) {
+            const group = model.channel || "默认";
+            if (!groups.has(group)) groups.set(group, { label: group, options: [] });
+            groups.get(group)!.options.push({ value: model.id, label: model.id });
+        }
+        return [...groups.values()];
+    }, [byCap, cap]);
+
     /* -------------------------------------------------------------- 渲染 */
 
     return (
-        <Space direction="vertical" size={14} style={{ width: "100%" }}>
-            <Card size="small" title="快速试用" extra={<Button size="small" onClick={refresh} loading={loading}>刷新模型</Button>}>
-                <Space direction="vertical" size={10} style={{ width: "100%" }}>
-                    <Tabs
-                        size="small"
-                        activeKey={cap}
-                        onChange={(key) => setCap(key as Cap)}
-                        items={caps.length ? caps.map((key) => ({
-                            key,
-                            label: <Space size={6}>{CAP_LABEL[key]}<Tag color={CAP_COLOR[key]} style={{ marginInlineEnd: 0 }}>{byCap[key].length}</Tag></Space>,
-                        })) : [{ key: "text", label: "文字", disabled: true }]}
-                    />
+        <div className="engine-page">
+            <div className="page-header">
+                <div>
+                    <Typography.Title level={4} style={{ margin: 0 }}>试用</Typography.Title>
+                    <Typography.Text type="secondary">
+                        与客户端同一条接口链路：选模型、写提示词，需要时挂参考素材，Ctrl/⌘+Enter 直接发送。
+                    </Typography.Text>
+                </div>
+                <Button size="small" onClick={refresh} loading={loading}>刷新模型</Button>
+            </div>
 
-                    <Space size={8} wrap>
-                        <Select
-                            size="small"
-                            style={{ minWidth: 300, maxWidth: 460 }}
-                            showSearch
-                            value={activeModel}
-                            onChange={(value) => setSelected((prev) => ({ ...prev, [cap]: value }))}
-                            placeholder="选模型"
-                            options={byCap[cap].map((model) => ({
-                                value: model.id,
-                                label: model.channel ? `${model.id}（${model.channel}）` : model.id,
-                            }))}
-                        />
-                        {cap === "text" ? <Space size={6}><Typography.Text style={{ fontSize: 12 }}>流式</Typography.Text><Switch size="small" checked={stream} onChange={setStream} /></Space> : null}
-                        {cap !== "text" ? <Space size={6}><Typography.Text style={{ fontSize: 12 }}>dry_run</Typography.Text><Switch size="small" checked={dryRun} onChange={setDryRun} /></Space> : null}
-                        <Button size="small" onClick={() => setPrompt(EXAMPLE[cap])}>填示例</Button>
-                        <Button size="small" onClick={() => { abortRef.current?.abort(); setRunning(false); }} disabled={!running}>中断</Button>
-                        <Button size="small" onClick={() => setAttempts([])} disabled={!attempts.length}>清空结果</Button>
-                        <span style={{ flex: 1 }} />
-                        {cap !== "text" ? <Button size="small" onClick={() => submit(true)} disabled={!caps.length || detailLoading}>预演参数</Button> : null}
-                        <Button type="primary" size="small" loading={running} onClick={() => submit()} disabled={!caps.length}>发送</Button>
-                    </Space>
+            <Card size="small" title="请求">
+                <Tabs
+                    size="small"
+                    activeKey={cap}
+                    onChange={(key) => setCap(key as Cap)}
+                    items={caps.length ? caps.map((key) => ({
+                        key,
+                        label: <Space size={6}>{CAP_LABEL[key]}<Tag color={CAP_COLOR[key]} style={{ marginInlineEnd: 0 }}>{byCap[key].length}</Tag></Space>,
+                    })) : [{ key: "text", label: "文字", disabled: true }]}
+                />
+                <div className="form-stack">
+
+                    <div className="field">
+                        <div className="field__label">
+                            模型<span className="req">*</span>
+                            <span className="field__hint">
+                                {detail?.run_target ? `运行位置 ${detail.run_target}` : "选一个已暴露的模型"}
+                            </span>
+                        </div>
+                        <Space size={12} wrap align="center">
+                            <Select
+                                style={{ width: 360, maxWidth: "100%" }}
+                                showSearch
+                                value={activeModel}
+                                onChange={(value) => setSelected((prev) => ({ ...prev, [cap]: value }))}
+                                placeholder="选模型"
+                                options={modelGroups}
+                                optionFilterProp="label"
+                            />
+                            {cap === "text" ? (
+                                <Space size={7}>
+                                    <Switch size="small" checked={stream} onChange={setStream} />
+                                    <Typography.Text style={{ fontSize: 12 }}>流式返回</Typography.Text>
+                                </Space>
+                            ) : (
+                                <Tooltip title="只校验参数并建任务，不真正生成，用来确认字段都通了">
+                                    <Space size={7}>
+                                        <Switch size="small" checked={dryRun} onChange={setDryRun} />
+                                        <Typography.Text style={{ fontSize: 12 }}>只校验不生成</Typography.Text>
+                                    </Space>
+                                </Tooltip>
+                            )}
+                        </Space>
+                    </div>
 
                     {/* 参考素材：缩略图 chips + 点击/拖拽/粘贴上传 */}
-                    <div
-                        ref={dropRef}
-                        onPaste={onPaste}
-                        style={{
-                            border: `1px dashed ${dragging ? "var(--ant-color-primary)" : "var(--ant-color-border)"}`,
-                            background: dragging ? "var(--ant-color-primary-bg)" : "transparent",
-                            borderRadius: 8,
-                            padding: 8,
-                            transition: "border-color .15s, background .15s",
-                        }}
-                    >
-                        <Space size={8} wrap align="center">
-                            {refs.map((ref) => (
-                                <div key={ref.uid} style={{ position: "relative" }}>
+                    <div className="field">
+                        <div className="field__label">
+                            参考素材
+                            <span className="field__hint">{slotHint}</span>
+                        </div>
+                        <div
+                            ref={dropRef}
+                            className={`dropzone${dragging ? " is-dragging" : ""}`}
+                            onPaste={onPaste}
+                            onClick={() => { if (refs.length < MAX_REFS) fileInputRef.current?.click(); }}
+                        >
+                            {refs.length ? refs.map((ref) => (
+                                <div className="dropzone__thumb" key={ref.uid}>
                                     {ref.isImage ? (
-                                        <img
-                                            src={ref.url}
-                                            alt={ref.name}
-                                            title={`${ref.name}（${ref.kind}）`}
-                                            style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 6, border: "1px solid var(--ant-color-border)" }}
-                                        />
+                                        <img src={ref.url} alt={ref.name} title={`${ref.name}（${ref.kind}）`} />
                                     ) : (
-                                        <div
-                                            title={`${ref.name}（${ref.kind}）`}
-                                            style={{
-                                                width: 56, height: 56, borderRadius: 6, border: "1px solid var(--ant-color-border)",
-                                                display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
-                                                fontSize: 10, color: "var(--ant-color-text-secondary)", padding: 2, textAlign: "center", overflow: "hidden",
-                                            }}
-                                        >
-                                            <span style={{ fontSize: 16 }}>{ref.kind === "videos" ? "🎬" : "🎵"}</span>
-                                            <span style={{ width: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ref.name}</span>
+                                        <div className="dropzone__file" title={`${ref.name}（${ref.kind}）`}>
+                                            <span style={{ fontSize: 15 }}>{ref.kind === "videos" ? "🎬" : "🎵"}</span>
+                                            <span>{ref.name}</span>
                                         </div>
                                     )}
                                     <Button
                                         size="small"
                                         type="text"
-                                        onClick={() => removeRef(ref.uid)}
-                                        style={{ position: "absolute", top: -8, right: -8, minWidth: 18, height: 18, padding: 0, borderRadius: 9, background: "var(--ant-color-bg-container)", border: "1px solid var(--ant-color-border)", fontSize: 11, lineHeight: "16px" }}
+                                        aria-label={`移除 ${ref.name}`}
+                                        onClick={(event) => { event.stopPropagation(); removeRef(ref.uid); }}
+                                        style={{ position: "absolute", top: -7, right: -7, minWidth: 17, height: 17, padding: 0, borderRadius: 9, background: "var(--ant-color-bg-container)", border: "1px solid var(--ant-color-border)", fontSize: 11, lineHeight: "15px" }}
                                     >
                                         ×
                                     </Button>
                                 </div>
-                            ))}
-                            <Button size="small" onClick={() => fileInputRef.current?.click()} disabled={refs.length >= MAX_REFS}>
-                                添加参考素材
-                            </Button>
-                            <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                                {refs.length}/{MAX_REFS} · 可拖拽文件到此，或 Ctrl+V 粘贴图片 · {slotHint}
-                            </Typography.Text>
-                        </Space>
-                        <input
-                            ref={fileInputRef}
-                            type="file"
-                            multiple
-                            hidden
-                            accept={cap === "text" || cap === "image" ? "image/*" : cap === "video" ? "image/*,video/*" : "audio/*,image/*"}
-                            onChange={(event) => {
-                                addFiles(Array.from(event.target.files ?? []));
-                                event.target.value = "";
+                            )) : (
+                                <span className="dropzone__empty">拖拽文件到此，或 Ctrl+V 粘贴图片，也可以点击添加</span>
+                            )}
+                            <span className="dropzone__count">{refs.length}/{MAX_REFS}</span>
+                            <input
+                                ref={fileInputRef}
+                                type="file"
+                                multiple
+                                hidden
+                                accept={cap === "text" || cap === "image" ? "image/*" : cap === "video" ? "image/*,video/*" : "audio/*,image/*"}
+                                onChange={(event) => {
+                                    addFiles(Array.from(event.target.files ?? []));
+                                    event.target.value = "";
+                                }}
+                            />
+                        </div>
+                    </div>
+
+                    <div className="field">
+                        <div className="field__label">
+                            提示词<span className="req">*</span>
+                            <span className="field__hint">{prompt.length} 字 · Ctrl/⌘+Enter 发送</span>
+                        </div>
+                        <Input.TextArea
+                            value={prompt}
+                            onChange={(event) => setPrompt(event.target.value)}
+                            onPaste={onPaste}
+                            placeholder={`描述你想要的${CAP_LABEL[cap]}内容，或用「填示例」放一段现成的提示词`}
+                            autoSize={{ minRows: 4, maxRows: 10 }}
+                            onKeyDown={(event) => {
+                                if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
                             }}
                         />
                     </div>
 
-                    <Input.TextArea
-                        value={prompt}
-                        onChange={(event) => setPrompt(event.target.value)}
-                        onPaste={onPaste}
-                        placeholder={`${CAP_LABEL[cap]}输入…（Ctrl/⌘+Enter 发送）`}
-                        autoSize={{ minRows: 3, maxRows: 8 }}
-                        onKeyDown={(event) => {
-                            if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
-                        }}
-                    />
-                </Space>
+                    <div className="form-actions">
+                        <Button size="small" type="text" onClick={() => setPrompt(EXAMPLE[cap])}>填示例</Button>
+                        <Button size="small" type="text" onClick={() => setAttempts([])} disabled={!attempts.length}>清空结果</Button>
+                        <span className="grow" />
+                        <Button size="small" onClick={() => { abortRef.current?.abort(); setRunning(false); }} disabled={!running}>中断</Button>
+                        {cap !== "text" ? <Button size="small" onClick={() => submit(true)} disabled={!activeModel || detailLoading}>校验参数</Button> : null}
+                        <Button type="primary" loading={running} onClick={() => submit()} disabled={!activeModel}>发送</Button>
+                    </div>
+                </div>
             </Card>
 
             <Collapse
@@ -802,6 +850,7 @@ export function PlaygroundPage() {
                         <Space size={8} wrap>
                             <span>{cap === "text" ? "对话参数" : "模型参数"}</span>
                             <Typography.Text type="secondary" style={{ fontSize: 11 }}>{paramSummary}</Typography.Text>
+                            {requiredMissing ? <Tag color="red" style={{ marginInlineEnd: 0 }}>{requiredMissing} 项必填未填</Tag> : null}
                             {cap !== "text" && detail?.run_target ? <Tag color={detail.run_target === "cloud" ? "gold" : "default"} style={{ marginInlineEnd: 0 }}>运行位置 {detail.run_target}</Tag> : null}
                         </Space>
                     ),
@@ -865,46 +914,43 @@ export function PlaygroundPage() {
                                     ) : null}
                                 </Space>
                                 {standardParams.length ? (
-                                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))", gap: 10 }}>
+                                    <div className="param-grid">
                                         {standardParams.map((param) => renderStandardInput(param))}
                                     </div>
                                 ) : (
                                     <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                                        这个模型没绑定任何标准参数，下面直接填模型字段或用原始 JSON。
+                                        这个模型没绑定标准参数，直接填下面的模型字段，或用原始 JSON。
                                     </Typography.Text>
                                 )}
 
                                 {customFields.length ? (
-                                    <>
-                                        <Divider style={{ margin: "2px 0" }} />
-                                        <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                                            模型字段（进 params 对象，点名到具体字段优先级最高）
-                                        </Typography.Text>
-                                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 10 }}>
+                                    <div className="form-section">
+                                        <div className="form-section__title">
+                                            模型字段
+                                            <small>直接写进 params，优先级高于标准参数</small>
+                                        </div>
+                                        <div className="param-grid">
                                             {customFields.map((spec) => (
-                                                <div key={spec.id}>
-                                                    <Space size={4} style={{ marginBottom: 2 }}>
-                                                        <Typography.Text style={{ fontSize: 12 }}>{spec.name || spec.id}</Typography.Text>
-                                                        <Typography.Text type="secondary" style={{ fontSize: 10 }}>
-                                                            {spec.node && spec.input ? `${spec.node}.${spec.input}` : spec.type}{spec.required ? " · 必填" : ""}
-                                                        </Typography.Text>
-                                                    </Space>
+                                                <div key={spec.id} className="param-field">
+                                                    <div className="param-field__label">
+                                                        <span>{spec.name || spec.id}</span>
+                                                        <span className="param-field__meta">
+                                                            {spec.node && spec.input ? `${spec.node}.${spec.input}` : spec.type}
+                                                        </span>
+                                                        {spec.required ? <span className="req">*</span> : null}
+                                                    </div>
                                                     {renderFieldInput(spec)}
                                                 </div>
                                             ))}
                                         </div>
-                                    </>
+                                    </div>
                                 ) : null}
 
-                                <Divider style={{ margin: "2px 0" }} />
                                 <div>
-                                    <Space size={6} style={{ marginBottom: 6 }} wrap>
-                                        <Typography.Text style={{ fontSize: 12 }}>动态 LoRA</Typography.Text>
-                                        <Tag color="orange" style={{ marginInlineEnd: 0 }}>实验性</Tag>
-                                        <Typography.Text type="secondary" style={{ fontSize: 10 }}>
-                                            每次请求现场追加 LoRA 到原有链尾（保留工作流自带 LoRA）；强度 0–2
-                                        </Typography.Text>
-                                    </Space>
+                                    <div className="form-section__title">
+                                        动态 LoRA
+                                        <small>实验性 · 每次请求现场追加到原有链尾（保留工作流自带 LoRA），强度 0–2</small>
+                                    </div>
                                     {loraRows.map((row, index) => (
                                         <Space key={index} size={6} style={{ display: "flex", marginBottom: 6 }}>
                                             <Input
@@ -966,12 +1012,11 @@ export function PlaygroundPage() {
                                     </Typography.Text>
                                 </div>
 
-                                <Divider style={{ margin: "2px 0" }} />
                                 <div>
-                                    <Space size={6} style={{ marginBottom: 2 }}>
-                                        <Typography.Text style={{ fontSize: 12 }}>原始 JSON（整包覆盖）</Typography.Text>
-                                        <Typography.Text type="secondary" style={{ fontSize: 10 }}>写什么都发什么，最后合并</Typography.Text>
-                                    </Space>
+                                    <div className="form-section__title">
+                                        原始 JSON
+                                        <small>整包覆盖：写什么发什么，最后与上面的字段合并</small>
+                                    </div>
                                     <Input.TextArea
                                         value={advanced}
                                         onChange={(event) => setAdvanced(event.target.value)}
@@ -1000,9 +1045,9 @@ export function PlaygroundPage() {
                 />
             )) : (
                 <Card size="small">
-                    <Empty description="还没有请求：选个模型，写点内容，点发送（或 Ctrl+Enter）" />
+                    <Empty description="还没有请求：选个模型，写点内容，点发送（或 Ctrl/⌘+Enter）" />
                 </Card>
             )}
-        </Space>
+        </div>
     );
 }

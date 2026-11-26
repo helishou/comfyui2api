@@ -20,6 +20,8 @@ export function SettingsPage() {
     });
     const [savingTiming, setSavingTiming] = useState(false);
     const [statsScanDraft, setStatsScanDraft] = useState<number | null>(null);
+    const [retentionDraft, setRetentionDraft] = useState<{ logDays: number; eventDays: number }>({ logDays: 0, eventDays: 0 });
+    const [savingRetention, setSavingRetention] = useState(false);
     const [savingStatsScan, setSavingStatsScan] = useState(false);
 
     const refresh = useCallback(() => {
@@ -35,6 +37,10 @@ export function SettingsPage() {
                     "comfy.submitRetryMs": value.values["comfy.submitRetryMs"],
                 });
                 setStatsScanDraft(value.values["stats.maxScanLogs"]);
+                setRetentionDraft({
+                    logDays: value.values["data.retention.logDays"] ?? 0,
+                    eventDays: value.values["data.retention.eventDays"] ?? 0,
+                });
             })
             .catch((error: Error) => message.error(error.message))
             .finally(() => setLoading(false));
@@ -85,6 +91,24 @@ export function SettingsPage() {
             .finally(() => setSavingTiming(false));
     };
 
+    const retentionDirty = values
+        ? retentionDraft.logDays !== values["data.retention.logDays"] || retentionDraft.eventDays !== values["data.retention.eventDays"]
+        : false;
+    const saveRetention = () => {
+        setSavingRetention(true);
+        api.saveSettings({ "data.retention.logDays": retentionDraft.logDays, "data.retention.eventDays": retentionDraft.eventDays } as never)
+            .then((next) => { setState((prev) => prev ? { ...prev, values: next.values } : prev); message.success("保留期已保存，下次清理时生效"); refresh(); })
+            .catch((error: Error) => message.error(error.message))
+            .finally(() => setSavingRetention(false));
+    };
+    const resetRetention = () => {
+        setSavingRetention(true);
+        api.saveSettings({ "data.retention.logDays": "", "data.retention.eventDays": "" } as never)
+            .then(() => { message.success("已恢复默认（不清理）"); refresh(); })
+            .catch((error: Error) => message.error(error.message))
+            .finally(() => setSavingRetention(false));
+    };
+
     const statsScanDirty = values ? statsScanDraft !== values["stats.maxScanLogs"] : false;
     const saveStatsScan = () => {
         setSavingStatsScan(true);
@@ -109,11 +133,15 @@ export function SettingsPage() {
     ];
 
     return (
-        <Space direction="vertical" size="middle" style={{ width: "100%" }}>
-            <Typography.Title level={4} style={{ margin: 0 }}>杂项设置</Typography.Title>
-            <Typography.Text type="secondary">
-                这些是引擎级配置里没有专门页面的部分。调试模式、文字渠道、模型库、解析设置请到各自页面修改。
-            </Typography.Text>
+        <div className="engine-page">
+            <div className="page-header">
+                <div>
+                    <Typography.Title level={4} style={{ margin: 0 }}>杂项设置</Typography.Title>
+                    <Typography.Text type="secondary">
+                        引擎级配置里没有专门页面的部分；调试模式、文字渠道、模型库、解析设置请到各自页面修改。
+                    </Typography.Text>
+                </div>
+            </div>
 
             {diag && !diag.localStagingReady && (
                 <Alert
@@ -163,7 +191,7 @@ export function SettingsPage() {
                 </Space>
             </Card>
 
-            <Card title="生成行为" loading={loading && !state} size="small">
+            <Card title="生成行为" loading={loading && !state} size="small" extra={<Typography.Text type="secondary" style={{ fontSize: 11 }}>开关改动立即保存</Typography.Text>}>
                 <Space direction="vertical" size="middle" style={{ width: "100%" }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
                         <div>
@@ -244,9 +272,48 @@ export function SettingsPage() {
                 </div>
             </Card>
 
+
+            <Card
+                title="数据保留期"
+                size="small"
+                loading={loading && !state}
+                extra={<Space><Button size="small" onClick={resetRetention} loading={savingRetention}>恢复默认</Button><Button size="small" type="primary" onClick={saveRetention} loading={savingRetention} disabled={!retentionDirty}>保存</Button></Space>}
+            >
+                <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 0 }}>
+                    按天数自动删除旧的生成日志与任务事件，0 表示不清理（默认，保持现状）。任务记录与媒体文件不会被删除——产物可能已被画布或外部客户端引用，删掉文件会让已有链接变成 404。清理在启动时执行一次，之后每 6 小时一次。
+                </Typography.Paragraph>
+                <Space size={32} wrap>
+                    <div>
+                        <Typography.Text strong>生成日志</Typography.Text>
+                        <div style={{ marginTop: 6 }}>
+                            <InputNumber
+                                min={0}
+                                max={3650}
+                                value={retentionDraft.logDays}
+                                onChange={(v) => setRetentionDraft((prev) => ({ ...prev, logDays: v ?? 0 }))}
+                                addonAfter="天前"
+                                style={{ width: 150 }}
+                            />
+                        </div>
+                    </div>
+                    <div>
+                        <Typography.Text strong>任务事件</Typography.Text>
+                        <div style={{ marginTop: 6 }}>
+                            <InputNumber
+                                min={0}
+                                max={3650}
+                                value={retentionDraft.eventDays}
+                                onChange={(v) => setRetentionDraft((prev) => ({ ...prev, eventDays: v ?? 0 }))}
+                                addonAfter="天前"
+                                style={{ width: 150 }}
+                            />
+                        </div>
+                    </div>
+                </Space>
+            </Card>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 只读诊断项（ComfyUI 地址、本地落盘状态、数据目录）来自运行状态，不在此页编辑。
             </Typography.Text>
-        </Space>
+        </div>
     );
 }

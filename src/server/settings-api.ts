@@ -7,6 +7,7 @@ import {
     resolveComfyOfflineGraceMs, resolveComfyOfflinePollMs, resolveSubmitAttempts, resolveSubmitRetryMs,
 } from "../comfyui/offline-recovery.js";
 import { effectiveStatsMaxScan, resolveStatsMaxScan } from "./log-stats.js";
+import { resolveRetentionDays, retentionOf } from "../storage/retention.js";
 
 /**
  * 杂项设置：runtime_settings 里那些没有专门页面管理的引擎级开关。
@@ -24,6 +25,8 @@ export const MISC_KEYS = [
     "comfy.submitAttempts",
     "comfy.submitRetryMs",
     "stats.maxScanLogs",
+    "data.retention.logDays",
+    "data.retention.eventDays",
 ] as const;
 
 const err = (status: number, message: string): ApiResult => ({ status, body: { error: { message } } });
@@ -39,6 +42,9 @@ function valuesOf(engine: Engine) {
         "comfy.submitAttempts": effectiveSubmitAttempts(engine.settings),
         "comfy.submitRetryMs": effectiveSubmitRetryMs(engine.settings),
         "stats.maxScanLogs": effectiveStatsMaxScan(engine.settings),
+        // 返回生效值：0 表示不清理。
+        "data.retention.logDays": retentionOf(engine.settings).logDays,
+        "data.retention.eventDays": retentionOf(engine.settings).eventDays,
     };
 }
 
@@ -93,6 +99,8 @@ export async function handleSettings(engine: Engine, method: string, path: strin
             ["comfy.submitAttempts", resolveSubmitAttempts],
             ["comfy.submitRetryMs", resolveSubmitRetryMs],
             ["stats.maxScanLogs", resolveStatsMaxScan],
+            ["data.retention.logDays", resolveRetentionDays],
+            ["data.retention.eventDays", resolveRetentionDays],
         ];
         for (const [key, resolve] of numeric) {
             if (!Object.prototype.hasOwnProperty.call(payload, key)) continue;

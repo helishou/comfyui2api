@@ -425,6 +425,11 @@ export class RunningHubBackend {
         }
         this.observe(task, config, true);
     }
+    /** 本后端是否正在跟踪该任务：取消要由持有远端 taskId 的一方下发。 */
+    owns(id: string) {
+        return this.runs.has(id) || this.controllers.has(id);
+    }
+
     cancel(id: string) {
         const current = this.tasks.get(id);
         if (!current) throw new Error("RunningHub 任务不存在");

@@ -427,6 +427,15 @@ export class ComfyUiBackend {
         return task;
     }
 
+    /**
+     * 本后端是否正在跟踪该任务。
+     * 取消入口要靠它判断「该由谁把中断下发到执行端」：只改任务状态不会中断 ComfyUI，
+     * prompt 会继续占满显存跑到自己结束。
+     */
+    owns(id: string) {
+        return this.controllers.has(id) || this.comfyExecutions.has(id) || this.resuming.has(id);
+    }
+
     cancel(id: string) {
         this.controllers.get(id)?.abort();
         this.cancellations.set(id, this.cancelComfyExecution(id));
@@ -523,6 +532,21 @@ export class ComfyUiBackend {
                 && typeof this.deps.tasks.events(task.id).find((event) => event.type === "submitted")?.payload?.promptId === "string",
             );
         result.scanned = candidates.length;
+        // 另有一类僵尸：从未提交到 ComfyUI（没有 submitted.promptId），所以上面的扫描永远选不到它，
+        // 它会一直挂在「进行中」。实测有一条停了 9 天。按「24 小时没有任何更新且无 promptId」收敛，
+        // 不误杀正在跑的父任务——它们在跑时 updatedAt 会持续刷新。
+        const staleCutoff = Date.now() - 24 * 3600_000;
+        for (const task of [...this.deps.tasks.list({ status: "running" }), ...this.deps.tasks.list({ status: "queued" })]) {
+            if (this.controllers.has(task.id) || this.comfyExecutions.has(task.id) || this.resuming.has(task.id)) continue;
+            const submitted = this.deps.tasks.events(task.id).some((event) => event.type === "submitted" && typeof event.payload?.promptId === "string");
+            if (submitted) continue;
+            const updated = Date.parse(task.updatedAt ?? task.createdAt ?? "");
+            if (!Number.isFinite(updated) || updated > staleCutoff) continue;
+            const message = `超过 24 小时没有更新，也从未提交到 ComfyUI（无 promptId）；判为遗留任务，本次没有产出，可直接重跑。`;
+            this.updateTask(task.id, { status: "failed", error: message });
+            this.deps.tasks.addEvent(task.id, "error", { error: message, orphanReaped: true, reason: "stale-no-prompt" });
+            result.failed++;
+        }
         for (const task of candidates) {
             let found: string | undefined;
             try {

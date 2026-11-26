@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, App as AntApp, Button, Card, Input, Select, Space, Switch, Table, Tag, Typography } from "antd";
-import { DeleteOutlined, PlusOutlined, ThunderboltOutlined } from "@ant-design/icons";
+import { DeleteOutlined, PlusOutlined, SafetyCertificateOutlined, ThunderboltOutlined } from "@ant-design/icons";
 
-import { api, type EngineModel, type InputScenario, type ModelCapability, type OmniCandidate, type OmniConfig, type OmniTestCase, type WorkflowSummary } from "../api";
+import { api, type EngineModel, type InputScenario, type ModelCapability, type OmniCandidate, type OmniConfig, type OmniIndexDiagnosis, type OmniTestCase, type WorkflowSummary } from "../api";
 import { OperationProgress, type OperationEvent } from "../components/OperationProgress";
 
 const SCENARIOS: Array<{ value: InputScenario; label: string }> = [
@@ -20,13 +20,15 @@ type Draft = {
     /** 留空 = 跟随全局解析设置 */
     reasoningEffort: string;
     indexPrompt: string;
+    /** 模型专属路由规则：参与实时路由、优先级最高，不会被一键分析覆盖 */
+    routeRule: string;
     candidates: OmniCandidate[];
     defaults: Partial<Record<InputScenario, string>>;
     testCases: OmniTestCase[];
 };
 
 function emptyDraft(): Draft {
-    return { name: "", enabled: true, model: "", reasoningEffort: "", indexPrompt: "", candidates: [], defaults: {}, testCases: [] };
+    return { name: "", enabled: true, model: "", reasoningEffort: "", indexPrompt: "", routeRule: "", candidates: [], defaults: {}, testCases: [] };
 }
 
 /**
@@ -48,6 +50,7 @@ function draftFromModel(model: EngineModel, workflows: WorkflowSummary[]): Draft
         model: omni?.model ?? "",
         reasoningEffort: omni?.reasoningEffort ?? "",
         indexPrompt: omni?.indexPrompt ?? "",
+        routeRule: omni?.routeRule ?? "",
         candidates: names.map((name) => saved.get(name) ?? { workflow: name, triggers: [], enabled: true }),
         defaults: omni?.defaultByScenario ?? model.routing ?? {},
         testCases: (omni?.testCases ?? []).map((item, index) => ({ ...item, id: item.id || `case-${index + 1}` })),
@@ -188,6 +191,102 @@ export function OmniPage() {
         }));
     };
 
+    // 索引体检：只读检查，用来回答「为什么总走默认工作流 / 新加的工作流为什么选不到」。
+    const [diagnosing, setDiagnosing] = useState(false);
+    const [diagnosis, setDiagnosis] = useState<OmniIndexDiagnosis | null>(null);
+
+    const runDiagnose = async () => {
+        setDiagnosing(true);
+        try {
+            setDiagnosis(await api.diagnoseOmni({
+                candidates: draft.candidates,
+                defaultByScenario: draft.defaults,
+                indexPrompt: draft.indexPrompt,
+                routeRule: draft.routeRule,
+            }));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : String(error));
+        } finally {
+            setDiagnosing(false);
+        }
+    };
+
+    const fillSuggestedTriggers = () => {
+        const suggested = diagnosis?.suggestedTriggers ?? {};
+        const names = Object.keys(suggested);
+        if (!names.length) return;
+        setDraft((current) => ({
+            ...current,
+            candidates: current.candidates.map((item) => {
+                const words = suggested[item.workflow];
+                if (!words?.length) return item;
+                const seen = new Set((item.triggers ?? []).map((trigger) => trigger.toLowerCase()));
+                return { ...item, triggers: [...(item.triggers ?? []), ...words.filter((word) => !seen.has(word.toLowerCase()))].slice(0, 8) };
+            }),
+        }));
+        setCaseResults({});
+        setDiagnosis((current) => (current ? { ...current, suggestedTriggers: {} } : current));
+        message.success(`已为 ${names.length} 个工作流补上触发词，保存全能模型后生效`);
+    };
+
+    const fixDefaultCandidates = () => {
+        const names = [...new Set((diagnosis?.issues ?? [])
+            .filter((item) => item.code === "default_not_enabled" && item.workflow)
+            .map((item) => item.workflow as string))];
+        if (!names.length) return;
+        setDraft((current) => {
+            const existing = new Set(current.candidates.map((item) => item.workflow));
+            const added: OmniCandidate[] = names
+                .filter((name) => !existing.has(name))
+                .map((name) => ({ workflow: name, triggers: [], enabled: true }));
+            return {
+                ...current,
+                candidates: [
+                    ...current.candidates.map((item) => (names.includes(item.workflow) ? { ...item, enabled: true } : item)),
+                    ...added,
+                ],
+            };
+        });
+        setCaseResults({});
+        message.success(`已把 ${names.length} 个场景默认工作流加入候选并勾选；再运行一次体检可以补它们的触发词`);
+    };
+
+    const diagnoseColumns = [
+        {
+            title: "级别",
+            dataIndex: "level",
+            width: 72,
+            render: (value: string) => (
+                <Tag color={value === "error" ? "red" : value === "warn" ? "gold" : "blue"}>
+                    {value === "error" ? "错误" : value === "warn" ? "提醒" : "提示"}
+                </Tag>
+            ),
+        },
+        {
+            title: "工作流",
+            dataIndex: "workflow",
+            width: 200,
+            render: (value?: string) => (value
+                ? <Typography.Text ellipsis={{ tooltip: value }} style={{ maxWidth: 190 }}>{titleOf(value)}</Typography.Text>
+                : "—"),
+        },
+        {
+            title: "问题与建议",
+            dataIndex: "message",
+            render: (value: string, row: { suggestedTriggers?: string[] }) => (
+                <Space direction="vertical" size={2} style={{ width: "100%" }}>
+                    <Typography.Text>{value}</Typography.Text>
+                    {row.suggestedTriggers?.length ? (
+                        <Space size={4} wrap>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>建议触发词：</Typography.Text>
+                            {row.suggestedTriggers.map((trigger) => <Tag key={trigger}>{trigger}</Tag>)}
+                        </Space>
+                    ) : null}
+                </Space>
+            ),
+        },
+    ];
+
     const runAnalyze = async () => {
         setAnalyzing(true);
         setAnalysis(null);
@@ -250,6 +349,7 @@ export function OmniPage() {
                 candidates: draft.candidates,
                 ...(draft.model ? { model: draft.model } : {}),
                 ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
+                ...(draft.routeRule.trim() ? { routeRule: draft.routeRule.trim() } : {}),
             }));
         } catch (error) {
             message.error(error instanceof Error ? error.message : String(error));
@@ -380,6 +480,7 @@ export function OmniPage() {
             ...(draft.model ? { model: draft.model } : {}),
             ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
             indexPrompt: draft.indexPrompt,
+            ...(draft.routeRule.trim() ? { routeRule: draft.routeRule.trim() } : {}),
             candidates: draft.candidates,
             defaultByScenario: draft.defaults,
             testCases: draft.testCases,
@@ -493,65 +594,86 @@ export function OmniPage() {
                 </Card>
 
                 <Space direction="vertical" size={12} style={{ width: "100%" }}>
-                    <Card size="small" title="基本配置" extra={<Space>
+                    <Card size="small" title="基本配置" extra={<Space size={8}>
+                        <Button type="link" size="small" onClick={() => document.getElementById("omni-diagnose")?.scrollIntoView({ behavior: "smooth", block: "center" })}>索引体检 ↓</Button>
                         <Typography.Text type="secondary" style={{ fontSize: 12 }}>启用索引</Typography.Text>
                         <Switch size="small" checked={draft.enabled} onChange={(enabled) => patch({ enabled })} />
                     </Space>}>
-                        <Space direction="vertical" size={10} style={{ width: "100%" }}>
-                            <Space wrap>
-                                <Typography.Text style={{ width: 70 }}>模型名</Typography.Text>
-                                <Input style={{ width: 300 }} value={draft.name} onChange={(event) => patch({ name: event.target.value })} placeholder="例如：全能绘图" />
-                            </Space>
-                            <Space wrap>
-                                <Typography.Text style={{ width: 70 }}>模型用途</Typography.Text>
-                                <Select
-                                    style={{ width: 300 }}
-                                    value={draft.capability ?? "all"}
-                                    onChange={(value) => applyCapability(value === "all" ? undefined : value as ModelCapability)}
-                                    options={[
-                                        { value: "all", label: "不限制（全部工作流）" },
-                                        { value: "image", label: "只索引出图工作流" },
-                                        { value: "video", label: "只索引出视频工作流" },
-                                        { value: "audio", label: "只索引出音频工作流" },
-                                    ]}
-                                />
-                                <Typography.Text type="secondary" style={{ fontSize: 12 }}>当前可索引 {candidateWorkflowNames.length} / {workflowNames.length} 个工作流</Typography.Text>
-                            </Space>
-                            <Space wrap>
-                                <Typography.Text style={{ width: 70 }}>解析模型</Typography.Text>
-                                <Select
-                                    allowClear
-                                    style={{ width: 300 }}
-                                    placeholder="跟随全局默认"
-                                    value={draft.model || undefined}
-                                    onChange={(value) => patch({ model: value ?? "" })}
-                                    options={llmModels.map((item) => ({ value: item.qualifiedId, label: `${item.id}（${item.channel}）` }))}
-                                />
-                                <Button type="link" size="small" onClick={() => document.getElementById("omni-cases")?.scrollIntoView({ behavior: "smooth", block: "center" })}>编辑 / 跑解析用例 ↓</Button>
-                            </Space>
-                            <Space wrap>
-                                <Typography.Text style={{ width: 70 }}>思考等级</Typography.Text>
-                                <Select
-                                    allowClear
-                                    style={{ width: 220 }}
-                                    placeholder="跟随全局解析设置"
-                                    value={draft.reasoningEffort || undefined}
-                                    onChange={(value) => patch({ reasoningEffort: value ?? "" })}
-                                    options={[
-                                        { value: "off", label: "关闭思考（off）" },
-                                        { value: "minimal", label: "minimal" },
-                                        { value: "low", label: "low" },
-                                        { value: "medium", label: "medium" },
-                                        { value: "high", label: "high" },
-                                    ]}
-                                />
-                                <Typography.Text type="secondary" style={{ fontSize: 12 }}>只作用于这个全能模型的索引分析与路由；留空跟随全局解析设置</Typography.Text>
-                            </Space>
-                            <Space direction="vertical" size={4} style={{ width: "100%" }}>
-                                <Typography.Text>索引提示词（可修改）</Typography.Text>
-                                <Input.TextArea rows={4} value={draft.indexPrompt} onChange={(event) => patch({ indexPrompt: event.target.value })} placeholder="一句话说明按什么条件选哪个工作流；可点下面的「一键 LLM 分析」自动生成" />
-                            </Space>
-                        </Space>
+                        <div className="form-stack">
+                            <div className="form-row">
+                                <span className="form-row__label">模型名</span>
+                                <div className="form-row__control">
+                                    <Input style={{ width: 320 }} value={draft.name} onChange={(event) => patch({ name: event.target.value })} placeholder="例如：全能绘图" />
+                                </div>
+                            </div>
+                            <div className="form-row">
+                                <span className="form-row__label">模型用途</span>
+                                <div className="form-row__control">
+                                    <Select
+                                        style={{ width: 320 }}
+                                        value={draft.capability ?? "all"}
+                                        onChange={(value) => applyCapability(value === "all" ? undefined : value as ModelCapability)}
+                                        options={[
+                                            { value: "all", label: "不限制（全部工作流）" },
+                                            { value: "image", label: "只索引出图工作流" },
+                                            { value: "video", label: "只索引出视频工作流" },
+                                            { value: "audio", label: "只索引出音频工作流" },
+                                        ]}
+                                    />
+                                </div>
+                                <span className="form-row__hint">当前可索引 {candidateWorkflowNames.length} / {workflowNames.length} 个工作流</span>
+                            </div>
+                            <div className="form-row">
+                                <span className="form-row__label">解析模型</span>
+                                <div className="form-row__control">
+                                    <Select
+                                        allowClear
+                                        style={{ width: 320 }}
+                                        placeholder="跟随全局默认"
+                                        value={draft.model || undefined}
+                                        onChange={(value) => patch({ model: value ?? "" })}
+                                        options={llmModels.map((item) => ({ value: item.qualifiedId, label: `${item.id}（${item.channel}）` }))}
+                                    />
+                                    <Button type="link" size="small" onClick={() => document.getElementById("omni-cases")?.scrollIntoView({ behavior: "smooth", block: "center" })}>编辑 / 跑解析用例 ↓</Button>
+                                </div>
+                            </div>
+                            <div className="form-row">
+                                <span className="form-row__label">思考等级</span>
+                                <div className="form-row__control">
+                                    <Select
+                                        allowClear
+                                        style={{ width: 220 }}
+                                        placeholder="跟随全局解析设置"
+                                        value={draft.reasoningEffort || undefined}
+                                        onChange={(value) => patch({ reasoningEffort: value ?? "" })}
+                                        options={[
+                                            { value: "off", label: "关闭思考（off）" },
+                                            { value: "minimal", label: "minimal" },
+                                            { value: "low", label: "low" },
+                                            { value: "medium", label: "medium" },
+                                            { value: "high", label: "high" },
+                                        ]}
+                                    />
+                                </div>
+                                <span className="form-row__hint">只作用于这个全能模型的索引分析与路由；留空跟随全局解析设置</span>
+                            </div>
+                            <div className="form-row">
+                                <span className="form-row__label">索引提示词</span>
+                                <div className="form-row__control" style={{ display: "block" }}>
+                                    <Input.TextArea rows={4} value={draft.indexPrompt} onChange={(event) => patch({ indexPrompt: event.target.value })} placeholder="一句话说明按什么条件选哪个工作流；可点下面的「一键 LLM 分析」自动生成" />
+                                </div>
+                                <span className="form-row__hint">自动生成的索引表会写在这里；它只用于人工核对，不参与实时路由（路由看下面的「路由规则」）。</span>
+                            </div>
+                            <div className="form-row">
+                                <span className="form-row__label">路由规则</span>
+                                <div className="form-row__control" style={{ display: "block" }}>
+                                    <Input.TextArea rows={3} value={draft.routeRule} onChange={(event) => patch({ routeRule: event.target.value })} placeholder="候选少、靠内容类型二选一时写在这里，例如：有明显武打动作（对打、兵器交锋、高速追车）→ 武戏；以对话、情绪、特写为主 → 文戏" />
+                                </div>
+                                <span className="form-row__hint">
+                                    判定口径，参与实时路由、优先级最高，且「一键 LLM 分析」不会覆盖它。填了它，提示词不含任何触发词时也会让解析模型按规则判一次；留空则保持「触发词命中不到就直接用场景默认」。
+                                </span>
+                            </div>
+                        </div>
                     </Card>
 
                     <Card size="small" title="一键 LLM 分析" extra={<Button size="small" type="primary" loading={analyzing} icon={<ThunderboltOutlined />} onClick={runAnalyze}>分析并生成推荐</Button>}>
@@ -596,6 +718,52 @@ export function OmniPage() {
                             pagination={false}
                             scroll={{ x: 820, y: 320 }}
                         />
+                    </Card>
+
+                    <Card
+                        id="omni-diagnose"
+                        size="small"
+                        title="索引体检"
+                        extra={
+                            <Space size={4} wrap>
+                                {(diagnosis?.issues ?? []).some((item) => item.code === "default_not_enabled") ? (
+                                    <Button size="small" onClick={fixDefaultCandidates}>把场景默认加入候选</Button>
+                                ) : null}
+                                {Object.keys(diagnosis?.suggestedTriggers ?? {}).length ? (
+                                    <Button size="small" type="primary" onClick={fillSuggestedTriggers}>
+                                        补齐触发词（{Object.keys(diagnosis?.suggestedTriggers ?? {}).length} 个）
+                                    </Button>
+                                ) : null}
+                                <Button size="small" icon={<SafetyCertificateOutlined />} loading={diagnosing} onClick={runDiagnose}>运行体检</Button>
+                            </Space>
+                        }
+                    >
+                        {diagnosis ? (
+                            <Space direction="vertical" size={8} style={{ width: "100%" }}>
+                                <Space wrap size={8}>
+                                    <Tag color={diagnosis.score >= 90 ? "green" : diagnosis.score >= 70 ? "gold" : "red"}>健康分 {diagnosis.score}</Tag>
+                                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                        候选 {diagnosis.stats.candidates} · 已勾选 {diagnosis.stats.enabled} · 有触发词 {diagnosis.stats.withTriggers} · 无触发词 {diagnosis.stats.untrigged} · 唯一触发词 {diagnosis.stats.uniqueTriggers} · 重复 {diagnosis.stats.duplicateTriggers}
+                                    </Typography.Text>
+                                </Space>
+                                {diagnosis.issues.length ? (
+                                    <Table
+                                        size="small"
+                                        rowKey={(row) => `${row.code}-${row.workflow ?? ""}-${row.message}`}
+                                        dataSource={diagnosis.issues}
+                                        columns={diagnoseColumns as any}
+                                        pagination={false}
+                                        scroll={{ x: 720, y: 260 }}
+                                    />
+                                ) : (
+                                    <Alert type="success" showIcon message="没发现问题：候选都有触发词，默认工作流也都在已勾选的候选里。" />
+                                )}
+                            </Space>
+                        ) : (
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                只读检查，不改配置、不调解析模型：已勾选却"没有触发词"的工作流永远不会被命中、场景默认工作流是否落在已勾选候选里、触发词有没有重复、候选文件是否还在。
+                            </Typography.Text>
+                        )}
                     </Card>
 
                     <Card size="small" title="入参数量默认工作流">

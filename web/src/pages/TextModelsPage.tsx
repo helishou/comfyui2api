@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { PrefTable } from "../components/PrefTable";
 import {
-    Alert, App as AntApp, Button, Card, Checkbox, Empty, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography,
+    Alert, App as AntApp, Button, Card, Checkbox, Collapse, Empty, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { api, type TextChannel } from "../api";
@@ -368,24 +368,37 @@ export function TextModelsPage() {
     ];
 
     return (
-        <Space direction="vertical" size={16} style={{ width: "100%" }}>
-            <Card
+        <div className="engine-page">
+            <div className="page-header">
+                <div>
+                    <Typography.Title level={4} style={{ margin: 0 }}>文字模型</Typography.Title>
+                    <Typography.Text type="secondary">
+                        把 OpenAI 兼容的上游挂成 capability:"text" 的模型，统一从 POST /v1/chat/completions 出。
+                    </Typography.Text>
+                </div>
+                <Button type="primary" onClick={openCreate}>接入渠道</Button>
+            </div>
+
+            <Collapse
                 size="small"
-                title="文字模型渠道（OpenAI 兼容）"
-                extra={<Button type="primary" size="small" onClick={openCreate}>接入渠道</Button>}
-            >
-                <Space direction="vertical" size={8} style={{ width: "100%" }}>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        填一个 OpenAI 兼容的 baseUrl（带不带 <Typography.Text code>/v1</Typography.Text> 都行）和 key，
-                        引擎会把它挂成 <Typography.Text code>capability:"text"</Typography.Text> 的模型，统一从
-                        <Typography.Text code>POST /v1/chat/completions</Typography.Text> 出（支持 <Typography.Text code>stream</Typography.Text> 直通）。
-                        同名模型出现在多个渠道时，用 <Typography.Text code>渠道名::模型名</Typography.Text> 指定。
-                    </Typography.Text>
-                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                        注意：这里只做转发，不缓存对话内容；请求会在「任务」页留一条 kind=chat 的记录（含 usage）。
-                    </Typography.Text>
-                </Space>
-            </Card>
+                items={[{
+                    key: "doc",
+                    label: "接入说明：baseUrl、模型命名与转发规则",
+                    children: (
+                        <Space direction="vertical" size={6} style={{ width: "100%" }}>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                填一个 OpenAI 兼容的 baseUrl（带不带 <Typography.Text code>/v1</Typography.Text> 都行）和 key，
+                                引擎会把它挂成 <Typography.Text code>capability:"text"</Typography.Text> 的模型，统一从
+                                <Typography.Text code>POST /v1/chat/completions</Typography.Text> 出（支持 <Typography.Text code>stream</Typography.Text> 直通）。
+                                同名模型出现在多个渠道时，用 <Typography.Text code>渠道名::模型名</Typography.Text> 指定。
+                            </Typography.Text>
+                            <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                                只做转发，不缓存对话内容；请求会在「任务」页留一条 kind=chat 的记录（含 usage）。
+                            </Typography.Text>
+                        </Space>
+                    ),
+                }]}
+            />
 
             {channels.length ? (
                 <Card size="small" title={`已接入 ${channels.length} 个渠道`}>
@@ -428,7 +441,8 @@ export function TextModelsPage() {
                 okText="保存"
                 destroyOnClose
             >
-                <Form form={form} layout="vertical" requiredMark={false}>
+                <Form form={form} layout="vertical">
+                    <div className="form-section__title">连接</div>
                     <Form.Item name="name" label="渠道名" rules={[{ required: true, message: "给个名字，模型归属会显示它" }]}>
                         <Input placeholder="例如 chatgpt2api / 公司网关" />
                     </Form.Item>
@@ -454,6 +468,7 @@ export function TextModelsPage() {
                     >
                         <Input.TextArea rows={2} placeholder={"x-opencode-session=my-session"} />
                     </Form.Item>
+                    <div className="form-section__title">模型<span style={{ fontWeight: 400, fontSize: 11, color: "var(--text-tertiary)" }}>对外暴露哪些，决定客户端的模型列表</span></div>
                     <Form.Item
                         name="models"
                         label="对外暴露的模型"
@@ -463,6 +478,7 @@ export function TextModelsPage() {
                     >
                         <ModelPicker candidates={candidateOptions} />
                     </Form.Item>
+                    <div className="form-section__title">思考等级<span style={{ fontWeight: 400, fontSize: 11, color: "var(--text-tertiary)" }}>可选，不填就不干预上游</span></div>
                     <Form.Item
                         name="reasoningEffort"
                         label="默认思考等级"
@@ -488,6 +504,6 @@ export function TextModelsPage() {
                     </Form.Item>
                 </Form>
             </Modal>
-        </Space>
+        </div>
     );
 }

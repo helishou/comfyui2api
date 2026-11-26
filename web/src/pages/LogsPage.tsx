@@ -12,19 +12,19 @@ import {
     Segmented,
     Select,
     Space,
-    Statistic,
     Switch,
     Table,
     Tag,
     Tooltip,
     Typography,
 } from "antd";
-import { CopyOutlined, DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
+import { CopyOutlined, DownloadOutlined, HistoryOutlined, ReloadOutlined } from "@ant-design/icons";
 import dayjs, { type Dayjs } from "dayjs";
 
 import { api, mediaUrl, type GenerationLog, type LogSummary } from "../api";
 import { formatLocalTime } from "../lib/local-time";
 import { PromptBlock } from "../lib/prompt-display";
+import { formatDuration } from "../lib/format-duration";
 
 const STATUS = ["success", "failed", "cancelled", "running", "queued"] as const;
 
@@ -45,15 +45,6 @@ const STATUS_COLOR: Record<string, string> = {
 };
 
 type Filter = { status?: string; model?: string; platform?: string; q?: string; from?: string; to?: string };
-
-function formatDuration(ms?: number) {
-    if (!ms || ms <= 0) return "—";
-    if (ms < 1000) return `${ms} ms`;
-    if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
-    const minutes = Math.floor(ms / 60_000);
-    const seconds = Math.round((ms % 60_000) / 1000);
-    return `${minutes} 分 ${seconds} 秒`;
-}
 
 /** 参数区只留运行字段：解析报告与耗时已有独立区块，长提示词截断避免整屏重复。 */
 function compactParams(params?: Record<string, unknown>) {
@@ -180,6 +171,18 @@ export function LogsPage() {
     // 前置解析报告与耗时拆分由执行器写进日志 params（老日志没有这两块，自动隐藏）
     const llmReport = (opened?.params?.llm ?? null) as Record<string, unknown> | null;
     const timing = (opened?.params?.timing ?? null) as Record<string, unknown> | null;
+    // 全能模型的选路依据：说清这次为什么走到了这个工作流（字面命中/弱命中/场景默认）。
+    const omniRoute = (opened?.params?.omni ?? null) as {
+        workflow?: string;
+        matchedTriggers?: string[];
+        reason?: string;
+        match?: "literal" | "soft" | "default";
+        candidates?: number;
+        untrigged?: number;
+        excludedByImages?: number;
+        ms?: number;
+        model?: string;
+    } | null;
 
     const query = useMemo<Record<string, string | number | undefined>>(
         () => ({
@@ -329,18 +332,22 @@ export function LogsPage() {
                 </Space>
             </div>
 
-            <div className="stat-row">
-                <div className="stat-card">
-                    <Statistic title="运行次数" value={stats.count} />
+            <div className="kpi-band">
+                <div className="kpi kpi--sm">
+                    <div className="kpi__head"><HistoryOutlined />运行次数</div>
+                    <div className="kpi__value">{stats.count}</div>
                 </div>
-                <div className="stat-card">
-                    <Statistic title="成功" value={stats.succeeded} valueStyle={{ color: "#4ade80" }} />
+                <div className="kpi kpi--sm">
+                    <div className="kpi__head"><i className="c-ok" style={{ width: 6, height: 6, borderRadius: 2 }} />成功</div>
+                    <div className="kpi__value" style={{ color: "#4ade80" }}>{stats.succeeded}</div>
                 </div>
-                <div className={`stat-card${stats.failed ? " is-alert" : ""}`}>
-                    <Statistic title="失败" value={stats.failed} valueStyle={{ color: stats.failed ? "#f87171" : undefined }} />
+                <div className="kpi kpi--sm">
+                    <div className="kpi__head"><i className="c-fail" style={{ width: 6, height: 6, borderRadius: 2 }} />失败</div>
+                    <div className="kpi__value" style={{ color: stats.failed ? "#f87171" : undefined }}>{stats.failed}</div>
                 </div>
-                <div className="stat-card">
-                    <Statistic title="进行中" value={stats.running} valueStyle={{ color: stats.running ? undefined : "#6b7686" }} />
+                <div className="kpi kpi--sm">
+                    <div className="kpi__head"><i className="c-run" style={{ width: 6, height: 6, borderRadius: 2 }} />进行中</div>
+                    <div className="kpi__value">{stats.running}</div>
                 </div>
             </div>
 
@@ -470,20 +477,20 @@ export function LogsPage() {
                             dataIndex: "model",
                             width: 210,
                             render: (value: string | null, row) => {
-                                const model = value ?? "—";
                                 const workflow = row.workflow ?? null;
-                                // omni 模型下 model 是「全能图片模型P」，真实的路由结果在 workflow 里——
-                                // 只显示 model 会把「这条到底路由到哪个工作流」藏掉，这里把它显式露出来。
-                                const showWorkflow = workflow && workflow !== model;
-                                const shortWorkflow = showWorkflow
+                                const shortWorkflow = workflow
                                     ? String(workflow).replace(/^custom\//, "").replace(/\.json$/, "")
                                     : null;
+                                // workflow 类型的日志没有 model（只有画布/全能模型调用才有），
+                                // 主行直接回落成工作流短名，既不显示「—」也不必在副行重复同一个名字。
+                                const model = value ?? shortWorkflow ?? "—";
+                                const showWorkflow = Boolean(workflow && value && workflow !== value);
                                 return (
                                     <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
                                         <Tooltip title={model}>
                                             <span className="mono-inline" style={{ fontSize: 12 }}>{model}</span>
                                         </Tooltip>
-                                        {shortWorkflow ? (
+                                        {showWorkflow ? (
                                             <Tooltip title={`实际路由工作流：${workflow}`}>
                                                 <Typography.Text type="secondary" style={{ fontSize: 11, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                                                     ↳ {shortWorkflow}
@@ -613,6 +620,30 @@ export function LogsPage() {
                                         <InputRefPreview key={index} refItem={refItem} index={index} />
                                     ))}
                                 </div>
+                            </div>
+                        ) : null}
+
+                        {omniRoute ? (
+                            <div>
+                                <Typography.Text type="secondary">选路依据（全能模型）</Typography.Text>
+                                <Space wrap size={6} style={{ marginTop: 4 }}>
+                                    {omniRoute.match ? (
+                                        <Tag color={omniRoute.match === "default" ? "gold" : omniRoute.match === "soft" ? "blue" : "green"}>
+                                            {omniRoute.match === "default" ? "场景默认" : omniRoute.match === "soft" ? "弱命中" : "字面命中"}
+                                        </Tag>
+                                    ) : null}
+                                    {omniRoute.matchedTriggers?.length ? <Tag bordered={false}>命中：{omniRoute.matchedTriggers.join("、")}</Tag> : null}
+                                    {typeof omniRoute.candidates === "number" ? <Tag bordered={false}>参与候选 {omniRoute.candidates}</Tag> : null}
+                                    {omniRoute.untrigged ? <Tag color="orange">{omniRoute.untrigged} 个候选没有触发词</Tag> : null}
+                                    {omniRoute.excludedByImages ? <Tag bordered={false}>{omniRoute.excludedByImages} 个因图片数不足排除</Tag> : null}
+                                    {omniRoute.model ? <Tag bordered={false}>{omniRoute.model}</Tag> : null}
+                                    <Tag bordered={false}>{formatDuration(Number(omniRoute.ms ?? 0))}</Tag>
+                                </Space>
+                                {omniRoute.reason ? (
+                                    <Typography.Paragraph type="secondary" style={{ marginTop: 4, marginBottom: 0 }}>
+                                        {omniRoute.reason}
+                                    </Typography.Paragraph>
+                                ) : null}
                             </div>
                         ) : null}
 

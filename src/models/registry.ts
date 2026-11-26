@@ -44,6 +44,13 @@ export type OmniConfig = {
     model?: string;
     /** 给 LLM 的索引提示词：可从一键分析生成，也可手改。 */
     indexPrompt: string;
+    /**
+     * 模型专属的路由规则（参与实时路由，优先级最高）。
+     * 用于「按内容类型二选一」的模型——如文武双全视频模型要判「有明显武打动作→武戏，对话情绪为主→文戏」。
+     * 与 indexPrompt 分开存：indexPrompt 是自动生成的索引表（展示用、会被一键分析覆盖），
+     * routeRule 是用户手写的判定口径，分析不会覆盖它。配置了它时，触发词零命中也会让解析模型按规则判一次。
+     */
+    routeRule?: string;
     /** 该全能模型解析/路由时用的思考等级（off/minimal/low/medium/high）；留空跟随全局解析设置。 */
     reasoningEffort?: string;
     candidates: OmniCandidate[];
@@ -115,6 +122,7 @@ function asOmni(value: unknown): OmniConfig | undefined {
         enabled: Boolean(record.enabled),
         ...(typeof record.model === "string" && record.model ? { model: record.model } : {}),
         indexPrompt: String(record.indexPrompt ?? ""),
+        ...(typeof record.routeRule === "string" && record.routeRule.trim() ? { routeRule: record.routeRule } : {}),
         ...(typeof record.reasoningEffort === "string" && record.reasoningEffort ? { reasoningEffort: record.reasoningEffort } : {}),
         candidates,
         ...(record.defaultByScenario && typeof record.defaultByScenario === "object"

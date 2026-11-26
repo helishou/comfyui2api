@@ -7,7 +7,8 @@ import test from "node:test";
 
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
-import { buildOmniIndexPrompt, clearCompileCache, compilePrompt, compileSystemOf, extractJson, fallbackOmniTriggers, literalTriggerHits, matchOmniWorkflow, nodeSummary, sanitizeParams, stripLoraTriggers } from "./llm.js";
+import { buildOmniIndexPrompt, clearCompileCache, clipCompileInput, compilePrompt, compileSystemOf, diagnoseOmniIndex, extractJson, fallbackOmniTriggers, literalTriggerHits, matchOmniWorkflow, nodeSummary, normalizeRefHeadings, resolveMaxInputChars, sanitizeParams, softTriggerHits, stripLoraTriggers } from "./llm.js";
+import { DEFAULT_ANALYZE_PROMPT, DEFAULT_INDEX_PROMPT, DEFAULT_ROUTE_PROMPT, fillOmniPrompt } from "./omni-prompts.js";
 
 /**
  * LLM 前置解析：假文字上游按 system 提示词回固定 JSON，
@@ -482,8 +483,9 @@ test("全能模型思考等级：逐模型覆盖全局，路由与解析请求�
             return ctx.upstream.calls.at(-1)!.body;
         };
 
-        // 不传：全局默认也不干预，不发 reasoning_effort
-        assert.equal((await routeWith()).reasoning_effort, undefined);
+        // 不传：路由请求默认关闭思考。旧行为是跟随全局（实测全局 high + 500 token 会把预算烧在
+        // reasoning 上、正文被截断成半截 JSON，报「JSON 不完整」），路由只需要三个字段的 JSON。
+        assert.equal((await routeWith()).reasoning_effort, "none");
 
         // 逐模型指定 low / off：分别发等级值和关闭写法
         assert.equal((await routeWith("low")).reasoning_effort, "low");
@@ -608,6 +610,133 @@ test("literalTriggerHits 字面命中：大小写不敏感、多命中返回多�
     assert.deepEqual(literalTriggerHits("随便聊聊", cands), []);
     assert.deepEqual(literalTriggerHits("Z-Image文生图", []), []);
 });
+
+test("literalTriggerHits 归一化命中：空格/括号/全半角不再漏命中，并按命中强度排序", () => {
+    const cands = [
+        { workflow: "四视图.json", triggers: ["四视图", "角色四视图设定"], enabled: true },
+        { workflow: "扩图.json", triggers: ["扩图"], enabled: true },
+    ] as any[];
+    const spaced = literalTriggerHits("帮我做一张 四 视图（设定）", cands);
+    assert.equal(spaced.length, 1, "多一个空格和括号也算命中");
+    assert.equal(spaced[0].candidate.workflow, "四视图.json");
+    const both = literalTriggerHits("先扩图，再出角色四视图设定", cands);
+    assert.equal(both.length, 2);
+    assert.equal(both[0].candidate.workflow, "四视图.json", "命中词更长、更具体的排前面");
+    assert.ok(both[0].score > both[1].score);
+    assert.deepEqual(literalTriggerHits("　", cands), [], "纯空白不算命中");
+});
+
+test("diagnoseOmniIndex：报出无触发词候选、默认不在候选、重复触发词、失效工作流与残留索引", () => {
+    const candidates = [
+        { workflow: "A.json", triggers: ["四视图", "角色设定图"], enabled: true },
+        { workflow: "B.json", triggers: ["四视图"], enabled: true },
+        { workflow: "C.json", triggers: [], enabled: true },
+        { workflow: "D.json", triggers: ["改图"], enabled: true },
+    ] as any[];
+    const diagnosis = diagnoseOmniIndex({
+        candidates,
+        defaultByScenario: { text: "A.json", single: "Z.json" },
+        indexPrompt: "触发词 → A\n触发词 → 已删除的流",
+        existingWorkflows: ["A.json", "B.json", "D.json"],
+        summaries: [{ name: "C.json", title: "角色资产图", description: "生成角色三视图设定板" }],
+    });
+    const codes = diagnosis.issues.map((item) => item.code);
+    assert.ok(codes.includes("untrigged_candidate"), "无触发词候选要报出来");
+    assert.ok(codes.includes("duplicate_trigger"), "重复触发词要报出来");
+    assert.ok(codes.includes("default_not_enabled"), "默认不在候选要报错");
+    assert.ok(codes.includes("generic_trigger"), "过泛触发词要提示");
+    assert.ok(codes.includes("stale_index_prompt"), "索引提示词残留要提示");
+    assert.ok(codes.includes("missing_workflow"), "候选工作流已不存在要报错");
+    assert.equal(diagnosis.stats.untrigged, 1);
+    assert.deepEqual(diagnosis.stats.duplicateTriggers, 1);
+    assert.ok((diagnosis.suggestedTriggers["C.json"] ?? []).length, "无触发词候选要按标题描述给出补齐建议");
+    assert.ok(diagnosis.score < 100);
+    // 健康配置不报 error：全部有触发词、默认都在已勾选的候选里
+    const clean = diagnoseOmniIndex({
+        candidates: [
+            { workflow: "A.json", triggers: ["四视图"], enabled: true },
+            { workflow: "B.json", triggers: ["扩图"], enabled: true },
+        ] as any[],
+        defaultByScenario: { text: "A.json", single: "B.json", multi: "B.json" },
+        existingWorkflows: ["A.json", "B.json"],
+    });
+    assert.equal(clean.issues.filter((item) => item.level === "error").length, 0);
+    assert.equal(clean.stats.untrigged, 0);
+});
+
+test("softTriggerHits 弱命中：中间插语气词也能命中，短词与无关描述不误命中", () => {
+    const cands = [
+        { workflow: "2.1 扩图.json", triggers: ["照片补边扩图", "画面不够宽帮我补"], enabled: true },
+        { workflow: "放大.json", triggers: ["把这张图放大"], enabled: true },
+        { workflow: "四视图.json", triggers: ["生成角色四视图"], enabled: true },
+    ] as any[];
+    const hits = softTriggerHits("这张照片帮我补边扩图（左右）", cands);
+    assert.equal(hits.length, 1, "插入「帮我」后整串包含失败，但字符覆盖能救回来");
+    assert.equal(hits[0].candidate.workflow, "2.1 扩图.json");
+    // 无关描述：字符不全，不许乱命中（弱命中放宽了顺序，但不能放宽到什么都算）
+    assert.deepEqual(softTriggerHits("古装青年男子猎人肖像，深褐粗布短打，写实电影感", cands), []);
+    // 只带了触发词的一半字符：不命中（覆盖率不是 100%）
+    assert.deepEqual(softTriggerHits("把这张图放大一点", cands.filter((c) => c.workflow === "四视图.json")), []);
+});
+
+test("路由模板：{{RULE}} 注入模型专属判定规则，未配置时不留占位符", () => {
+    const withRule = fillOmniPrompt(DEFAULT_ROUTE_PROMPT, {
+        CANDIDATES: "- A｜触发词：x",
+        SCENARIO: "text",
+        RULE: "【本模型专属判定规则（优先级最高，先按它判）】\n有明显武打动作→武戏",
+    });
+    assert.ok(withRule.includes("有明显武打动作→武戏"), "规则文本要进 system");
+    assert.ok(!withRule.includes("{{RULE}}"), "占位符必须被替换");
+    const without = fillOmniPrompt(DEFAULT_ROUTE_PROMPT, { CANDIDATES: "- A", SCENARIO: "text" });
+    assert.ok(!without.includes("{{"), "没配规则时不许残留任何 {{...}}");
+});
+
+test("解析输入上限：默认 60000 字符，越界钳到 2000~200000", () => {
+    assert.equal(resolveMaxInputChars(undefined), 60_000);
+    assert.equal(resolveMaxInputChars(""), 60_000);
+    assert.equal(resolveMaxInputChars("80000"), 80_000);
+    assert.equal(resolveMaxInputChars(1_000), 2_000, "低于下界按 2000");
+    assert.equal(resolveMaxInputChars(999_999), 200_000, "高于上界按 200000");
+    assert.equal(resolveMaxInputChars("abc"), 60_000, "非数字回默认");
+    const clipped = clipCompileInput("甲".repeat(70_000));
+    assert.equal(clipped.truncated, true);
+    assert.equal(clipped.text.length, 60_000);
+    assert.equal(clipped.chars, 70_000);
+    const exact = clipCompileInput("乙".repeat(60_000));
+    assert.equal(exact.truncated, false, "恰好等于上限不算截断");
+});
+
+test("段落标题归位：模型输出的前导空格/加粗标题还原成裸标题", () => {
+    const raw = " subject_definitions:\n正文\n\n**detailed_description:**\n镜头正文";
+    const fixed = normalizeRefHeadings(raw);
+    assert.equal(fixed.split("\n")[0], "subject_definitions:");
+    assert.ok(fixed.includes("\ndetailed_description:"), fixed);
+    assert.equal(normalizeRefHeadings("Summary: this stays"), "Summary: this stays", "非官方标题不动");
+});
+
+test("长提示词整段进上游：2000 字符之后的正文不能被丢掉", async () => {
+    const ctx = await boot();
+    try {
+        clearCompileCache();
+        const config = ctx.engine.workflows.getConfig(WORKFLOW);
+        assert.ok(config, "测试夹具工作流配置必须存在");
+        const llm = { enabled: true, model: "mock-llm" };
+        // 模拟一条已成稿的六段式正文：开头 9000 字符都是引用定义，真正的分镜在很后面
+        const body = `subject_definitions:\n${"引用定义。".repeat(1_800)}`;
+        const tail = "\n[Shot 6] 00:14.500 TAIL_SENTINEL 末镜动作";
+        const long = body + tail;
+        assert.ok(long.length > 9_000, `夹具要够长，实际 ${long.length}`);
+        const result = await compilePrompt(ctx.engine, { config, llm, prompt: long, workflow: WORKFLOW });
+        assert.ok(!result.notes.includes("超过解析上限"), `默认上限内不该报截断：${result.notes}`);
+        const user = ctx.upstream.calls.at(-1)?.user ?? "";
+        assert.ok(user.includes("TAIL_SENTINEL"), `第 9000 字符之后的正文必须送到上游，实际 user 长度 ${user.length}`);
+    } finally {
+        clearCompileCache();
+        ctx.server.close();
+        await ctx.upstream.close();
+    }
+});
+
 
 
 

@@ -3,7 +3,9 @@ export function formatDuration(ms?: number | null) {
     if (!ms || ms <= 0) return "—";
     if (ms < 1000) return `${ms} ms`;
     if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
-    const minutes = Math.floor(ms / 60_000);
-    const seconds = Math.round((ms % 60_000) / 1000);
+    let minutes = Math.floor(ms / 60_000);
+    let seconds = Math.round((ms % 60_000) / 1000);
+    // 四舍五入会把 59.6 秒进位成 60：不在这里补进位，页面就会出现「17 分 60 秒」。
+    if (seconds === 60) { minutes += 1; seconds = 0; }
     return `${minutes} 分 ${seconds} 秒`;
 }

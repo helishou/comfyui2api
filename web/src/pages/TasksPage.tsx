@@ -57,19 +57,14 @@ export function TasksPage() {
                     </Button>
                 </Space>
             </div>
-            <div className="stat-row">
-                <div className="stat-card">
-                    <Typography.Text type="secondary">进行中</Typography.Text>
-                    <div className="stat-value">{running}</div>
+            <div className="list-toolbar">
+                <div className="toolbar-stats">
+                    <span className="toolbar-stat">进行中<strong>{running}</strong></span>
+                    <span className={`toolbar-stat${failed ? " is-alert" : ""}`}>最近失败<strong>{failed}</strong></span>
+                    <span className="toolbar-stat">记录条数<strong>{rows.length}</strong></span>
                 </div>
-                <div className="stat-card">
-                    <Typography.Text type="secondary">最近失败</Typography.Text>
-                    <div className="stat-value" style={{ color: failed ? "#f87171" : undefined }}>{failed}</div>
-                </div>
-                <div className="stat-card">
-                    <Typography.Text type="secondary">记录条数</Typography.Text>
-                    <div className="stat-value">{rows.length}</div>
-                </div>
+                <span className="grow" />
+                <span className="list-toolbar__count">每 5 秒自动刷新</span>
             </div>
             <PrefTable<TaskSummary> tableKey="taskspage-1"
                 size="small"
@@ -95,9 +90,15 @@ export function TasksPage() {
                     {
                         title: "工作流",
                         dataIndex: "model",
-                        width: 180,
+                        width: 230,
                         ellipsis: true,
-                        render: (model: string | null | undefined) => model ?? "—",
+                        // 显示去掉 custom/ 前缀与 .json 后缀的短名：列表里 80% 的宽度都在重复这两个片段，
+                        // 长名反而被挤到只剩十几个字。完整路径放 Tooltip，需要时还能看到。
+                        render: (model: string | null | undefined) => {
+                            if (!model) return "—";
+                            const short = String(model).replace(/^custom\//, "").replace(/\.json$/, "");
+                            return <Tooltip title={model}>{short}</Tooltip>;
+                        },
                     },
                     {
                         title: "状态",

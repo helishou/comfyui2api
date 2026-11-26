@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { OperationProgress, type OperationEvent } from "../components/OperationProgress";
 import { PrefTable } from "../components/PrefTable";
 import { App as AntApp, Button, Checkbox, Dropdown, Input, Modal, Popconfirm, Segmented, Space, Table, Tabs, Tag, Tooltip, Typography, Upload } from "antd";
-import { CheckOutlined, CloseOutlined, CloudUploadOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
+import { CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, MoreOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
 import { Link } from "react-router-dom";
 
 import { api, type WorkflowSummary, type ModelCapability, type EngineModel } from "../api";
@@ -210,27 +210,37 @@ export function LibraryPage() {
     };
 
     return (
-        <Space direction="vertical" size={12} style={{ width: "100%" }}>
-            <Segmented
-                value={cap}
-                onChange={(value) => setCap(value as typeof cap)}
-                options={CAPS.map((item) => ({
-                    value: item.value,
-                    label: <span>{item.label}<span className="seg-count">{capCounts[item.value] ?? 0}</span></span>,
-                }))}
-            />
-            <Space wrap>
-                <Typography.Title level={5} style={{ margin: 0 }}>
-                    工作流库（{filtered.length}）
-                </Typography.Title>
-                <Input.Search allowClear placeholder="按名称/标题过滤" style={{ width: 220 }} value={keyword} onChange={(event) => setKeyword(event.target.value)} />
-                <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
-                    刷新
-                </Button>
-                <Button type="primary" icon={<ImportOutlined />} onClick={() => { setImportOpen(true); loadLocal(); }}>
-                    导入
-                </Button>
-            </Space>
+        <div className="engine-page">
+            <div className="page-header">
+                <div>
+                    <Typography.Title level={4} style={{ margin: 0 }}>
+                        工作流库
+                    </Typography.Title>
+                    <Typography.Text type="secondary">已归档的 ComfyUI 工作流，按能力分类，导入后即可直接生成。</Typography.Text>
+                </div>
+                <Space>
+                    <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
+                        刷新
+                    </Button>
+                    <Button type="primary" icon={<ImportOutlined />} onClick={() => { setImportOpen(true); loadLocal(); }}>
+                        导入
+                    </Button>
+                </Space>
+            </div>
+
+            <div className="list-toolbar">
+                <Segmented
+                    value={cap}
+                    onChange={(value) => setCap(value as typeof cap)}
+                    options={CAPS.map((item) => ({
+                        value: item.value,
+                        label: <span>{item.label}<span className="seg-count">{capCounts[item.value] ?? 0}</span></span>,
+                    }))}
+                />
+                <span className="grow" />
+                <Input.Search allowClear placeholder="按名称/标题过滤" value={keyword} onChange={(event) => setKeyword(event.target.value)} />
+                <span className="list-toolbar__count">共 {filtered.length} 个</span>
+            </div>
 
             {selected.length ? (
                 <div className="selection-bulk-bar" role="status">
@@ -289,7 +299,7 @@ export function LibraryPage() {
                     },
                     {
                         title: "全能触发词",
-                        width: 180,
+                        width: 200,
                         render: (_, row) => {
                             const items = omniIndex.get(row.name) ?? [];
                             if (!items.length) return <Typography.Text type="secondary">—</Typography.Text>;
@@ -308,9 +318,9 @@ export function LibraryPage() {
                             );
                             return (
                                 <Tooltip title={tip}>
-                                    <Space size={4} wrap style={{ opacity: anyEnabled ? 1 : 0.5 }}>
-                                        {shown.map((t, i) => <Tag key={i} bordered={false} style={{ margin: 0, fontSize: 11 }}>{t}</Tag>)}
-                                        {allTriggers.length > shown.length ? <Typography.Text type="secondary">+{allTriggers.length - shown.length}</Typography.Text> : null}
+                                    <Space size={4} style={{ flexWrap: "nowrap", overflow: "hidden", opacity: anyEnabled ? 1 : 0.5 }}>
+                                        <Tag bordered={false} style={{ margin: 0, fontSize: 11, maxWidth: 132, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{shown[0]}</Tag>
+                                        {allTriggers.length > 1 ? <Typography.Text type="secondary" style={{ fontSize: 11, whiteSpace: "nowrap" }}>+{allTriggers.length - 1}</Typography.Text> : null}
                                     </Space>
                                 </Tooltip>
                             );
@@ -321,33 +331,43 @@ export function LibraryPage() {
                     {
                         title: "操作",
                         dataIndex: "actions",
-                        width: 200,
+                        width: 116,
                         fixed: "right",
                         render: (_, row) => (
                             <Space size={2}>
+                                {/* 行内只留主操作，次要动作收进「⋯」，避免三个文字按钮挤在一起、危险操作和常用操作同权重 */}
                                 <Button size="small" type="link" href={`/w/${encodeURIComponent(row.name)}`}>
                                     打开
                                 </Button>
                                 <Dropdown
+                                    trigger={["click"]}
                                     menu={{
                                         items: [
-                                            { key: "ui", label: "ComfyUI 工作流 (.json)" },
-                                            { key: "package", label: "数据包（含字段配置）" },
+                                            { key: "ui", label: "导出工作流 .json", icon: <DownloadOutlined /> },
+                                            { key: "package", label: "导出数据包（含字段配置）", icon: <DownloadOutlined /> },
+                                            { type: "divider" },
+                                            { key: "delete", danger: true, label: "删除", icon: <DeleteOutlined /> },
                                         ],
-                                        onClick: ({ key }: { key: string }) => (key === "ui" ? exportOne(row.name) : exportPackageOne(row.name)),
+                                        onClick: ({ key }: { key: string }) => {
+                                            if (key === "ui") { exportOne(row.name); return; }
+                                            if (key === "package") { exportPackageOne(row.name); return; }
+                                            if (key === "delete") {
+                                                Modal.confirm({
+                                                    title: `删除 ${row.name}？`,
+                                                    content: "会同时删掉字段配置与 source 记录，不可撤销。",
+                                                    okText: "删除",
+                                                    okButtonProps: { danger: true },
+                                                    cancelText: "取消",
+                                                    onOk: () => api.remove(row.name).then(() => { message.success("已删除"); load(); }).catch((error: Error) => message.error(error.message)),
+                                                });
+                                            }
+                                        },
                                     }}
                                 >
-                                    <Tooltip title="导出 ComfyUI 可直接载入的工作流 JSON">
-                                        <Button size="small" type="link" icon={<DownloadOutlined />}>
-                                            导出
-                                        </Button>
+                                    <Tooltip title="导出 / 删除">
+                                        <Button size="small" type="text" icon={<MoreOutlined />} />
                                     </Tooltip>
                                 </Dropdown>
-                                <Popconfirm title={`删除 ${row.name}？`} onConfirm={() => api.remove(row.name).then(() => { message.success("已删除"); load(); }).catch((error: Error) => message.error(error.message))}>
-                                    <Button size="small" type="link" danger icon={<CloudUploadOutlined />}>
-                                        删除
-                                    </Button>
-                                </Popconfirm>
                             </Space>
                         ),
                     },
@@ -455,6 +475,6 @@ export function LibraryPage() {
                     onClose={() => setOperation(null)}
                 />
             ) : null}
-        </Space>
+        </div>
     );
 }

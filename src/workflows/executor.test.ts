@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { redactInlineMedia } from "../runtime/redact-inline-media.js";
-import { injectParams, removeEmptyMediaNodes, resolveOptionalManualSigmas, validatePromptGraph } from "./executor.js";
+import { injectParams, removeEmptyMediaNodes, resolveOptionalManualSigmas, validatePromptGraph, detachDanglingVideoComponents } from "./executor.js";
 
 test("展开流可选自定义 Sigma：留空回退调度器，填写则归一化落图", () => {
     const graph: Record<string, any> = {
@@ -215,4 +215,27 @@ test("放大/图生图缺参考图：SaveImage 的 images 被清掉时提前报�
         () => validatePromptGraph(prepared, full),
         /输出节点缺少输入.*节点 1 \(SaveImage\) 的输入 images/,
     );
+});
+
+test("空视频参考：悬空的 GetVideoComponents 及其 ref_videos 连线被清理，正常组件不受影响", () => {
+    const graph: Record<string, any> = {
+        nf_video_parts_0: { class_type: "GetVideoComponents", inputs: { video: ["nf_video_0", 0] } },
+        nf_video_parts_1: { class_type: "GetVideoComponents", inputs: { video: ["nf_video_1", 0] } },
+        nf_video_2: { class_type: "LoadVideo", inputs: { file: "ok.mp4" } },
+        nf_video_parts_2: { class_type: "GetVideoComponents", inputs: { video: ["nf_video_2", 0] } },
+        nf_ref: { class_type: "MiniMaxH3ReferenceToVideo", inputs: {
+            "ref_videos.ref_video_0": ["nf_video_parts_0", 0],
+            "ref_video_audios.ref_video_audio_0": ["nf_video_parts_0", 1],
+            "ref_videos.ref_video_2": ["nf_video_parts_2", 0],
+        } },
+    };
+    detachDanglingVideoComponents(graph);
+    // 悬空的两个组件被删；有真实 LoadVideo 的组件保留。
+    assert.equal(Object.hasOwn(graph, "nf_video_parts_0"), false);
+    assert.equal(Object.hasOwn(graph, "nf_video_parts_1"), false);
+    assert.equal(Object.hasOwn(graph, "nf_video_parts_2"), true);
+    // 指向悬空组件的连线被摘掉，有效组件的连线保留。
+    assert.equal(Object.hasOwn(graph.nf_ref.inputs, "ref_videos.ref_video_0"), false);
+    assert.equal(Object.hasOwn(graph.nf_ref.inputs, "ref_video_audios.ref_video_audio_0"), false);
+    assert.deepEqual(graph.nf_ref.inputs["ref_videos.ref_video_2"], ["nf_video_parts_2", 0]);
 });
