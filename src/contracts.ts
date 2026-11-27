@@ -117,7 +117,11 @@ export type GenerationLog = {
 };
 
 export type GenerationLogInput = Omit<GenerationLog, "id" | "createdAt" | "updatedAt">;
-export type GenerationLogFilter = { projectId?: string; nodeId?: string; segmentId?: string; runtimeTaskId?: string; platform?: string; model?: string; status?: GenerationLogStatus; from?: string; to?: string; /** 关键词：提示词 / 工作流 / 模型 / 错误信息 里任一命中 */ q?: string; limit?: number; offset?: number };
+export type GenerationLogFilter = { projectId?: string; nodeId?: string; segmentId?: string; runtimeTaskId?: string; platform?: string; model?: string; status?: GenerationLogStatus; from?: string; to?: string; /** 关键词：提示词 / 工作流 / 模型 / 错误信息 里任一命中 */ q?: string; limit?: number; offset?: number;
+    /** 排序列：只认这几个语义键，真实 SQL 表达式由 persistence 决定（不外传列名，防注入） */
+    sort?: 'createdAt' | 'durationMs' | 'status' | 'model' | 'platform' | 'workflow';
+    /** 排序方向，缺省 DESC */
+    order?: 'asc' | 'desc' };
 
 // ── 工作流契约 ────────────────────────────────────────────────────────────────
 

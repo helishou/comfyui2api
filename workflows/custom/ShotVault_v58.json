@@ -1,0 +1,1845 @@
+{
+  "1": {
+    "inputs": {
+      "unet_name": "H3\\minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "UNet加载器",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "2": {
+    "inputs": {
+      "clip_name": "qwen3vl_32b_minimax_h3_ultra_uncensored_heretic_int8_convrot.safetensors",
+      "type": "minimax",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "加载CLIP",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "3": {
+    "inputs": {
+      "vae_name": "H3\\minimax_h3_video_vae_int8_convrot.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "加载VAE",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "4": {
+    "inputs": {
+      "vae_name": "H3\\minimax_h3_audio_vae_fp32.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "加载VAE",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "5": {
+    "inputs": {
+      "model_name": "t8_compat/BUNNY_H3_ActionLogic_Bridge_V1_T8_Compat.safetensors",
+      "enabled": true,
+      "alpha": 0.1,
+      "magnitude_match": "per_token",
+      "token_scope": "all_tokens",
+      "device": "auto",
+      "chunk_tokens": 256
+    },
+    "class_type": "MiniMaxH3SemanticBridgeConfigT8",
+    "_meta": {
+      "title": "H3 Semantic Bridge / 模型与设置 (T8 EXP)",
+      "cnr_id": "minimax-h3-audio-t8",
+      "ver": "3a23f333537d9a715aad7ce79af8d9ec891d9ad8"
+    }
+  },
+  "6": {
+    "inputs": {
+      "shift_video": 12,
+      "shift_audio": 3,
+      "model": [
+        "1",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3SigmaShift",
+    "_meta": {
+      "title": "MiniMax H3 Sigma Shift",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "7": {
+    "inputs": {
+      "attention": "comfy kitchen attention",
+      "model": [
+        "6",
+        0
+      ]
+    },
+    "class_type": "ModelAttentionBackend",
+    "_meta": {
+      "title": "模型注意力后端",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "20": {
+    "inputs": {
+      "project_name": "ShotVault_ComfyUI2API",
+      "script_format": "auto",
+      "common_prompt": "",
+      "script_text": "",
+      "aspect_ratio": "16:9 (1344x768)",
+      "megapixels": 0.4,
+      "fps": 24,
+      "duration_mode": "zero_tail_trim",
+      "context_frames": "22",
+      "stage3_json_text": "",
+      "audio_drive_mode": "none",
+      "audio_per_shot_dir": "",
+      "snap_cuts_to_beat": false,
+      "seed_video_path": "",
+      "seed_trim_end_sec": 0,
+      "assets_root_dir": "",
+      "auto_split_turnaround": false,
+      "director_plan_json": "{\"master_script_text\": \"\", \"auto_sync_master\": false, \"default_duration_sec\": 8, \"audio_drive_mode\": \"none\", \"context_frames\": 22, \"seed_video_path\": \"\", \"seed_trim_end_sec\": 0, \"global_ref_slots\": [\"\", \"\", \"\", \"\", \"\", \"\", \"\", \"\", \"\"], \"global_ref_images\": [], \"global_ref_audios\": [], \"retry_lock\": {\"enabled\": false}, \"anti_degradation\": {\"mode\": \"standard\"}, \"shots\": []}",
+      "vae": [
+        "3",
+        0
+      ],
+      "audio_vae": [
+        "4",
+        0
+      ],
+      "duration_sec": 8,
+      "ref_image_1": "",
+      "ref_image_2": "",
+      "ref_image_3": "",
+      "ref_image_4": "",
+      "ref_image_5": "",
+      "ref_image_6": "",
+      "ref_image_7": "",
+      "ref_image_8": "",
+      "ref_image_9": "",
+      "ref_video_1": "",
+      "ref_audio_1": "",
+      "ref_video_2": "",
+      "ref_audio_2": "",
+      "wuxia_mode": true
+    },
+    "class_type": "ShotVaultPlan",
+    "_meta": {
+      "title": "ShotVault Plan (可视化分镜规划/音轨编排)"
+    }
+  },
+  "21": {
+    "inputs": {
+      "string": [
+        "20",
+        2
+      ],
+      "regex_pattern": "\"preview_target_frames\":\\s*(\\d+)",
+      "mode": "First Group",
+      "case_insensitive": false,
+      "multiline": false,
+      "dotall": false,
+      "group_index": 1
+    },
+    "class_type": "RegexExtract",
+    "_meta": {
+      "title": "正则表达式提取",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "22": {
+    "inputs": {
+      "output_type": "int",
+      "*": [
+        "21",
+        0
+      ]
+    },
+    "class_type": "easy convertAnything",
+    "_meta": {
+      "title": "转换任何",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "26": {
+    "inputs": {
+      "value": 950
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "整数",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "27": {
+    "inputs": {
+      "值": 3,
+      "output_type": "int",
+      "ghs_dom": "3"
+    },
+    "class_type": "GoohaiUniversalSlider",
+    "_meta": {
+      "title": "孤海万能滑条",
+      "aux_id": "goohai/Goohaitools-comfyui",
+      "ver": "c2b6cb6893e84f923210b1cad647c9a7417b9070"
+    }
+  },
+  "28": {
+    "inputs": {
+      "value": false
+    },
+    "class_type": "PrimitiveBoolean",
+    "_meta": {
+      "title": "布尔值",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "29": {
+    "inputs": {
+      "value": false
+    },
+    "class_type": "PrimitiveBoolean",
+    "_meta": {
+      "title": "布尔值",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "30": {
+    "inputs": {
+      "value": false
+    },
+    "class_type": "PrimitiveBoolean",
+    "_meta": {
+      "title": "布尔值",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "38": {
+    "inputs": {
+      "text": "",
+      "anything": [
+        "22",
+        0
+      ]
+    },
+    "class_type": "easy showAnything",
+    "_meta": {
+      "title": "展示任何",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "39": {
+    "inputs": {
+      "text": "",
+      "anything": [
+        "20",
+        1
+      ]
+    },
+    "class_type": "easy showAnything",
+    "_meta": {
+      "title": "展示任何",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "43": {
+    "inputs": {
+      "max_resolution": 1024,
+      "jpeg_quality": 80,
+      "suppress_default_preview": true,
+      "preview_frames": [
+        "22",
+        0
+      ],
+      "preview_fps": 24,
+      "tiny_vae": "taeh3.safetensors",
+      "model": [
+        "7",
+        0
+      ]
+    },
+    "class_type": "ModelPreviewOverrideKJ",
+    "_meta": {
+      "title": "Model Preview Override",
+      "cnr_id": "comfyui-kjnodes",
+      "aux_id": "kijai/ComfyUI-KJNodes",
+      "ver": "70701d2a11d4797cf52733290ed0b6b5037148d9"
+    }
+  },
+  "48": {
+    "inputs": {
+      "head_chunks": 8,
+      "model": [
+        "43",
+        0
+      ]
+    },
+    "class_type": "MiniMaxLowVRAMAttention",
+    "_meta": {
+      "title": "MiniMax H3 Low VRAM Attention",
+      "cnr_id": "comfyui-kjnodes",
+      "ver": "70701d2a11d4797cf52733290ed0b6b5037148d9"
+    }
+  },
+  "50": {
+    "inputs": {
+      "lora_name": "minimax H3\\minimax_h3_fl2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors",
+      "strength_model": 0.5,
+      "model": [
+        "297",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "51": {
+    "inputs": {
+      "lora_name": "minimax H3\\H3_Combat_V2.safetensors",
+      "strength_model": 0.65,
+      "model": [
+        "50",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "52": {
+    "inputs": {
+      "lora_name": "minimax H3\\Motion_Repair_V2.safetensors",
+      "strength_model": 0.5,
+      "model": [
+        "51",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "54": {
+    "inputs": {
+      "lora_name": "minimax H3\\兔神lora\\受击反应(1).safetensors",
+      "strength_model": 0.35,
+      "model": [
+        "295",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "56": {
+    "inputs": {
+      "lora_name": "minimax H3\\H3_speed_slider_1.1_r.safetensors",
+      "strength_model": [
+        "27",
+        0
+      ],
+      "model": [
+        "54",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "57": {
+    "inputs": {
+      "lora_name": "minimax H3\\H3_Combat_V2.safetensors",
+      "strength_model": 0.6,
+      "model": [
+        "217",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "59": {
+    "inputs": {
+      "lora_name": "minimax H3\\H3_Combat_V2.safetensors",
+      "strength_model": 0.65,
+      "model": [
+        "299",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "60": {
+    "inputs": {
+      "lora_name": "minimax H3\\Motion_Repair_V2.safetensors",
+      "strength_model": 0.35,
+      "model": [
+        "59",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "62": {
+    "inputs": {
+      "lora_name": "minimax H3\\兔神lora\\受击反应(1).safetensors",
+      "strength_model": 0.35,
+      "model": [
+        "60",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "64": {
+    "inputs": {
+      "lora_name": "minimax H3\\H3_speed_slider_1.1_r.safetensors",
+      "strength_model": [
+        "27",
+        0
+      ],
+      "model": [
+        "296",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "65": {
+    "inputs": {
+      "lora_name": "minimax H3\\minimax_h3_DMAD_4step_full_lora_avg_rank_39_bf16.safetensors",
+      "strength_model": 1,
+      "model": [
+        "48",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "66": {
+    "inputs": {
+      "lora_name": "minimax H3\\H3_Combat_V2.safetensors",
+      "strength_model": 0.45,
+      "model": [
+        "65",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "75": {
+    "inputs": {
+      "total": [
+        "20",
+        1
+      ],
+      "initial_value1": [
+        "20",
+        0
+      ]
+    },
+    "class_type": "easy forLoopStart",
+    "_meta": {
+      "title": "For循环-开始",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "76": {
+    "inputs": {
+      "segment_index": [
+        "75",
+        1
+      ],
+      "index_base": "0_based (easy_forLoop)",
+      "honor_director_retry_lock": true,
+      "seed_mode": "from_plan_or_increment",
+      "base_seed": [
+        "26",
+        0
+      ],
+      "seed_text": "",
+      "shot_pipe": [
+        "20",
+        0
+      ],
+      "loop_carry": [
+        "75",
+        2
+      ]
+    },
+    "class_type": "ShotVaultLoopDispatch",
+    "_meta": {
+      "title": "ShotVault Loop Dispatch (外部循环分发/22·39档/9图)"
+    }
+  },
+  "77": {
+    "inputs": {
+      "expression": "a > 0",
+      "values.a": [
+        "75",
+        1
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "数学表达式",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "78": {
+    "inputs": {
+      "f_string": "▶ 第 {a}/{b} 段 | 目标 {c}帧 (净留 {d}帧) | Seed={e}\n{f}",
+      "values.a": [
+        "76",
+        2
+      ],
+      "values.b": [
+        "76",
+        1
+      ],
+      "values.c": [
+        "76",
+        6
+      ],
+      "values.d": [
+        "76",
+        7
+      ],
+      "values.e": [
+        "76",
+        16
+      ],
+      "values.f": [
+        "76",
+        3
+      ]
+    },
+    "class_type": "StringFormat",
+    "_meta": {
+      "title": "格式化文本",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "102": {
+    "inputs": {
+      "boolean": [
+        "76",
+        8
+      ],
+      "on_true": [
+        "291",
+        0
+      ],
+      "on_false": [
+        "56",
+        0
+      ]
+    },
+    "class_type": "easy ifElse",
+    "_meta": {
+      "title": "是否判断",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "103": {
+    "inputs": {
+      "selection": "sol-attn",
+      "selection.tau": 1.3,
+      "start_percent": 0.2,
+      "end_percent": 1,
+      "dense_blocks": "0-2,47-49",
+      "min_tokens": 12288,
+      "extra_tokens": 256,
+      "sink_conditioning": "exact_kv_and_rows",
+      "verbose": true,
+      "model": [
+        "102",
+        0
+      ]
+    },
+    "class_type": "BlockSparseAttention",
+    "_meta": {
+      "title": "模型稀疏注意力",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "104": {
+    "inputs": {
+      "chunks": 4,
+      "seq_threshold": 2048,
+      "model": [
+        "103",
+        0
+      ]
+    },
+    "class_type": "MiniMaxChunkFeedForward",
+    "_meta": {
+      "title": "MiniMax H3 Chunk FeedForward",
+      "cnr_id": "comfyui-kjnodes",
+      "ver": "70701d2a11d4797cf52733290ed0b6b5037148d9"
+    }
+  },
+  "105": {
+    "inputs": {
+      "boolean": [
+        "30",
+        0
+      ],
+      "on_true": [
+        "104",
+        0
+      ],
+      "on_false": [
+        "103",
+        0
+      ]
+    },
+    "class_type": "easy ifElse",
+    "_meta": {
+      "title": "是否判断",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "106": {
+    "inputs": {
+      "tail_frames": [
+        "76",
+        12
+      ],
+      "alpha": 0.55,
+      "alpha_end": 0,
+      "ramp_frames": [
+        "76",
+        13
+      ],
+      "seed": 0,
+      "pattern": "poc_chroma_blocks",
+      "grid_mode": "poc_36x64",
+      "block_size": 16,
+      "images": [
+        "76",
+        26
+      ]
+    },
+    "class_type": "MiniMaxH3ContextTaperNoise",
+    "_meta": {
+      "title": "H3 Context Taper Noise (frames)",
+      "aux_id": "beijinren/ComfyUI-H3-Context-Noise",
+      "ver": "7e5531233b42dadd19c40d86770521a36508c358"
+    }
+  },
+  "107": {
+    "inputs": {
+      "ref_image_size": "match",
+      "clip": [
+        "2",
+        0
+      ],
+      "shot_pipe": [
+        "76",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ],
+      "audio_vae": [
+        "4",
+        0
+      ]
+    },
+    "class_type": "ShotVaultH3Conditioning",
+    "_meta": {
+      "title": "ShotVault H3 Conditioning (分镜多模参照编码)"
+    }
+  },
+  "108": {
+    "inputs": {
+      "conditioning": [
+        "107",
+        0
+      ],
+      "semantic_bridge": [
+        "5",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3SemanticBridgeApplyT8",
+    "_meta": {
+      "title": "H3 Semantic Bridge / 应用条件 (T8 EXP)",
+      "cnr_id": "minimax-h3-audio-t8",
+      "ver": "3a23f333537d9a715aad7ce79af8d9ec891d9ad8"
+    }
+  },
+  "109": {
+    "inputs": {
+      "pass_stage": "single_or_1st",
+      "window_mode": "auto_over_260f",
+      "window_frames": 260,
+      "window_overlap": 39,
+      "continuation_frames": "auto",
+      "keyframe_until_sigma": 0,
+      "audio_feather_ticks": 7,
+      "rebase_2nd_pass_audio": true,
+      "lock_target_audio": false,
+      "cfg": 1,
+      "model": [
+        "105",
+        0
+      ],
+      "positive": [
+        "108",
+        0
+      ],
+      "latent": [
+        "107",
+        1
+      ],
+      "vae": [
+        "3",
+        0
+      ],
+      "audio_vae": [
+        "4",
+        0
+      ],
+      "tapered_prev_images": [
+        "106",
+        0
+      ],
+      "shot_pipe": [
+        "76",
+        0
+      ]
+    },
+    "class_type": "ShotVaultWindowGuider",
+    "_meta": {
+      "title": "ShotVault Window Guider (零劣化窗口引导)"
+    }
+  },
+  "128": {
+    "inputs": {
+      "sigmas": "1.0, 0.992, 0.978, 0.960, 0.938, 0.912, 0.882, 0.850, 0.815, 0.770, 0.690, 0.560, 0.380, 0.160, 0"
+    },
+    "class_type": "ManualSigmas",
+    "_meta": {
+      "title": "自定义Sigmas",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "129": {
+    "inputs": {
+      "step": 8,
+      "sigmas": [
+        "128",
+        0
+      ]
+    },
+    "class_type": "SplitSigmas",
+    "_meta": {
+      "title": "分离Sigma",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "130": {
+    "inputs": {
+      "sigmas": "1.0, 0.996, 0.980, 0.966, 0.942, 0.926, 0.885, 0.825, 0.752, 0.650, 0.480, 0.158, 0"
+    },
+    "class_type": "ManualSigmas",
+    "_meta": {
+      "title": "自定义Sigmas",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "131": {
+    "inputs": {
+      "step": 6,
+      "sigmas": [
+        "130",
+        0
+      ]
+    },
+    "class_type": "SplitSigmas",
+    "_meta": {
+      "title": "分离Sigma",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "132": {
+    "inputs": {
+      "sigmas": "1.0, 0.996, 0.980, 0.966, 0.942, 0.926, 0.885, 0.825, 0.752, 0.650, 0.480, 0.158, 0"
+    },
+    "class_type": "ManualSigmas",
+    "_meta": {
+      "title": "自定义Sigmas",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "133": {
+    "inputs": {
+      "step": 6,
+      "sigmas": [
+        "132",
+        0
+      ]
+    },
+    "class_type": "SplitSigmas",
+    "_meta": {
+      "title": "分离Sigma",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "134": {
+    "inputs": {
+      "sigmas": "1.0, 0.998, 0.972973, 0.953, 0.923077, 0.822, 0.666667, 0.470588, 0.260870, 0.157143, 0.0"
+    },
+    "class_type": "ManualSigmas",
+    "_meta": {
+      "title": "自定义Sigmas",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "135": {
+    "inputs": {
+      "step": 4,
+      "sigmas": [
+        "134",
+        0
+      ]
+    },
+    "class_type": "SplitSigmas",
+    "_meta": {
+      "title": "分离Sigma",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "136": {
+    "inputs": {
+      "boolean": [
+        "28",
+        0
+      ],
+      "on_true": [
+        "131",
+        0
+      ],
+      "on_false": [
+        "129",
+        0
+      ]
+    },
+    "class_type": "easy ifElse",
+    "_meta": {
+      "title": "是否判断",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "137": {
+    "inputs": {
+      "boolean": [
+        "28",
+        0
+      ],
+      "on_true": [
+        "131",
+        1
+      ],
+      "on_false": [
+        "129",
+        1
+      ]
+    },
+    "class_type": "easy ifElse",
+    "_meta": {
+      "title": "是否判断",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "138": {
+    "inputs": {
+      "boolean": [
+        "29",
+        0
+      ],
+      "on_true": [
+        "135",
+        0
+      ],
+      "on_false": [
+        "133",
+        0
+      ]
+    },
+    "class_type": "easy ifElse",
+    "_meta": {
+      "title": "是否判断",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "139": {
+    "inputs": {
+      "boolean": [
+        "29",
+        0
+      ],
+      "on_true": [
+        "135",
+        1
+      ],
+      "on_false": [
+        "133",
+        1
+      ]
+    },
+    "class_type": "easy ifElse",
+    "_meta": {
+      "title": "是否判断",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "140": {
+    "inputs": {
+      "boolean": [
+        "76",
+        8
+      ],
+      "on_true": [
+        "138",
+        0
+      ],
+      "on_false": [
+        "136",
+        0
+      ]
+    },
+    "class_type": "easy ifElse",
+    "_meta": {
+      "title": "是否判断",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "141": {
+    "inputs": {
+      "boolean": [
+        "76",
+        8
+      ],
+      "on_true": [
+        "139",
+        0
+      ],
+      "on_false": [
+        "137",
+        0
+      ]
+    },
+    "class_type": "easy ifElse",
+    "_meta": {
+      "title": "是否判断",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "143": {
+    "inputs": {
+      "noise_seed": [
+        "76",
+        16
+      ]
+    },
+    "class_type": "RandomNoise",
+    "_meta": {
+      "title": "随机噪波",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "144": {
+    "inputs": {
+      "sampler_name": "er_sde"
+    },
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": "K采样器选择",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "145": {
+    "inputs": {
+      "noise": [
+        "143",
+        0
+      ],
+      "guider": [
+        "109",
+        0
+      ],
+      "sampler": [
+        "144",
+        0
+      ],
+      "sigmas": [
+        "140",
+        0
+      ],
+      "latent_image": [
+        "109",
+        1
+      ]
+    },
+    "class_type": "SamplerCustomAdvanced",
+    "_meta": {
+      "title": "自定义采样器（高级）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "146": {
+    "inputs": {
+      "boolean": [
+        "76",
+        8
+      ],
+      "on_true": [
+        "292",
+        0
+      ],
+      "on_false": [
+        "64",
+        0
+      ]
+    },
+    "class_type": "easy ifElse",
+    "_meta": {
+      "title": "是否判断",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "147": {
+    "inputs": {
+      "selection": "sol-attn",
+      "selection.tau": 1.3,
+      "start_percent": 0.2,
+      "end_percent": 1,
+      "dense_blocks": "0-2,47-49",
+      "min_tokens": 12288,
+      "extra_tokens": 256,
+      "sink_conditioning": "exact_kv_and_rows",
+      "verbose": true,
+      "model": [
+        "146",
+        0
+      ]
+    },
+    "class_type": "BlockSparseAttention",
+    "_meta": {
+      "title": "模型稀疏注意力",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "148": {
+    "inputs": {
+      "chunks": 4,
+      "seq_threshold": 2048,
+      "model": [
+        "147",
+        0
+      ]
+    },
+    "class_type": "MiniMaxChunkFeedForward",
+    "_meta": {
+      "title": "MiniMax H3 Chunk FeedForward",
+      "cnr_id": "comfyui-kjnodes",
+      "ver": "70701d2a11d4797cf52733290ed0b6b5037148d9"
+    }
+  },
+  "149": {
+    "inputs": {
+      "boolean": [
+        "30",
+        0
+      ],
+      "on_true": [
+        "148",
+        0
+      ],
+      "on_false": [
+        "147",
+        0
+      ]
+    },
+    "class_type": "easy ifElse",
+    "_meta": {
+      "title": "是否判断",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "150": {
+    "inputs": {
+      "pass_stage": "2nd_refine",
+      "window_mode": "auto_over_260f",
+      "window_frames": 260,
+      "window_overlap": 39,
+      "continuation_frames": "auto",
+      "keyframe_until_sigma": 0,
+      "audio_feather_ticks": 7,
+      "rebase_2nd_pass_audio": true,
+      "lock_target_audio": false,
+      "cfg": 1,
+      "model": [
+        "149",
+        0
+      ],
+      "positive": [
+        "108",
+        0
+      ],
+      "latent": [
+        "145",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ],
+      "audio_vae": [
+        "4",
+        0
+      ],
+      "tapered_prev_images": [
+        "106",
+        0
+      ],
+      "shot_pipe": [
+        "76",
+        0
+      ]
+    },
+    "class_type": "ShotVaultWindowGuider",
+    "_meta": {
+      "title": "ShotVault Window Guider (零劣化窗口引导)"
+    }
+  },
+  "151": {
+    "inputs": {},
+    "class_type": "DisableNoise",
+    "_meta": {
+      "title": "禁用噪波",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "152": {
+    "inputs": {
+      "sampler_name": "lcm"
+    },
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": "K采样器选择",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "153": {
+    "inputs": {
+      "noise": [
+        "151",
+        0
+      ],
+      "guider": [
+        "150",
+        0
+      ],
+      "sampler": [
+        "152",
+        0
+      ],
+      "sigmas": [
+        "141",
+        0
+      ],
+      "latent_image": [
+        "150",
+        1
+      ]
+    },
+    "class_type": "SamplerCustomAdvanced",
+    "_meta": {
+      "title": "自定义采样器（高级）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "160": {
+    "inputs": {
+      "samples": [
+        "153",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE解码",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "161": {
+    "inputs": {
+      "samples": [
+        "153",
+        0
+      ],
+      "vae": [
+        "4",
+        0
+      ]
+    },
+    "class_type": "VAEDecodeAudio",
+    "_meta": {
+      "title": "VAE解码（音频）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "162": {
+    "inputs": {
+      "trim_head_frames": -1,
+      "keep_frames": -1,
+      "color_match_mode": "linear_22f_mkl_lab",
+      "seam_frames": 22,
+      "strength_curve": "0.88",
+      "rife_bridge_mode": "off",
+      "bridge_max_frames": 4,
+      "color_deadzone_de": 1.5,
+      "global_lock_strength": 0.75,
+      "jump_spike_threshold": 1.65,
+      "images": [
+        "160",
+        0
+      ],
+      "audio": [
+        "161",
+        0
+      ],
+      "reference_clean_tail": [
+        "76",
+        26
+      ],
+      "shot_pipe": [
+        "76",
+        0
+      ]
+    },
+    "class_type": "ShotVaultSeamTrim",
+    "_meta": {
+      "title": "ShotVault Seam Trim (智能ΔE锁色/RIFE微桥)"
+    }
+  },
+  "174": {
+    "inputs": {
+      "fps": 24,
+      "bit_depth": 8,
+      "color_space": "sRGB",
+      "chroma_subsampling": "auto",
+      "codec": "h264",
+      "images": [
+        "211",
+        0
+      ],
+      "audio": [
+        "162",
+        1
+      ]
+    },
+    "class_type": "CreateVideo",
+    "_meta": {
+      "title": "创建视频",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "175": {
+    "inputs": {
+      "empty_cache": true,
+      "gc_collect": true,
+      "unload_all_models": false,
+      "any_input": [
+        "174",
+        0
+      ]
+    },
+    "class_type": "VRAM_Debug",
+    "_meta": {
+      "title": "VRAM Debug",
+      "cnr_id": "comfyui-kjnodes",
+      "ver": "70701d2a11d4797cf52733290ed0b6b5037148d9"
+    }
+  },
+  "177": {
+    "inputs": {
+      "f_string": "video/ShotVault_Demo_Project/segments/segment_{a:03d}",
+      "values.a": [
+        "76",
+        2
+      ]
+    },
+    "class_type": "StringFormat",
+    "_meta": {
+      "title": "格式化文本",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "178": {
+    "inputs": {
+      "f_string": "video/ShotVault_Demo_Project/progress/through_segment_{a:03d}",
+      "values.a": [
+        "76",
+        2
+      ]
+    },
+    "class_type": "StringFormat",
+    "_meta": {
+      "title": "格式化文本",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "181": {
+    "inputs": {
+      "auto_queue_next": false,
+      "crf": 18,
+      "codec": "h264",
+      "final_images": [
+        "211",
+        0
+      ],
+      "shot_pipe": [
+        "76",
+        0
+      ],
+      "final_audio": [
+        "162",
+        1
+      ],
+      "clean_images": [
+        "211",
+        0
+      ],
+      "sampled_latent": [
+        "153",
+        0
+      ]
+    },
+    "class_type": "ShotVaultSave",
+    "_meta": {
+      "title": "ShotVault Save (双轨隔离归档)"
+    }
+  },
+  "184": {
+    "inputs": {
+      "filename_prefix": [
+        "177",
+        0
+      ],
+      "format": "auto",
+      "format.codec": "auto",
+      "codec": "auto",
+      "video": [
+        "175",
+        0
+      ]
+    },
+    "class_type": "SaveVideo",
+    "_meta": {
+      "title": "保存视频",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "187": {
+    "inputs": {
+      "boolean": [
+        "77",
+        2
+      ],
+      "on_true": [
+        "75",
+        3
+      ],
+      "on_false": [
+        "184",
+        0
+      ]
+    },
+    "class_type": "easy ifElse",
+    "_meta": {
+      "title": "是否判断",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "188": {
+    "inputs": {
+      "mode": "rife",
+      "rife_bridge_frames": "5",
+      "rife_backend": "auto",
+      "preserve_duration": false,
+      "max_search_sec": 0.5,
+      "structure_threshold": 0.38,
+      "coverage_threshold": 0.08,
+      "release_seconds": 0.8,
+      "is_continuation": [
+        "76",
+        9
+      ],
+      "codec": "auto",
+      "enable_repair": false,
+      "retry_policy": "off",
+      "ui_lang": "zh",
+      "video_a": [
+        "187",
+        0
+      ],
+      "video_b": [
+        "184",
+        0
+      ],
+      "shot_pipe": [
+        "181",
+        2
+      ]
+    },
+    "class_type": "AchengFuzzPuppyClipMerge",
+    "_meta": {
+      "title": "Acheng FuzzPuppy Clip Merge · 视频无缝合并"
+    }
+  },
+  "189": {
+    "inputs": {
+      "boolean": [
+        "77",
+        2
+      ],
+      "on_true": [
+        "188",
+        0
+      ],
+      "on_false": [
+        "184",
+        0
+      ]
+    },
+    "class_type": "easy ifElse",
+    "_meta": {
+      "title": "是否判断",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "193": {
+    "inputs": {
+      "filename_prefix": [
+        "178",
+        0
+      ],
+      "format": "auto",
+      "format.codec": "auto",
+      "codec": "auto",
+      "video": [
+        "189",
+        0
+      ]
+    },
+    "class_type": "SaveVideo",
+    "_meta": {
+      "title": "保存视频",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "196": {
+    "inputs": {
+      "text": [
+        "78",
+        0
+      ]
+    },
+    "class_type": "ShowText|pysssss",
+    "_meta": {
+      "title": "Show Text 🐍",
+      "cnr_id": "comfyui-custom-scripts",
+      "ver": "609f3afaa74b2f88ef9ce8d939626065e3247469"
+    }
+  },
+  "200": {
+    "inputs": {
+      "flow": [
+        "75",
+        0
+      ],
+      "initial_value1": [
+        "181",
+        2
+      ],
+      "initial_value2": [
+        "193",
+        0
+      ],
+      "initial_value3": [
+        "196",
+        0
+      ],
+      "initial_value4": [
+        "214",
+        0
+      ]
+    },
+    "class_type": "easy forLoopEnd",
+    "_meta": {
+      "title": "For循环-结束",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "595e0738a9e3f8d0d9c4d875461b2d2c9e7559c7"
+    }
+  },
+  "201": {
+    "inputs": {
+      "project_name": "ShotVault_Demo_Project",
+      "stale_policy": "defer_until_complete",
+      "audio_source_policy": "auto_prefer_reference",
+      "audio_crossfade_ms": 15,
+      "post_mux_offset_ms": 0,
+      "prepend_seed_video": false,
+      "export_fcpxml": true,
+      "shot_pipe": [
+        "200",
+        0
+      ]
+    },
+    "class_type": "ShotVaultAssemble",
+    "_meta": {
+      "title": "ShotVault Assemble (单遍PCM总装)"
+    }
+  },
+  "207": {
+    "inputs": {
+      "filename_prefix": "video/ShotVault_Demo_Project/complete_run",
+      "format": "auto",
+      "format.codec": "auto",
+      "codec": "auto",
+      "video": [
+        "200",
+        1
+      ]
+    },
+    "class_type": "SaveVideo",
+    "_meta": {
+      "title": "保存视频",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "208": {
+    "inputs": {
+      "source": [
+        "200",
+        1
+      ]
+    },
+    "class_type": "PreviewAny",
+    "_meta": {
+      "title": "预览任意",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "209": {
+    "inputs": {
+      "text": [
+        "201",
+        2
+      ]
+    },
+    "class_type": "ShowText|pysssss",
+    "_meta": {
+      "title": "Show Text 🐍",
+      "cnr_id": "comfyui-custom-scripts",
+      "ver": "609f3afaa74b2f88ef9ce8d939626065e3247469"
+    }
+  },
+  "211": {
+    "inputs": {
+      "mode": "off",
+      "join_frame": 0,
+      "max_bridge_frames": 5,
+      "release_frames": 19,
+      "sensitivity_ratio": 1.65,
+      "protect_hard_cuts": true,
+      "repair_white_head": true,
+      "is_continuation": [
+        "76",
+        9
+      ],
+      "auto_bridge_backend": "rife",
+      "rife_checkpoint": "rife422lite_fp32.onnx",
+      "auto_align_color": true,
+      "images": [
+        "162",
+        0
+      ],
+      "previous_tail": [
+        "76",
+        26
+      ]
+    },
+    "class_type": "AchengSeamBridge",
+    "_meta": {
+      "title": "Acheng Seam Bridge · 图像接缝修复"
+    }
+  },
+  "214": {
+    "inputs": {
+      "text": [
+        "188",
+        1
+      ]
+    },
+    "class_type": "ShowText|pysssss",
+    "_meta": {
+      "title": "Show Text 🐍",
+      "cnr_id": "comfyui-custom-scripts",
+      "ver": "609f3afaa74b2f88ef9ce8d939626065e3247469"
+    }
+  },
+  "217": {
+    "inputs": {
+      "lora_name": "minimax H3\\dmad_minimax_h3_8step_full_critic_comfyui.safetensors",
+      "strength_model": 1,
+      "model": [
+        "48",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "291": {
+    "inputs": {
+      "lora_name": "minimax H3\\H3-Licon-VBVR-I2V-V2.safetensors",
+      "strength_model": 0.45,
+      "model": [
+        "57",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "292": {
+    "inputs": {
+      "lora_name": "minimax H3\\H3-Licon-VBVR-I2V-V2.safetensors",
+      "strength_model": 0.35,
+      "model": [
+        "66",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "295": {
+    "inputs": {
+      "lora_name": "minimax H3\\兔神lora\\H3_Fight_Flow_V2.safetensors",
+      "strength_model": 0.25,
+      "model": [
+        "52",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "296": {
+    "inputs": {
+      "lora_name": "minimax H3\\兔神lora\\H3_Fight_Flow_V2.safetensors",
+      "strength_model": 0.2,
+      "model": [
+        "62",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "297": {
+    "inputs": {
+      "lora_name": "minimax H3\\dmad_minimax_h3_8step_full_critic_comfyui.safetensors",
+      "strength_model": 1,
+      "model": [
+        "48",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "298": {
+    "inputs": {
+      "lora_name": "minimax H3\\minimax_h3_DMAD_4step_full_lora_avg_rank_39_bf16.safetensors",
+      "strength_model": 0.55,
+      "model": [
+        "48",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  },
+  "299": {
+    "inputs": {
+      "lora_name": "minimax H3\\minimax_h3_fl2v_turbo_4step_v1.2_768p_comfyui_resized_avg_rank_64_bf16.safetensors",
+      "strength_model": 0.75,
+      "model": [
+        "298",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.45.0"
+    }
+  }
+}

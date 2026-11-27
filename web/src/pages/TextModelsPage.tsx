@@ -5,6 +5,7 @@ import {
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { api, type TextChannel } from "../api";
+import { sortableColumn, sortRows, sortStateFrom, type SortState } from "../lib/table-sort";
 
 /** 思考等级：空 = 不干预（不发 reasoning_effort），off = 关闭思考模式 */
 const EFFORT_OPTIONS = [
@@ -196,6 +197,7 @@ function ModelReasoningPanel({
 export function TextModelsPage() {
     const { message } = AntApp.useApp();
     const [channels, setChannels] = useState<TextChannel[]>([]);
+    const [sort, setSort] = useState<SortState>(null);
     const [loading, setLoading] = useState(false);
     const [editing, setEditing] = useState<TextChannel | null>(null);
     const [modalOpen, setModalOpen] = useState(false);
@@ -203,6 +205,11 @@ export function TextModelsPage() {
     const [busyId, setBusyId] = useState("");
     const [form] = Form.useForm<FormValues>();
     const watchedModels = Form.useWatch("models", form) as string[] | undefined;
+    // 「暴露的模型」按数量排：行里存的是数组，比较时换成 models.length。
+    const rows = useMemo(
+        () => sortRows(channels, sort, (row, key) => (key === "models" ? (row.models ?? []).length : (row as unknown as Record<string, unknown>)[key])),
+        [channels, sort],
+    );
     // 候选 = 上游拉到的 ∪ 当前已选（手填的也要能看见）
     const candidateOptions = editing
         ? Array.from(new Set([...(editing.availableModels ?? []), ...(editing.models ?? []), ...(watchedModels ?? [])])).sort()
@@ -314,6 +321,7 @@ export function TextModelsPage() {
             title: "名称",
             dataIndex: "name",
             width: 150,
+            ...sortableColumn("name", sort),
             render: (value: string, row) => (
                 <Space direction="vertical" size={0}>
                     <Typography.Text strong>{value}</Typography.Text>
@@ -325,11 +333,13 @@ export function TextModelsPage() {
             title: "上游地址",
             dataIndex: "baseUrl",
             width: 240,
+            ...sortableColumn("baseUrl", sort),
             render: (value: string) => <Typography.Text code style={{ fontSize: 12 }}>{value}</Typography.Text>,
         },
         {
             title: "暴露的模型",
             dataIndex: "models",
+            ...sortableColumn("models", sort),
             render: (models: string[], row) => (
                 <Space direction="vertical" size={2}>
                     {models.length
@@ -347,6 +357,7 @@ export function TextModelsPage() {
             title: "启用",
             dataIndex: "enabled",
             width: 70,
+            ...sortableColumn("enabled", sort),
             render: (value: boolean, row) => <Switch size="small" checked={value} onChange={(next) => toggle(row, next)} />,
         },
         {
@@ -407,7 +418,8 @@ export function TextModelsPage() {
                         rowKey="id"
                         loading={loading}
                         columns={columns}
-                        dataSource={channels}
+                        dataSource={rows}
+                        onChange={(_page, _filters, sorter) => setSort(sortStateFrom(sorter, null))}
                         pagination={false}
                         scroll={{ x: "max-content" }}
                     />

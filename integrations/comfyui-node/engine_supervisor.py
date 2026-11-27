@@ -72,6 +72,8 @@ class EngineSupervisor:
         self.process: subprocess.Popen[bytes] | None = None
         self.owned = False
         self.restarts = 0
+        self.fast_fails = 0
+        self._spawned_at = 0.0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -89,6 +91,16 @@ class EngineSupervisor:
         self._thread.start()
 
     def _spawn(self) -> None:
+        # 别和别的拉起方抢：8300 可能已经被健康实例占着，或者另一个实例正在启动
+        # （引擎冷启动要几十秒，这期间 /health 还不通、端口却已经 bind）。
+        # 抢输了就是 EADDRINUSE 秒退，再被 _watch 重拉，一次故障刷出五条重启日志。
+        if _healthy(self.port):
+            _log(f"端口 {self.port} 上已有健康引擎，放弃本次拉起")
+            self.owned = False
+            return
+        if _port_open(self.port):
+            _log(f"端口 {self.port} 已被占用（另一实例可能正在启动），放弃本次拉起")
+            return
         entry = os.path.join(self.engine_home, "dist", "cli", "serve.js")
         if not os.path.exists(entry):
             _log(f"找不到引擎入口 {entry}，先在该目录跑 npm run build")
@@ -114,6 +126,7 @@ class EngineSupervisor:
             creationflags=creationflags,
         )
         self.owned = True
+        self._spawned_at = time.time()
         _log(f"已拉起引擎 pid={self.process.pid} port={self.port}（日志：{_log_path().replace('.log', '-stdout.log')}）")
 
     def _watch(self) -> None:
@@ -126,6 +139,25 @@ class EngineSupervisor:
             code = self.process.returncode
             if self.restarts >= MAX_RESTARTS:
                 _log(f"引擎已连续退出 {self.restarts} 次（最后一次 code={code}），不再自动重启")
+                self.owned = False
+                continue
+            # 重启前先复检：退出原因很可能是端口已被别人抢走。
+            # 不复检就会照着 EADDRINUSE 连撞 MAX_RESTARTS 次，日志里全是无意义的重启。
+            if _healthy(self.port):
+                _log(f"引擎退出 code={code}，但 {self.port} 上已有健康引擎（别的拉起方），让位不再重启")
+                self.owned = False
+                self.restarts = 0
+                continue
+            if _port_open(self.port):
+                _log(f"引擎退出 code={code}，端口 {self.port} 已被占用（疑似端口冲突），停止自愈")
+                self.owned = False
+                continue
+            # 拉起十几秒就退，基本是端口冲突或启动期报错；连挂两次就停手，
+            # 别把 MAX_RESTARTS 全耗在同一种必然失败的尝试上。
+            lifetime = time.time() - self._spawned_at if self._spawned_at else 0
+            self.fast_fails = self.fast_fails + 1 if lifetime < 20 else 0
+            if self.fast_fails >= 2:
+                _log(f"引擎拉起后 {lifetime:.0f}s 即退出（code={code}），连续 {self.fast_fails} 次，停止自动重启；多半是端口被占或启动失败，请查 {_log_path().replace('.log', '-stdout.log')}")
                 self.owned = False
                 continue
             self.restarts += 1

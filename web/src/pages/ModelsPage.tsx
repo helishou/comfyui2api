@@ -22,6 +22,7 @@ import { CopyOutlined, DeleteOutlined, EditOutlined, MoreOutlined, PlusOutlined,
 
 import { api, mediaUrl, type EngineModel, type GenerationLog, type InputScenario, type ModelCapability } from "../api";
 import { findModelCover } from "../lib/model-cover";
+import { sortRows, sortStateFrom, sortableColumn, type SortState } from "../lib/table-sort";
 
 const CAPS: Array<{ value: "all" | ModelCapability; label: string }> = [
     { value: "all", label: "全部" },
@@ -56,6 +57,18 @@ function shortName(name: string): string {
     return name.replace(/^custom\//, "").replace(/\.json$/i, "");
 }
 
+/** 排序取值：能力按列里显示的中文文案（含 driver 推断的兜底），暴露按布尔转数字。 */
+function modelSortValue(row: EngineModel, key: string): unknown {
+    switch (key) {
+        case "capability": {
+            const meta = CAP_META[(row.capability_resolved ?? row.capability ?? "workflow") as ModelCapability];
+            return meta?.label ?? "";
+        }
+        case "exposed": return row.exposed ? 1 : 0;
+        default: return (row as unknown as Record<string, unknown>)[key];
+    }
+}
+
 /**
  * 模型视图：模型是独立记录 —— 多个模型可共用同一工作流，一个模型也可按输入场景
  * （纯文本 / 单图 / 多图）分派到不同工作流。
@@ -67,6 +80,7 @@ export function ModelsPage() {
     const [loading, setLoading] = useState(false);
     const [cap, setCap] = useState<"all" | ModelCapability>("all");
     const [keyword, setKeyword] = useState("");
+    const [sort, setSort] = useState<SortState>(null);
     const [opened, setOpened] = useState<EngineModel | null>(null);
     const [creating, setCreating] = useState(false);
     const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
@@ -175,6 +189,8 @@ export function ModelsPage() {
         });
     }, [rows, cap, keyword]);
 
+    const sortedRows = useMemo(() => sortRows(visible, sort, modelSortValue), [visible, sort]);
+
     const counts = useMemo(() => {
         const result: Record<string, number> = { all: rows.length };
         for (const row of rows) {
@@ -259,7 +275,8 @@ export function ModelsPage() {
                         onChange: (keys) => setSelectedKeys(keys as string[]),
                     }}
                     loading={loading}
-                    dataSource={visible}
+                    dataSource={sortedRows}
+                    onChange={(_pagination, _filters, sorter) => setSort(sortStateFrom(sorter, null))}
                     tableLayout="auto"
                     scroll={{ x: "max-content" }}
                     pagination={{ pageSize: 20, hideOnSinglePage: true, showSizeChanger: false }}
@@ -275,6 +292,7 @@ export function ModelsPage() {
                             dataIndex: "name",
                             width: 380,
                             ellipsis: true,
+                            ...sortableColumn("name", sort),
                             render: (_, row) => (
                                 <div className="model-cell">
                                     <Tooltip title={row.name} mouseEnterDelay={0.4}>
@@ -302,6 +320,7 @@ export function ModelsPage() {
                         {
                             title: "能力",
                             width: 88,
+                            ...sortableColumn("capability", sort),
                             render: (_, row) => {
                                 const key = (row.capability_resolved ?? row.capability ?? "workflow") as ModelCapability;
                                 return <span className={`cap-chip cap-${key}`}>{CAP_META[key].label}</span>;
@@ -425,6 +444,7 @@ export function ModelsPage() {
                         {
                             title: "暴露",
                             width: 74,
+                            ...sortableColumn("exposed", sort),
                             render: (_, row) => (
                                 <span onClick={(event) => event.stopPropagation()}>
                                     <Tooltip title={row.exposed ? "出现在 /v1/models，调用方能用" : "已隐藏，调用方看不到"} mouseEnterDelay={0.3}>

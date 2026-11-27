@@ -201,12 +201,12 @@
   "mediaInputs": {},
   "miniCards": {},
   "llm": {
-    "enabled": true,
-    "model": "opencode-go::deepseek-v4.1-flash",
+    "enabled": false,
+    "model": "opencode-go::hy4-flash-free",
     "promptFormat": "ref2va",
     "maxOutputTokens": 6000,
     "timeoutMs": 60000,
-    "reasoningEffort": "off"
+    "reasoningEffort": "high"
   },
   "outputNodes": [
     "nf_output"

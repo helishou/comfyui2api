@@ -1,24 +1,35 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { PrefTable } from "../components/PrefTable";
 import { App as AntApp, Button, Input, Popconfirm, Space, Switch, Table, Tag, Typography } from "antd";
 import { ApiOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
 
 import { api, type ComfyInstance } from "../api";
+import { sortableColumn, sortRows, sortStateFrom, type SortState } from "../lib/table-sort";
 
 export function InstancesPage() {
     const { message } = AntApp.useApp();
-    const [rows, setRows] = useState<ComfyInstance[]>([]);
+    const [rawRows, setRawRows] = useState<ComfyInstance[]>([]);
+    const [sort, setSort] = useState<SortState>(null);
     const [comfyUrl, setComfyUrl] = useState("");
     const [loading, setLoading] = useState(false);
     const [probe, setProbe] = useState(true);
     const [draft, setDraft] = useState({ url: "", root: "" });
+
+    // 「状态」列没有 dataIndex：未探测沉底，在线排后、离线排前（升序）。
+    const rows = useMemo(
+        () => sortRows(rawRows, sort, (row, key) => {
+            if (key === "status") return row.ready === undefined ? null : row.ready ? 1 : 0;
+            return (row as unknown as Record<string, unknown>)[key];
+        }),
+        [rawRows, sort],
+    );
 
     const load = useCallback(
         (withProbe = probe) => {
             setLoading(true);
             api.instances(withProbe)
                 .then((value) => {
-                    setRows(value.data);
+                    setRawRows(value.data);
                     setComfyUrl(value.comfyUrl);
                 })
                 .catch((error: Error) => message.error(error.message))
@@ -71,14 +82,16 @@ export function InstancesPage() {
                 rowKey="url"
                 loading={loading}
                 dataSource={rows}
+                onChange={(_page, _filters, sorter) => setSort(sortStateFrom(sorter, null))}
                 pagination={false}
                 scroll={{ x: "max-content" }}
                 columns={[
-                    { title: "地址", dataIndex: "url", render: (url: string) => <Typography.Text code>{url}</Typography.Text> },
+                    { title: "地址", dataIndex: "url", ...sortableColumn("url", sort), render: (url: string) => <Typography.Text code>{url}</Typography.Text> },
                     {
                         title: "本机根目录",
                         dataIndex: "root",
                         width: 280,
+                        ...sortableColumn("root", sort),
                         render: (root: string | null, row) => (
                             <Input
                                 size="small"
@@ -98,6 +111,7 @@ export function InstancesPage() {
                     {
                         title: "状态",
                         width: 200,
+                        ...sortableColumn("status", sort),
                         render: (_, row) =>
                             row.ready === undefined ? (
                                 <Typography.Text type="secondary">未探测</Typography.Text>

@@ -389,6 +389,8 @@ export type GenerationLog = {
     references?: Array<{ type?: string; name?: string; file?: string; storageKey?: string; url?: string }>;
     outputs?: Array<{ url: string; mimeType?: string; storageKey?: string; name?: string }>;
     params?: Record<string, unknown>;
+    /** 按标准角色归一化的关键参数（尺寸 size / 时长 seconds / 步数 steps 等），服务端现算，历史日志也有。 */
+    standard?: Record<string, string>;
 };
 
 export const api = {

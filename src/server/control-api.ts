@@ -21,7 +21,7 @@ import { handleSettings } from "./settings-api.js";
 import { handleStyleRecipes } from "./style-recipes-api.js";
 import {
     buildOverall, buildParamOptions, buildRoutingStats, buildWorkflowStats, effectiveStatsMaxScan, PARAM_LABELS,
-    prepareStatLogs, type StatFilter,
+    prepareStatLogs, standardParamsOfLog, type StatFilter,
 } from "./log-stats.js";
 
 /**
@@ -501,6 +501,11 @@ async function handleLogs(engine: Engine, method: string, path: string, url: URL
         const get = (key: string) => url.searchParams.get(key) || undefined;
         const limit = Number(url.searchParams.get("limit") ?? 50);
         const offset = Number(url.searchParams.get("offset") ?? 0);
+        // 排序只放行白名单键；传别的值当作没传，回落到默认的时间倒序。
+        const sortKeys = ["createdAt", "durationMs", "status", "model", "platform", "workflow"] as const;
+        const sortRaw = get("sort");
+        const sort = sortKeys.find((key) => key === sortRaw);
+        const orderRaw = get("order");
         const filter = {
             platform: get("platform"),
             model: get("model"),
@@ -508,13 +513,28 @@ async function handleLogs(engine: Engine, method: string, path: string, url: URL
             from: get("from"),
             to: get("to"),
             q: get("q"),
+            sort,
+            order: orderRaw === "asc" ? ("asc" as const) : orderRaw === "desc" ? ("desc" as const) : undefined,
             limit: Number.isFinite(limit) ? limit : 50,
             offset: Number.isFinite(offset) ? offset : 0,
         };
         const data = engine.persistence.listGenerationLogs(filter);
         // total 让前端能做真正的分页，而不是只拉 100 条。
         const total = engine.persistence.countGenerationLogs({ ...filter, limit: undefined, offset: undefined });
-        return { status: 200, body: { object: "list", data, total, limit: filter.limit, offset: filter.offset } };
+        // 每条日志附带按标准角色归一化后的关键参数（尺寸/时长/步数/种子…），
+        // 复用统计层的能力：历史日志的 params.fields 只有字段 id→值，也能现算出来。
+        // 按 workflow 缓存字段解析，避免逐条重复 JSON.parse。
+        const fieldsCache = new Map<string, ReturnType<typeof workflowFieldsOf>>();
+        const enriched = data.map((log) => {
+            const wf = log.workflow || "";
+            let fields = fieldsCache.get(wf);
+            if (!fields) {
+                fields = workflowFieldsOf(engine, wf);
+                fieldsCache.set(wf, fields);
+            }
+            return { ...log, standard: standardParamsOfLog(log as never, fields) };
+        });
+        return { status: 200, body: { object: "list", data: enriched, total, limit: filter.limit, offset: filter.offset } };
     }
     if (path === "/api/logs/summary" && method === "GET") {
         // 运行历史按工作流聚合：一次生成留一条日志，和工作流页的"历史"同源。

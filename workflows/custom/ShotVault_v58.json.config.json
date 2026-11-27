@@ -1,0 +1,225 @@
+{
+  "title": "ShotVault v5.8 影视打戏无限流",
+  "backend": "",
+  "operation": "",
+  "description": "Acheng 琢影 H3 无限流 V2：六段式脚本驱动的影视级多镜头打戏/文戏，自动分镜、续接、合片。",
+  "fields": [
+    {
+      "id": "prompt",
+      "node": "20",
+      "input": "common_prompt",
+      "name": "脚本/提示词",
+      "type": "text",
+      "required": true,
+      "isPrompt": true,
+      "role": "prompt",
+      "default": ""
+    },
+    {
+      "id": "project_name",
+      "node": "20",
+      "input": "project_name",
+      "name": "项目名",
+      "type": "text",
+      "default": "ShotVault_ComfyUI2API"
+    },
+    {
+      "id": "aspect_ratio",
+      "node": "20",
+      "input": "aspect_ratio",
+      "name": "画幅",
+      "type": "dropdown",
+      "options": [
+        "16:9 (1344x768)",
+        "9:16 (768x1344)",
+        "2.39:1 (1536x640)",
+        "4:3 (1152x864)",
+        "3:4 (864x1152)",
+        "1:1 (1024x1024)"
+      ],
+      "default": "16:9 (1344x768)",
+      "role": "size_option"
+    },
+    {
+      "id": "megapixels",
+      "node": "20",
+      "input": "megapixels",
+      "name": "像素量",
+      "type": "number",
+      "role": "megapixels",
+      "default": 0.8,
+      "min": 0.25,
+      "max": 2.5,
+      "step": 0.05,
+      "derive": {
+        "from": [
+          "size"
+        ],
+        "expr": "round(size.width*size.height/1048576*100)/100"
+      }
+    },
+    {
+      "id": "fps",
+      "node": "20",
+      "input": "fps",
+      "name": "帧率",
+      "type": "number",
+      "default": 24
+    },
+    {
+      "id": "duration_sec",
+      "node": "20",
+      "input": "duration_sec",
+      "name": "每段时长(秒)",
+      "type": "number",
+      "role": "duration",
+      "default": 8,
+      "min": 0.5,
+      "max": 60,
+      "step": 0.5
+    },
+    {
+      "id": "reference_image_1",
+      "node": "20",
+      "input": "ref_image_1",
+      "name": "参考图片 1",
+      "type": "image",
+      "required": false,
+      "role": "input_image"
+    },
+    {
+      "id": "reference_image_2",
+      "node": "20",
+      "input": "ref_image_2",
+      "name": "参考图片 2",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_3",
+      "node": "20",
+      "input": "ref_image_3",
+      "name": "参考图片 3",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_4",
+      "node": "20",
+      "input": "ref_image_4",
+      "name": "参考图片 4",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_5",
+      "node": "20",
+      "input": "ref_image_5",
+      "name": "参考图片 5",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_6",
+      "node": "20",
+      "input": "ref_image_6",
+      "name": "参考图片 6",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_7",
+      "node": "20",
+      "input": "ref_image_7",
+      "name": "参考图片 7",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_8",
+      "node": "20",
+      "input": "ref_image_8",
+      "name": "参考图片 8",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_9",
+      "node": "20",
+      "input": "ref_image_9",
+      "name": "参考图片 9",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_video_1",
+      "node": "20",
+      "input": "ref_video_1",
+      "name": "参考视频 1",
+      "type": "video",
+      "required": false,
+      "role": "input_video",
+      "optionalWhenEmpty": true
+    },
+    {
+      "id": "reference_video_2",
+      "node": "20",
+      "input": "ref_video_2",
+      "name": "参考视频 2",
+      "type": "video",
+      "required": false,
+      "role": null,
+      "optionalWhenEmpty": true
+    },
+    {
+      "id": "reference_audio_1",
+      "node": "20",
+      "input": "ref_audio_1",
+      "name": "参考音频 1",
+      "type": "audio",
+      "required": false,
+      "role": "input_audio",
+      "optionalWhenEmpty": true
+    },
+    {
+      "id": "reference_audio_2",
+      "node": "20",
+      "input": "ref_audio_2",
+      "name": "参考音频 2",
+      "type": "audio",
+      "required": false,
+      "role": null,
+      "optionalWhenEmpty": true
+    },
+    {
+      "id": "wuxia_mode",
+      "node": "20",
+      "input": "wuxia_mode",
+      "name": "武戏模式(关=文戏)",
+      "type": "boolean",
+      "required": false,
+      "default": true
+    }
+  ],
+  "mediaInputs": {},
+  "miniCards": {},
+  "outputNodes": [
+    "181",
+    "184",
+    "207"
+  ],
+  "previewNodeId": "",
+  "durationTarget": {
+    "nodeId": "20",
+    "input": "duration_sec",
+    "unit": "seconds"
+  }
+}

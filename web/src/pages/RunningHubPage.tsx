@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { PrefTable } from "../components/PrefTable";
 import { App as AntApp, Alert, Button, Card, Input, InputNumber, Popconfirm, Select, Space, Switch, Table, Tag, Typography } from "antd";
 import { CloudUploadOutlined, ReloadOutlined, SyncOutlined } from "@ant-design/icons";
 
 import { api, type RunningHubConfigView, type RunningHubProfile, type RunningHubSession, type WorkflowSummary } from "../api";
 import { RunningHubFields } from "../components/RunningHubFields";
+import { sortableColumn, sortRows, sortStateFrom, type SortState } from "../lib/table-sort";
 
 const MASK = "********";
 
@@ -13,6 +14,7 @@ export function RunningHubPage() {
     const [config, setConfig] = useState<RunningHubConfigView | null>(null);
     const [session, setSession] = useState<RunningHubSession | null>(null);
     const [profiles, setProfiles] = useState<RunningHubProfile[]>([]);
+    const [sort, setSort] = useState<SortState>(null);
     const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
     const [target, setTarget] = useState<string>("");
     const [site, setSite] = useState<string>("default");
@@ -36,6 +38,12 @@ export function RunningHubPage() {
     }, [message]);
 
     useEffect(load, [load]);
+
+    // 「字段」列按 fields.length 排，其余列直接取字段值。
+    const rows = useMemo(
+        () => sortRows(profiles, sort, (row, key) => (key === "fields" ? (row.fields ?? []).length : (row as unknown as Record<string, unknown>)[key])),
+        [profiles, sort],
+    );
 
     const patch = (change: Partial<RunningHubConfigView>) => setConfig((current) => (current ? { ...current, ...change } : current));
 
@@ -234,7 +242,8 @@ export function RunningHubPage() {
                 <PrefTable<RunningHubProfile> tableKey="runninghubpage-1"
                     size="small"
                     rowKey="id"
-                    dataSource={profiles}
+                    dataSource={rows}
+                    onChange={(_page, _filters, sorter) => setSort(sortStateFrom(sorter, null))}
                     scroll={{ x: "max-content" }}
                     pagination={false}
                     expandable={{
@@ -242,10 +251,10 @@ export function RunningHubPage() {
                         rowExpandable: () => true,
                     }}
                     columns={[
-                        { title: "名称", dataIndex: "name", render: (name: string | undefined, row) => name || row.id },
-                        { title: "云端 ID", dataIndex: "workflowId", width: 220, render: (value: string | undefined) => <Typography.Text code>{value ?? "—"}</Typography.Text> },
-                        { title: "站点", dataIndex: "site", width: 90, render: (value: string | undefined) => value ?? "default" },
-                        { title: "字段", width: 90, render: (_, row) => `${(row.fields ?? []).length} 个` },
+                        { title: "名称", dataIndex: "name", ...sortableColumn("name", sort), render: (name: string | undefined, row) => name || row.id },
+                        { title: "云端 ID", dataIndex: "workflowId", width: 220, ...sortableColumn("workflowId", sort), render: (value: string | undefined) => <Typography.Text code>{value ?? "—"}</Typography.Text> },
+                        { title: "站点", dataIndex: "site", width: 90, ...sortableColumn("site", sort), render: (value: string | undefined) => value ?? "default" },
+                        { title: "字段", width: 90, ...sortableColumn("fields", sort), render: (_, row) => `${(row.fields ?? []).length} 个` },
                         {
                             title: "操作",
                             width: 220,

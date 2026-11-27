@@ -6,6 +6,7 @@ import { CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, ImportO
 import { Link } from "react-router-dom";
 
 import { api, type WorkflowSummary, type ModelCapability, type EngineModel } from "../api";
+import { sortRows, sortStateFrom, sortableColumn, type SortState } from "../lib/table-sort";
 
 type LocalFile = { instance: string; relativePath: string; name: string; bytes: number; modifiedAt: number; ui: boolean };
 
@@ -24,12 +25,23 @@ const CAP_META: Record<string, { color: string; label: string }> = {
     workflow: { color: "default", label: "其他" },
 };
 
+/** 排序取值：标题回退到文件名（列里显示的也是这个），运行位置回退到 local，类型按中文文案排。 */
+function librarySortValue(row: WorkflowSummary, key: string): unknown {
+    switch (key) {
+        case "title": return row.title || row.name;
+        case "capability": return CAP_META[row.capability ?? "workflow"]?.label ?? row.capability ?? "";
+        case "runTarget": return row.config?.runTarget ?? "local";
+        default: return (row as unknown as Record<string, unknown>)[key];
+    }
+}
+
 export function LibraryPage() {
     const { message } = AntApp.useApp();
     const [rows, setRows] = useState<WorkflowSummary[]>([]);
     const [models, setModels] = useState<EngineModel[]>([]);
     const [loading, setLoading] = useState(false);
     const [keyword, setKeyword] = useState("");
+    const [sort, setSort] = useState<SortState>(null);
     const [cap, setCap] = useState<"all" | ModelCapability>("all");
     const [selected, setSelected] = useState<string[]>([]);
     const [importOpen, setImportOpen] = useState(false);
@@ -102,6 +114,8 @@ export function LibraryPage() {
             return row.name.toLowerCase().includes(text) || (row.title ?? "").toLowerCase().includes(text);
         });
     }, [rows, keyword, cap]);
+
+    const sortedRows = useMemo(() => sortRows(filtered, sort, librarySortValue), [filtered, sort]);
 
     const capCounts = useMemo(() => {
         const result: Record<string, number> = { all: rows.length };
@@ -260,7 +274,8 @@ export function LibraryPage() {
                 size="small"
                 rowKey="name"
                 loading={loading}
-                dataSource={filtered}
+                dataSource={sortedRows}
+                onChange={(_pagination, _filters, sorter) => setSort(sortStateFrom(sorter, null))}
                 scroll={{ x: 1092 }}
                 tableLayout="fixed"
                 pagination={{ pageSize: 20, hideOnSinglePage: true }}
@@ -274,6 +289,7 @@ export function LibraryPage() {
                         dataIndex: "title",
                         width: 180,
                         ellipsis: true,
+                        ...sortableColumn("title", sort),
                         render: (title: string | undefined, row) => (
                             <Space size={6}>
                                 <Link to={`/w/${encodeURIComponent(row.name)}`}>{title || row.name}</Link>
@@ -285,13 +301,15 @@ export function LibraryPage() {
                         dataIndex: "name",
                         width: 300,
                         ellipsis: true,
+                        ...sortableColumn("name", sort),
                         render: (name: string) => <Typography.Text type="secondary" ellipsis={{ tooltip: name }} copyable={{ text: name }}>{name}</Typography.Text>,
                     },
-                    { title: "字段", dataIndex: "fieldCount", width: 80, render: (count: number | undefined) => (count === undefined ? "—" : `${count} 个`) },
+                    { title: "字段", dataIndex: "fieldCount", width: 80, ...sortableColumn("fieldCount", sort), render: (count: number | undefined) => (count === undefined ? "—" : `${count} 个`) },
                     {
                         title: "类型",
                         dataIndex: "capability",
                         width: 80,
+                        ...sortableColumn("capability", sort),
                         render: (value: string | undefined) => {
                             const meta = CAP_META[value ?? "workflow"] ?? CAP_META.workflow;
                             return <Tag color={meta.color}>{meta.label}</Tag>;
@@ -326,7 +344,7 @@ export function LibraryPage() {
                             );
                         },
                     },
-                    { title: "运行位置", width: 100, render: (_, row) => row.config?.runTarget ?? "local" },
+                    { title: "运行位置", width: 100, ...sortableColumn("runTarget", sort), render: (_, row) => row.config?.runTarget ?? "local" },
                     { title: "输出节点", width: 120, render: (_, row) => (row.config?.outputNodes?.length ? row.config.outputNodes.join(", ") : <Typography.Text type="secondary">叶子</Typography.Text>) },
                     {
                         title: "操作",

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { PrefTable } from "../components/PrefTable";
 import { Alert, App as AntApp, Button, Card, Empty, InputNumber, Space, Switch, Table, Tag, Tooltip, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { api, type DebugLogEntry, type DebugState } from "../api";
 import { formatLocalTime } from "../lib/local-time";
+import { sortableColumn, sortRows, sortStateFrom, type SortState } from "../lib/table-sort";
 
 const KIND_LABEL: Record<DebugLogEntry["kind"], string> = {
     image: "图片",
@@ -29,10 +30,16 @@ export function DebugPage() {
     const { message } = AntApp.useApp();
     const [state, setState] = useState<DebugState | null>(null);
     const [logPath, setLogPath] = useState("");
-    const [rows, setRows] = useState<DebugLogEntry[]>([]);
+    const [rawRows, setRawRows] = useState<DebugLogEntry[]>([]);
+    const [sort, setSort] = useState<SortState>(null);
     const [total, setTotal] = useState(0);
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
+
+    const rows = useMemo(
+        () => sortRows(rawRows, sort, (row, key) => (row as unknown as Record<string, unknown>)[key]),
+        [rawRows, sort],
+    );
 
     const refresh = useCallback(() => {
         setLoading(true);
@@ -40,7 +47,7 @@ export function DebugPage() {
             .then(([st, log]) => {
                 setState(st);
                 setLogPath(st.logPath);
-                setRows(log.data);
+                setRawRows(log.data);
                 setTotal(log.total);
             })
             .catch((error: Error) => message.error(error.message))
@@ -71,12 +78,14 @@ export function DebugPage() {
             title: "时间",
             dataIndex: "at",
             width: 150,
+            ...sortableColumn("at", sort),
             render: (value: string) => <Typography.Text style={{ fontSize: 12 }}>{formatLocalTime(value)}</Typography.Text>,
         },
         {
             title: "类型",
             dataIndex: "kind",
             width: 74,
+            ...sortableColumn("kind", sort),
             render: (kind: DebugLogEntry["kind"]) => <Tag color={KIND_COLOR[kind]}>{KIND_LABEL[kind] ?? kind}</Tag>,
         },
         {
@@ -187,6 +196,7 @@ export function DebugPage() {
                         rowKey={(row) => `${row.at}-${row.path}-${row.taskId ?? ""}-${row.bytes}`}
                         columns={columns}
                         dataSource={rows}
+                        onChange={(_page, _filters, sorter) => setSort(sortStateFrom(sorter, null))}
                         loading={loading}
                         pagination={{ pageSize: 20, size: "small", showSizeChanger: false }}
                         scroll={{ x: "max-content" }}

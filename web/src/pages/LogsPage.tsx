@@ -25,8 +25,16 @@ import { api, mediaUrl, type GenerationLog, type LogSummary } from "../api";
 import { formatLocalTime } from "../lib/local-time";
 import { PromptBlock } from "../lib/prompt-display";
 import { formatDuration } from "../lib/format-duration";
+import { sortRows, sortStateFrom, sortableColumn, type SortState } from "../lib/table-sort";
 
 const STATUS = ["success", "failed", "cancelled", "running", "queued"] as const;
+
+/** 标准参数 key → 中文名，与后端 log-stats.PARAM_LABELS 一致（单一协议，前端只负责显示）。 */
+const STANDARD_LABEL: Record<string, string> = {
+    size: "尺寸", seed: "随机种子", steps: "步数", cfg: "CFG", guidance: "引导强度",
+    fps: "帧率", frames: "帧数", seconds: "时长", speed: "语速", quality: "质量",
+    style: "风格", language: "语言", voice: "音色",
+};
 
 const STATUS_LABEL: Record<string, string> = {
     success: "成功",
@@ -45,6 +53,9 @@ const STATUS_COLOR: Record<string, string> = {
 };
 
 type Filter = { status?: string; model?: string; platform?: string; q?: string; from?: string; to?: string };
+
+/** 明细默认时间倒序，与后端默认 ORDER BY 一致：列头一开始就显示这个状态，不至于「排了但没提示」。 */
+const DEFAULT_LOG_SORT: SortState = { key: "createdAt", order: "descend" };
 
 /** 参数区只留运行字段：解析报告与耗时已有独立区块，长提示词截断避免整屏重复。 */
 function compactParams(params?: Record<string, unknown>) {
@@ -167,6 +178,10 @@ export function LogsPage() {
     const [summary, setSummary] = useState<LogSummary[]>([]);
     const [paging, setPaging] = useState({ page: 1, size: 20 });
     const [auto, setAuto] = useState(false);
+    // 明细是服务端分页：只在当前页排序会给出跨页错误的顺序，所以排序交给后端。
+    const [sort, setSort] = useState<SortState>(DEFAULT_LOG_SORT);
+    // 汇总表由后端一次给全量，本地排序即可。
+    const [summarySort, setSummarySort] = useState<SortState>(null);
 
     // 前置解析报告与耗时拆分由执行器写进日志 params（老日志没有这两块，自动隐藏）
     const llmReport = (opened?.params?.llm ?? null) as Record<string, unknown> | null;
@@ -184,13 +199,24 @@ export function LogsPage() {
         model?: string;
     } | null;
 
+    const sortParam = useMemo<Record<string, string | undefined>>(
+        () => (sort ? { sort: sort.key, order: sort.order === "descend" ? "desc" : "asc" } : {}),
+        [sort],
+    );
+
     const query = useMemo<Record<string, string | number | undefined>>(
         () => ({
             ...filter,
+            ...sortParam,
             limit: paging.size,
             offset: (paging.page - 1) * paging.size,
         }),
-        [filter, paging],
+        [filter, paging, sortParam],
+    );
+
+    const summaryRows = useMemo(
+        () => sortRows(summary, summarySort, (row, key) => (row as unknown as Record<string, unknown>)[key]),
+        [summary, summarySort],
     );
 
     const load = useCallback(() => {
@@ -241,7 +267,7 @@ export function LogsPage() {
         let payload = selected.length ? rows.filter((row) => selected.includes(row.id)) : rows;
         if (all) {
             try {
-                const value = await api.logs({ ...filter, limit: 1000, offset: 0 });
+                const value = await api.logs({ ...filter, ...sortParam, limit: 1000, offset: 0 });
                 payload = value.data;
             } catch (error) {
                 message.error((error as Error).message);
@@ -446,11 +472,15 @@ export function LogsPage() {
                         showTotal: (value) => `共 ${value} 条`,
                         onChange: (page, size) => setPaging({ page, size }),
                     }}
+                    onChange={(_pagination, _filters, sorter) => {
+                        setSort(sortStateFrom(sorter, DEFAULT_LOG_SORT));
+                        setPaging((p) => ({ ...p, page: 1 }));
+                    }}
                     columns={[
                         {
                             title: "时间",
                             dataIndex: "createdAt",
-                            width: 165,
+                            width: 165, ...sortableColumn("createdAt", sort),
                             render: (value: string) => (
                                 <Tooltip title={value}>
                                     <Typography.Text type="secondary" style={{ fontVariantNumeric: "tabular-nums" }}>
@@ -462,7 +492,7 @@ export function LogsPage() {
                         {
                             title: "状态",
                             dataIndex: "status",
-                            width: 100,
+                            width: 100, ...sortableColumn("status", sort),
                             render: (status: string, row) => {
                                 const tag = <Tag color={STATUS_COLOR[status] ?? "blue"}>{STATUS_LABEL[status] ?? status}</Tag>;
                                 return status === "failed" && row.error ? (
@@ -475,7 +505,7 @@ export function LogsPage() {
                         {
                             title: "工作流 / 模型",
                             dataIndex: "model",
-                            width: 210,
+                            width: 210, ...sortableColumn("model", sort),
                             render: (value: string | null, row) => {
                                 const workflow = row.workflow ?? null;
                                 const shortWorkflow = workflow
@@ -501,7 +531,7 @@ export function LogsPage() {
                                 );
                             },
                         },
-                        { title: "平台", dataIndex: "platform", width: 100, render: (value: string) => <Tag bordered={false}>{value}</Tag> },
+                        { title: "平台", dataIndex: "platform", width: 100, ...sortableColumn("platform", sort), render: (value: string) => <Tag bordered={false}>{value}</Tag> },
                         {
                             title: "提示词",
                             dataIndex: "prompt",
@@ -535,7 +565,7 @@ export function LogsPage() {
                             ? [{
                                   title: "耗时",
                                   dataIndex: "durationMs" as const,
-                                  width: 100,
+                                  width: 100, ...sortableColumn("durationMs", sort),
                                   render: (value?: number) => <Typography.Text type="secondary">{formatDuration(value)}</Typography.Text>,
                               }]
                             : []),
@@ -554,10 +584,11 @@ export function LogsPage() {
                 <PrefTable<LogSummary> tableKey="logspage-2"
                     size="middle"
                     rowKey="workflow"
-                    dataSource={summary}
+                    dataSource={summaryRows}
                     scroll={{ x: "max-content" }}
                     locale={{ emptyText: <Empty description="还没有运行记录" image={Empty.PRESENTED_IMAGE_SIMPLE} /> }}
                     pagination={{ pageSize: 20, hideOnSinglePage: true }}
+                    onChange={(_pagination, _filters, sorter) => setSummarySort(sortStateFrom(sorter, null))}
                     onRow={(row) => ({
                         style: { cursor: "pointer" },
                         onClick: () => {
@@ -569,18 +600,18 @@ export function LogsPage() {
                     columns={[
                         {
                             title: "工作流",
-                            dataIndex: "workflow",
+                            dataIndex: "workflow", ...sortableColumn("workflow", summarySort),
                             render: (value: string) =>
                                 value === "(未命名)" ? <Typography.Text type="secondary">未命名</Typography.Text> : <span className="mono-inline">{value}</span>,
                         },
-                        { title: "运行次数", dataIndex: "total", width: 100, sorter: (a, b) => a.total - b.total },
-                        { title: "成功", dataIndex: "succeeded", width: 80, render: (value: number) => <Typography.Text type="success">{value}</Typography.Text> },
-                        { title: "失败", dataIndex: "failed", width: 80, render: (value: number) => (value ? <Typography.Text type="danger">{value}</Typography.Text> : 0) },
-                        { title: "进行中", dataIndex: "running", width: 90 },
+                        { title: "运行次数", dataIndex: "total", width: 100, ...sortableColumn("total", summarySort) },
+                        { title: "成功", dataIndex: "succeeded", width: 80, ...sortableColumn("succeeded", summarySort), render: (value: number) => <Typography.Text type="success">{value}</Typography.Text> },
+                        { title: "失败", dataIndex: "failed", width: 80, ...sortableColumn("failed", summarySort), render: (value: number) => (value ? <Typography.Text type="danger">{value}</Typography.Text> : 0) },
+                        { title: "进行中", dataIndex: "running", width: 90, ...sortableColumn("running", summarySort) },
                         {
                             title: "最近一次",
                             dataIndex: "lastAt",
-                            width: 220,
+                            width: 220, ...sortableColumn("lastAt", summarySort),
                             render: (value: string, row) => (
                                 <Space size={6}>
                                     <Typography.Text type="secondary">{formatLocalTime(value)}</Typography.Text>
@@ -708,18 +739,42 @@ export function LogsPage() {
                         ) : null}
 
                         <div>
-                            <Typography.Text type="secondary">参数</Typography.Text>
-                            <pre className="engine-json" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 220, overflow: "auto" }}>
-                                {JSON.stringify(compactParams(opened.params), null, 2)}
-                            </pre>
-                            {llmReport || timing ? (
-                                <details style={{ marginTop: 6 }}>
-                                    <summary style={{ cursor: "pointer" }}>完整原始参数（含解析报告）</summary>
+                            <Typography.Text type="secondary">关键参数</Typography.Text>
+                            {(() => {
+                                const standard = opened.standard ?? {};
+                                const entries = Object.entries(standard)
+                                    .filter(([, value]) => value !== undefined && value !== "")
+                                    // 尺寸/时长/帧数等视觉参数排前，其余按协议顺序
+                                    .sort(([a], [b]) => {
+                                        const rank = (k: string) => ["size", "seconds", "fps", "frames", "steps", "seed"].indexOf(k);
+                                        return (rank(a) < 0 ? 99 : rank(a)) - (rank(b) < 0 ? 99 : rank(b));
+                                    });
+                                if (!entries.length) return (
+                                    <Typography.Paragraph type="secondary" style={{ marginTop: 4, marginBottom: 0 }}>
+                                        该工作流未暴露标准参数（尺寸/时长等写入了生成字段，见下方原始参数）
+                                    </Typography.Paragraph>
+                                );
+                                return (
+                                    <Space wrap size={6} style={{ marginTop: 4 }}>
+                                        {entries.map(([key, value]) => (
+                                            <Tag key={key} bordered={false} color={key === "size" || key === "seconds" ? "blue" : undefined}>
+                                                {STANDARD_LABEL[key] ?? key}：{value}
+                                            </Tag>
+                                        ))}
+                                    </Space>
+                                );
+                            })()}
+                            <details style={{ marginTop: 6 }}>
+                                <summary style={{ cursor: "pointer" }}>原始参数（含生成字段）</summary>
+                                <pre className="engine-json" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 220, overflow: "auto" }}>
+                                    {JSON.stringify(compactParams(opened.params), null, 2)}
+                                </pre>
+                                {(llmReport || timing) ? (
                                     <pre className="engine-json" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 260, overflow: "auto" }}>
                                         {JSON.stringify(opened.params ?? {}, null, 2)}
                                     </pre>
-                                </details>
-                            ) : null}
+                                ) : null}
+                            </details>
                         </div>
                     </Space>
                 ) : null}

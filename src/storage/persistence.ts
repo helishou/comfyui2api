@@ -164,7 +164,7 @@ export function createEnginePersistence(db: EngineDatabase): EnginePersistence {
         listGenerationLogs(filter: GenerationLogFilter = {}) {
             const { where, args } = generationLogWhere(filter);
             args.push(filter.limit ?? 100, filter.offset ?? 0);
-            return (db.prepare(`SELECT * FROM generation_logs ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
+            return (db.prepare(`SELECT * FROM generation_logs ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ${generationLogOrder(filter)} LIMIT ? OFFSET ?`)
                 .all(...(args as never[])) as LogRow[]).map(toLog);
         },
 
@@ -176,6 +176,34 @@ export function createEnginePersistence(db: EngineDatabase): EnginePersistence {
         },
 
     };
+}
+
+/**
+ * 排序列白名单：调用方只传语义键（createdAt / durationMs / …），SQL 片段在这里写死。
+ * 不加这层、把列名拼进 SQL 就等于开一个注入面；也不接受任意列名（如 prompt 全文）。
+ */
+const GENERATION_LOG_ORDER: Record<string, string> = {
+    createdAt: "created_at",
+    durationMs: "duration_ms",
+    status: "status",
+    platform: "platform",
+    // 日志的「工作流 / 模型」列显示的是 model ?? workflow，排序也按同一个显示值拍平，
+    // 否则纯 workflow 类型的日志（model 为空）会被整批甩到末尾。
+    model: "COALESCE(NULLIF(model, ''), workflow, '')",
+    workflow: "COALESCE(NULLIF(workflow, ''), model, '')",
+};
+
+/** 默认仍是时间倒序；空值一律沉底，与前端列头排序的规则一致（SQLite 里 NULL 是最小值，升序会冒到最前）。 */
+function generationLogOrder(filter: GenerationLogFilter): string {
+    const column = filter.sort ? GENERATION_LOG_ORDER[filter.sort] : undefined;
+    if (!column) return "ORDER BY created_at DESC";
+    const dir = filter.order === "asc" ? "ASC" : "DESC";
+    // 时长列把 0 也算空值：日志只在跑成功时计时，0 表示「没有有效时长」，
+    // 前端 formatDuration(0) 同样显示 —，两边口径一致才不会出现「— 排在最快」的观感。
+    const empty = filter.sort === "durationMs"
+        ? `(${column} IS NULL OR ${column} = 0)`
+        : `(${column} IS NULL OR ${column} = '')`;
+    return `ORDER BY ${empty} ASC, ${column} ${dir}, created_at DESC`;
 }
 
 /** 生成日志的公共 WHERE 构造：列表与计数共用，避免两处条件漂移。 */

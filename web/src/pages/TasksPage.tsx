@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { PrefTable } from "../components/PrefTable";
 import { App as AntApp, Button, Progress, Space, Table, Tag, Tooltip, Typography } from "antd";
 import { CopyOutlined, ReloadOutlined } from "@ant-design/icons";
 
 import { api, mediaUrl, type TaskSummary } from "../api";
+import { sortableColumn, sortRows, sortStateFrom, type SortState } from "../lib/table-sort";
 
 const STATUS_LABEL: Record<string, string> = {
     succeeded: "成功",
@@ -22,13 +23,19 @@ const STATUS_COLOR: Record<string, string> = {
 
 export function TasksPage() {
     const { message } = AntApp.useApp();
-    const [rows, setRows] = useState<TaskSummary[]>([]);
+    const [rawRows, setRawRows] = useState<TaskSummary[]>([]);
+    const [sort, setSort] = useState<SortState>(null);
     const [loading, setLoading] = useState(false);
+
+    const rows = useMemo(
+        () => sortRows(rawRows, sort, (row, key) => (row as unknown as Record<string, unknown>)[key]),
+        [rawRows, sort],
+    );
 
     const load = useCallback(() => {
         setLoading(true);
         api.tasks(50)
-            .then((value) => setRows(value.data))
+            .then((value) => setRawRows(value.data))
             .catch((error: Error) => message.error(error.message))
             .finally(() => setLoading(false));
     }, [message]);
@@ -71,6 +78,7 @@ export function TasksPage() {
                 rowKey="id"
                 loading={loading}
                 dataSource={rows}
+                onChange={(_page, _filters, sorter) => setSort(sortStateFrom(sorter, null))}
                 scroll={{ x: 1110 }}
                 tableLayout="fixed"
                 pagination={{ pageSize: 20, hideOnSinglePage: true }}
@@ -79,6 +87,7 @@ export function TasksPage() {
                         title: "任务",
                         dataIndex: "id",
                         width: 120,
+                        ...sortableColumn("id", sort),
                         render: (id: string) => (
                             <Tooltip title={<span style={{ whiteSpace: "pre-wrap" }}>{id}</span>}>
                                 <Typography.Text copyable={{ text: id, icon: <CopyOutlined />, tooltips: false }} style={{ fontSize: 11 }}>
@@ -92,6 +101,7 @@ export function TasksPage() {
                         dataIndex: "model",
                         width: 230,
                         ellipsis: true,
+                        ...sortableColumn("model", sort),
                         // 显示去掉 custom/ 前缀与 .json 后缀的短名：列表里 80% 的宽度都在重复这两个片段，
                         // 长名反而被挤到只剩十几个字。完整路径放 Tooltip，需要时还能看到。
                         render: (model: string | null | undefined) => {
@@ -104,11 +114,12 @@ export function TasksPage() {
                         title: "状态",
                         dataIndex: "status",
                         width: 110,
+                        ...sortableColumn("status", sort),
                         render: (status: string) => (
                             <Tag color={STATUS_COLOR[status] ?? "blue"}>{STATUS_LABEL[status] ?? status}</Tag>
                         ),
                     },
-                    { title: "进度", width: 140, render: (_, row) => <Progress percent={Math.round((row.progress ?? 0) * 100)} size="small" /> },
+                    { title: "进度", width: 140, ...sortableColumn("progress", sort), render: (_, row) => <Progress percent={Math.round((row.progress ?? 0) * 100)} size="small" /> },
                     {
                         title: "错误",
                         dataIndex: "error",

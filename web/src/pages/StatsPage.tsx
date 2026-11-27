@@ -10,6 +10,7 @@ import { api, type RoutingModelRow, type RoutingStatsResponse, type WorkflowStat
 import { PrefTable } from "../components/PrefTable";
 import { formatDuration } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
+import { sortRows, sortStateFrom, sortableColumn, type SortState } from "../lib/table-sort";
 
 const { RangePicker } = DatePicker;
 
@@ -21,11 +22,9 @@ const STATUS_OPTIONS = [
     { value: "queued", label: "排队中" },
 ];
 
-const SORT_OPTIONS = [
-    { value: "avg", label: "平均时长（慢→快）" },
-    { value: "count", label: "运行次数" },
-    { value: "recent", label: "最近运行" },
-];
+/** 默认口径与原「排序方式」默认值一致：平均耗时慢的在前，没有有效时长的沉底。 */
+const DEFAULT_SORT: SortState = { key: "avgMs", order: "descend" };
+const DEFAULT_MODEL_SORT: SortState = { key: "total", order: "descend" };
 
 type Filters = {
     range: [Dayjs, Dayjs] | null;
@@ -35,10 +34,9 @@ type Filters = {
     q?: string;
     paramKey?: string;
     paramValue?: string;
-    sort: string;
 };
 
-const EMPTY_FILTERS: Filters = { range: null, sort: "avg" };
+const EMPTY_FILTERS: Filters = { range: null };
 
 export function StatsPage() {
     const { message } = AntApp.useApp();
@@ -47,11 +45,14 @@ export function StatsPage() {
     const [routing, setRouting] = useState<RoutingStatsResponse | null>(null);
     const [loading, setLoading] = useState(false);
     const [refresh, setRefresh] = useState(0);
+    // 排序只在前端：一次请求就拿到全部工作流的聚合行，列头排序不必再打后端接口。
+    const [sort, setSort] = useState<SortState>(DEFAULT_SORT);
+    const [modelSort, setModelSort] = useState<SortState>(DEFAULT_MODEL_SORT);
 
     // 过滤条件随 refresh 一起被 React 批处理，effect 里拿到的 filters 一定是最新一版。
     useEffect(() => {
         let active = true;
-        const query: Record<string, string> = { sort: filters.sort };
+        const query: Record<string, string> = {};
         if (filters.range?.[0] && filters.range?.[1]) {
             query.from = filters.range[0].startOf("day").toISOString();
             query.to = filters.range[1].endOf("day").toISOString();
@@ -94,35 +95,45 @@ export function StatsPage() {
         return (found?.values ?? []).map((item) => ({ value: item.value, label: `${item.value}（${item.count} 次）` }));
     }, [result, filters.paramKey]);
 
+    // 全量行在本地排完再交给表格分页，跨页顺序才是对的。
+    const rows = useMemo(
+        () => sortRows(result?.data ?? [], sort, (row, key) => (row as unknown as Record<string, unknown>)[key]),
+        [result, sort],
+    );
+    const modelRows = useMemo(
+        () => sortRows(routing?.data.byModel ?? [], modelSort, (row, key) => (row as unknown as Record<string, unknown>)[key]),
+        [routing, modelSort],
+    );
+
     const columns: ColumnsType<WorkflowStat> = [
         {
-            title: "工作流", dataIndex: "workflow", width: 320,
+            title: "工作流", dataIndex: "workflow", width: 320, ...sortableColumn("workflow", sort),
             render: (value: string) => (
                 <Tooltip title={value} mouseEnterDelay={0.4}>
                     <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{value}</span>
                 </Tooltip>
             ),
         },
-        { title: "次数", dataIndex: "total", width: 90, align: "right" },
+        { title: "次数", dataIndex: "total", width: 90, align: "right", ...sortableColumn("total", sort) },
         {
-            title: "成功", dataIndex: "succeeded", width: 80, align: "right",
+            title: "成功", dataIndex: "succeeded", width: 80, align: "right", ...sortableColumn("succeeded", sort),
             render: (value: number) => <span style={{ color: value ? "#4ade80" : undefined }}>{value}</span>,
         },
         {
-            title: "失败", dataIndex: "failed", width: 80, align: "right",
+            title: "失败", dataIndex: "failed", width: 80, align: "right", ...sortableColumn("failed", sort),
             render: (value: number) => <span style={{ color: value ? "#f87171" : undefined }}>{value}</span>,
         },
         {
-            title: "成功率", dataIndex: "successRate", width: 100, align: "right",
+            title: "成功率", dataIndex: "successRate", width: 100, align: "right", ...sortableColumn("successRate", sort),
             render: (value: number | null) => value === null ? "—" : `${value}%`,
         },
         {
-            title: "平均时长", dataIndex: "avgMs", width: 110, align: "right",
+            title: "平均时长", dataIndex: "avgMs", width: 110, align: "right", ...sortableColumn("avgMs", sort),
             render: (value: number | null) => <Typography.Text strong>{formatDuration(value)}</Typography.Text>,
         },
-        { title: "最短", dataIndex: "minMs", width: 110, align: "right", render: (value: number | null) => formatDuration(value) },
-        { title: "最长", dataIndex: "maxMs", width: 110, align: "right", render: (value: number | null) => formatDuration(value) },
-        { title: "最近运行", dataIndex: "lastAt", width: 170, render: (value: string) => formatLocalTime(value) },
+        { title: "最短", dataIndex: "minMs", width: 110, align: "right", ...sortableColumn("minMs", sort), render: (value: number | null) => formatDuration(value) },
+        { title: "最长", dataIndex: "maxMs", width: 110, align: "right", ...sortableColumn("maxMs", sort), render: (value: number | null) => formatDuration(value) },
+        { title: "最近运行", dataIndex: "lastAt", width: 170, ...sortableColumn("lastAt", sort), render: (value: string) => formatLocalTime(value) },
     ];
 
     const summary = result?.summary;
@@ -134,7 +145,7 @@ export function StatsPage() {
         <div className="engine-page">
             <Typography.Title level={4} style={{ marginTop: 0 }}>工作流统计</Typography.Title>
             <Typography.Paragraph type="secondary" style={{ marginTop: -8 }}>
-                按生成日志聚合各工作流的运行次数与耗时；标准参数从日志字段按角色归一化，可对历史记录直接筛选。
+                按生成日志聚合各工作流的运行次数与耗时；标准参数从日志字段按角色归一化，可对历史记录直接筛选。点列头按该列排序，再点一次反向。
             </Typography.Paragraph>
 
             <div className="filter-bar" style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
@@ -182,7 +193,6 @@ export function StatsPage() {
                     onPressEnter={() => apply({})}
                     onBlur={() => apply({})}
                 />
-                <Select style={{ width: 180 }} options={SORT_OPTIONS} value={filters.sort} onChange={(value) => apply({ sort: value })} />
                 <Space>
                     <Button type="primary" icon={<ReloadOutlined />} loading={loading} onClick={() => apply({})}>查询</Button>
                     <Button onClick={reset}>重置</Button>
@@ -254,18 +264,19 @@ export function StatsPage() {
                             size="small"
                             tableKey="routing-by-model"
                             rowKey="model"
-                            dataSource={routing.data.byModel}
+                            dataSource={modelRows}
                             pagination={false}
                             scroll={{ y: 200 }}
+                            onChange={(_pagination, _filters, sorter) => setModelSort(sortStateFrom(sorter, DEFAULT_MODEL_SORT))}
                             columns={[
-                                { title: "模型", dataIndex: "model", width: 260, render: (value: string) => <Tooltip title={value}><span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{value}</span></Tooltip> },
-                                { title: "路由次数", dataIndex: "total", width: 100, align: "right" as const },
-                                { title: "走默认", dataIndex: "fallback", width: 90, align: "right" as const },
+                                { title: "模型", dataIndex: "model", width: 260, ...sortableColumn("model", modelSort), render: (value: string) => <Tooltip title={value}><span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{value}</span></Tooltip> },
+                                { title: "路由次数", dataIndex: "total", width: 100, align: "right" as const, ...sortableColumn("total", modelSort) },
+                                { title: "走默认", dataIndex: "fallback", width: 90, align: "right" as const, ...sortableColumn("fallback", modelSort) },
                                 {
-                                    title: "默认占比", dataIndex: "fallbackRate", width: 100, align: "right" as const,
+                                    title: "默认占比", dataIndex: "fallbackRate", width: 100, align: "right" as const, ...sortableColumn("fallbackRate", modelSort),
                                     render: (value: number | null) => value === null ? "—" : <span style={{ color: value >= 60 ? "#f87171" : value >= 30 ? "#fbbf24" : "#4ade80" }}>{value}%</span>,
                                 },
-                                { title: "平均耗时", dataIndex: "avgMs", width: 110, align: "right" as const, render: (value: number | null) => formatDuration(value) },
+                                { title: "平均耗时", dataIndex: "avgMs", width: 110, align: "right" as const, ...sortableColumn("avgMs", modelSort), render: (value: number | null) => formatDuration(value) },
                             ]}
                         />
                     </Space>
@@ -277,7 +288,8 @@ export function StatsPage() {
                 rowKey="workflow"
                 loading={loading}
                 columns={columns}
-                dataSource={result?.data ?? []}
+                dataSource={rows}
+                onChange={(_pagination, _filters, sorter) => setSort(sortStateFrom(sorter, DEFAULT_SORT))}
                 pagination={{ pageSize: 20, showSizeChanger: true, showTotal: (total) => `共 ${total} 个工作流` }}
                 locale={{ emptyText: <Empty description="没有符合条件的生成记录" /> }}
             />

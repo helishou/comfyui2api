@@ -149,15 +149,24 @@
       "type": "dropdown",
       "required": false,
       "role": "size_option"
+    },
+    {
+      "id": "std_megapixels",
+      "node": "115",
+      "input": "megapixels",
+      "name": "百万像素(由分辨率推导)",
+      "type": "number",
+      "required": false,
+      "derive": {
+        "from": [
+          "size"
+        ],
+        "expr": "round(size.width*size.height/1048576*100)/100"
+      }
     }
   ],
   "mediaInputs": {},
   "miniCards": {},
-  "outputNodes": [
-    "748"
-  ],
-  "previewNodeId": "141",
-  "durationTarget": null,
   "llm": {
     "enabled": true,
     "model": "opencode-go::deepseek-v4.1-flash",
@@ -165,5 +174,10 @@
     "maxOutputTokens": 6000,
     "timeoutMs": 60000,
     "reasoningEffort": "off"
-  }
+  },
+  "outputNodes": [
+    "748"
+  ],
+  "previewNodeId": "141",
+  "durationTarget": null
 }

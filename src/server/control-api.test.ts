@@ -181,3 +181,25 @@ test("RunningHub：配置读写（密钥掩码）、档案增删", async () => {
         await app.close();
     }
 });
+
+test("运行日志：列表附带按标准角色归一化的关键参数（尺寸/时长）", async () => {
+    const app = await boot();
+    try {
+        // 没有工作流字段绑定时，靠 params.fields 里的宽高/时长别名现算（历史日志也能用）
+        app.engine.persistence.createGenerationLog({
+            status: "success", platform: "workflow", workflow: "MiniMax_H3.json",
+            prompt: "一只猫",
+            params: { fields: { width: "864", height: "480", seconds: "11.5", steps: "20" } },
+        } as never);
+
+        const all = (await (await app.call("/api/logs")).json() as {
+            data: Array<{ standard: Record<string, string> }>;
+        }).data;
+        assert.equal(all.length, 1);
+        assert.equal(all[0].standard?.size, "864x480", "宽高要归一成 WxH 尺寸");
+        assert.equal(all[0].standard?.seconds, "11.5", "时长要归一");
+        assert.equal(all[0].standard?.steps, "20", "步数要归一");
+    } finally {
+        await app.close();
+    }
+});
