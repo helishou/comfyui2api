@@ -100,6 +100,8 @@ export type EngineServerOptions = {
     port?: number;
     /** 同步接口等待执行完成的上限；超时返回 504 + task_id，任务继续跑。 */
     syncTimeoutMs?: number;
+    /** 出图成功后同指纹结果保留多久（毫秒），用于接住「响应丢了紧接着重投」；默认 0 = 不保留，只合并同时在跑的请求。 */
+    imageDedupeGraceMs?: number;
 };
 
 class HttpError extends Error {
@@ -644,8 +646,41 @@ async function runAndWait(engine: Engine, detail: WorkflowDetail, values: Record
     throw new HttpError(504, "等待执行结果超时；任务仍在运行，可用 task_id 轮询", { task_id: taskId });
 }
 
+/** 稳定序列化：键排序、跳过 __ 前缀的内部字段（含时间戳，不能进指纹）。 */
+function stableKeyOf(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map(stableKeyOf).join(",")}]`;
+    if (value && typeof value === "object") {
+        const entries = Object.entries(value as Record<string, unknown>)
+            .filter(([key]) => !key.startsWith("__"))
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableKeyOf(item)}`).join(",")}}`;
+    }
+    return JSON.stringify(value ?? null);
+}
+
+export function imageRequestFingerprint(workflow: string, values: Record<string, unknown>, repeat: number): string {
+    return `${workflow}|${repeat}|${stableKeyOf(values)}`;
+}
+
 export function createEngineServer(engine: Engine, options: EngineServerOptions = {}) {
     const syncTimeoutMs = options.syncTimeoutMs ?? Number(process.env.COMFYUI2API_SYNC_TIMEOUT_MS ?? 600_000);
+    // 默认 0：只合并「同一时刻还在跑」的同指纹请求。
+    // 留宽限期等于同参数再来一次也直接回旧图，会盖掉「这次就是要重跑」的正当请求
+    // （实测会把 OOM 场景的重试判成成功），所以宽限只能显式开，不能默认开。
+    const imageDedupeGraceMs = options.imageDedupeGraceMs ?? 0;
+    /**
+     * 同指纹在途去重。
+     *
+     * 图片同步接口要等到出图才回响应，队列深的时候一次请求可能挂十几分钟。客户端（画布）
+     * 一旦在这段时间里丢包或断连，就会判「执行引擎不可用：fetch failed」并原样重投——而引擎
+     * 这边任务其实还在跑，于是同一提示词、同一组参数被跑两遍，产出两张字节完全相同的图
+     * （实测二采 211 个文件里有 7 组重复）。
+     *
+     * 修法不是提高超时，而是按「工作流 + 参数 + 张数」指纹复用同一个在途执行：重投只是
+     * 挂到同一个 Promise 上等结果，不再新建任务。进程内有效，重启后原任务也随进程消失，
+     * 那时重投是合理的，不必持久化。
+     */
+    const inflightImages = new Map<string, Promise<RuntimeTask[]>>();
 
     async function route(req: http.IncomingMessage, res: http.ServerResponse) {
         const url = new URL(req.url ?? "/", baseUrlOf(req));
@@ -877,12 +912,39 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (Number.isFinite(requested) && requested > 4) {
                 throw new HttpError(400, `n 最多 4（这个引擎按次跑图，请求 ${requested} 张会跑 ${requested} 次）`, { code: "n_too_large" });
             }
-            const task = await runAndWait(engine, detail, values, syncTimeoutMs);
-            const media: ReturnType<typeof mediaOf> = mediaOf(task, baseUrlOf(req));
-            for (let round = 1; round < repeat && media.length < repeat; round += 1) {
-                const extra = await runAndWait(engine, detail, values, syncTimeoutMs);
-                media.push(...mediaOf(extra, baseUrlOf(req)));
+            const fingerprint = imageRequestFingerprint(detail.name, values, repeat);
+            const runBatch = async (): Promise<RuntimeTask[]> => {
+                const first = await runAndWait(engine, detail, values, syncTimeoutMs);
+                const tasks = [first];
+                let produced = mediaOf(first, baseUrlOf(req)).length;
+                for (let round = 1; round < repeat && produced < repeat; round += 1) {
+                    const extra = await runAndWait(engine, detail, values, syncTimeoutMs);
+                    tasks.push(extra);
+                    produced += mediaOf(extra, baseUrlOf(req)).length;
+                }
+                return tasks;
+            };
+            const pending = inflightImages.get(fingerprint);
+            let tasks: RuntimeTask[];
+            if (pending) {
+                // 同一次请求的重投：等同一个执行，不再往 ComfyUI 塞第二遍。
+                tasks = await pending;
+            } else {
+                const started = runBatch();
+                inflightImages.set(fingerprint, started);
+                try {
+                    tasks = await started;
+                } catch (error) {
+                    // 真失败不算在途：清掉指纹，让下一次重投按新请求正常执行。
+                    inflightImages.delete(fingerprint);
+                    throw error;
+                }
+                // 成功后再留一小段宽限：响应在最后一刻丢掉时，紧接着的重投还能拿到同一份结果，
+                // 不用再跑一张同参数的图（同工作流同参数同 seed 本来就出同一张）。
+                const timer = setTimeout(() => inflightImages.delete(fingerprint), imageDedupeGraceMs);
+                timer.unref?.();
             }
+            const media: ReturnType<typeof mediaOf> = tasks.flatMap((task) => mediaOf(task, baseUrlOf(req)));
             // OpenAI 的 n 是"要几张"：引擎一次执行产出多少就给多少（多出来的截断，不重复跑图）。
             const wanted = Number(json.n ?? media.length);
             const picked = Number.isFinite(wanted) && wanted > 0 ? media.slice(0, wanted) : media;
@@ -900,16 +962,17 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 data.push({ b64_json: bytes.toString("base64"), revised_prompt: typeof json.prompt === "string" ? json.prompt : null });
             }
             // seed 回执取第一轮的 task.result（n>1 时再跑的轮次不覆盖）；-1 随机哨兵绝不外泄。
-            const resultSeed = (task.result as { seed?: unknown } | null)?.seed;
+            const primary = tasks[0];
+            const resultSeed = (primary.result as { seed?: unknown } | null)?.seed;
             const rawSeed = json.seed === undefined || json.seed === null ? NaN : Number(json.seed);
             const imageSeed = typeof resultSeed === "number" && Number.isFinite(resultSeed)
                 ? resultSeed
                 : (Number.isFinite(rawSeed) && rawSeed >= 0 ? Math.floor(rawSeed) : undefined);
-            console.log(`[gateway] image model=${detail.name} task=${task.id} n=${picked.length} seed=${imageSeed ?? "-"}`);
+            console.log(`[gateway] image model=${detail.name} task=${primary.id} n=${picked.length} seed=${imageSeed ?? "-"}`);
             return send(res, 200, {
                 created: Math.floor(Date.now() / 1000),
                 data,
-                task_id: task.id,
+                task_id: primary.id,
                 ...(imageSeed !== undefined ? { seed: imageSeed } : {}),
                 ...paramReportFields(mapped.report, mapped.values),
                 ...llmReportOf(prefetch.report),
@@ -1301,10 +1364,15 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
     const server = http.createServer((req, res) => {
         route(req, res).catch((error) => {
             const status = error instanceof HttpError ? error.status : 500;
+            // 传输层原因（ECONNRESET / ECONNREFUSED / 头超时）藏在 error.cause 里，
+            // 只回 error.message 会得到一句无从下手的「fetch failed」。
+            const cause = (error as { cause?: { code?: unknown; message?: unknown } }).cause;
+            const causeText = cause ? String(cause.code ?? cause.message ?? "") : "";
             const payload = {
                 error: {
                     message: error instanceof Error ? error.message : String(error),
                     type: error instanceof HttpError ? "invalid_request_error" : "server_error",
+                    ...(causeText ? { cause: causeText } : {}),
                     ...(error instanceof HttpError ? error.extra : {}),
                 },
             };
