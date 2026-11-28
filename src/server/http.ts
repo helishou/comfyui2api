@@ -100,8 +100,8 @@ export type EngineServerOptions = {
     port?: number;
     /** 同步接口等待执行完成的上限；超时返回 504 + task_id，任务继续跑。 */
     syncTimeoutMs?: number;
-    /** 出图成功后同指纹结果保留多久（毫秒），用于接住「响应丢了紧接着重投」；默认 0 = 不保留，只合并同时在跑的请求。 */
-    imageDedupeGraceMs?: number;
+    /** 幂等窗口（毫秒）：同工作流同参数的请求在这段时间内重投会接回原任务；默认 10 分钟。 */
+    imageIdempotencyWindowMs?: number;
 };
 
 class HttpError extends Error {
@@ -631,9 +631,16 @@ async function applyLlmPrefetch(
 
 const llmReportOf = (report: Record<string, unknown> | null) => (report ? { llm: report } : {});
 
-async function runAndWait(engine: Engine, detail: WorkflowDetail, values: Record<string, unknown>, timeoutMs: number) {
+async function runAndWait(
+    engine: Engine,
+    detail: WorkflowDetail,
+    values: Record<string, unknown>,
+    timeoutMs: number,
+    clientTaskId?: string,
+) {
     const clientId = `comfyui2api-${crypto.randomUUID()}`;
-    const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config, values, clientId, undefined, detail.name);
+    // clientTaskId 由幂等键给出时，执行器会先查同 id 的任务：已存在就接回它，不再新建。
+    const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config, values, clientId, undefined, detail.name, clientTaskId);
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         const task = engine.tasks.get(taskId);
@@ -662,26 +669,22 @@ export function imageRequestFingerprint(workflow: string, values: Record<string,
     return `${workflow}|${repeat}|${stableKeyOf(values)}`;
 }
 
+/**
+ * 图片提交的幂等键：同工作流、同参数、同张数算出同一个键，并直接拿它当任务 id。
+ *
+ * 为什么用任务 id 而不是另存一列：任务表本来就落库，id 又是主键，拿它做键等于
+ * 「幂等键落库」这件事零成本——引擎重启后同一次请求的重投仍然能查到原任务，
+ * 接回去等结果，或者直接回放已成功的产物，不会再多跑一张。
+ */
+export function imageIdempotencyKey(fingerprint: string): string {
+    return `img-${crypto.createHash("sha1").update(fingerprint).digest("hex").slice(0, 32)}`;
+}
+
 export function createEngineServer(engine: Engine, options: EngineServerOptions = {}) {
     const syncTimeoutMs = options.syncTimeoutMs ?? Number(process.env.COMFYUI2API_SYNC_TIMEOUT_MS ?? 600_000);
-    // 默认 0：只合并「同一时刻还在跑」的同指纹请求。
-    // 留宽限期等于同参数再来一次也直接回旧图，会盖掉「这次就是要重跑」的正当请求
-    // （实测会把 OOM 场景的重试判成成功），所以宽限只能显式开，不能默认开。
-    const imageDedupeGraceMs = options.imageDedupeGraceMs ?? 0;
-    /**
-     * 同指纹在途去重。
-     *
-     * 图片同步接口要等到出图才回响应，队列深的时候一次请求可能挂十几分钟。客户端（画布）
-     * 一旦在这段时间里丢包或断连，就会判「执行引擎不可用：fetch failed」并原样重投——而引擎
-     * 这边任务其实还在跑，于是同一提示词、同一组参数被跑两遍，产出两张字节完全相同的图
-     * （实测二采 211 个文件里有 7 组重复）。
-     *
-     * 修法不是提高超时，而是按「工作流 + 参数 + 张数」指纹复用同一个在途执行：重投只是
-     * 挂到同一个 Promise 上等结果，不再新建任务。进程内有效，重启后原任务也随进程消失，
-     * 那时重投是合理的，不必持久化。
-     */
-    const inflightImages = new Map<string, Promise<RuntimeTask[]>>();
-
+    // 幂等窗口：同参数的请求在这个时间内重投，接回原任务；超出就当新请求重跑。
+    // 不能无限期复用——同参数隔久了再要一张是新的意图，不该拿到旧图。
+    const imageIdempotencyWindowMs = options.imageIdempotencyWindowMs ?? 10 * 60_000;
     async function route(req: http.IncomingMessage, res: http.ServerResponse) {
         const url = new URL(req.url ?? "/", baseUrlOf(req));
         const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -913,37 +916,32 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 throw new HttpError(400, `n 最多 4（这个引擎按次跑图，请求 ${requested} 张会跑 ${requested} 次）`, { code: "n_too_large" });
             }
             const fingerprint = imageRequestFingerprint(detail.name, values, repeat);
+            const idempotencyKey = imageIdempotencyKey(fingerprint);
+            // 同键任务的状态决定这一次怎么走：
+            //   没有任务 / 还在跑 / 已成功且仍在幂等窗口内 → 用同一个键接回去，重投不再新建任务；
+            //   已失败或已取消 → 换随机 id 正常重跑，别让一次失败把键永久占住；
+            //   成功但已过窗口 → 当作新的意图，换随机 id 重跑。
+            const prior = engine.tasks.get(idempotencyKey);
+            const priorAgeMs = prior ? Date.now() - Date.parse(prior.createdAt) : Number.POSITIVE_INFINITY;
+            const reuseKey = !prior
+                || (prior.kind === "workflow"
+                    && prior.status !== "failed"
+                    && prior.status !== "cancelled"
+                    && (prior.status !== "succeeded" || priorAgeMs <= imageIdempotencyWindowMs));
+            const clientTaskId = reuseKey ? idempotencyKey : undefined;
             const runBatch = async (): Promise<RuntimeTask[]> => {
-                const first = await runAndWait(engine, detail, values, syncTimeoutMs);
-                const tasks = [first];
+                const first = await runAndWait(engine, detail, values, syncTimeoutMs, clientTaskId);
+                const batch = [first];
                 let produced = mediaOf(first, baseUrlOf(req)).length;
                 for (let round = 1; round < repeat && produced < repeat; round += 1) {
+                    // 第二张起换随机 id：一次请求要多张，不该共用同一个幂等键
                     const extra = await runAndWait(engine, detail, values, syncTimeoutMs);
-                    tasks.push(extra);
+                    batch.push(extra);
                     produced += mediaOf(extra, baseUrlOf(req)).length;
                 }
-                return tasks;
+                return batch;
             };
-            const pending = inflightImages.get(fingerprint);
-            let tasks: RuntimeTask[];
-            if (pending) {
-                // 同一次请求的重投：等同一个执行，不再往 ComfyUI 塞第二遍。
-                tasks = await pending;
-            } else {
-                const started = runBatch();
-                inflightImages.set(fingerprint, started);
-                try {
-                    tasks = await started;
-                } catch (error) {
-                    // 真失败不算在途：清掉指纹，让下一次重投按新请求正常执行。
-                    inflightImages.delete(fingerprint);
-                    throw error;
-                }
-                // 成功后再留一小段宽限：响应在最后一刻丢掉时，紧接着的重投还能拿到同一份结果，
-                // 不用再跑一张同参数的图（同工作流同参数同 seed 本来就出同一张）。
-                const timer = setTimeout(() => inflightImages.delete(fingerprint), imageDedupeGraceMs);
-                timer.unref?.();
-            }
+            const tasks = await runBatch();
             const media: ReturnType<typeof mediaOf> = tasks.flatMap((task) => mediaOf(task, baseUrlOf(req)));
             // OpenAI 的 n 是"要几张"：引擎一次执行产出多少就给多少（多出来的截断，不重复跑图）。
             const wanted = Number(json.n ?? media.length);
