@@ -76,14 +76,16 @@ test("运行历史按工作流聚合", async () => {
     try {
         app.engine.persistence.createGenerationLog({ status: "success", platform: "workflow", workflow: "MiniMax_H3.json" } as never);
         app.engine.persistence.createGenerationLog({ status: "failed", platform: "workflow", workflow: "MiniMax_H3.json" } as never);
-        app.engine.persistence.createGenerationLog({ status: "running", platform: "workflow", workflow: "Drama3-TTS.json" } as never);
+        app.engine.persistence.createGenerationLog({ status: "running", platform: "canvas-image", workflow: "Drama3-TTS.json" } as never);
 
-        const summary = (await (await app.call("/api/logs/summary")).json() as { data: Array<{ workflow: string; total: number; succeeded: number; failed: number; running: number }> }).data;
+        const body = await (await app.call("/api/logs/summary")).json() as { data: Array<{ workflow: string; total: number; succeeded: number; failed: number; running: number }>; platforms: string[] };
+        const summary = body.data;
         const h3 = summary.find((row) => row.workflow === "MiniMax_H3.json");
         assert.equal(h3?.total, 2, "同一工作流两次运行聚合成一行");
         assert.equal(h3?.succeeded, 1);
         assert.equal(h3?.failed, 1);
         assert.equal(summary.find((row) => row.workflow === "Drama3-TTS.json")?.running, 1);
+        assert.deepEqual(body.platforms, ["canvas-image", "workflow"], "筛选候选取自真实日志平台，而不是写死的几个值");
     } finally {
         await app.close();
     }

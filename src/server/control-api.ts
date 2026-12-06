@@ -541,7 +541,9 @@ async function handleLogs(engine: Engine, method: string, path: string, url: URL
         const limit = Number(url.searchParams.get("limit") ?? 500);
         const logs = engine.persistence.listGenerationLogs({ limit: Number.isFinite(limit) ? limit : 500 });
         const groups = new Map<string, { workflow: string; total: number; succeeded: number; failed: number; running: number; lastAt: string; lastStatus: string }>();
+        const platforms = new Set<string>();
         for (const log of logs) {
+            if (log.platform) platforms.add(log.platform);
             const workflow = log.workflow || log.model || "(未命名)";
             const group = groups.get(workflow) ?? { workflow, total: 0, succeeded: 0, failed: 0, running: 0, lastAt: log.createdAt, lastStatus: log.status };
             group.total += 1;
@@ -554,7 +556,7 @@ async function handleLogs(engine: Engine, method: string, path: string, url: URL
             }
             groups.set(workflow, group);
         }
-        return { status: 200, body: { data: [...groups.values()].sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1)) } };
+        return { status: 200, body: { data: [...groups.values()].sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1)), platforms: [...platforms].sort() } };
     }
 
     if (path === "/api/logs" && method === "DELETE") {

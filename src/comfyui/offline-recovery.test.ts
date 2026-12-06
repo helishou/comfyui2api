@@ -67,7 +67,7 @@ test("非传输类错误直接抛出，不吞成掉线", async () => {
 });
 
 test("掉线窗口与轮询间隔可配且有边界", () => {
-    assert.equal(resolveComfyOfflineGraceMs(undefined), 90_000, "默认 90s");
+    assert.equal(resolveComfyOfflineGraceMs(undefined), 30_000, "默认 30s");
     assert.equal(resolveComfyOfflineGraceMs("45000"), 45_000, "环境变量字符串可用");
     assert.equal(resolveComfyOfflineGraceMs(1), 10_000, "低于下限收敛到 10s");
     assert.equal(resolveComfyOfflineGraceMs(60 * 60 * 1000), 600_000, "高于上限收敛到 10min");

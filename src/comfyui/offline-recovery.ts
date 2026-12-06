@@ -24,7 +24,7 @@ export type OfflineRecoveryOptions = {
     onReclaimed?: (info: { clientId: string; promptId: string; waitedMs: number }) => void;
 };
 
-export const DEFAULT_OFFLINE_GRACE_MS = 90_000;
+export const DEFAULT_OFFLINE_GRACE_MS = 30_000;
 export const MIN_OFFLINE_GRACE_MS = 10_000;
 export const MAX_OFFLINE_GRACE_MS = 10 * 60_000;
 export const DEFAULT_OFFLINE_POLL_MS = 5_000;
@@ -76,8 +76,9 @@ export function effectiveSubmitRetryMs(settings?: { get(key: string): unknown })
 }
 
 /**
- * 掉线观察窗口可配：`COMFY_OFFLINE_GRACE_MS`（10s~10min）。
- * 窗口越长越不怕 ComfyUI 重启，但真死掉的任务判失败也越慢。
+ * 掉线观察窗口可配：`COMFY_OFFLINE_GRACE_MS`（10s~10min，默认 30s）。
+ * 窗口越长越不怕 ComfyUI 重启，但真死掉的任务判失败也越慢；30s 折中——ComfyUI 只是瞬断
+ * 或轻量重启仍能接回，进程被 OOM 杀掉时画布不会长时间停在「运行中」。
  */
 export function resolveComfyOfflineGraceMs(raw: unknown): number {
     const value = Number(raw);

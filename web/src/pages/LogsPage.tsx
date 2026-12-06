@@ -176,6 +176,7 @@ export function LogsPage() {
     const [opened, setOpened] = useState<GenerationLog | null>(null);
     const [view, setView] = useState<"detail" | "workflow">("detail");
     const [summary, setSummary] = useState<LogSummary[]>([]);
+    const [platforms, setPlatforms] = useState<string[]>([]);
     const [paging, setPaging] = useState({ page: 1, size: 20 });
     const [auto, setAuto] = useState(false);
     // 明细是服务端分页：只在当前页排序会给出跨页错误的顺序，所以排序交给后端。
@@ -219,14 +220,15 @@ export function LogsPage() {
         [summary, summarySort],
     );
 
-    const load = useCallback(() => {
+    /** keepSelection：自动刷新只换数据，不清空用户正在勾选的行。 */
+    const load = useCallback((keepSelection = false) => {
         setLoading(true);
         api
             .logs(query)
             .then((value) => {
                 setRows(value.data);
                 setTotal(Number((value as { total?: number }).total ?? value.data.length));
-                setSelected([]);
+                if (!keepSelection) setSelected([]);
             })
             .catch((error: Error) => message.error(error.message))
             .finally(() => setLoading(false));
@@ -235,19 +237,25 @@ export function LogsPage() {
     const loadSummary = useCallback(() => {
         api
             .logsSummary()
-            .then((value) => setSummary(value.data))
+            .then((value) => {
+                setSummary(value.data);
+                // 平台是自由文本，写死候选会漏掉 canvas-image / canvas-video 等真实值。
+                setPlatforms(value.platforms ?? []);
+            })
             .catch(() => {
                 /* 概览失败不影响明细 */
             });
     }, []);
 
-    useEffect(load, [load]);
+    useEffect(() => {
+        load();
+    }, [load]);
     useEffect(loadSummary, [loadSummary]);
 
     useEffect(() => {
         if (!auto) return;
         const timer = setInterval(() => {
-            load();
+            load(true);
             loadSummary();
         }, 5000);
         return () => clearInterval(timer);
@@ -267,8 +275,15 @@ export function LogsPage() {
         let payload = selected.length ? rows.filter((row) => selected.includes(row.id)) : rows;
         if (all) {
             try {
-                const value = await api.logs({ ...filter, ...sortParam, limit: 1000, offset: 0 });
-                payload = value.data;
+                // 后端按 offset 分页；“导出全部”必须翻完，不能只拿前 1000 条。
+                const collected: GenerationLog[] = [];
+                const pageSize = 1000;
+                for (let offset = 0; offset < total; offset += pageSize) {
+                    const value = await api.logs({ ...filter, ...sortParam, limit: pageSize, offset });
+                    collected.push(...value.data);
+                    if (value.data.length < pageSize) break;
+                }
+                payload = collected;
             } catch (error) {
                 message.error((error as Error).message);
                 return;
@@ -420,7 +435,7 @@ export function LogsPage() {
                                 setPaging((p) => ({ ...p, page: 1 }));
                                 setFilter((current) => ({ ...current, platform }));
                             }}
-                            options={["workflow", "engine", "canvas"].map((value) => ({ value, label: value }))}
+                            options={platforms.map((value) => ({ value, label: value }))}
                         />
                         <DatePicker.RangePicker
                             showTime
@@ -472,7 +487,11 @@ export function LogsPage() {
                         showTotal: (value) => `共 ${value} 条`,
                         onChange: (page, size) => setPaging({ page, size }),
                     }}
-                    onChange={(_pagination, _filters, sorter) => {
+                    onChange={(_pagination, _filters, sorter, extra) => {
+                        // antd 翻页也会触发表级 onChange（action="paginate"）。若在这里把页码
+                        // 重置回 1，会覆盖 pagination.onChange 刚设的新页，导致永远翻不动。
+                        // 只有排序/筛选变化才回到第一页。
+                        if (extra.action === "paginate") return;
                         setSort(sortStateFrom(sorter, DEFAULT_LOG_SORT));
                         setPaging((p) => ({ ...p, page: 1 }));
                     }}

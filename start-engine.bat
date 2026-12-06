@@ -1,18 +1,39 @@
 @echo off
-rem comfyui2api 手动启动（不开 ComfyUI 时用）
-rem 双击即可：隐藏窗口起服务，日志在 %USERPROFILE%\.comfyui2api\engine-console.log
-rem ENGINE_HOME 用脚本所在目录，仓库整体搬位置也不用改这里
+rem comfyui2api manual launcher (for when the canvas UI is not running).
+rem Double-click to start hidden; log at %USERPROFILE%\.comfyui2api\engine-console.log
+rem ENGINE_HOME = script dir, so moving the repo needs no edit here.
+rem NOTE: keep this file pure ASCII. cmd.exe reads .bat as GBK here, and UTF-8
+rem Chinese comments turn into garbage commands.
 
 set ENGINE_HOME=%~dp0
 if "%ENGINE_HOME:~-1%"=="\" set ENGINE_HOME=%ENGINE_HOME:~0,-1%
 set PORT=8300
+set NODE_FLAGS=
+
+rem OpenCode Go free model "beam-free" is gated by exit IP: direct connections
+rem from mainland China get 403 RegionError, so it has to go out through the
+rem local proxy. Without a proxy the engine still works; only beam-free fails.
+rem Override with COMFYUI2API_PROXY / COMFYUI2API_PROXY_PORT.
+if not defined COMFYUI2API_PROXY_PORT set COMFYUI2API_PROXY_PORT=7897
+if not defined COMFYUI2API_PROXY set COMFYUI2API_PROXY=http://127.0.0.1:%COMFYUI2API_PROXY_PORT%
+
+netstat -ano | findstr /C:":%COMFYUI2API_PROXY_PORT% " >nul 2>&1
+if not errorlevel 1 (
+  set HTTPS_PROXY=%COMFYUI2API_PROXY%
+  set HTTP_PROXY=%COMFYUI2API_PROXY%
+  set NO_PROXY=127.0.0.1,localhost,::1
+  set NODE_FLAGS=--use-env-proxy
+  echo [comfyui2api] proxy %COMFYUI2API_PROXY% enabled ^(beam-free needs it^)
+) else (
+  echo [comfyui2api] no proxy on port %COMFYUI2API_PROXY_PORT%: direct mode, beam-free will be rejected
+)
 
 if not exist "%ENGINE_HOME%\dist\cli\serve.js" (
-  echo [comfyui2api] 没有构建产物，先执行：cd /d "%ENGINE_HOME%" ^&^& npm run build
+  echo [comfyui2api] dist not built. run: cd /d "%ENGINE_HOME%" ^&^& npm run build
   pause
   exit /b 1
 )
 
-start "comfyui2api" /B node "%ENGINE_HOME%\dist\cli\serve.js" serve --port %PORT%
-echo [comfyui2api] 已启动：http://127.0.0.1:%PORT%/
-echo 停止：执行 stop-engine.bat
+start "comfyui2api" /B node %NODE_FLAGS% "%ENGINE_HOME%\dist\cli\serve.js" serve --port %PORT%
+echo [comfyui2api] started: http://127.0.0.1:%PORT%/
+echo stop: run stop-engine.bat

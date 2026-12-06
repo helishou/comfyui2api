@@ -1,5 +1,6 @@
 import { comfyWorkflowSwitch } from "./workflow-switch.js";
 import { effectiveComfyOfflineGraceMs, effectiveComfyOfflinePollMs, effectiveSubmitAttempts, effectiveSubmitRetryMs, observeComfyOfflineRecovery } from "./offline-recovery.js";
+import { effectiveProgressStallMs, isExecutionStalled, resolveProgressStallMs } from "./progress-watchdog.js";
 import { ComfyExecutionClock, comfyTimeoutMessage, readComfyQueueState, resolveComfyTimeoutMs } from "./execution-clock.js";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -575,7 +576,7 @@ export class ComfyUiBackend {
      * ComfyUI 掉线（进程重启、被 OOM 杀掉、网络瞬断）时的观察窗口。
      * 之前 `/history` 一返回 unavailable 就立刻判失败，导致"ComfyUI 其实还在跑/已完成、
      * 只是这一刻连不上"被记成失败；这里先按 clientId 观察一段时间，能接回来就继续等结果。
-     * 窗口与间隔可用 `COMFY_OFFLINE_GRACE_MS`（默认 90s，10s~10min）与
+     * 窗口与间隔可用 `COMFY_OFFLINE_GRACE_MS`（默认 30s，10s~10min）与
      * `COMFY_OFFLINE_POLL_MS`（默认 5s，1s~30s）覆盖。
      */
     private offlineGraceMs() { return effectiveComfyOfflineGraceMs(this.deps.settings); }
@@ -645,6 +646,10 @@ export class ComfyUiBackend {
     /** 重启恢复专用的观察循环：只依赖 /history（无 WS 通道），ComfyUI 自身没重启就能等到结果。 */
     private async watchRecovered(taskId: string, comfyUrl: string, promptId: string, controller: AbortController) {
         const started = Date.now();
+        // 恢复观察只看 /history，没有 WS 进度事件；「活动」= 每次能在 /queue 里看到这次执行。
+        // 连续 stallTimeoutMs 都看不到它，就按「引擎判定卡住」收口，别等满 1 小时。
+        const stallMs = effectiveProgressStallMs(this.deps.settings);
+        let lastActivityAt = Date.now();
         const submitted = this.deps.tasks.events(taskId).find((event) => event.type === "submitted")?.payload as { actualSubmission?: H3ActualSubmission } | undefined;
         for (;;) {
             if (controller.signal.aborted) return;
@@ -690,6 +695,19 @@ export class ComfyUiBackend {
                 if (controller.signal.aborted) return;
                 // 网络抖动和不完整 JSON 保留原 task/promptId 继续观察；确定性错误向上抛给 fail()。
                 if (!(error instanceof SyntaxError) && !isTransientComfyNetworkError(error)) throw error;
+            }
+            if (stallMs > 0 && isExecutionStalled(Date.now(), lastActivityAt, stallMs)) {
+                let alive = "";
+                try {
+                    alive = (await findComfyPromptByClientId(comfyUrl, taskId, controller.signal)) || "";
+                } catch {
+                    // 连不上 ComfyUI：交给掉线恢复判定，不算「无进展」。
+                    alive = promptId;
+                }
+                if (!alive) {
+                    throw new Error(`ComfyUI 执行已无进展超过 ${Math.round(stallMs / 60_000)} 分钟（/queue 与 /history 都找不到 promptId=${promptId}）；本次未产出任何媒体，可直接重跑。`);
+                }
+                lastActivityAt = Date.now();
             }
             if (Date.now() - started > 60 * 60 * 1000) throw new Error(`恢复观察超时（1 小时）：目标 promptId ${promptId} 的 history 与 WebSocket 输出均不可用；未写入任何媒体，可从 ComfyUI 输出目录按 promptId 手动恢复。`);
         }
@@ -843,6 +861,8 @@ export class ComfyUiBackend {
                                     };
                                     if (capturedPromptId) this.livePreviews.set(task.id, { promptId: capturedPromptId, ...preview });
                                     else this.pendingPreviews.set(task.id, preview);
+                                    // 预览帧就是活动证据：采样在推进，只是没有 progress 事件（KJ 桥只在步进时发帧）。
+                                    lastActivityAt = Date.now();
                                 }
                                 return;
                             }
@@ -930,9 +950,11 @@ export class ComfyUiBackend {
             const clock = new ComfyExecutionClock(Date.now(), resolveComfyTimeoutMs(params.maxExecutionMs));
             executionClock = clock;
             let unknownQueuePolls = 0;
+            // 无进展超时由引擎判定（设置页 comfy.stallTimeoutMs / 环境变量 COMFY_STALL_TIMEOUT_MS），
+            // 默认 30 分钟；单任务仍可用 params.stallTimeoutMs 覆盖，0 = 关闭。
             const stallTimeoutMs = params.stallTimeoutMs === undefined
-                ? 9000 * 1000
-                : Math.max(0, Number(params.stallTimeoutMs) || 0);
+                ? effectiveProgressStallMs(this.deps.settings)
+                : resolveProgressStallMs(params.stallTimeoutMs);
             // 排队阶段按提交时刻单独计排队预算，进入 running 后自动切换为本任务的执行预算。
             lastActivityAt = clock.submittedAt;
             let missingHistoryCount = 0;
@@ -989,7 +1011,7 @@ export class ComfyUiBackend {
                     } catch (error) {
                         queueState = `queue-error:${error instanceof Error ? error.message : String(error)}`;
                     }
-                    const stalledMessage = `ComfyUI H3 任务疑似卡住：${Math.round(watchdog.stagnantForMs / 1000)} 秒无进度变化，当前进度 ${Math.round(watchdog.progress * 100)}%，队列状态 ${queueState}；已自动停止，若需等待模型加载可把 stallTimeoutMs 设为更大值`;
+                    const stalledMessage = `ComfyUI 任务无进展超时：${Math.round(watchdog.stagnantForMs / 1000)} 秒没有任何进度/预览/节点事件，当前进度 ${Math.round(watchdog.progress * 100)}%，队列状态 ${queueState}；引擎已停止本次执行（可调大设置页 comfy.stallTimeoutMs 或环境变量 COMFY_STALL_TIMEOUT_MS 再重试）`;
                     this.deps.tasks.addEvent(task.id, "watchdog_stalled", { promptId: body.prompt_id, progress: watchdog.progress, stagnantForMs: watchdog.stagnantForMs, queueState });
                     await this.cancelComfyExecution(task.id);
                     closeWs();

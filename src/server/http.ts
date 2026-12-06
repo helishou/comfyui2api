@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RuntimeTask, WorkflowField } from "../contracts.js";
 import { effectiveComfyOfflineGraceMs, effectiveComfyOfflinePollMs } from "../comfyui/offline-recovery.js";
+import { effectiveProgressStallMs } from "../comfyui/progress-watchdog.js";
 import { retentionOf } from "../storage/retention.js";
 import { effectiveStatsMaxScan } from "./log-stats.js";
 import type { WorkflowDetail } from "../workflows/store.js";
@@ -18,7 +19,7 @@ import { handleControlApi } from "./control-api.js";
 import { videoPoster } from "./media-poster.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import { isMocked, mockDelay, mockImageSize, mockMediaFile, recordMock } from "./debug-mode.js";
-import { applyReasoningEffort, channelById, forwardChat, resolveTextModel, textModelViews, textModelsExposed } from "./text-channels.js";
+import { applyReasoningEffort, channelById, DEFAULT_TEXT_MODEL_ID, forwardChat, resolveTextModel, textModelsExposed } from "./text-channels.js";
 import { compilePrompt, literalTriggerHits, resolveMaxInputChars, routeOmniModel, softTriggerHits, workflowLlmOf } from "./llm.js";
 import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel, ROUTE_UNSUPPORTED } from "../models/registry.js";
 import { bindStyleRecipeStore } from "../models/style-recipe.js";
@@ -704,6 +705,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 // ComfyUI 掉线观察窗口（runtime_settings > env > 默认，与 bridge 同一入口）
                 comfy_offline_grace_ms: effectiveComfyOfflineGraceMs(engine.settings),
                 comfy_offline_poll_ms: effectiveComfyOfflinePollMs(engine.settings),
+                // 执行无进展超时（引擎侧判卡住的唯一权威，runtime_settings > env > 默认 30 分钟）
+                comfy_stall_timeout_ms: effectiveProgressStallMs(engine.settings),
                 // 统计页一次最多扫描的生成日志条数（runtime_settings > env > 默认）
                 stats_max_scan_logs: effectiveStatsMaxScan(engine.settings),
                 // 前置解析一次最多喂给模型的提示词字符数（env > 默认），超出才截断
@@ -781,20 +784,21 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             };
             const data: unknown[] = models.map((model) => withModelType(publicModel(model) as Record<string, unknown>));
             // 文字模型默认不对外暴露（text.exposeModels 开关）：引擎对外的目录只有生图/视频/音频工作流。
-            // 渠道本身仍保留在 text.channels 里，供引擎内部提示词编译与显式 /v1/chat/completions 使用。
+            // 打开后只放一个固定别名的文本模型 default-text，实际指向 llm.settings.defaultModel：
+            // 换模型只改引擎默认模型，画布和外部客户端的 model id 都不用动。
             if (textModelsExposed(engine)) {
-                const workflowIds = new Set(data.map((item) => String((item as { id?: unknown }).id ?? "")));
-                for (const text of textModelViews(engine)) {
-                    if (workflowIds.has(text.id)) continue; // 工作流模型优先，避免同名遮蔽
+                const text = resolveTextModel(engine, DEFAULT_TEXT_MODEL_ID);
+                if (text) {
                     data.push(withModelType({
-                        id: text.id,
+                        id: DEFAULT_TEXT_MODEL_ID,
                         object: "model",
                         created: 0,
                         owned_by: "comfyui2api",
-                        title: text.id,
+                        title: DEFAULT_TEXT_MODEL_ID,
                         capability: "text",
                         driver: "openai-chat",
                         channel: text.channelName,
+                        upstream_model: text.upstreamModel,
                         // 这个模型默认用哪个思考等级（渠道/模型级配置），"off" = 关闭，null = 不干预
                         reasoning_effort: text.reasoningEffort || null,
                         reasoning_off_style: text.reasoningOffStyle,

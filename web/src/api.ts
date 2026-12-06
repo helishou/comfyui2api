@@ -470,7 +470,7 @@ export const api = {
         return call<{ data: GenerationLog[]; total?: number; limit?: number; offset?: number }>(`/api/logs${query ? `?${query}` : ""}`);
     },
     removeLogs: (ids: string[]) => call<{ removed: number }>("/api/logs", { method: "DELETE", body: JSON.stringify({ ids }) }),
-    logsSummary: () => call<{ data: LogSummary[] }>("/api/logs/summary"),
+    logsSummary: () => call<{ data: LogSummary[]; platforms?: string[] }>("/api/logs/summary"),
     stats: (filter: Record<string, string | undefined> = {}) => {
         const query = new URLSearchParams(Object.entries(filter).filter(([, value]) => value !== undefined && value !== "") as Array<[string, string]>).toString();
         return call<WorkflowStatsResponse>(`/api/stats/workflows${query ? `?${query}` : ""}`);
@@ -565,6 +565,7 @@ export const api = {
             "comfy.offlinePollMs": number;
             "comfy.submitAttempts": number;
             "comfy.submitRetryMs": number;
+            "comfy.stallTimeoutMs": number;
             "stats.maxScanLogs": number;
             "data.retention.logDays": number;
             "data.retention.eventDays": number;
@@ -584,10 +585,11 @@ export const api = {
         "comfy.offlinePollMs": number;
         "comfy.submitAttempts": number;
         "comfy.submitRetryMs": number;
+        "comfy.stallTimeoutMs": number;
         "stats.maxScanLogs": number;
     }>) => call<{
         applied: Record<string, unknown>;
-        values: { "comfyui.localRootDir": string; "comfyui.releaseBeforeRepeat": boolean; "text.exposeModels": boolean; "comfy.offlineGraceMs": number; "comfy.offlinePollMs": number; "comfy.submitAttempts": number; "comfy.submitRetryMs": number; "stats.maxScanLogs": number; "data.retention.logDays": number; "data.retention.eventDays": number };
+        values: { "comfyui.localRootDir": string; "comfyui.releaseBeforeRepeat": boolean; "text.exposeModels": boolean; "comfy.offlineGraceMs": number; "comfy.offlinePollMs": number; "comfy.submitAttempts": number; "comfy.submitRetryMs": number; "comfy.stallTimeoutMs": number; "stats.maxScanLogs": number; "data.retention.logDays": number; "data.retention.eventDays": number };
     }>("/api/settings", { method: "PUT", body: JSON.stringify(payload) }),
     localComfyWorkflows: () => call<{ data: Array<{ instance: string; relativePath: string; name: string; bytes: number; modifiedAt: number; ui: boolean }> }>("/api/comfyui/local-workflows"),
     importComfyui: (instance: string, relativePath: string) => call<{ name: string }>("/api/workflows/import-comfyui", { method: "POST", body: JSON.stringify({ instance, relativePath }) }),

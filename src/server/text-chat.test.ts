@@ -129,7 +129,7 @@ test("文字模型默认不对外暴露；显式打开才进 /v1/models，内部
     }
 });
 
-test("文字模型：接入渠道、拉模型、/v1/models 暴露 capability=text", async () => {
+test("文字模型：接入渠道、拉模型、/v1/models 只暴露固定别名 default-text", async () => {
     const ctx = await boot();
     try {
         const created = await ctx.call("/api/text-channels", {
@@ -141,11 +141,26 @@ test("文字模型：接入渠道、拉模型、/v1/models 暴露 capability=tex
         assert.deepEqual(body.channel.models, ["mock-text-1", "mock-vision-1"], "没手填模型时自动拉上游 /models");
         assert.equal(body.channel.apiKeyMasked, "sk-…1234", "apiKey 对外只回掩码");
 
-        const models = (await (await ctx.call("/v1/models")).json()) as { data: Array<{ id: string; capability?: string; driver?: string }> };
-        const text = models.data.find((item) => item.id === "mock-text-1");
-        assert.ok(text, "/v1/models 里要出现文字模型");
-        assert.equal(text.capability, "text");
+        const models = (await (await ctx.call("/v1/models")).json()) as { data: Array<{ id: string; capability?: string; driver?: string; upstream_model?: string }> };
+        const textIds = models.data.filter((item) => item.capability === "text").map((item) => item.id);
+        assert.deepEqual(textIds, ["default-text"], "对外只放一个固定别名的文本模型");
+        const text = models.data.find((item) => item.id === "default-text");
+        assert.ok(text, "/v1/models 里要出现固定别名的文字模型");
         assert.equal(text.driver, "openai-chat");
+        assert.equal(text.upstream_model, "mock-text-1", "别名指向当前默认模型");
+
+        const alias = await ctx.call("/v1/chat/completions", {
+            method: "POST",
+            body: JSON.stringify({ model: "default-text", messages: [{ role: "user", content: "hi" }] }),
+        });
+        assert.equal(alias.status, 200, "别名的 id 可以直接调");
+
+        // 换默认模型：对外 id 不变，只换 upstream_model —— 调用方无需改配置
+        ctx.engine.settings.set("llm.settings", { ...(ctx.engine.settings.get("llm.settings") as object), defaultModel: "mock-vision-1" });
+        const after = (await (await ctx.call("/v1/models")).json()) as { data: Array<{ id: string; capability?: string; upstream_model?: string }> };
+        const swapped = after.data.find((item) => item.id === "default-text");
+        assert.equal(swapped?.upstream_model, "mock-vision-1", "切默认模型后别名跟着换");
+        assert.deepEqual(after.data.filter((item) => item.capability === "text").map((item) => item.id), ["default-text"], "对外 id 不变");
     } finally {
         ctx.server.close();
         await ctx.upstream.close();
@@ -369,8 +384,9 @@ test("关闭思考：渠道默认 off 按渠道写法发出，模型级可覆盖
         assert.equal(low.reasoning_effort, "low", "模型级覆盖回等级");
         assert.equal(low.enable_thinking, undefined);
 
-        const models = (await (await ctx.call("/v1/models")).json()) as { data: Array<{ id: string; reasoning_effort?: string | null; reasoning_off_style?: string }> };
-        const text = models.data.find((item) => item.id === "mock-text-1")!;
+        const models = (await (await ctx.call("/v1/models")).json()) as { data: Array<{ id: string; upstream_model?: string; reasoning_effort?: string | null; reasoning_off_style?: string }> };
+        const text = models.data.find((item) => item.id === "default-text")!;
+        assert.equal(text.upstream_model, "mock-text-1", "别名指向当前默认模型");
         assert.equal(text.reasoning_effort, "off", "/v1/models 要报告这个模型默认是关闭思考");
         assert.equal(text.reasoning_off_style, "enable-thinking-false");
     } finally {

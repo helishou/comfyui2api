@@ -308,13 +308,38 @@ export function textModelViews(engine: Engine): TextModelView[] {
 }
 
 /**
+ * 对外唯一文本模型的固定别名。
+ *
+ * 客户端（画布、外部 OpenAI 客户端）只认这个 id；它实际指向 `llm.settings.defaultModel`。
+ * 换模型时只改引擎的默认模型，对外的 id 不用动，调用方也不必跟着改。
+ */
+export const DEFAULT_TEXT_MODEL_ID = "default-text";
+
+/** 别名背后真正的模型名：优先 llm.settings.defaultModel，没配就用第一个可用文本模型。 */
+function defaultTextModelName(engine: Engine): string {
+    const raw = engine.settings.get("llm.settings") as { defaultModel?: unknown } | null;
+    const configured = typeof raw?.defaultModel === "string" ? raw.defaultModel.trim() : "";
+    if (configured) return configured;
+    return textModelViews(engine)[0]?.id ?? "";
+}
+
+/**
  * 解析请求里的 model：
+ *  - `default-text`      → 引擎当前默认文本模型（固定别名）
  *  - `模型名`            → 第一个暴露该模型的启用渠道
  *  - `渠道名::模型名`    → 指定渠道（渠道名或渠道 id 都行）
  */
 export function resolveTextModel(engine: Engine, requested: string): TextModelView | null {
     const requestedName = requested.trim();
     if (!requestedName) return null;
+    if (requestedName === DEFAULT_TEXT_MODEL_ID) {
+        const target = defaultTextModelName(engine);
+        // 默认模型自己就是这个别名时不再递归，避免死循环
+        if (!target || target === DEFAULT_TEXT_MODEL_ID) return null;
+        // 默认模型必须能在某个启用渠道里解析到：宁可报未知模型，也不猜渠道——
+        // 猜错渠道会把模型名发给不认识它的上游（401/400），比缺配置更难查。
+        return resolveTextModel(engine, target);
+    }
     const channels = listTextChannels(engine).filter((channel) => channel.enabled);
 
     if (requestedName.includes("::")) {

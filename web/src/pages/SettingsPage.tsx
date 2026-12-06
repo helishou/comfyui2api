@@ -14,9 +14,9 @@ export function SettingsPage() {
     const [loading, setLoading] = useState(false);
     const [rootDir, setRootDir] = useState("");
     const [savingRoot, setSavingRoot] = useState(false);
-    type TimingKey = "comfy.offlineGraceMs" | "comfy.offlinePollMs" | "comfy.submitAttempts" | "comfy.submitRetryMs";
+    type TimingKey = "comfy.offlineGraceMs" | "comfy.offlinePollMs" | "comfy.submitAttempts" | "comfy.submitRetryMs" | "comfy.stallTimeoutMs";
     const [timingDraft, setTimingDraft] = useState<Record<TimingKey, number | null>>({
-        "comfy.offlineGraceMs": null, "comfy.offlinePollMs": null, "comfy.submitAttempts": null, "comfy.submitRetryMs": null,
+        "comfy.offlineGraceMs": null, "comfy.offlinePollMs": null, "comfy.submitAttempts": null, "comfy.submitRetryMs": null, "comfy.stallTimeoutMs": null,
     });
     const [savingTiming, setSavingTiming] = useState(false);
     const [statsScanDraft, setStatsScanDraft] = useState<number | null>(null);
@@ -35,6 +35,7 @@ export function SettingsPage() {
                     "comfy.offlinePollMs": value.values["comfy.offlinePollMs"],
                     "comfy.submitAttempts": value.values["comfy.submitAttempts"],
                     "comfy.submitRetryMs": value.values["comfy.submitRetryMs"],
+            "comfy.stallTimeoutMs": value.values["comfy.stallTimeoutMs"],
                 });
                 setStatsScanDraft(value.values["stats.maxScanLogs"]);
                 setRetentionDraft({
@@ -130,6 +131,7 @@ export function SettingsPage() {
         { key: "comfy.offlinePollMs", label: "掉线探活间隔", hint: "观察期内多久按 clientId 复查一次。调小几乎无代价（1s~30s）。", min: 1_000, max: 30_000, step: 500 },
         { key: "comfy.submitAttempts", label: "提交重试次数", hint: "连接被拒时的最多重试次数（请求未发出，安全）。1~60。", min: 1, max: 60, step: 1 },
         { key: "comfy.submitRetryMs", label: "提交重试间隔", hint: "每次重试之间的等待（100ms~30s）。", min: 100, max: 30_000, step: 100 },
+        { key: "comfy.stallTimeoutMs", label: "无进展超时", hint: "任务开始执行后多久没有任何进度/预览/节点事件就判卡住并停止。默认 30 分钟（1min~4h，0=关闭）。", min: 60_000, max: 14_400_000, step: 60_000 },
     ];
 
     return (

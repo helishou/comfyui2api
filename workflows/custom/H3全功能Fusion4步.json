@@ -1,0 +1,1328 @@
+{
+  "1": {
+    "inputs": {
+      "vae_name": "H3\\minimax_h3_video_vae_fp16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "加载VAE",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "2": {
+    "inputs": {
+      "vae_name": "H3\\minimax_h3_audio_vae_fp32.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "加载VAE",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "3": {
+    "inputs": {
+      "samples": [
+        "7",
+        0
+      ],
+      "vae": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "VAEDecodeAudio",
+    "_meta": {
+      "title": "VAE解码（音频）",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "4": {
+    "inputs": {
+      "samples": [
+        "7",
+        0
+      ],
+      "vae": [
+        "1",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE解码",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "5": {
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": "K采样器选择",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "7": {
+    "inputs": {
+      "noise": [
+        "10",
+        0
+      ],
+      "guider": [
+        "8",
+        0
+      ],
+      "sampler": [
+        "5",
+        0
+      ],
+      "sigmas": [
+        "238",
+        0
+      ],
+      "latent_image": [
+        "176",
+        0
+      ]
+    },
+    "class_type": "SamplerCustomAdvanced",
+    "_meta": {
+      "title": "自定义采样器（高级）",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "8": {
+    "inputs": {
+      "model": [
+        "200",
+        0
+      ],
+      "conditioning": [
+        "177",
+        0
+      ]
+    },
+    "class_type": "BasicGuider",
+    "_meta": {
+      "title": "基本引导器",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "9": {
+    "inputs": {
+      "unet_name": "H3\\minimax_h3_fl2va_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "UNet加载器",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "10": {
+    "inputs": {
+      "noise_seed": 603864888430679
+    },
+    "class_type": "RandomNoise",
+    "_meta": {
+      "title": "随机噪波",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "12": {
+    "inputs": {
+      "prompt": [
+        "59",
+        0
+      ],
+      "width": [
+        "46",
+        0
+      ],
+      "height": [
+        "78",
+        0
+      ],
+      "length": [
+        "13",
+        1
+      ],
+      "clip": [
+        "206",
+        0
+      ],
+      "vae": [
+        "1",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3ImageToVideo",
+    "_meta": {
+      "title": "MiniMax H3 图像转视频",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "13": {
+    "inputs": {
+      "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17",
+      "values.a": [
+        "14",
+        0
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "数学表达式",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "14": {
+    "inputs": {
+      "value": 15
+    },
+    "class_type": "PrimitiveFloat",
+    "_meta": {
+      "title": "秒数",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "19": {
+    "inputs": {
+      "aspect_ratio": "16:9 (Widescreen)",
+      "megapixels": 0.4,
+      "multiple": 32
+    },
+    "class_type": "ResolutionSelector",
+    "_meta": {
+      "title": "分辨率选择器",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "46": {
+    "inputs": {
+      "value": 1280
+    },
+    "class_type": "easy int",
+    "_meta": {
+      "title": "宽度",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "34882bca101fdc6b0a4697cf60e27b18bf88dcb0"
+    }
+  },
+  "59": {
+    "inputs": {
+      "value": "subject_definitions:\n<Subject 1> 是 <Picture 1> 中的顾沉，保留五官、蓬松黑发、黑色翻领夹克和灰色圆领衫。\n<Subject 2> 是 <Picture 2> 中的沈晚，保留五官、黑发盘发、银簪和墨绿金纹衣袍。\n\nsummary:\n[reference generation] 15 秒竖屏真人甜剧。<Subject 2> 推出婚戒，<Subject 1> 用桂花糕和排队号回应。镜头切回 <Subject 2>，捕捉她差点笑出来又努力绷住的表情。\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1], [Shot 2], [Shot 3]): fully_preserved - 保留五官、发型和服装。\n<Subject 2> (appears in [Shot 1], [Shot 4]): fully_preserved - 保留五官、发型、银簪和服装。\n\ndetailed_description:\n夜晚的木格茶室，暖黄灯光照亮两人的脸和深色木桌。两人隔桌相对，<Subject 2> 始终在画面左侧，<Subject 1> 始终在画面右侧。用硬切连起四个镜头，两句对白各自在一个镜头内说完。\n\n[Shot 1] 沈晚侧前方的双人中近景，画面下方带到桌面。开场，<Subject 2> 用指尖把婚戒沿木桌推到 <Subject 1> 面前，戒指擦过桌面轻响一声。<Subject 2> (S1) 收回手，抬眼盯着他，带一点委屈地问：<d>[Chinese] 顾沉，咱俩这样，跟合租有什么区别？</d> 问完停住，等他回答。\n\n[Shot 2] At 00:04.500, 硬切到 <Subject 1> 的反打近景，画面下沿带到他手里的桂花糕纸盒。他低头瞥一眼戒指，手指收紧，纸盒短促地响了一声。<Subject 1> (S2) 抬眼看向 <Subject 2>，认真地回答，第一个字说完停半拍：<d>[Chinese] 有。你室友不会排两个小时给你买桂花糕。</d> 说完，他把纸盒放到桌上，一只手伸向夹克口袋。\n\n[Shot 3] At 00:09.800, 硬切到 <Subject 1> 的手部特写。他从黑夹克口袋抽出一张皱巴巴的排队号，纸张窸窣一响。他捏着纸角，把号码纸递向画面左侧。婚戒和糕盒留在桌上。\n\n[Shot 4] At 00:11.800, 硬切到 <Subject 2> 的脸部近景，号码纸停在画面右下角。她垂眼扫了一下，嘴角刚扬起来，就抿嘴把笑压回去。她重新抬眼望向画面右侧，嘴上绷住了，眼里还带着笑。镜头停在这个表情，直到第 15 秒结束。\n\noverall_soundscape:\n茶室的安静底噪贯穿四个镜头。两句普通话对白清楚，戒指擦过木桌、纸盒被捏响和号码纸抽出时的窸窣声都与动作同步。\n\nnon_diegetic_music:\nN/A"
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "提示词（描述你想要生成的图片内容）",
+      "cnr_id": "comfy-core",
+      "ver": "0.3.59"
+    }
+  },
+  "60": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "首帧图（图1）",
+      "cnr_id": "comfy-core",
+      "ver": "0.3.26"
+    }
+  },
+  "72": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "尾帧图（图2）",
+      "cnr_id": "comfy-core",
+      "ver": "0.3.26"
+    }
+  },
+  "78": {
+    "inputs": {
+      "value": 720
+    },
+    "class_type": "easy int",
+    "_meta": {
+      "title": "高度",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "34882bca101fdc6b0a4697cf60e27b18bf88dcb0"
+    }
+  },
+  "120": {
+    "inputs": {
+      "prompt": [
+        "59",
+        0
+      ],
+      "width": [
+        "46",
+        0
+      ],
+      "height": [
+        "78",
+        0
+      ],
+      "length": [
+        "13",
+        1
+      ],
+      "clip": [
+        "206",
+        0
+      ],
+      "vae": [
+        "1",
+        0
+      ],
+      "first_frame": [
+        "60",
+        0
+      ],
+      "last_frame": [
+        "72",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3ImageToVideo",
+    "_meta": {
+      "title": "首尾帧",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "121": {
+    "inputs": {
+      "prompt": [
+        "59",
+        0
+      ],
+      "width": [
+        "46",
+        0
+      ],
+      "height": [
+        "78",
+        0
+      ],
+      "length": [
+        "13",
+        1
+      ],
+      "ref_image_size": "match",
+      "clip": [
+        "206",
+        0
+      ],
+      "vae": [
+        "1",
+        0
+      ],
+      "audio_vae": [
+        "2",
+        0
+      ],
+      "ref_images.ref_image_0": [
+        "60",
+        0
+      ],
+      "ref_images.ref_image_1": [
+        "72",
+        0
+      ],
+      "ref_images.ref_image_2": [
+        "h3_ref_image_2",
+        0
+      ],
+      "ref_images.ref_image_3": [
+        "h3_ref_image_3",
+        0
+      ],
+      "ref_images.ref_image_4": [
+        "h3_ref_image_4",
+        0
+      ],
+      "ref_images.ref_image_5": [
+        "h3_ref_image_5",
+        0
+      ],
+      "ref_images.ref_image_6": [
+        "h3_ref_image_6",
+        0
+      ],
+      "ref_images.ref_image_7": [
+        "h3_ref_image_7",
+        0
+      ],
+      "ref_images.ref_image_8": [
+        "h3_ref_image_8",
+        0
+      ],
+      "ref_videos.ref_video_0": [
+        "h3_ref_video_parts_0",
+        0
+      ],
+      "ref_video_audios.ref_video_audio_0": [
+        "h3_ref_video_parts_0",
+        1
+      ],
+      "ref_audios.ref_audio_0": [
+        "h3_ref_audio_0",
+        0
+      ],
+      "ref_videos.ref_video_1": [
+        "h3_ref_video_parts_1",
+        0
+      ],
+      "ref_video_audios.ref_video_audio_1": [
+        "h3_ref_video_parts_1",
+        1
+      ],
+      "ref_audios.ref_audio_1": [
+        "h3_ref_audio_1",
+        0
+      ],
+      "ref_videos.ref_video_2": [
+        "h3_ref_video_parts_2",
+        0
+      ],
+      "ref_video_audios.ref_video_audio_2": [
+        "h3_ref_video_parts_2",
+        1
+      ],
+      "ref_audios.ref_audio_2": [
+        "h3_ref_audio_2",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3ReferenceToVideo",
+    "_meta": {
+      "title": "多参",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "175": {
+    "inputs": {
+      "mode": "always",
+      "volume": 0.5,
+      "file": "notify.mp3",
+      "any": [
+        "301",
+        0
+      ]
+    },
+    "class_type": "PlaySound|pysssss",
+    "_meta": {
+      "title": "PlaySound 🐍",
+      "cnr_id": "comfyui-custom-scripts",
+      "ver": "1.2.5"
+    }
+  },
+  "176": {
+    "inputs": {
+      "index": [
+        "189",
+        0
+      ],
+      "value0": [
+        "12",
+        1
+      ],
+      "value1": [
+        "120",
+        1
+      ],
+      "value2": [
+        "121",
+        1
+      ],
+      "value3": [
+        "121",
+        1
+      ]
+    },
+    "class_type": "easy anythingIndexSwitch",
+    "_meta": {
+      "title": "编号切换",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "b0b47ca1372117fce575d9e744655344ebff6bef"
+    }
+  },
+  "177": {
+    "inputs": {
+      "index": [
+        "189",
+        0
+      ],
+      "value0": [
+        "12",
+        0
+      ],
+      "value1": [
+        "120",
+        0
+      ],
+      "value2": [
+        "121",
+        0
+      ],
+      "value3": [
+        "121",
+        0
+      ]
+    },
+    "class_type": "easy anythingIndexSwitch",
+    "_meta": {
+      "title": "编号切换",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "b0b47ca1372117fce575d9e744655344ebff6bef"
+    }
+  },
+  "188": {
+    "inputs": {
+      "index": [
+        "189",
+        0
+      ],
+      "value0": [
+        "9",
+        0
+      ],
+      "value1": [
+        "9",
+        0
+      ],
+      "value2": [
+        "275",
+        0
+      ],
+      "value3": [
+        "9",
+        0
+      ]
+    },
+    "class_type": "easy anythingIndexSwitch",
+    "_meta": {
+      "title": "编号切换",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "b0b47ca1372117fce575d9e744655344ebff6bef"
+    }
+  },
+  "189": {
+    "inputs": {
+      "value": 2
+    },
+    "class_type": "easy int",
+    "_meta": {
+      "title": "模式切换",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "b0b47ca1372117fce575d9e744655344ebff6bef"
+    }
+  },
+  "195": {
+    "inputs": {
+      "value": 1
+    },
+    "class_type": "easy int",
+    "_meta": {
+      "title": "LORA模式",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "b0b47ca1372117fce575d9e744655344ebff6bef"
+    }
+  },
+  "196": {
+    "inputs": {
+      "index": [
+        "195",
+        0
+      ],
+      "value0": [
+        "188",
+        0
+      ],
+      "value1": [
+        "270",
+        0
+      ],
+      "value2": [
+        "273",
+        0
+      ]
+    },
+    "class_type": "easy anythingIndexSwitch",
+    "_meta": {
+      "title": "编号切换",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "b0b47ca1372117fce575d9e744655344ebff6bef"
+    }
+  },
+  "200": {
+    "inputs": {
+      "shift_video": 12.000000000000002,
+      "shift_audio": 3,
+      "model": [
+        "285",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3SigmaShift",
+    "_meta": {
+      "title": "MiniMax H3 Sigma Shift",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "206": {
+    "inputs": {
+      "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "type": "minimax",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "加载CLIP",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "209": {
+    "inputs": {
+      "attention": "comfy kitchen attention",
+      "model": [
+        "196",
+        0
+      ]
+    },
+    "class_type": "ModelAttentionBackend",
+    "_meta": {
+      "title": "模型注意力后端",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "213": {
+    "inputs": {
+      "selection": "sol-attn",
+      "selection.tau": 1.3,
+      "start_percent": 0.2,
+      "end_percent": 1,
+      "dense_blocks": "",
+      "min_tokens": 12288,
+      "extra_tokens": 256,
+      "sink_conditioning": "exact_kv_and_rows",
+      "verbose": true,
+      "model": [
+        "209",
+        0
+      ]
+    },
+    "class_type": "BlockSparseAttention",
+    "_meta": {
+      "title": "模型稀疏注意力",
+      "cnr_id": "comfy-core",
+      "ver": "0.37.0"
+    }
+  },
+  "215": {
+    "inputs": {
+      "value": 0
+    },
+    "class_type": "easy int",
+    "_meta": {
+      "title": "111",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "b0b47ca1372117fce575d9e744655344ebff6bef"
+    }
+  },
+  "237": {
+    "inputs": {
+      "scheduler": "simple",
+      "steps": 20,
+      "denoise": 1,
+      "model": [
+        "200",
+        0
+      ]
+    },
+    "class_type": "BasicScheduler",
+    "_meta": {
+      "title": "基本调度器",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "238": {
+    "inputs": {
+      "index": [
+        "195",
+        0
+      ],
+      "value0": [
+        "237",
+        0
+      ],
+      "value1": [
+        "272",
+        0
+      ],
+      "value2": [
+        "239",
+        0
+      ]
+    },
+    "class_type": "easy anythingIndexSwitch",
+    "_meta": {
+      "title": "编号切换",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "b0b47ca1372117fce575d9e744655344ebff6bef"
+    }
+  },
+  "239": {
+    "inputs": {
+      "scheduler": "simple",
+      "steps": 8,
+      "denoise": 1,
+      "model": [
+        "200",
+        0
+      ]
+    },
+    "class_type": "BasicScheduler",
+    "_meta": {
+      "title": "基本调度器",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "268": {
+    "inputs": {
+      "frame_rate": 24,
+      "loop_count": 0,
+      "filename_prefix": "ashuo_h3",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p10le",
+      "crf": 19,
+      "save_metadata": true,
+      "trim_to_audio": false,
+      "pingpong": false,
+      "save_output": true,
+      "images": [
+        "301",
+        0
+      ],
+      "audio": [
+        "299",
+        0
+      ]
+    },
+    "class_type": "VHS_VideoCombine",
+    "_meta": {
+      "title": "Video Combine 🎥🅥🅗🅢",
+      "cnr_id": "comfyui-videohelpersuite",
+      "ver": "4d907bee61e92c2e65af3bd6383a4e4d356126d1"
+    }
+  },
+  "270": {
+    "inputs": {
+      "lora_name": "minimax_h3_ref2v_turbo_fusion_4step_v1.0_lite_r32_pruned_comfyui.safetensors",
+      "strength_model": 1,
+      "model": [
+        "188",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "272": {
+    "inputs": {
+      "scheduler": "simple",
+      "steps": 5,
+      "denoise": 1,
+      "model": [
+        "200",
+        0
+      ]
+    },
+    "class_type": "BasicScheduler",
+    "_meta": {
+      "title": "基本调度器",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "273": {
+    "inputs": {
+      "lora_name": "minimax_h3_ref2v_turbo_fusion_8step_v1.0_lite_r32_pruned_comfyui.safetensors",
+      "strength_model": 1,
+      "model": [
+        "188",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "LoRA加载器（仅模型）",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "275": {
+    "inputs": {
+      "unet_name": "H3\\minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "UNet加载器",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "285": {
+    "inputs": {
+      "switch": [
+        "286",
+        0
+      ],
+      "on_false": [
+        "196",
+        0
+      ],
+      "on_true": [
+        "213",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "切换",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "286": {
+    "inputs": {
+      "value": true
+    },
+    "class_type": "PrimitiveBoolean",
+    "_meta": {
+      "title": "加速 （关闭=false 开启=true）",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "288": {
+    "inputs": {
+      "index": [
+        "195",
+        0
+      ],
+      "value0": [
+        "312",
+        0
+      ],
+      "value1": [
+        "292",
+        0
+      ],
+      "value2": [
+        "294",
+        0
+      ]
+    },
+    "class_type": "easy anythingIndexSwitch",
+    "_meta": {
+      "title": "编号切换",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "b0b47ca1372117fce575d9e744655344ebff6bef"
+    }
+  },
+  "289": {
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": "K采样器选择",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "290": {
+    "inputs": {
+      "scheduler": "simple",
+      "steps": [
+        "288",
+        0
+      ],
+      "denoise": 1,
+      "model": [
+        "200",
+        0
+      ]
+    },
+    "class_type": "BasicScheduler",
+    "_meta": {
+      "title": "基本调度器",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "291": {
+    "inputs": {
+      "conditioning": [
+        "177",
+        0
+      ]
+    },
+    "class_type": "ConditioningZeroOut",
+    "_meta": {
+      "title": "条件零化",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "292": {
+    "inputs": {
+      "value": 6
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "整数",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "293": {
+    "inputs": {
+      "seed": 815972572350352,
+      "cfg": 1,
+      "transition_step": [
+        "309",
+        0
+      ],
+      "lowres_scale": 0.6000000000000001,
+      "rho": 0,
+      "w_min": 0.5,
+      "w_max": 1,
+      "upscaler_model": "minimax_h3_latent_upscaler_3d_fp16_V2.safetensors",
+      "highres_tiling": true,
+      "upscaler_unload": true,
+      "model": [
+        "200",
+        0
+      ],
+      "positive": [
+        "177",
+        0
+      ],
+      "negative": [
+        "291",
+        0
+      ],
+      "vae": [
+        "1",
+        0
+      ],
+      "latent_image": [
+        "176",
+        0
+      ],
+      "sampler": [
+        "289",
+        0
+      ],
+      "sigmas": [
+        "290",
+        0
+      ]
+    },
+    "class_type": "SelfLiftH3Sampler",
+    "_meta": {
+      "title": "SelfLift Progressive Sampler (MiniMax H3)",
+      "aux_id": "facok/comfyui-SelfLift",
+      "ver": "835c3cf7919410f71f414688f049c6ca497789d0"
+    }
+  },
+  "294": {
+    "inputs": {
+      "value": 8
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "整数",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "295": {
+    "inputs": {
+      "samples": [
+        "293",
+        0
+      ],
+      "vae": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "VAEDecodeAudio",
+    "_meta": {
+      "title": "VAE解码（音频）",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "296": {
+    "inputs": {
+      "samples": [
+        "293",
+        0
+      ],
+      "vae": [
+        "1",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE解码",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "299": {
+    "inputs": {
+      "switch": [
+        "302",
+        0
+      ],
+      "on_false": [
+        "3",
+        0
+      ],
+      "on_true": [
+        "295",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "切换",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "301": {
+    "inputs": {
+      "switch": [
+        "302",
+        0
+      ],
+      "on_false": [
+        "4",
+        0
+      ],
+      "on_true": [
+        "296",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "切换",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "302": {
+    "inputs": {
+      "value": false
+    },
+    "class_type": "PrimitiveBoolean",
+    "_meta": {
+      "title": "高质量 （关闭=false 开启=true）",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "309": {
+    "inputs": {
+      "index": [
+        "195",
+        0
+      ],
+      "value0": [
+        "311",
+        0
+      ],
+      "value1": [
+        "313",
+        0
+      ],
+      "value2": [
+        "310",
+        0
+      ]
+    },
+    "class_type": "easy anythingIndexSwitch",
+    "_meta": {
+      "title": "编号切换",
+      "cnr_id": "comfyui-easy-use",
+      "ver": "b0b47ca1372117fce575d9e744655344ebff6bef"
+    }
+  },
+  "310": {
+    "inputs": {
+      "value": 6
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "整数",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "311": {
+    "inputs": {
+      "value": 12
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "整数",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "312": {
+    "inputs": {
+      "value": 20
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "整数",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "313": {
+    "inputs": {
+      "value": 4
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "整数",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.0"
+    }
+  },
+  "h3_ref_image_2": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "参考图片 3",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "h3_ref_image_3": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "参考图片 4",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "h3_ref_image_4": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "参考图片 5",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "h3_ref_image_5": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "参考图片 6",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "h3_ref_image_6": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "参考图片 7",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "h3_ref_image_7": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "参考图片 8",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "h3_ref_image_8": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "参考图片 9",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "h3_ref_video_0": {
+    "inputs": {
+      "file": ""
+    },
+    "class_type": "LoadVideo",
+    "_meta": {
+      "title": "参考视频 1",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "h3_ref_video_parts_0": {
+    "inputs": {
+      "video": [
+        "h3_ref_video_0",
+        0
+      ]
+    },
+    "class_type": "GetVideoComponents",
+    "_meta": {
+      "title": "参考视频 1 分解",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "h3_ref_audio_0": {
+    "inputs": {
+      "audio": ""
+    },
+    "class_type": "LoadAudio",
+    "_meta": {
+      "title": "参考音频 1",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "h3_ref_video_1": {
+    "inputs": {
+      "file": ""
+    },
+    "class_type": "LoadVideo",
+    "_meta": {
+      "title": "参考视频 2",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "h3_ref_video_parts_1": {
+    "inputs": {
+      "video": [
+        "h3_ref_video_1",
+        0
+      ]
+    },
+    "class_type": "GetVideoComponents",
+    "_meta": {
+      "title": "参考视频 2 分解",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "h3_ref_audio_1": {
+    "inputs": {
+      "audio": ""
+    },
+    "class_type": "LoadAudio",
+    "_meta": {
+      "title": "参考音频 2",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "h3_ref_video_2": {
+    "inputs": {
+      "file": ""
+    },
+    "class_type": "LoadVideo",
+    "_meta": {
+      "title": "参考视频 3",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "h3_ref_video_parts_2": {
+    "inputs": {
+      "video": [
+        "h3_ref_video_2",
+        0
+      ]
+    },
+    "class_type": "GetVideoComponents",
+    "_meta": {
+      "title": "参考视频 3 分解",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  },
+  "h3_ref_audio_2": {
+    "inputs": {
+      "audio": ""
+    },
+    "class_type": "LoadAudio",
+    "_meta": {
+      "title": "参考音频 3",
+      "cnr_id": "comfy-core",
+      "ver": "0.30.0"
+    }
+  }
+}

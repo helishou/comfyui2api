@@ -235,13 +235,17 @@ export function buildParams(fields: WorkflowField[], values: FieldValues, workfl
         } else if (field.type === "boolean") {
             value = Boolean(value);
         } else if (field.type === "dropdown") {
-            // 下拉框（ComfyUI COMBO）的选项都是字符串且必须命中 options 列表。
-            // 不能做数字强制转换，否则 "16" 会被变成数字 16，导致 ComfyUI 校验
-            // 「value_not_in_list」失败。值不合法时回退到第一个选项。
+            // ComfyUI COMBO 的选项可能是字符串，也可能是数字（如 H3 Fusion 的 0/1/2 模式）。
+            // 按字符串比对命中后写回选项原值，不能把 "1" 强转成数字，也不能因为 options
+            // 是数字数组就把合法值 1 当成非法值回退到第一项——那会把 4 步 LoRA 悄悄变成 20 步。
+            // 值确实不在列表里时回退到字段自己的 default，没有合法 default 才用第一项。
             const str = typeof value === "string" ? value : String(value);
             const opts = field.options;
-            if (Array.isArray(opts) && opts.length > 0 && !opts.includes(str)) {
-                value = opts[0];
+            if (Array.isArray(opts) && opts.length > 0) {
+                const hit = opts.find((option) => String(option) === str);
+                if (hit !== undefined) value = hit;
+                else if (field.default !== undefined && opts.some((option) => String(option) === String(field.default))) value = field.default;
+                else value = opts[0];
             } else {
                 value = str;
             }

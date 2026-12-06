@@ -1,0 +1,250 @@
+{
+  "title": "海螺H3 全功能·Fusion 4步加速",
+  "backend": "comfyui",
+  "operation": "text_to_video",
+  "description": "阿硕海螺H3全功能工作流本机适配版，4步Turbo Fusion LoRA，默认多参考模式、关闭二次采样。",
+  "fields": [
+    {
+      "id": "reference_image_1",
+      "node": "60",
+      "input": "image",
+      "name": "参考图片1（首帧）",
+      "type": "image",
+      "required": true,
+      "role": "input_image"
+    },
+    {
+      "id": "reference_image_2",
+      "node": "72",
+      "input": "image",
+      "name": "参考图片2（尾帧）",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_3",
+      "node": "h3_ref_image_2",
+      "input": "image",
+      "name": "参考图片3",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_4",
+      "node": "h3_ref_image_3",
+      "input": "image",
+      "name": "参考图片4",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_5",
+      "node": "h3_ref_image_4",
+      "input": "image",
+      "name": "参考图片5",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_6",
+      "node": "h3_ref_image_5",
+      "input": "image",
+      "name": "参考图片6",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_7",
+      "node": "h3_ref_image_6",
+      "input": "image",
+      "name": "参考图片7",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_8",
+      "node": "h3_ref_image_7",
+      "input": "image",
+      "name": "参考图片8",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_image_9",
+      "node": "h3_ref_image_8",
+      "input": "image",
+      "name": "参考图片9",
+      "type": "image",
+      "required": false,
+      "role": null
+    },
+    {
+      "id": "reference_video_1",
+      "node": "h3_ref_video_0",
+      "input": "file",
+      "name": "参考视频 1",
+      "type": "video",
+      "required": false,
+      "role": "input_video",
+      "optionalWhenEmpty": true
+    },
+    {
+      "id": "reference_video_2",
+      "node": "h3_ref_video_1",
+      "input": "file",
+      "name": "参考视频 2",
+      "type": "video",
+      "required": false,
+      "role": null,
+      "optionalWhenEmpty": true
+    },
+    {
+      "id": "reference_video_3",
+      "node": "h3_ref_video_2",
+      "input": "file",
+      "name": "参考视频 3",
+      "type": "video",
+      "required": false,
+      "role": null,
+      "optionalWhenEmpty": true
+    },
+    {
+      "id": "reference_audio_1",
+      "node": "h3_ref_audio_0",
+      "input": "audio",
+      "name": "参考音频 1",
+      "type": "audio",
+      "required": false,
+      "role": "input_audio",
+      "optionalWhenEmpty": true
+    },
+    {
+      "id": "reference_audio_2",
+      "node": "h3_ref_audio_1",
+      "input": "audio",
+      "name": "参考音频 2",
+      "type": "audio",
+      "required": false,
+      "role": null,
+      "optionalWhenEmpty": true
+    },
+    {
+      "id": "reference_audio_3",
+      "node": "h3_ref_audio_2",
+      "input": "audio",
+      "name": "参考音频 3",
+      "type": "audio",
+      "required": false,
+      "role": null,
+      "optionalWhenEmpty": true
+    },
+    {
+      "id": "prompt",
+      "node": "59",
+      "input": "value",
+      "name": "视频提示词",
+      "type": "text",
+      "required": true,
+      "isPrompt": true,
+      "default": "",
+      "role": "prompt"
+    },
+    {
+      "id": "duration",
+      "node": "14",
+      "input": "value",
+      "name": "时长（秒）",
+      "type": "number",
+      "default": 15,
+      "step": 1,
+      "min": 1,
+      "max": 30,
+      "role": "duration"
+    },
+    {
+      "id": "width",
+      "node": "46",
+      "input": "value",
+      "name": "宽度",
+      "type": "number",
+      "default": 1280,
+      "step": 32,
+      "role": "width"
+    },
+    {
+      "id": "height",
+      "node": "78",
+      "input": "value",
+      "name": "高度",
+      "type": "number",
+      "default": 720,
+      "step": 32,
+      "role": "height"
+    },
+    {
+      "id": "mode",
+      "node": "189",
+      "input": "value",
+      "name": "生成模式",
+      "type": "dropdown",
+      "default": 2,
+      "options": [
+        0,
+        1,
+        2
+      ],
+      "role": null
+    },
+    {
+      "id": "lora_mode",
+      "node": "195",
+      "input": "value",
+      "name": "LoRA模式",
+      "type": "dropdown",
+      "default": 1,
+      "options": [
+        0,
+        1,
+        2
+      ],
+      "role": null
+    },
+    {
+      "id": "noise_seed",
+      "node": "10",
+      "input": "noise_seed",
+      "name": "随机种子",
+      "type": "number",
+      "default": -1,
+      "randomEnabled": true,
+      "role": "seed"
+    },
+    {
+      "id": "high_quality",
+      "node": "302",
+      "input": "value",
+      "name": "高质量（二次采样）",
+      "type": "boolean",
+      "default": false,
+      "role": null
+    }
+  ],
+  "mediaInputs": {},
+  "miniCards": {},
+  "outputNodes": [
+    "268"
+  ],
+  "previewNodeId": "",
+  "durationTarget": {
+    "nodeId": "14",
+    "input": "value",
+    "unit": "seconds"
+  }
+}

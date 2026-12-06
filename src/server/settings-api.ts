@@ -6,6 +6,7 @@ import {
     effectiveComfyOfflineGraceMs, effectiveComfyOfflinePollMs, effectiveSubmitAttempts, effectiveSubmitRetryMs,
     resolveComfyOfflineGraceMs, resolveComfyOfflinePollMs, resolveSubmitAttempts, resolveSubmitRetryMs,
 } from "../comfyui/offline-recovery.js";
+import { effectiveProgressStallMs, resolveProgressStallMs } from "../comfyui/progress-watchdog.js";
 import { effectiveStatsMaxScan, resolveStatsMaxScan } from "./log-stats.js";
 import { resolveRetentionDays, retentionOf } from "../storage/retention.js";
 
@@ -24,6 +25,7 @@ export const MISC_KEYS = [
     "comfy.offlinePollMs",
     "comfy.submitAttempts",
     "comfy.submitRetryMs",
+    "comfy.stallTimeoutMs",
     "stats.maxScanLogs",
     "data.retention.logDays",
     "data.retention.eventDays",
@@ -41,6 +43,7 @@ function valuesOf(engine: Engine) {
         "comfy.offlinePollMs": effectiveComfyOfflinePollMs(engine.settings),
         "comfy.submitAttempts": effectiveSubmitAttempts(engine.settings),
         "comfy.submitRetryMs": effectiveSubmitRetryMs(engine.settings),
+        "comfy.stallTimeoutMs": effectiveProgressStallMs(engine.settings),
         "stats.maxScanLogs": effectiveStatsMaxScan(engine.settings),
         // 返回生效值：0 表示不清理。
         "data.retention.logDays": retentionOf(engine.settings).logDays,
@@ -98,6 +101,7 @@ export async function handleSettings(engine: Engine, method: string, path: strin
             ["comfy.offlinePollMs", resolveComfyOfflinePollMs],
             ["comfy.submitAttempts", resolveSubmitAttempts],
             ["comfy.submitRetryMs", resolveSubmitRetryMs],
+            ["comfy.stallTimeoutMs", resolveProgressStallMs],
             ["stats.maxScanLogs", resolveStatsMaxScan],
             ["data.retention.logDays", resolveRetentionDays],
             ["data.retention.eventDays", resolveRetentionDays],
