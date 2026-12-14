@@ -37,3 +37,10 @@ export function isExecutionStalled(now: number, lastActivityAt: number, stallMs:
     if (!(stallMs > 0)) return false;
     return Math.max(0, now - lastActivityAt) >= stallMs;
 }
+
+export type H3WatchdogState = { stalled: boolean; stagnantForMs: number; progress: number };
+
+export function h3WatchdogState(now: number, lastActivityAt: number, timeoutMs: number, progress: number): H3WatchdogState {
+    const stagnantForMs = Math.max(0, now - lastActivityAt);
+    return { stalled: isExecutionStalled(now, lastActivityAt, timeoutMs), stagnantForMs, progress };
+}

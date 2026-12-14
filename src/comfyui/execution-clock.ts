@@ -86,11 +86,12 @@ export async function readComfyQueueState(
 ): Promise<{ running: boolean; queued: boolean } | null> {
     try {
         const response = await fetch(`${comfyUrl.replace(/\/+$/, "")}/queue`, { signal });
-        if (!response.ok) return null;
+        if (!response.ok) { await response.body?.cancel().catch(() => {}); return null; }
         const body = await response.json() as { queue_running?: unknown[]; queue_pending?: unknown[] };
         // /queue 条目形如 [序号, prompt_id, prompt, extra, outputs]；不同版本序号位置略有差异。
+        // 只精确匹配 prompt_id，不能把序号或另一个 prompt 的前缀误当作本次排队。
         const contains = (items: unknown[]) => items.some((entry) =>
-            Array.isArray(entry) && [entry[0], entry[1]].some((value) => value != null && String(value).includes(promptId)));
+            Array.isArray(entry) && (typeof entry[1] === "string" ? entry[1] : entry[0]) === promptId);
         const running = contains(body.queue_running || []);
         return { running, queued: running || contains(body.queue_pending || []) };
     } catch {

@@ -1,5 +1,6 @@
 /** ComfyUI 提交、按身份回查与媒体归档。预设和导入工作流共用，不负责调度或写任务状态。 */
 import { once } from "node:events";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Readable } from "node:stream";
 import type { MediaStore } from "../contracts.js";
 import { notSentCode, notSentDiagnostic } from "../runtime/submission-outcome.js";
@@ -79,7 +80,7 @@ export function formatComfyPromptErrorDetails(details: string): string {
 
 /** 只接受目标 promptId 的历史记录；绝不按时间猜测其他任务的输出。 */
 export function exactHistoryEntry(history: Record<string, any>, promptId: string): Record<string, any> | undefined {
-    return history[promptId];
+    return history && Object.hasOwn(history, promptId) ? history[promptId] : undefined;
 }
 
 const RETRYABLE_COMFY_HTTP_STATUSES = new Set([404, 408, 425, 429, 500, 502, 503, 504]);
@@ -148,15 +149,7 @@ export async function readPromptSubmission(response: Response): Promise<ComfyPro
     return { prompt_id: body.prompt_id, ...(body.node_errors === undefined ? {} : { node_errors: body.node_errors }) };
 }
 
-/**
- * POST /prompt：只在「可证明请求没有到达 ComfyUI」时重试。
- *
- * 旧实现把首发失败一律冻结成 unknown 等人工核对。ComfyUI 重启窗口里提交必然连接失败，
- * 于是任务永远停在 5%，既没有远端任务可核对，也不会自己恢复。连接级失败（端口未监听、
- * 主机不可达、DNS 失败）证明请求从未发出，重试不会产生重复任务，也不需要人工核对；
- * 一旦请求可能已经发出（超时、连接被重置、读响应失败），仍然冻结为 unknown 交给回查。
- */
-export async function submitComfyPrompt(options: {
+type SubmitOptions = {
     comfyUrl: string;
     workflow: unknown;
     clientId: string;
@@ -165,20 +158,54 @@ export async function submitComfyPrompt(options: {
     delayMs?: number;
     /** 每次出现「确定没发出」的失败时回调，调用方借此把提交记录退回 not_submitted。 */
     onNotSent?: (error: unknown, attempt: number) => void;
-}): Promise<ComfyPromptSubmission> {
+};
+
+/**
+ * 持有本地任务时，取消立即停止排队、重试与观察。但已经发出的 /prompt 可能已被接受：
+ * 额外保留最多 5 秒读回 prompt_id，交由同一执行上下文定向移除，绝不补发。
+ */
+export async function submitTrackedPrompt(options: SubmitOptions & { requestError?: (error: unknown) => Error }) {
+    const receipt = new AbortController();
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    const cancel = () => { limit = setTimeout(() => receipt.abort(), 5000); };
+    options.signal.addEventListener("abort", cancel, { once: true });
+    try { return await submit(options, receipt.signal, options.requestError); }
+    finally {
+        clearTimeout(limit);
+        options.signal.removeEventListener("abort", cancel);
+    }
+}
+
+/**
+ * POST /prompt：只在「可证明请求没有到达 ComfyUI」时重试。
+ *
+ * 旧实现把首发失败一律冻结成 unknown 等人工核对。ComfyUI 重启窗口里提交必然连接失败，
+ * 于是任务永远停在 5%，既没有远端任务可核对，也不会自己恢复。连接级失败（端口未监听、
+ * 主机不可达、DNS 失败）证明请求从未发出，重试不会产生重复任务，也不需要人工核对；
+ * 一旦请求可能已经发出（超时、连接被重置、读响应失败），仍然冻结为 unknown 交给回查。
+ */
+export async function submitComfyPrompt(options: SubmitOptions): Promise<ComfyPromptSubmission> {
+    return submit(options, options.signal);
+}
+
+async function submit(options: SubmitOptions, receiptSignal: AbortSignal, requestError?: (error: unknown) => Error) {
     const attempts = Math.max(1, options.attempts ?? 12);
     const delayMs = Math.max(0, options.delayMs ?? 2500);
     for (let attempt = 1; ; attempt += 1) {
         options.signal.throwIfAborted();
         try {
-            const response = await fetch(`${options.comfyUrl}/prompt`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: options.workflow, client_id: options.clientId }), signal: options.signal });
+            const response = await fetch(`${options.comfyUrl}/prompt`, {
+                method: "POST", headers: { "content-type": "application/json" },
+                body: JSON.stringify({ prompt: options.workflow, client_id: options.clientId }), signal: receiptSignal,
+            }).catch(error => { throw requestError ? requestError(error) : error; });
             return await readPromptSubmission(response);
         } catch (error) {
+            options.signal.throwIfAborted();
             const code = notSentCode(error);
             if (!code) throw error;
             options.onNotSent?.(error, attempt);
             if (attempt >= attempts) throw Object.assign(new Error(notSentDiagnostic(code)), { code, cause: error });
-            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            await sleep(delayMs, undefined, { signal: options.signal });
         }
     }
 }
@@ -208,18 +235,31 @@ function comfyPromptIdentity(entry: unknown): ComfyPromptIdentity {
  * 这是 unknown 的正解：ComfyUI 侧既接受过就能查到，查不到就是这次提交从未落地。
  */
 export async function findComfyPromptByClientId(comfyUrl: string, clientId: string, signal: AbortSignal): Promise<string | undefined> {
+    return findMatchingPrompt(comfyUrl, clientId, signal);
+}
+
+/** 同一 clientId 可能包含多次提交。已有回执时只认同一 prompt，不能被旧段抢占。 */
+export async function findMatchingPrompt(comfyUrl: string, clientId: string, signal: AbortSignal, expected?: string): Promise<string | undefined> {
     const base = comfyUrl.replace(/\/+$/, "");
     const queueResponse = await fetch(`${base}/queue`, { signal });
-    if (!queueResponse.ok) throw new Error(`ComfyUI /queue failed: HTTP ${queueResponse.status}`);
+    if (!queueResponse.ok) {
+        await queueResponse.body?.cancel().catch(() => {});
+        throw new Error(`ComfyUI /queue failed: HTTP ${queueResponse.status}`);
+    }
     const queue = await queueResponse.json() as { queue_running?: unknown[]; queue_pending?: unknown[] };
     for (const entry of [...(queue.queue_running || []), ...(queue.queue_pending || [])]) {
         const identity = comfyPromptIdentity(entry);
-        if (identity.clientId === clientId && identity.promptId) return identity.promptId;
+        if (identity.clientId === clientId && identity.promptId && (!expected || identity.promptId === expected)) return identity.promptId;
     }
+    signal.throwIfAborted();
     const historyResponse = await fetch(`${base}/history?max_items=200`, { signal });
-    if (!historyResponse.ok) throw new Error(`ComfyUI /history failed: HTTP ${historyResponse.status}`);
+    if (!historyResponse.ok) {
+        await historyResponse.body?.cancel().catch(() => {});
+        throw new Error(`ComfyUI /history failed: HTTP ${historyResponse.status}`);
+    }
     const history = await historyResponse.json() as Record<string, unknown>;
     for (const [promptId, item] of Object.entries(history || {})) {
+        if (expected && expected !== promptId) continue;
         if (comfyPromptIdentity({ ...(item as Record<string, unknown>), prompt_id: promptId }).clientId === clientId) return promptId;
     }
     return undefined;
@@ -266,14 +306,14 @@ async function fetchWithRetry(url: string, signal: AbortSignal, attempts = 4, de
             if (res.ok) return res;
             if (isRetryableComfyHttpStatus(res.status) && i < attempts - 1) {
                 await res.body?.cancel().catch(() => undefined);
-                await new Promise((resolve) => setTimeout(resolve, delayMs));
+                await sleep(delayMs, undefined, { signal });
                 continue;
             }
             return res;
         } catch (error) {
             if (signal.aborted) throw new Error("任务已取消");
             lastError = error;
-            if (i < attempts - 1) await new Promise((resolve) => setTimeout(resolve, delayMs));
+            if (i < attempts - 1) await sleep(delayMs, undefined, { signal });
         }
     }
     if (lastError) throw lastError;
@@ -300,7 +340,7 @@ export async function collectOutputMedia(outputs: Record<string, any>, baseUrl: 
             const subfolder = String(value.subfolder || "");
             const isH3VideoOutput = /\.(mp4|webm|mov|m4v|mkv)$/i.test(String(value.filename)) && /(^|[\\/])infinite-canvas[\\/]output([\\/]|$)/i.test(subfolder);
             if (outputType === "input" && !isH3VideoOutput) return;
-            const key = `${value.filename}|${value.subfolder || ""}|${value.type || ""}`;
+            const key = JSON.stringify([value.filename, value.subfolder || "", value.type || "output"]);
             if (!seen.has(key)) { seen.add(key); items.push(value); }
             return;
         }
@@ -320,6 +360,7 @@ export async function collectOutputMedia(outputs: Record<string, any>, baseUrl: 
         // 不能只看 HTTP 200 或 Content-Length：分块传输也可能是空流。等首块再入库，不缓冲整段视频。
         const source = Readable.fromWeb(response.body as unknown as import("node:stream/web").ReadableStream);
         await once(source, "readable");
+        if (signal.aborted) { source.destroy(); signal.throwIfAborted(); }
         if (!source.readableLength) {
             source.destroy();
             throw noMedia();
@@ -341,22 +382,4 @@ function mimeForOutput(item: Record<string, any>) {
     if (/\.mp3$/.test(name)) return "audio/mpeg";
     if (/\.gif$/.test(name)) return "image/gif";
     return "image/png";
-}
-
-/** 普通轮询和重启观察共用终态判定。没有匹配结果时继续观察，输入/占位符不能冒充产物。 */
-export async function collectHistoryResult(
-    item: Record<string, any> | undefined, promptId: string, comfyUrl: string, mediaStore: MediaStore, signal: AbortSignal,
-) {
-    const status = item?.status;
-    if (status?.status_str === "error" || status?.status_str === "failed") throw new Error(extractComfyErrorMessage(status));
-    const outputs = item?.outputs;
-    if (!outputs || typeof outputs !== "object" || !Object.keys(outputs).length) {
-        if (status?.status_str === "success" || status?.completed) {
-            throw new Error(`ComfyUI 执行结束但未产出任何输出，节点可能执行失败：${extractComfyErrorMessage(status)}`);
-        }
-        return;
-    }
-    const media = await collectOutputMedia(outputs, comfyUrl, mediaStore, signal);
-    if (!media.length) throw new Error(`ComfyUI 执行完成但未取回媒体输出，promptId ${promptId}`);
-    return { promptId, outputs, media, status: status || {} };
 }

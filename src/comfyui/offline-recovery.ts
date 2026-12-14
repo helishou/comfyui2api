@@ -6,6 +6,8 @@
  * 这里抽出可测的观察循环：按 clientId 周期复查，能接回原执行就继续等结果。
  */
 
+import { setTimeout as sleep } from "node:timers/promises";
+
 export type OfflineRecovery =
     | { kind: "reclaimed"; promptId: string; waitedMs: number }
     | { kind: "gone" }
@@ -112,10 +114,11 @@ export async function observeComfyOfflineRecovery(options: OfflineRecoveryOption
     const started = Date.now();
     while (Date.now() - started < graceMs) {
         if (options.signal.aborted) return { kind: "unavailable" };
-        await new Promise((resolve) => setTimeout(resolve, pollMs));
+        await sleep(pollMs, undefined, { signal: options.signal }).catch(() => {});
         if (options.signal.aborted) return { kind: "unavailable" };
         try {
             const found = await options.probe(options.clientId, options.signal);
+            if (options.signal.aborted) return { kind: "unavailable" };
             if (found) {
                 const waitedMs = Date.now() - started;
                 options.onReclaimed?.({ clientId: options.clientId, promptId: found, waitedMs });
