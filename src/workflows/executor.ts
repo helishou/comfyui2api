@@ -7,7 +7,7 @@ import type { RunningHubBackend } from "../runtime/runninghub.js";
 import { ComfyExecutionClock, comfyTimeoutMessage, readComfyQueueState, resolveComfyTimeoutMs } from "../comfyui/execution-clock.js";
 import type { WorkflowConfig, WorkflowField, RuntimeTask, EnginePersistence } from "../contracts.js";
 import type { ComfyUiBackend } from "../comfyui/bridge.js";
-import { collectOutputMedia, extractComfyErrorMessage, formatComfyNodeErrors, formatComfyPromptErrorDetails } from "../comfyui/bridge.js";
+import { collectOutputMedia, extractComfyErrorMessage, readPromptSubmission } from "../comfyui/prompt-client.js";
 import type { MediaStore, TaskStore } from "../contracts.js";
 import type { EngineEventBus } from "../events.js";
 import { redactInlineMedia } from "../runtime/redact-inline-media.js";
@@ -1914,16 +1914,7 @@ export class WorkflowExecutor {
                 } catch (error) {
                     throw workflowRequestError("提交 ComfyUI 工作流", promptEndpoint, error);
                 }
-                if (!response.ok) {
-                    const raw = (await response.text()).trim().replace(/\s+/g, " ").slice(0, 4000);
-                    const details = formatComfyPromptErrorDetails(raw);
-                    throw new Error(`ComfyUI /prompt failed: HTTP ${response.status}${details ? `: ${details}` : ""}`);
-                }
-                const body = await response.json() as { prompt_id?: string; node_errors?: unknown };
-                if (!body.prompt_id) {
-                    throw new Error(body.node_errors ? formatComfyNodeErrors(body.node_errors) : "ComfyUI did not return prompt_id");
-                }
-                return { ...body, prompt_id: body.prompt_id };
+                return readPromptSubmission(response);
             }, controller.signal);
             const promptId = body.prompt_id!;
             capturedPromptId = promptId;
