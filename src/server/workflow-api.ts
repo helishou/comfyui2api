@@ -1,6 +1,6 @@
 import type { WorkflowConfig } from "../contracts.js";
 import fs from "node:fs/promises";
-import { applyGraphLinkEdit, listGraphLinks, type GraphLinkEdit } from "../workflows/graph-links.js";
+import { applyGraphLinkEdit, applyGraphNodeValueEdit, listGraphLinks, listGraphNodeValues, type GraphLinkEdit } from "../workflows/graph-links.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { detectRoles, roleCoverage } from "../workflows/standard-fields.js";
 import { fieldIdFor, suggestStandardFields } from "../workflows/standard-field-suggest.js";
@@ -272,7 +272,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             return error(405, "只支持 GET / POST …/standard-fields/detect / PUT");
         }
 
-        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|loras|layout|graph-links|open-in-comfyui|sync-comfyui|source)$/.exec(rest);
+        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|loras|layout|graph-links|node-value|node-values|open-in-comfyui|sync-comfyui|source)$/.exec(rest);
         const rawName = suffix ? rest.slice(0, -suffix[0].length) : rest;
         const name = decode(rawName);
         if (!name) return error(400, "缺少工作流名");
@@ -387,6 +387,40 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             const saved = await engine.workflows.saveWorkflow(name, raw);
             clearCompileCache();
             return { status: 200, body: { ...saved, links: listGraphLinks(raw) } };
+        }
+        if (suffix?.[1] === "node-values" && method === "GET") {
+            const detail = await engine.workflows.get(name);
+            const raw = detail.workflow as Record<string, unknown>;
+            // combo 选项 best-effort：ComfyUI 不可达时全退回文本/数字控件，不阻断改值。
+            const options = await engine.workflows.getComboOptions(name, engine.bridge).catch(() => ({}));
+            return { status: 200, body: { values: listGraphNodeValues(raw, options) } };
+        }
+        if (suffix?.[1] === "node-value" && method === "PUT") {
+            const payload = await body();
+            const nodeId = String(payload.nodeId ?? "").trim();
+            const inputName = String(payload.inputName ?? "").trim();
+            if (!nodeId || !inputName || !Object.prototype.hasOwnProperty.call(payload, "value")) return error(400, "nodeId / inputName / value 必填");
+            const detail = await engine.workflows.get(name);
+            const raw = detail.workflow as Record<string, unknown>;
+            const result = applyGraphNodeValueEdit(raw, { nodeId, inputName, value: payload.value });
+            if (!result.changed) return error(400, result.error ?? "节点值未改动");
+            // 与 graph-links 同一门禁：改后的图必须还能转换成可执行 API 图才落盘。
+            let converted: Record<string, unknown>;
+            try {
+                converted = convertComfyWorkflowToApi(raw);
+            } catch (cause) {
+                return error(400, `改值后的工作流无法转换，已拒绝写入：${cause instanceof Error ? cause.message : String(cause)}`);
+            }
+            if (!Object.keys(converted).length) return error(400, "改值后的工作流为空，已拒绝写入");
+            // 备份原文件（只留一份 .bak，失败也不影响执行）
+            try {
+                const src = engine.workflows.getWorkflowPath(name);
+                await fs.copyFile(src, `${src}.bak`);
+            } catch { /* 备份失败不阻断 */ }
+            const saved = await engine.workflows.saveWorkflow(name, raw);
+            clearCompileCache();
+            const values = listGraphNodeValues(raw);
+            return { status: 200, body: { ...saved, nodeId, inputName, value: payload.value, values: values[nodeId] ?? [] } };
         }
         if (suffix?.[1] === "layout" && method === "PUT") {
             const payload = await body();

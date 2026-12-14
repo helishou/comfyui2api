@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { App as AntApp, Button, Empty, Input, Modal, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { App as AntApp, Button, Empty, Input, InputNumber, Modal, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
 import { DeleteOutlined, ExpandOutlined, MinusOutlined, PlusOutlined, RedoOutlined, SaveOutlined, SearchOutlined, UndoOutlined } from "@ant-design/icons";
 
-import { api } from "../api";
+import { api, type GraphNodeValueInput } from "../api";
 import { GraphMinimap } from "./GraphMinimap";
 
-type RawNode = { id?: number | string; type?: string; title?: string; pos?: [number, number]; size?: [number, number]; class_type?: string; inputs?: Record<string, unknown>; _meta?: { title?: string } };
+type RawNode = { id?: number | string; type?: string; title?: string; pos?: [number, number]; size?: [number, number]; class_type?: string; inputs?: Record<string, unknown> | Array<Record<string, unknown>>; widgets_values?: unknown; widgets_values_named?: Record<string, unknown>; _meta?: { title?: string } };
 type CanvasNode = { id: string; title: string; type: string; x: number; y: number; w: number; h: number; field: boolean; output: boolean };
 type CanvasLink = { from: string; to: string; inputName: string; key: string };
 type Box = { x: number; y: number; w: number; h: number };
@@ -14,7 +14,8 @@ const MINI_COLOR = { field: "#5aa9ff", output: "#43c383", normal: "#6b7686" };
 
 /**
  * 可交互节点图：滚轮缩放、拖拽/框选、点节点配字段；借鉴本地无限画布的交互体验。
- * workflow 执行数据只读：坐标/尺寸存旁挂 .layout.json，连线增删才写回 workflow（需确认）。
+ * 坐标/尺寸存旁挂 .layout.json；节点上的标量 widget 值可直接改并写回 workflow（PUT node-value），
+ * 连线增删走 graph-links。各输入控件 mousedown 必须 stopPropagation，避免触发节点拖拽/画布缩放。
  */
 export function GraphView({
     workflow,
@@ -54,6 +55,59 @@ export function GraphView({
     const [linkableByNode, setLinkableByNode] = useState<Record<string, string[]>>({});
     const [undoStack, setUndoStack] = useState<Record<string, Box>[]>([]);
     const [redoStack, setRedoStack] = useState<Record<string, Box>[]>([]);
+    /** 节点直改值：以服务端 node-values 为准，加载完前用本地 workflow 算的兜底；改值乐观更新、失败回滚。 */
+    const localValues = useMemo(() => localNodeValues(workflow), [workflow]);
+    const [serverValues, setServerValues] = useState<Record<string, GraphNodeValueInput[]> | null>(null);
+    const [valueOverrides, setValueOverrides] = useState<Record<string, GraphNodeValueInput[]>>({});
+    const [savingValueKey, setSavingValueKey] = useState<string | null>(null);
+    const nodeValues = useMemo(() => {
+        const merged: Record<string, GraphNodeValueInput[]> = { ...(serverValues ?? localValues) };
+        for (const [id, list] of Object.entries(valueOverrides)) merged[id] = list;
+        return merged;
+    }, [serverValues, localValues, valueOverrides]);
+
+    const loadNodeValues = useCallback(async () => {
+        if (!workflowName) return;
+        try {
+            const res = await api.graphNodeValues(workflowName);
+            setServerValues(res.values);
+        } catch { /* 接口不可用时保留本地兜底 */ }
+    }, [workflowName]);
+
+    useEffect(() => { setServerValues(null); setValueOverrides({}); void loadNodeValues(); }, [loadNodeValues]);
+
+    const commitNodeValue = useCallback(async (nodeId: string, input: GraphNodeValueInput, value: string | number | boolean) => {
+        if (!workflowName) { message.warning("没有工作流名，无法保存节点值"); return; }
+        if (Object.is(input.value, value)) return;
+        const key = `${nodeId}:${input.name}`;
+        const previous = nodeValues[nodeId] ?? [];
+        const optimistic = previous.map((item) => (item.name === input.name ? { ...item, value } : item));
+        setValueOverrides((current) => ({ ...current, [nodeId]: optimistic }));
+        setSavingValueKey(key);
+        try {
+            const res = await api.editGraphNodeValue(workflowName, { nodeId, inputName: input.name, value });
+            const fresh = (res.values ?? []).map((item) => {
+                const prev = previous.find((entry) => entry.name === item.name);
+                // PUT 回读不带 combo 选项：保留先前 GET 拿到的枚举与 kind，别把下拉降级成文本框。
+                return prev?.options?.length
+                    ? { ...item, kind: prev.kind, options: item.options ?? prev.options }
+                    : { ...item, kind: item.kind ?? (item.name === input.name ? input.kind : prev?.kind) };
+            });
+            setValueOverrides((current) => ({ ...current, [nodeId]: fresh.length ? fresh : optimistic }));
+            setServerValues((current) => (current ? { ...current, [nodeId]: fresh.length ? fresh : optimistic } : current));
+            message.success(`已保存 ${nodeId}.${input.name}`);
+            onGraphChanged?.();
+        } catch (error) {
+            setValueOverrides((current) => {
+                const next = { ...current };
+                if (previous.length) next[nodeId] = previous; else delete next[nodeId];
+                return next;
+            });
+            message.error(`保存 ${nodeId}.${input.name} 失败：${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            setSavingValueKey(null);
+        }
+    }, [workflowName, nodeValues, message, onGraphChanged]);
 
     const holder = useRef<HTMLDivElement | null>(null);
     const panState = useRef<{ active: boolean; x: number; y: number; tx: number; ty: number; moved: boolean } | null>(null);
@@ -405,6 +459,8 @@ export function GraphView({
         return maxX >= viewportWorld.x1 && minX <= viewportWorld.x2 && maxY >= viewportWorld.y1 && minY <= viewportWorld.y2;
     }), [linksState, nodeById, viewportWorld]);
     const showText = view.scale >= 0.35;
+    // 节点上的 widget 控件只在放大到一定程度时挂 HTML overlay（小倍率仍是纯 SVG，only showText 时下钻）
+    const showControls = view.scale >= 0.55;
 
     const searchResults = useMemo(() => {
         const q = search.trim().toLowerCase();
@@ -521,6 +577,46 @@ export function GraphView({
                 {showMinimap ? <GraphMinimap nodes={nodes.map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h, color: n.field ? MINI_COLOR.field : n.output ? MINI_COLOR.output : MINI_COLOR.normal }))}
                     view={view} holderSize={holderSize} bounds={bounds}
                     onNavigate={(wx, wy) => setView((current) => ({ ...current, tx: holderSize.width / 2 - wx * current.scale, ty: holderSize.height / 2 - wy * current.scale }))} /> : null}
+                {showControls ? nodes.map((node) => {
+                    const inputs = nodeValues[node.id] ?? [];
+                    if (!inputs.length) return null;
+                    const left = view.tx + node.x * view.scale;
+                    const top = view.ty + node.y * view.scale;
+                    const width = node.w * view.scale;
+                    return (
+                        <div
+                            key={`controls:${node.id}`}
+                            data-node-controls={node.id}
+                            data-canvas-no-zoom
+                            style={{
+                                position: "absolute", left, top: top + 34 * view.scale, width,
+                                padding: "2px 6px 4px", boxSizing: "border-box",
+                                display: "flex", flexDirection: "column", gap: 3,
+                                pointerEvents: "auto",
+                            }}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => e.stopPropagation()}
+                            onWheel={(e) => e.stopPropagation()}
+                        >
+                            {inputs.slice(0, 6).map((input) => (
+                                <div key={input.name} style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+                                    <span
+                                        title={input.name}
+                                        style={{ color: "#9aa5b5", fontSize: 10, lineHeight: "18px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 72, flexShrink: 0 }}
+                                    >{input.name}</span>
+                                    <span style={{ flex: 1, minWidth: 0 }} onMouseDown={(e) => e.stopPropagation()}>
+                                        <NodeValueControl
+                                            input={input}
+                                            saving={savingValueKey === `${node.id}:${input.name}`}
+                                            onCommit={(value) => void commitNodeValue(node.id, input, value)}
+                                        />
+                                    </span>
+                                </div>
+                            ))}
+                            {inputs.length > 6 ? <span style={{ color: "#5b6675", fontSize: 10 }}>…还有 {inputs.length - 6} 个（右侧一览可看）</span> : null}
+                        </div>
+                    );
+                }) : null}
             </div>
 
             <div style={{ paddingTop: 4 }}>
@@ -559,6 +655,116 @@ export function GraphView({
 
 function truncate(text: string, max: number) {
     return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+type Scalar = string | number | boolean;
+
+function scalarKind(value: unknown): GraphNodeValueInput["kind"] | null {
+    if (typeof value === "boolean") return "boolean";
+    if (typeof value === "number" && Number.isFinite(value)) return "number";
+    if (typeof value === "string") return "text";
+    return null;
+}
+
+const SEED_CONTROL_VALUES = new Set(["fixed", "increment", "decrement", "randomize"]);
+
+/**
+ * 本地兜底：node-values 接口回来之前先按 workflow 原图算出可改输入（与后端 listGraphNodeValues 同规则，
+ * 只是没有 combo 选项）。定位不到的 UI widget 不出现在这里，更不伪造控件。
+ */
+function localNodeValues(workflow: unknown): Record<string, GraphNodeValueInput[]> {
+    const raw = workflow as Record<string, unknown> | null;
+    if (!raw || typeof raw !== "object") return {};
+    const out: Record<string, GraphNodeValueInput[]> = {};
+    if (Array.isArray((raw as { nodes?: unknown }).nodes)) {
+        for (const node of (raw.nodes as RawNode[])) {
+            const id = String(node?.id ?? "");
+            if (!id || !Array.isArray(node.inputs)) continue;
+            const named = (node.widgets_values_named && typeof node.widgets_values_named === "object" ? node.widgets_values_named : null)
+                ?? (node.widgets_values && typeof node.widgets_values === "object" && !Array.isArray(node.widgets_values) ? node.widgets_values as Record<string, unknown> : null);
+            const values = Array.isArray(node.widgets_values) ? node.widgets_values : [];
+            const list: GraphNodeValueInput[] = [];
+            let widgetIndex = 0;
+            for (const input of node.inputs as Array<Record<string, unknown>>) {
+                if (!input?.widget) continue;
+                const widget = input.widget && typeof input.widget === "object" ? input.widget as Record<string, unknown> : null;
+                const widgetName = typeof widget?.name === "string" ? widget.name : String(input.name ?? "");
+                const value = named && Object.hasOwn(named, widgetName) ? named[widgetName] : values[widgetIndex];
+                widgetIndex += 1;
+                if ((widgetName === "seed" || widgetName === "noise_seed") && SEED_CONTROL_VALUES.has(String(values[widgetIndex]))) widgetIndex += 1;
+                if (input.link !== null && input.link !== undefined) continue;
+                if (value === undefined || !input.name) continue;
+                const kind = scalarKind(value);
+                if (!kind) continue;
+                list.push({ name: String(input.name), kind, value: value as Scalar });
+            }
+            if (list.length) out[id] = list;
+        }
+        return out;
+    }
+    for (const [id, node] of Object.entries(raw)) {
+        const entry = node as RawNode | null;
+        if (!entry || typeof entry !== "object" || Array.isArray(entry.inputs)) continue;
+        const inputs = entry.inputs as Record<string, unknown> | undefined;
+        if (!inputs) continue;
+        const list: GraphNodeValueInput[] = [];
+        for (const [name, value] of Object.entries(inputs)) {
+            if (Array.isArray(value) && value.length === 2 && typeof value[0] === "string" && typeof value[1] === "number") continue;
+            const kind = scalarKind(value);
+            if (!kind) continue;
+            list.push({ name, kind, value: value as Scalar });
+        }
+        if (list.length) out[id] = list;
+    }
+    return out;
+}
+
+/** 单个标量输入的编辑控件：文本回车/失焦提交、数字同理、布尔即时切换、枚举下拉即时提交。 */
+function NodeValueControl({ input, saving, onCommit }: { input: GraphNodeValueInput; saving: boolean; onCommit: (value: Scalar) => void }) {
+    const [draft, setDraft] = useState<string>(String(input.value));
+    useEffect(() => { setDraft(String(input.value)); }, [input.value, input.name]);
+
+    const stop = { onMouseDown: (e: ReactMouseEvent) => e.stopPropagation() };
+    if (input.kind === "boolean") {
+        return (
+            <span {...stop} style={{ display: "inline-flex", alignItems: "center", height: 18 }}>
+                <Switch size="small" checked={Boolean(input.value)} loading={saving} onChange={(checked) => onCommit(checked)} />
+            </span>
+        );
+    }
+    if (input.kind === "combo" && input.options?.length) {
+        return (
+            <span {...stop} style={{ display: "block" }}>
+                <Select
+                    size="small" style={{ width: "100%" }} value={String(input.value)} loading={saving} disabled={saving}
+                    options={input.options.map((option) => ({ value: option, label: option }))}
+                    onChange={(value) => onCommit(String(value))}
+                />
+            </span>
+        );
+    }
+    if (input.kind === "number") {
+        return (
+            <span {...stop} style={{ display: "block" }}>
+                <InputNumber
+                    size="small" style={{ width: "100%" }} value={Number.isFinite(Number(draft)) && draft.trim() !== "" ? Number(draft) : null} disabled={saving}
+                    onChange={(value) => setDraft(value === null || value === undefined ? "" : String(value))}
+                    onBlur={() => { const next = Number(draft); if (draft.trim() !== "" && Number.isFinite(next)) onCommit(next); else setDraft(String(input.value)); }}
+                    onPressEnter={() => { const next = Number(draft); if (draft.trim() !== "" && Number.isFinite(next)) onCommit(next); }}
+                />
+            </span>
+        );
+    }
+    return (
+        <span {...stop} style={{ display: "block" }}>
+            <Input
+                size="small" style={{ width: "100%" }} value={draft} disabled={saving}
+                onChange={(e) => setDraft(e.target.value)}
+                onBlur={() => { if (draft !== String(input.value)) onCommit(draft); }}
+                onPressEnter={() => { if (draft !== String(input.value)) onCommit(draft); }}
+            />
+        </span>
+    );
 }
 
 /** 列出目标节点可接收连线的 input（API 图看 [id,slot]/null，UI 图看 inputs[].name）。 */

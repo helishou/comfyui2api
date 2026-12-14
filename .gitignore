@@ -13,3 +13,6 @@ workflows/_model_sync_backup/
 workflows/custom/_bf16_backup/
 workflows/custom/*.bak_*
 .hermes/
+
+# 工作流备份文件不入库
+workflows/custom/*.bak-*

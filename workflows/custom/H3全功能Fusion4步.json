@@ -743,8 +743,8 @@
   },
   "270": {
     "inputs": {
-      "lora_name": "minimax_h3_ref2v_turbo_fusion_4step_v1.0_lite_r32_pruned_comfyui.safetensors",
-      "strength_model": 1,
+      "lora_name": "Minimax\\minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+      "strength_model": 0.85,
       "model": [
         "188",
         0
@@ -792,7 +792,7 @@
   },
   "275": {
     "inputs": {
-      "unet_name": "H3\\minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "unet_name": "H3\\Cobijada_H3_Hybrid_Uncensored_pruned_hybrid_int8_convrot_pruned.safetensors",
       "weight_dtype": "default"
     },
     "class_type": "UNETLoader",
