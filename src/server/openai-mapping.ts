@@ -21,6 +21,7 @@ const STANDARD_KEYS = new Set([
     "audio", "video", "fields", "params", "overrides", "workflow", "task_id", "input_reference",
     "dry_run", "extra_body", "metadata", "X-Async",
     "cfg", "cfg_scale", "guidance", "guidance_scale", "aspect_ratio", "fps", "frames",
+    "ratio", "resolution", "image_size", "imageResolution", "image_resolution",
     "output_format", "background", "moderation", "output_compression", "partial_images", "input_fidelity",
     // 动态 LoRA 是独立通道（[{name,strength}]），不按字段寻址，交给执行器现场补图
     "loras",

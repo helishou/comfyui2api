@@ -67,6 +67,7 @@ export function GraphMinimap({
 
     return (
         <div
+            data-canvas-no-zoom
             style={{
                 position: "absolute", right: 10, bottom: 10, width, height, zIndex: 20,
                 border: "1px solid #3a4657", borderRadius: 6, background: "rgba(13,15,19,0.92)",

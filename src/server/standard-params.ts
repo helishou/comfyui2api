@@ -66,6 +66,155 @@ export function pickAspectOption(options: string[], width: number, height: numbe
     return parsed.find((item) => item.diff < 0.08)?.option ?? null;
 }
 
+/* ------------------------------------------------- size 三种写法统一解析
+ * 目标协议同一尺寸语义有三个别名族，优先级钉死：
+ *   比例：ratio > aspect_ratio > size(比例串)
+ *   分辨率档位/像素：resolution > image_size（及 imageResolution/image_resolution）> size
+ * 真实路径与 mock（debug-mode）共用这一份解析，避免两边对「2K + 16:9」算出两种尺寸。
+ */
+
+// 分辨率档位只放大像素总量，不改宽高比；档位名与画布/影策一致（1k / 1.5k / 2k / 4k）。
+export const TIER_PIXELS: Record<string, number> = { "1k": 1_048_576, "1.5k": 2_359_296, "2k": 4_194_304, "4k": 8_294_400 };
+// 常用比例的档位标准尺寸，与画布/影策的像素预设表逐项一致；命中就直接用，避免取整把比例算歪。
+export const TIER_STANDARD_SIZES: Record<string, string[]> = {
+    "1:1": ["1024x1024", "2048x2048", "2880x2880"],
+    "16:9": ["1824x1024", "2752x1536", "3840x2160"],
+    "9:16": ["1024x1824", "1536x2752", "2160x3840"],
+    "4:3": ["1360x1024", "2304x1728", "3264x2448"],
+    "3:4": ["1024x1360", "1728x2304", "2448x3264"],
+    "3:2": ["1536x1024", "2496x1664", "3504x2336"],
+    "2:3": ["1024x1536", "1664x2496", "2336x3504"],
+    "4:5": ["1024x1280", "1792x2240", "2560x3200"],
+    "5:4": ["1280x1024", "2240x1792", "3200x2560"],
+    "21:9": ["2048x878", "3136x1344", "3808x1632"],
+};
+const TIER_STANDARD_INDEX: Record<string, number> = { "1k": 0, "2k": 1, "4k": 2 };
+
+export type ImageDims = { width: number; height: number };
+
+export function clampImageDims(width: number, height: number): ImageDims {
+    const clamp = (value: number) => Math.max(16, Math.min(Math.round(value) || 768, 4096));
+    return { width: clamp(width), height: clamp(height) };
+}
+
+/** 档位串（"2K" / "1.5k"）→ 归一档位名；不是档位返回 null。 */
+export function tierFromValue(value: unknown): string | null {
+    if (typeof value !== "string") return null;
+    const tier = value.trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(TIER_PIXELS, tier) ? tier : null;
+}
+
+function gcd(a: number, b: number): number {
+    let x = Math.abs(a);
+    let y = Math.abs(b);
+    while (y) { const t = x % y; x = y; y = t; }
+    return x || 1;
+}
+
+/** 比例串（"16:9" / "16/9" / "16：9"）→ 约分后的比例宽高；不是比例串返回 null。 */
+export function parseRatioValue(value: unknown): ImageDims | null {
+    if (typeof value !== "string") return null;
+    const match = /^\s*(\d{1,3})\s*[:：/]\s*(\d{1,3})\s*$/.exec(value);
+    if (!match) return null;
+    const w = Number(match[1]);
+    const h = Number(match[2]);
+    if (!(w > 0 && h > 0)) return null;
+    const g = gcd(w, h);
+    return { width: w / g, height: h / g };
+}
+
+/** 按像素总量预算把比例折成宽高（16 的倍数、最长边 ≤ 3840），挑宽高比误差最小、面积最大的一组。 */
+function fitRatioToBudget(ratioW: number, ratioH: number, pixels: number): ImageDims {
+    const base = Math.sqrt(pixels / (ratioW * ratioH));
+    const target = ratioW / ratioH;
+    let best = clampImageDims(ratioW, ratioH);
+    let bestError = Infinity;
+    for (let step = -3; step <= 3; step += 1) {
+        const height = Math.max(16, Math.round((ratioH * base) / 16) * 16 + step * 16);
+        const width = Math.max(16, Math.round((height * target) / 16) * 16);
+        if (Math.max(width, height) > 3840) continue;
+        if (width * height > pixels) continue;
+        const error = Math.abs(width / height - target);
+        // 宽高比误差相同时取面积更大的一组，避免「2K 只出 2000×2000」这种取整先到的结果。
+        if (error < bestError - 1e-9 || (Math.abs(error - bestError) <= 1e-9 && width * height > best.width * best.height)) {
+            best = { width, height };
+            bestError = error;
+        }
+    }
+    return best;
+}
+
+/** 按档位把比例折成具体尺寸：先查标准表（1.5k 没有标准行），没有再按像素总量取整。 */
+export function fitRatioToTier(ratioW: number, ratioH: number, tier: string): ImageDims {
+    const pixels = TIER_PIXELS[tier] ?? TIER_PIXELS["1k"];
+    const g = gcd(Math.round(ratioW), Math.round(ratioH)) || 1;
+    const key = `${Math.round(ratioW) / g}:${Math.round(ratioH) / g}`;
+    const index = TIER_STANDARD_INDEX[tier];
+    const standard = index === undefined ? undefined : TIER_STANDARD_SIZES[key]?.[index];
+    if (standard) {
+        const dims = parseSize(standard);
+        if (dims) return clampImageDims(dims.width, dims.height);
+    }
+    return fitRatioToBudget(ratioW, ratioH, pixels);
+}
+
+const RESOLUTION_KEYS = ["resolution", "image_size", "imageResolution", "image_resolution"] as const;
+
+export type ResolvedImageSize = ImageDims & { source: string };
+
+/**
+ * 从请求里解析出具体尺寸（像素 WxH / 档位 1K·1.5K·2K·4K / 比例 W:H 三种写法）。
+ * 别名优先级：显式像素（resolution > image_size > size）最先；其次显式比例
+ * （ratio > aspect_ratio > size 里的比例串）× 档位（没有档位按约 1MP 折算，与 mock 历史行为一致）；
+ * 再次 size 像素 × 档位；只给档位时出方图；最后 width/height 直给。解析不出返回 null。
+ */
+export function resolveImageSizeDetailed(request: Record<string, unknown>): ResolvedImageSize | null {
+    const tier = ["resolution", "image_size", "imageResolution", "image_resolution", "size"]
+        .map((key) => tierFromValue(request[key]))
+        .find((value): value is string => Boolean(value)) ?? null;
+
+    const resolutionPixelKey = RESOLUTION_KEYS.find((key) => parseSize(request[key]));
+    if (resolutionPixelKey) {
+        const dims = parseSize(request[resolutionPixelKey])!;
+        return { ...clampImageDims(dims.width, dims.height), source: resolutionPixelKey };
+    }
+
+    const ratioKey = (["ratio", "aspect_ratio", "resolution", "image_size", "imageResolution", "image_resolution", "size"] as const)
+        .find((key) => parseRatioValue(request[key]));
+    const ratio = ratioKey ? parseRatioValue(request[ratioKey])! : null;
+    const ratioPixelKey = (["ratio", "aspect_ratio"] as const).find((key) => parseSize(request[key]));
+    if (ratio || ratioPixelKey) {
+        const effective = ratio ?? parseSize(request[ratioPixelKey!])!;
+        const source = ratioKey ?? ratioPixelKey!;
+        if (tier) return { ...fitRatioToTier(effective.width, effective.height, tier), source };
+        if (!ratio && ratioPixelKey) return { ...clampImageDims(effective.width, effective.height), source };
+        return { ...fitRatioToBudget(effective.width, effective.height, 1_000_000), source };
+    }
+
+    const sizePixel = parseSize(request.size);
+    if (sizePixel) {
+        if (tier) {
+            const g = gcd(sizePixel.width, sizePixel.height);
+            return { ...fitRatioToTier(sizePixel.width / g, sizePixel.height / g, tier), source: "size" };
+        }
+        return { ...clampImageDims(sizePixel.width, sizePixel.height), source: "size" };
+    }
+
+    if (tier) return { ...fitRatioToTier(1, 1, tier), source: "resolution" };
+
+    const width = Number(request.width);
+    const height = Number(request.height);
+    if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
+        return { ...clampImageDims(width, height), source: "width/height" };
+    }
+    return null;
+}
+
+export function resolveImageSize(request: Record<string, unknown>): ImageDims | null {
+    const resolved = resolveImageSizeDetailed(request);
+    return resolved ? { width: resolved.width, height: resolved.height } : null;
+}
+
 const QUALITY_ALIASES: Record<string, string[]> = {
     hd: ["high", "hd", "ultra", "高清"],
     high: ["high", "hd", "ultra", "高清", "高"],
@@ -180,8 +329,15 @@ export function applyStandardParams(fields: WorkflowField[], request: Record<str
         else skip("negative_prompt", "该工作流没有负面提示词字段");
     }
 
-    // 尺寸：宽高 → 分辨率下拉 → 比例下拉，三选一
-    const size = parseSize(request.size);
+    // 尺寸：pixel WxH / 档位 1K·2K·4K / 比例 16:9 与别名 ratio、resolution、image_size 统一解成具体宽高，
+    // 再按宽/高字段 → 分辨率下拉 → 比例下拉三选一落值。
+    const NO_SIZE_PARAMS = ["ratio", "aspect_ratio", "resolution", "image_size", "imageResolution", "image_resolution", "size"];
+    const sizeSupplied = NO_SIZE_PARAMS.some((key) => request[key] !== undefined && request[key] !== null && request[key] !== "");
+    const resolvedSize = sizeSupplied ? resolveImageSizeDetailed(request) : null;
+    for (const key of NO_SIZE_PARAMS) {
+        if (request[key] !== undefined && request[key] !== null) handled.add(key);
+    }
+    const size = resolvedSize ? { width: resolvedSize.width, height: resolvedSize.height } : null;
     if (size) {
         const width = field("width");
         const height = field("height");
@@ -204,15 +360,17 @@ export function applyStandardParams(fields: WorkflowField[], request: Record<str
             // 两种都要能翻——否则 ResolutionSelector 这类节点会白拿一个下拉却永远匹配不上。
             const option = pickSizeOption(sizeOption.options, size.width, size.height)
                 ?? pickAspectOption(sizeOption.options, size.width, size.height);
-            if (option) put("size", sizeOption, option);
+            if (option) put(resolvedSize!.source, sizeOption, option);
             else skip("size", `${sizeOption.name} 的选项里没有接近 ${size.width}x${size.height} 的值`);
         } else if (aspect?.options?.length) {
             const option = pickAspectOption(aspect.options, size.width, size.height);
-            if (option) put("size", aspect, option);
+            if (option) put(resolvedSize!.source, aspect, option);
             else skip("size", `${aspect.name} 的选项里没有接近 ${size.width}:${size.height} 的比例`);
         } else {
             skip("size", "该工作流没有绑定宽/高、分辨率或画面比例字段");
         }
+    } else if (sizeSupplied) {
+        skip("size", `size/ratio/resolution 值无法解析：size=${String(request.size ?? "")} ratio=${String(request.ratio ?? "")} resolution=${String(request.resolution ?? request.image_size ?? "")}`);
     }
 
     // 数值类标准参数
@@ -287,10 +445,15 @@ export function applyStandardParams(fields: WorkflowField[], request: Record<str
         }
     }
 
-    // 明确无法落地的标准参数：不报错，但要让人看见
-    for (const param of ["output_format", "background", "moderation", "output_compression", "partial_images", "input_fidelity"]) {
+    // output_format / background 由响应层（http.ts）用 sharp 转码兑现，不在工作流字段层处理：
+    // 这里只标记已接管，避免上层把它们当未知自定义键；兑现不了时由响应层在 param report 里说明。
+    for (const param of ["output_format", "background"]) {
         if (request[param] === undefined || request[param] === null) continue;
-        skip(param, "引擎返回 ComfyUI 原始字节，不做转码/透明度/审核改写");
+        handled.add(param);
+    }
+    for (const param of ["moderation", "output_compression", "partial_images", "input_fidelity"]) {
+        if (request[param] === undefined || request[param] === null) continue;
+        skip(param, "引擎返回 ComfyUI 原始字节，不做审核/压缩改写");
     }
     if (request.user !== undefined && request.user !== null) {
         skip("user", "已记录到生成日志，不参与执行");
@@ -321,7 +484,7 @@ export function deriveVars(request: Record<string, unknown>, from: string[]): Re
                 if (vars.duration === undefined) num("duration");
                 break;
             case "size": {
-                const parsed = parseSize(request.size);
+                const parsed = resolveImageSize(request);
                 if (parsed) vars.size = parsed;
                 break;
             }

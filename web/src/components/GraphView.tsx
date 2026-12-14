@@ -193,14 +193,18 @@ export function GraphView({
     const onBackgroundDown = (e: ReactMouseEvent) => {
         const target = e.target instanceof Element ? e.target : null;
         if (target?.closest('[data-node-id],[data-link-id],[data-canvas-no-zoom],.ant-select-dropdown,.ant-dropdown,.ant-popover')) return;
-        const shouldPan = e.button === 1 || (e.button === 0 && spaceDown);
+        const isLeft = e.button === 0;
+        // 左键拖空白默认平移视图（无限画布习惯）；Shift+左键拖空白才框选多选；中键或空格+左键也可平移
+        const panByDefaultLeft = isLeft && !spaceDown && !e.shiftKey;
+        const shouldPan = e.button === 1 || (isLeft && spaceDown) || panByDefaultLeft;
         if (shouldPan) {
             e.preventDefault();
             setPanning(true);
             panState.current = { active: true, x: e.clientX, y: e.clientY, tx: view.tx, ty: view.ty, moved: false };
             return;
         }
-        if (e.button !== 0) return;
+        if (!isLeft) return;
+        // 余下走到这里的是 Shift+左键拖空白（空格+左键已在上面按平移处理）→ 框选
         const world = toWorld(e.clientX, e.clientY);
         setMarquee({ x: world.x, y: world.y, x2: world.x, y2: world.y });
         setSelectedLink(null);
@@ -244,7 +248,12 @@ export function GraphView({
 
     const onMouseUp = () => {
         if (panState.current?.active) {
-            if (!panState.current.moved) { setSelectedIds(new Set()); setSelectedLink(null); }
+            if (!panState.current.moved) {
+                // 单击空白（未拖成平移）才取消选中并关闭右侧字段面板；真正拖动平移时保留面板，避免拖到一半布局跳变
+                setSelectedIds(new Set());
+                setSelectedLink(null);
+                onSelect?.("");
+            }
             panState.current = null;
             setPanning(false);
         }
@@ -428,13 +437,13 @@ export function GraphView({
                 <Button size="small" onClick={() => setShowGrid((v) => !v)}>{showGrid ? "隐藏网格" : "显示网格"}</Button>
                 <Button size="small" onClick={() => setShowMinimap((v) => !v)}>{showMinimap ? "隐藏小地图" : "显示小地图"}</Button>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    {Math.round(view.scale * 100)}% · 滚轮缩放 / {spaceDown ? "按住左键平移" : "拖空白框选"} / 空格平移 / 中键平移
+                    {Math.round(view.scale * 100)}% · 滚轮缩放 / 拖空白平移 / Shift+拖空白框选 / 拖节点移动 / 空格或中键平移
                 </Typography.Text>
             </Space>
 
             <div
                 ref={holder}
-                style={{ position: "relative", overflow: "hidden", border: "1px solid #2a2f3a", borderRadius: 8, background: "#0d0f13", height: 560, cursor: panning ? "grabbing" : spaceDown ? "grab" : "default" }}
+                style={{ position: "relative", overflow: "hidden", border: "1px solid #2a2f3a", borderRadius: 8, background: "#0d0f13", height: 560, cursor: panning ? "grabbing" : "grab" }}
                 onMouseDown={onBackgroundDown}
                 onMouseMove={onMouseMove}
                 onMouseUp={onMouseUp}

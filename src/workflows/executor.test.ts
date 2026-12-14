@@ -239,3 +239,69 @@ test("空视频参考：悬空的 GetVideoComponents 及其 ref_videos 连线被
     assert.equal(Object.hasOwn(graph.nf_ref.inputs, "ref_video_audios.ref_video_audio_0"), false);
     assert.deepEqual(graph.nf_ref.inputs["ref_videos.ref_video_2"], ["nf_video_parts_2", 0]);
 });
+
+const h3SingleRefGraph = () => ({
+    "60": { class_type: "LoadImage", inputs: { image: "first.png" } },
+    "72": { class_type: "LoadImage", inputs: { image: "" } },
+    "189": { class_type: "easy int", inputs: { value: 2 } },
+    "12": { class_type: "MiniMaxH3ImageToVideo", inputs: { prompt: "t2v" } },
+    "120": { class_type: "MiniMaxH3ImageToVideo", inputs: { first_frame: ["60", 0], last_frame: ["72", 0] } },
+    "121": { class_type: "MiniMaxH3ReferenceToVideo", inputs: { "ref_images.ref_image_0": ["60", 0], "ref_images.ref_image_1": ["72", 0] } },
+    "176": { class_type: "easy anythingIndexSwitch", inputs: { index: ["189", 0], value0: ["12", 0], value1: ["120", 1], value2: ["121", 1], value3: ["121", 1] } },
+    "177": { class_type: "easy anythingIndexSwitch", inputs: { index: ["189", 0], value0: ["12", 0], value1: ["120", 0], value2: ["121", 0], value3: ["121", 0] } },
+    "200": { class_type: "KSampler", inputs: { latent: ["177", 0], positive: ["176", 0] } },
+    "201": { class_type: "VAEDecode", inputs: { samples: ["200", 0] } },
+    "268": { class_type: "VHS_VideoCombine", inputs: { images: ["201", 0] } },
+});
+const h3SingleRefFields = [
+    { id: "image_1", node: "60", input: "image", type: "image" as const, name: "首帧图" },
+    { id: "image_2", node: "72", input: "image", type: "image" as const, name: "尾帧图" },
+];
+
+test("单参考：尾帧缺失不级联删首尾帧节点与 anythingIndexSwitch，VideoCombine 仍在", () => {
+    const prepared = removeEmptyMediaNodes(h3SingleRefGraph(), h3SingleRefFields, {});
+    assert.equal(prepared["72"], undefined, "空尾帧 LoadImage 应被剪掉");
+    assert.deepEqual((prepared["120"] as any).inputs, { first_frame: ["60", 0] }, "仅断开 last_frame，不删 120");
+    assert.ok(prepared["176"], "未选分支被删/断连不能拖死开关 176");
+    assert.ok(prepared["177"], "未选分支被删/断连不能拖死开关 177");
+    assert.deepEqual((prepared["176"] as any).inputs.value1, ["120", 1], "120 存活时未选分支连线保留");
+    assert.ok(prepared["268"], "VHS_VideoCombine 必须保留");
+    assert.doesNotThrow(() => validatePromptGraph(prepared));
+});
+
+test("anythingIndexSwitch 仅未选分支缺失（120 被其必填输入拖删）时开关仍存活", () => {
+    // 120 的 clip 必填输入指向被剪的空 LoadImage -> 120 应被级联删；index=2 选 value2(121)，开关须存活。
+    const graph: Record<string, any> = h3SingleRefGraph();
+    graph["72"].inputs.image = "tail.png";
+    graph["55"] = { class_type: "LoadImage", inputs: { image: "" } };
+    graph["120"].inputs.clip = ["55", 0];
+    const fields = [...h3SingleRefFields, { id: "clip_ref", node: "55", input: "image", type: "image" as const, name: "clip 图" }];
+    const prepared = removeEmptyMediaNodes(graph, fields, {});
+    assert.equal(prepared["120"], undefined, "必填 clip 悬空应把 120 级联删掉（不得放水）");
+    assert.ok(prepared["176"] && prepared["177"], "index=2 未选 value1，被删不拖死开关");
+    assert.ok(prepared["268"]);
+    assert.doesNotThrow(() => validatePromptGraph(prepared));
+});
+
+test("真必需输入悬空仍被判失败：index 选中分支被删时开关与输出链被删，validate 报错", () => {
+    const graph: Record<string, any> = h3SingleRefGraph();
+    graph["189"].inputs.value = 1; // 选中 value1 = 120
+    graph["55"] = { class_type: "LoadImage", inputs: { image: "" } };
+    graph["120"].inputs.clip = ["55", 0];
+    const fields = [...h3SingleRefFields, { id: "clip_ref", node: "55", input: "image", type: "image" as const, name: "clip 图" }];
+    const prepared = removeEmptyMediaNodes(graph, fields, {});
+    assert.equal(prepared["120"], undefined);
+    assert.equal(prepared["176"], undefined, "选中分支被删，开关应被级联删");
+    assert.throws(() => validatePromptGraph(prepared), /没有任何媒体输出节点/);
+});
+
+test("真必需输入悬空仍被判失败：采样器 latent 指向不存在节点", () => {
+    const prepared = removeEmptyMediaNodes(h3SingleRefGraph(), h3SingleRefFields, {});
+    const broken = JSON.parse(JSON.stringify(prepared));
+    broken["200"].inputs.latent = ["999", 0];
+    assert.throws(() => validatePromptGraph(broken), /未满足的依赖.*999|节点 200/);
+    // 输出节点 images 必填键被真正删掉（非可选豁免范围）也须失败
+    const noImages = JSON.parse(JSON.stringify(prepared));
+    delete noImages["268"].inputs.images;
+    assert.throws(() => validatePromptGraph(noImages, h3SingleRefGraph()), /输出节点缺少输入.*images/);
+});

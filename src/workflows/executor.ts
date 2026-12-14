@@ -611,6 +611,28 @@ export function removeEmptyMediaNodes(workflow: Record<string, unknown>, fields:
                     const selLink = inputs[sel] as unknown[];
                     if (Array.isArray(selLink) && removed.has(String(selLink[0]))) shouldRemove = true;
                 }
+            } else if (cls === "easy anythingIndexSwitch") {
+                // 与 ComfySwitchNode 同口径：仅选中分支 (value<index>) 决定开关存活。
+                // 未选分支被裁剪只会在第 3 步被断开连线，不能把开关连带级联删除，
+                // 否则单参考时未选的 MiniMaxH3ImageToVideo 分支会拖死采样器/VideoCombine。
+                const sel = selectedIndexSwitchBranch(result, item!);
+                if (sel === null) {
+                    // index 接的运行时节点静态不可判：来源还在且至少一分支存活则保留（同 ComfySwitchNode 口径）。
+                    const idx = inputs.index;
+                    const dynamicIndex = typeof idx === "number"
+                        || (Array.isArray(idx) && typeof idx[0] === "string" && isNodePresent(result, String(idx[0])));
+                    if (!dynamicIndex) {
+                        shouldRemove = true;
+                    } else {
+                        const branchAlive = Object.entries(inputs)
+                            .filter(([name]) => /^value\d+$/.test(name))
+                            .some(([, link]) => Array.isArray(link) && typeof link[0] === "string" && isNodePresent(result, String(link[0])));
+                        shouldRemove = !branchAlive;
+                    }
+                } else {
+                    const selLink = inputs[sel];
+                    if (Array.isArray(selLink) && removed.has(String(selLink[0]))) shouldRemove = true;
+                }
             } else {
                 shouldRemove = linkEntries.some(([, v]) => removed.has(String((v as unknown[])[0])));
             }
@@ -640,6 +662,10 @@ function isOptionalMediaLink(workflow: Record<string, unknown>, classType: strin
     // MiniMaxH3ReferenceToVideo 的参考图/视频/音频槽位全是可选自动增长输入：
     // 未提供参考时只断开连线，不能把 H3 节点本身级联删掉。
     if (classType === "MiniMaxH3ReferenceToVideo" && H3_OPTIONAL_REF_INPUT.test(inputName)) return true;
+    // MiniMaxH3ImageToVideo 首尾帧同口径可选：同类文生分支 (H3全功能Fusion 节点12) 本就没有
+    // first_frame/last_frame 两项；单参考未提供的尾帧被剪只应断开 last_frame 连线，
+    // 不能把首尾帧节点整体级联删掉。仅豁免 first_frame/last_frame 这两项，其它必填输入仍照常级联。
+    if (classType === "MiniMaxH3ImageToVideo" && (inputName === "first_frame" || inputName === "last_frame")) return true;
     // easy-for-loop 的循环初值全是可选槽：上一段视频这类输入为空时只断线，不能把循环体级联删掉。
     if ((classType === "easy forLoopStart" || classType === "forLoopStart") && /^initial_value\d+$/.test(inputName)) return true;
     if (classType === "TextEncodeQwenImage21" && inputName.startsWith("images.")) return true;
@@ -666,6 +692,32 @@ export function selectedSwitchBranch(graph: Record<string, unknown>, node: WfNod
         const swNode = graph[String(sw[0])] as WfNode;
         if (swNode && swNode.class_type === "PrimitiveBoolean") {
             return swNode.inputs?.value === true ? "on_true" : "on_false";
+        }
+    }
+    return null;
+}
+
+/**
+ * 解析 easy anythingIndexSwitch 当前选中的分支名（value<index>）。
+ * 字段依据：H3全功能Fusion4步.json 节点176/177 输入为 index + value0..value3，
+ * index 来自节点189 `easy int`（inputs.value=2）。支持直接数值、整数节点（easy int 的
+ * value 输入）与 PrimitiveInt；来源缺失/超出 value 分支范围/不可判定时返回 null。
+ */
+export function selectedIndexSwitchBranch(graph: Record<string, unknown>, node: WfNode): string | null {
+    const raw = resolveIndexValue(graph, node!.inputs?.index);
+    if (raw === null) return null;
+    const name = `value${raw}`;
+    return Object.prototype.hasOwnProperty.call(node!.inputs || {}, name) ? name : null;
+}
+
+function resolveIndexValue(graph: Record<string, unknown>, v: unknown): number | null {
+    if (typeof v === "number" && Number.isFinite(v)) return Math.trunc(v);
+    if (Array.isArray(v) && typeof v[0] === "string" && isNodePresent(graph, String(v[0]))) {
+        const src = graph[String(v[0])] as WfNode;
+        const cls = src?.class_type || "";
+        const val = src!.inputs?.value;
+        if ((cls === "easy int" || cls === "PrimitiveInt" || cls === "easy anyInt") && typeof val === "number" && Number.isFinite(val)) {
+            return Math.trunc(val);
         }
     }
     return null;
@@ -738,12 +790,16 @@ export function validatePromptGraph(prepared: Record<string, unknown>, full?: Re
         const item = node as WfNode;
         const cls = item!.class_type;
         const sel = cls === "ComfySwitchNode" ? selectedSwitchBranch(prepared, item!) : null;
+        const idxSel = cls === "easy anythingIndexSwitch" ? selectedIndexSwitchBranch(prepared, item!) : null;
         for (const [name, value] of Object.entries(item!.inputs!)) {
             if (!Array.isArray(value) || typeof (value as unknown[])[0] !== "string") continue;
             const target = String((value as unknown[])[0]);
             if (!isNodePresent(prepared, target)) {
                 // ComfySwitchNode 未选中分支悬空是允许的
                 if (cls === "ComfySwitchNode" && (name === "on_true" || name === "on_false") && name !== sel) continue;
+                // easy anythingIndexSwitch 未选分支 (value<n> !== value<index>) 悬空同样允许；
+                // 注：裁剪第3步通常已断开该连线，此处兜底直接校验未清理图的情况。
+                if (cls === "easy anythingIndexSwitch" && /^value\d+$/.test(name) && name !== idxSel) continue;
                 dangling.push(`节点 ${id} (${cls}) 的输入 ${name} 指向不存在的节点 ${target}`);
             }
         }
