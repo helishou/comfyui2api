@@ -252,7 +252,14 @@ export async function findMatchingPrompt(comfyUrl: string, clientId: string, sig
         if (identity.clientId === clientId && identity.promptId && (!expected || identity.promptId === expected)) return identity.promptId;
     }
     signal.throwIfAborted();
-    const historyResponse = await fetch(`${base}/history?max_items=200`, { signal });
+    // 已有回执的重启/离线恢复必须直查该次提交。最近 200 条不含它，不能证明没有结果。
+    const recent = `${base}/history?max_items=200`;
+    let historyResponse = await fetch(expected ? `${base}/history/${encodeURIComponent(expected)}` : recent, { signal });
+    if (expected && historyResponse.status === 404) {
+        // 兼容只实现列表端点的实例，仍然必须同时匹配任务和该段回执。
+        await historyResponse.body?.cancel().catch(() => {});
+        historyResponse = await fetch(recent, { signal });
+    }
     if (!historyResponse.ok) {
         await historyResponse.body?.cancel().catch(() => {});
         throw new Error(`ComfyUI /history failed: HTTP ${historyResponse.status}`);
@@ -260,7 +267,13 @@ export async function findMatchingPrompt(comfyUrl: string, clientId: string, sig
     const history = await historyResponse.json() as Record<string, unknown>;
     for (const [promptId, item] of Object.entries(history || {})) {
         if (expected && expected !== promptId) continue;
-        if (comfyPromptIdentity({ ...(item as Record<string, unknown>), prompt_id: promptId }).clientId === clientId) return promptId;
+        const identity = comfyPromptIdentity({ ...(item as Record<string, unknown>), prompt_id: promptId });
+        if (identity.clientId === clientId && (!expected || identity.promptId === expected)) return promptId;
+    }
+    // 不完整的队列或异常响应不能证明已提交任务不存在。
+    if (expected && (!Array.isArray(queue.queue_running) || !Array.isArray(queue.queue_pending)
+        || !history || typeof history !== "object" || Array.isArray(history) || Object.hasOwn(history, "error"))) {
+        throw new SyntaxError("ComfyUI 任务核对响应不完整");
     }
     return undefined;
 }

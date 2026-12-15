@@ -28,7 +28,7 @@ import { watchSlowOperation } from "../runtime/slow-operation.js";
 import { mediaToolPath } from "../runtime/media-tools.js";
 import { holdUnknownSubmission, isDefiniteRejection, readSubmission, submissionDecision, writeSubmission } from "../runtime/submission-outcome.js";
 
-import { findComfyPromptByClientId, submitTrackedPrompt } from "./prompt-client.js";
+import { findComfyPromptByClientId, findMatchingPrompt, submitTrackedPrompt } from "./prompt-client.js";
 import { ComfyExecution, observePrompt } from "./prompt-observer.js";
 import { decodeKjPreviewMessage } from "../workflows/live-preview.js";
 
@@ -490,7 +490,7 @@ export class ComfyUiBackend {
             result.scanned++;
             let found: string | undefined;
             try {
-                found = await findComfyPromptByClientId(url, task.id, AbortSignal.timeout(20_000));
+                found = await findMatchingPrompt(url, task.id, AbortSignal.timeout(20_000), promptId);
             } catch {
                 result.unreachable++;
                 continue;
@@ -501,7 +501,7 @@ export class ComfyUiBackend {
                 this.resume(task.id);
                 result.resumed++;
             } else {
-                const message = `引擎进程重启后本任务仍停留在执行中，但 ComfyUI 的 /queue 与 /history 都没有 clientId=${task.id} 的对应记录；本次没有产出任何媒体，可直接重跑。`;
+                const message = `引擎进程重启后本任务仍停留在执行中，但 ComfyUI 的 /queue 与 /history 都没有 clientId=${task.id}、promptId=${promptId} 的对应记录；本次没有产出任何媒体，可直接重跑。`;
                 this.updateTask(task.id, { status: "failed", error: message });
                 this.deps.tasks.addEvent(task.id, "error", { error: message, orphanReaped: true });
                 result.failed++;

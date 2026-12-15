@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+async function listen(server: Server) {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    return address.port;
+}
+
+async function until(ready: () => Promise<boolean> | boolean, label: string) {
+    const deadline = Date.now() + 12_000;
+    while (!(await ready())) {
+        if (Date.now() > deadline) assert.fail("等待超时：" + label);
+        await delay(40);
+    }
+}
+
+async function startCli(dataDir: string, comfy: string) {
+    const probe = createServer();
+    const port = await listen(probe);
+    await new Promise<void>(resolve => probe.close(() => resolve()));
+    const base = "http://127.0.0.1:" + port;
+    const entry = process.env.COMFYUI2API_TEST_DIST === "1" ? "../../dist/cli/serve.js" : "./serve.ts";
+    const cli = spawn(process.execPath, [
+        ...(entry.endsWith(".ts") ? ["--import", "tsx"] : []), fileURLToPath(new URL(entry, import.meta.url)),
+        "serve", "--data-dir", dataDir, "--comfy", comfy, "--host", "127.0.0.1", "--port", String(port),
+    ], { env: { PATH: process.env.PATH, HOME: dataDir, NODE_OPTIONS: process.env.NODE_OPTIONS } });
+    let output = "";
+    cli.stdout.on("data", chunk => { output += chunk; });
+    cli.stderr.on("data", chunk => { output += chunk; });
+    const done = once(cli, "exit");
+    const stop = async () => { cli.kill("SIGTERM"); await done; };
+    try {
+        await until(() => {
+            assert.equal(cli.exitCode, null, output);
+            return output.includes(base);
+        }, "CLI 启动");
+    } catch (err) { await stop(); throw err; }
+    const call = async (path: string, body?: object) => {
+        const res = await fetch(base + path, {
+            ...(body && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+            signal: AbortSignal.timeout(5000),
+        });
+        const text = await res.text();
+        assert.ok(res.ok, path + " " + text);
+        return JSON.parse(text);
+    };
+    return { base, call, stop };
+}
+
+// 真子进程、SQLite、工作流提交、媒体归档和重启，只用回环 HTTP 服务代替 GPU。
+test("CLI：入队、取消和重启接回后，任务、媒体与运行历史一致，绝不重复提交", { timeout: 60_000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "comfy-cli-"));
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
+    const submitted: string[] = [], cancelled: object[] = [];
+    const pending = new Set<string>();
+    const seenPending = new Set<string>();
+    const prompt = (id: string) => [1, "p-" + id, {}, { client_id: id }];
+    const upstream = createServer(async (req, res) => {
+        const path = new URL(req.url!, "http://127.0.0.1").pathname;
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        const body = raw && JSON.parse(raw);
+        res.setHeader("content-type", "application/json");
+        if (path === "/prompt") {
+            submitted.push(body.client_id);
+            if (body.client_id !== "immediate") pending.add(body.client_id);
+            return res.end(JSON.stringify({ prompt_id: "p-" + body.client_id }));
+        }
+        if (path === "/queue" && req.method === "GET") {
+            pending.forEach(id => seenPending.add(id));
+            return res.end(JSON.stringify({ queue_running: [], queue_pending: [...pending].map(prompt) }));
+        }
+        if (path === "/queue" || path === "/interrupt") {
+            cancelled.push(body);
+            if (body.delete) pending.delete(body.delete[0].slice(2));
+        }
+        // 完成时间较早，最近 200 条列表已不包含它，按回执查详情仍有产物。
+        if (path === "/history") {
+            return res.end(JSON.stringify(Object.fromEntries(Array.from({ length: 200 }, (_, i) =>
+                ["p-new-" + i, { prompt: prompt("new-" + i) }]))));
+        }
+        const id = path.slice("/history/p-".length);
+        if (path === "/history/p-immediate" || (path === "/history/p-finished" && !pending.has("finished"))) {
+            return res.end(JSON.stringify({ ["p-" + id]: {
+                prompt: prompt(id), status: { status_str: "success", completed: true },
+                outputs: { "1": { images: [{ filename: "final.png", type: "output" }] } },
+            } }));
+        }
+        if (path === "/view") { res.setHeader("content-type", "image/png"); return res.end(png); }
+        res.end("{}");
+    });
+    const comfy = "http://127.0.0.1:" + await listen(upstream);
+    let cli: Awaited<ReturnType<typeof startCli>> | undefined;
+    try {
+        cli = await startCli(dir, comfy);
+        const { name } = await cli.call("/api/workflows", {
+            name: "test.json", workflow: { "1": { class_type: "SaveImage", inputs: { filename_prefix: "test" } } },
+        });
+        const run = "/api/workflows/" + name + "/run";
+        const first = cli.call;
+        assert.equal((await first(run, { clientTaskId: "immediate" })).taskId, "immediate");
+        await until(async () => (await first("/api/tasks/immediate")).status === "succeeded", "首次归档");
+        for (const id of ["finished", "cancel", "lost"]) {
+            assert.equal((await cli.call(run, { clientTaskId: id })).taskId, id);
+            await until(async () => seenPending.has(id) && (await first("/api/tasks/" + id)).events.some(
+                (e: { type: string }) => e.type === "submitted"), "提交 " + id);
+        }
+        await cli.stop();
+        pending.delete("finished");
+        pending.delete("lost");
+        cli = await startCli(dir, comfy);
+        const { call, base } = cli;
+        await until(async () => (await call("/api/tasks/lost")).status === "failed", "确认已丢失的回执");
+        await until(async () => (await call("/v1/tasks/finished")).status !== "running", "历史任务落盘");
+        const task = await call("/v1/tasks/finished");
+        assert.equal(task.status, "succeeded", task.error);
+        assert.equal(task.media.length, 1);
+        assert.equal(new URL(task.media[0].url).origin, base);
+        assert.deepEqual(Buffer.from(await (await fetch(task.media[0].url)).arrayBuffer()), png);
+        assert.equal((await call("/v1/tasks/cancel/cancel", {})).status, "cancelled");
+        assert.equal((await call("/api/tasks/cancel/cancel", {})).status, "cancelled");
+        await until(() => cancelled.length >= 2, "定向取消");
+        assert.equal(cancelled.length, 2);
+        assert.deepEqual(new Set(cancelled), new Set([{ delete: ["p-cancel"] }, { prompt_id: "p-cancel" }]));
+        assert.deepEqual(submitted, ["immediate", "finished", "cancel", "lost"]);
+        assert.equal((await call("/api/tasks/immediate")).status, "succeeded");
+        const logs = (await call("/api/logs")).data;
+        assert.equal(logs.length, 4);
+        const byId = Object.fromEntries(logs.map((l: { runtimeTaskId: string }) => [l.runtimeTaskId, l]));
+        assert.deepEqual([byId.finished.status, byId.cancel.status, byId.lost.status], ["success", "cancelled", "failed"]);
+        assert.equal(byId.finished.outputs[0].storageKey, task.media[0].storage_key);
+        assert.ok(byId.cancel.finishedAt && byId.lost.error);
+        const [summary] = (await call("/api/logs/summary")).data;
+        assert.deepEqual([summary.total, summary.succeeded, summary.failed, summary.running], [4, 2, 1, 0]);
+    } finally {
+        await cli?.stop();
+        upstream.closeAllConnections();
+        await new Promise<void>(resolve => upstream.close(() => resolve()));
+        rmSync(dir, { recursive: true, force: true });
+    }
+});

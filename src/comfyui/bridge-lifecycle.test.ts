@@ -200,3 +200,36 @@ test("取消预设任务清除预览，迟到帧不能复活任务；远端取�
     assert.deepEqual(app.events, ["task.updated", "task.updated"]);
     assert.deepEqual(app.media.list(), []);
 });
+
+test("启动恢复：相同 clientId 的旧段或其他任务的回执不能让本段继续空等", async t => {
+    const app = fixture(t, url => url.pathname === "/queue"
+        ? Response.json({ queue_running: [[1, "previous", {}, { client_id: taskId }]], queue_pending: [] })
+        : Response.json({ [promptId]: { ...output, prompt: [1, promptId, {}, { client_id: "other" }] } }));
+    app.tasks.create(taskId, "workflow", {}, {});
+    app.tasks.addEvent(taskId, "submitted", { promptId: "previous" });
+    app.tasks.addEvent(taskId, "submitted", { promptId });
+    const recovery = await app.bridge.reapOrphanTasks();
+    assert.deepEqual(recovery, { scanned: 1, resumed: 0, failed: 1, unreachable: 0 });
+    assert.deepEqual(app.requests, ["GET /queue", "GET /history/" + promptId]);
+    assert.equal(app.tasks.get(taskId)?.status, "failed");
+    assert.deepEqual(app.media.list(), []);
+});
+
+test("启动恢复：详情端点返回 404 时兼容原列表回查，队列不完整不能断言任务消失", async t => {
+    let online = false;
+    const app = fixture(t, url => {
+        if (url.pathname === "/queue") return Response.json(online ? { queue_running: [], queue_pending: [] } : {});
+        if (url.pathname === "/history/" + promptId) return new Response(null, { status: 404 });
+        return Response.json(online ? { [promptId]: { prompt: [1, promptId, {}, { client_id: taskId }] } } : {});
+    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    app.tasks.create(taskId, "workflow", {}, {});
+    app.tasks.addEvent(taskId, "submitted", { promptId });
+    assert.equal((await app.bridge.reapOrphanTasks()).unreachable, 1);
+    assert.equal(app.tasks.get(taskId)?.status, "queued");
+    online = true;
+    assert.equal((await app.bridge.reapOrphanTasks()).resumed, 1);
+    assert.equal(app.bridge.owns(taskId), true);
+    app.cancelTask(taskId);
+    await tick();
+});

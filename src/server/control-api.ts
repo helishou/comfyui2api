@@ -549,7 +549,7 @@ async function handleLogs(engine: Engine, method: string, path: string, url: URL
             group.total += 1;
             if (log.status === "success") group.succeeded += 1;
             else if (log.status === "failed") group.failed += 1;
-            else group.running += 1;
+            else if (log.status === "running" || log.status === "queued") group.running += 1;
             if (log.createdAt > group.lastAt) {
                 group.lastAt = log.createdAt;
                 group.lastStatus = log.status;
