@@ -44,6 +44,16 @@ export function createEngine(options: EngineBuildOptions = {}) {
     const runningHub = new RunningHubBackend(tasks, settings, bus, media);
     const executor = new WorkflowExecutor(bridge, tasks, media, bus, persistence, options.mediaBaseUrl, runningHub);
 
+    function cancelOne(id: string) {
+        if (executor.owns(id)) return executor.cancel(id);
+        if (runningHub.owns(id)) return runningHub.cancel(id);
+        if (bridge.owns(id)) return bridge.cancel(id);
+        // 没有任何活跃执行（进程重启遗留）：只收敛状态，避免永远挂在 running。
+        const cancelled = tasks.cancel(id);
+        bus.publish({ type: "task.updated", entityId: id, payload: cancelled });
+        return cancelled;
+    }
+
     return {
         dirs, db, tasks, media, settings, persistence, workflows, bridge, executor, runningHub, bus,
         workflowsDir: path.join(dirs.dataDir, "workflows"),
@@ -60,12 +70,18 @@ export function createEngine(options: EngineBuildOptions = {}) {
             const task = tasks.get(id);
             if (!task) return undefined;
             if (!["queued", "running"].includes(task.status)) return task;
-            if (executor.owns(id)) return executor.cancel(id);
-            if (runningHub.owns(id)) return runningHub.cancel(id);
-            if (bridge.owns(id)) return bridge.cancel(id);
-            // 没有任何活跃执行（进程重启遗留）：只收敛状态，避免永远挂在 running。
-            const cancelled = tasks.cancel(id);
-            bus.publish({ type: "task.updated", entityId: id, payload: cancelled });
+            const cancelled = cancelOne(id);
+            // 长片父任务不直接提交给 ComfyUI。按计划精确寻址分段并核对归属，
+            // 两个 HTTP 入口都不依赖默认只返回最近 100 条的列表或 ID 前缀猜测。
+            const plan = task.params.longVideo as { segments?: Array<{ index: number }> } | undefined;
+            if (task.kind === "workflow" && Array.isArray(plan?.segments)) {
+                for (const segment of plan.segments) {
+                    if (!Number.isSafeInteger(segment?.index) || segment.index < 0) continue;
+                    const child = tasks.get(`${id}-seg${segment.index + 1}`);
+                    if (child?.kind !== "workflow" || child.params.parentTaskId !== id) continue;
+                    if (child.status === "running" || child.status === "queued") cancelOne(child.id);
+                }
+            }
             return cancelled;
         },
         close() {

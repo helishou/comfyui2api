@@ -231,6 +231,8 @@ export type WorkflowDetail = {
     source?: WorkflowSourceLink;
 };
 export type FlatNode = { id: string; classType: string; title?: string; outputLike: boolean; inputs: Array<{ name: string; type: "text" | "number" | "boolean" | "link"; value?: string | number | boolean }> };
+/** 节点图上可直接改的标量 widget 输入（与后端 listGraphNodeValues 同形）。 */
+export type GraphNodeValueInput = { name: string; kind: "text" | "number" | "boolean" | "combo"; value: string | number | boolean; options?: string[] };
 export type TaskMedia = { url: string; storage_key?: string; mime_type?: string; filename?: string };
 export type TaskSummary = {
     id: string;
@@ -406,6 +408,10 @@ export const api = {
     graphLinks: (name: string) => call<{ links: Array<{ key: string; from: string; to: string; inputName: string }> }>(`/api/workflows/${encodeURIComponent(name)}/graph-links`),
     editGraphLink: (name: string, edit: { op: "add" | "remove"; from: string; to: string; inputName: string; fromSlot?: number }) =>
         call<{ ok?: boolean; links: Array<{ key: string; from: string; to: string; inputName: string }> }>(`/api/workflows/${encodeURIComponent(name)}/graph-links`, { method: "PUT", body: JSON.stringify({ edit }) }),
+    /** 节点 widget 直改值：列出每个节点的标量输入（带 combo 选项）/ 改单个值写回工作流文件。 */
+    graphNodeValues: (name: string) => call<{ values: Record<string, GraphNodeValueInput[]> }>(`/api/workflows/${encodeURIComponent(name)}/node-values`),
+    editGraphNodeValue: (name: string, edit: { nodeId: string; inputName: string; value: string | number | boolean }) =>
+        call<{ ok?: boolean; nodeId: string; inputName: string; value: string | number | boolean; values: GraphNodeValueInput[] }>(`/api/workflows/${encodeURIComponent(name)}/node-value`, { method: "PUT", body: JSON.stringify(edit) }),
     nodes: (name: string) => call<{ nodes: FlatNode[] }>(`/api/workflows/${encodeURIComponent(name)}/nodes`),
     upload: (name: string, workflow: unknown) => call<{ name: string }>("/api/workflows", { method: "POST", body: JSON.stringify({ name, workflow }) }),
     saveConfig: (name: string, config: WorkflowConfig) => call<{ name: string }>(`/api/workflows/${encodeURIComponent(name)}/config`, { method: "PUT", body: JSON.stringify(config) }),

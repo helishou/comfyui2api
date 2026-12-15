@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { applyGraphLinkEdit, linkableInputs, listGraphLinks } from "./graph-links.js";
+import { applyGraphLinkEdit, applyGraphNodeValueEdit, linkableInputs, listGraphLinks, listGraphNodeValues } from "./graph-links.js";
 
 const apiGraph = () => ({
     "1": { class_type: "LoadImage", inputs: { image: "a.png" } },
@@ -63,4 +63,63 @@ test("UI 图：links[] 与节点 inputs[].link 同步增删", () => {
 
     // 已连的槽不许重复加
     assert.equal(applyGraphLinkEdit(g, { op: "add", from: "1", to: "2", inputName: "model" }).changed, false);
+});
+
+const widgets = (names: string[]) => names.map((name) => ({ name, widget: { name }, link: null }));
+
+test("节点直改值：API 图列出标量、连线槽不给控件、写回 inputs", () => {
+    const g = apiGraph();
+    const values = listGraphNodeValues(g, { "2": { sampler_name: ["euler", "ddim"] } });
+    assert.deepEqual(values["2"].map((v) => v.name), ["seed"], "model/positive 是连线槽，不出现");
+    assert.deepEqual(values["4"][0], { name: "text", kind: "text", value: "hi" });
+
+    assert.equal(applyGraphNodeValueEdit(g, { nodeId: "2", inputName: "seed", value: 42 }).changed, true);
+    assert.equal((g["2"].inputs as Record<string, unknown>).seed, 42);
+
+    // 连线槽不能改成标量、不存在的输入拒绝且不改图
+    assert.equal(applyGraphNodeValueEdit(g, { nodeId: "2", inputName: "model", value: "x" }).changed, false);
+    assert.equal(applyGraphNodeValueEdit(g, { nodeId: "2", inputName: "nope", value: 1 }).changed, false);
+    assert.equal(applyGraphNodeValueEdit(g, { nodeId: "2", inputName: "seed", value: [1, 2] }).changed, false);
+    assert.deepEqual((g["2"].inputs as Record<string, unknown>).model, ["3", 0]);
+});
+
+test("节点直改值：UI 图按 widget 顺序定位（含 seed 占位跳过），写回 widgets_values", () => {
+    const g = {
+        nodes: [
+            { id: 24, type: "SamplerCustom", inputs: widgets(["add_noise", "noise_seed", "cfg"]), widgets_values: [true, 7, "randomize", 1] },
+            { id: 57, type: "Foo", inputs: [{ name: "text", widget: { name: "text" }, link: 3 }, ...widgets(["seed"])], widgets_values: ["hello", 9, "fixed"] },
+        ],
+        links: [[3, 1, 0, 57, 0, "STRING"]],
+    };
+    const values = listGraphNodeValues(g);
+    assert.deepEqual(values["24"].map((v) => [v.name, v.kind, v.value]), [
+        ["add_noise", "boolean", true],
+        ["noise_seed", "number", 7],
+        ["cfg", "number", 1],
+    ]);
+    // text 已连线 → 只剩 seed；seed 后面的 "fixed" 是 control_after_generate 占位，不入列
+    assert.deepEqual(values["57"].map((v) => [v.name, v.value]), [["seed", 9]]);
+
+    assert.equal(applyGraphNodeValueEdit(g, { nodeId: "24", inputName: "cfg", value: 2.5 }).changed, true);
+    assert.deepEqual((g.nodes[0] as { widgets_values: unknown[] }).widgets_values, [true, 7, "randomize", 2.5]);
+    assert.equal(applyGraphNodeValueEdit(g, { nodeId: "57", inputName: "text", value: "x" }).changed, false, "已连线槽拒绝写回");
+    assert.equal(applyGraphNodeValueEdit(g, { nodeId: "57", inputName: "seed", value: 11 }).changed, true);
+    assert.deepEqual((g.nodes[1] as { widgets_values: unknown[] }).widgets_values, ["hello", 11, "fixed"]);
+});
+
+test("节点直改值：UI 图 widgets_values_named 同名键优先且原样写回命名对象", () => {
+    const g = {
+        nodes: [{
+            id: 400, type: "LoraLoaderModelOnly",
+            inputs: widgets(["lora_name", "strength_model"]),
+            widgets_values: ["a.safetensors", 0.35],
+            widgets_values_named: { lora_name: "b.safetensors", strength_model: 0.5 },
+        }],
+        links: [],
+    };
+    const values = listGraphNodeValues(g);
+    assert.deepEqual(values["400"].map((v) => [v.name, v.value]), [["lora_name", "b.safetensors"], ["strength_model", 0.5]]);
+    assert.equal(applyGraphNodeValueEdit(g, { nodeId: "400", inputName: "strength_model", value: 0.8 }).changed, true);
+    assert.equal((g.nodes[0].widgets_values_named as Record<string, unknown>).strength_model, 0.8);
+    assert.deepEqual(g.nodes[0].widgets_values, ["a.safetensors", 0.35], "命名值优先路径不改数组");
 });

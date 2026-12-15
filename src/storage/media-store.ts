@@ -125,35 +125,39 @@ export function createEngineMediaStore(db: EngineDatabase): MediaStore {
             const declared = options.mimeType ?? "application/octet-stream";
             const storageKey = options.storageKey ?? `${category}:${crypto.randomUUID()}`;
             const provisional = targetPath(storageKey, category, declared.endsWith("octet-stream") ? "" : declared);
-            const temp = `${provisional}.part`;
+            // 同一 storageKey 的重试可能交错；每次只写、清理自己的临时文件。
+            const temp = `${provisional}.${crypto.randomUUID()}.part`;
             const hash = crypto.createHash("sha256");
-            const prefixChunks: Buffer[] = [];
-            let prefixLength = 0;
+            const head = Buffer.alloc(64);
             let bytes = 0;
-            await pipeline(source, async function* (chunks: AsyncIterable<Buffer>) {
-                for await (const chunk of chunks) {
-                    const buffer = Buffer.from(chunk);
-                    bytes += buffer.length;
-                    hash.update(buffer);
-                    if (prefixLength < 64) {
-                        prefixChunks.push(buffer.subarray(0, 64 - prefixLength));
-                        prefixLength += Math.min(buffer.length, 64 - prefixLength);
+            try {
+                await pipeline(source, async function* (chunks: AsyncIterable<Buffer>) {
+                    for await (const chunk of chunks) {
+                        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                        if (bytes < head.length) buffer.copy(head, bytes, 0, head.length - bytes);
+                        bytes += buffer.length;
+                        hash.update(buffer);
+                        yield buffer;
                     }
-                    yield buffer;
-                }
-            }, fs.createWriteStream(temp, { mode: 0o600 }));
-            const prefix = Buffer.concat(prefixChunks);
-            const mimeType = options.resolveMimeType?.(prefix, bytes) || (declared === "application/octet-stream" ? sniffMimeType(prefix) ?? declared : declared);
-            const finalPath = targetPath(storageKey, category, mimeType);
-            await fsp.rename(temp, finalPath);
-            const stats = await statsFor(finalPath, mimeType, options);
-            const file: MediaFile & { sha256: string; prefix: Buffer } = {
-                storageKey, filePath: finalPath, mimeType, bytes,
-                width: stats.width ?? null, height: stats.height ?? null, durationMs: stats.durationMs ?? null,
-                createdAt: nowIso(), sha256: hash.digest("hex"), prefix,
-            };
-            record(file);
-            return file;
+                }, fs.createWriteStream(temp, { flags: "wx", mode: 0o600 }));
+                const prefix = head.subarray(0, Math.min(head.length, bytes));
+                const mimeType = options.resolveMimeType?.(prefix, bytes) || (declared === "application/octet-stream" ? sniffMimeType(prefix) ?? declared : declared);
+                const finalPath = targetPath(storageKey, category, mimeType);
+                // 先探测自己的文件；最终发布与写入 SQLite 之间不让出事件循环，
+                // 防止另一个同键写入的探测结果配上本次文件。
+                const stats = await statsFor(temp, mimeType, options);
+                const file: MediaFile & { sha256: string; prefix: Buffer } = {
+                    storageKey, filePath: finalPath, mimeType, bytes,
+                    width: stats.width ?? null, height: stats.height ?? null, durationMs: stats.durationMs ?? null,
+                    createdAt: nowIso(), sha256: hash.digest("hex"), prefix,
+                };
+                fs.renameSync(temp, finalPath);
+                record(file);
+                return file;
+            } catch (error) {
+                await fsp.unlink(temp).catch(() => {});
+                throw error;
+            }
         },
 
         storeDataUrl(dataUrl, name, extra) {

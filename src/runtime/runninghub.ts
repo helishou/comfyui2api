@@ -464,7 +464,11 @@ export class RunningHubBackend {
                     // 本地准备（读平台图、解析字段）阶段尚未发出任何提交请求。
                     writeSubmission(this.tasks, task.id, { outcome: "not_submitted", retryClass: "correct_input", provider: "runninghub" });
                     const graph = config.mode === "workflow" ? await this.fetchWorkflowWithFallback(task, config, controller.signal) : undefined;
+                    if (controller.signal.aborted || this.tasks.get(task.id)?.status === "cancelled") return;
                     const resolved = await this.resolveFields(task, config, controller.signal);
+                    // 读取平台图 / 上传素材可能在取消后仍成功返回。不能再发出创建请求；
+                    // 若创建请求已发出，下面仍须等待回执并按 remoteId 撤销。
+                    if (controller.signal.aborted || this.tasks.get(task.id)?.status === "cancelled") return;
                     const fields = resolved.values;
                     const body: Json = { apiKey: keyFor(config), instanceType: config.instanceType || "default", addMetadata: true };
                     if (config.mode === "workflow") {
@@ -522,6 +526,7 @@ export class RunningHubBackend {
         try {
             return await this.fetchWorkflow(config, signal);
         } catch (error) {
+            if (signal.aborted) throw error;
             const local = localGraphOf(task.params);
             if (!local) throw error;
             this.tasks.addEvent(task.id, "workflow_graph_fallback_local", { reason: redact(error instanceof Error ? error.message : String(error), config) });

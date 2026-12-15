@@ -70,6 +70,23 @@ export function createEngineTaskStore(db: EngineDatabase): TaskStore {
         return { id: Number(result.lastInsertRowid), taskId, type, payload: payload ?? {}, createdAt: at };
     }
 
+    function listTasks(filter: Parameters<TaskStore["list"]>[0] = {}, summary = false) {
+        const where: string[] = [];
+        const args: unknown[] = [];
+        if (filter.status) { where.push("status = ?"); args.push(filter.status); }
+        if (filter.kind) { where.push("kind = ?"); args.push(filter.kind); }
+        if (filter.model) { where.push("model = ?"); args.push(filter.model); }
+        if (filter.projectId) { where.push("project_id = ?"); args.push(filter.projectId); }
+        // 摘要和详情共用 WHERE / ORDER，避免列表轮询时读取并解析大段提示词、内联图与工作流参数。
+        const columns = summary
+            ? `id, kind, status, progress, '{}' AS input_json, '{}' AS params_json, result_json, error,
+                outputs_json, parent_task_id, project_id, node_id, segment_id, executor, model, created_at, updated_at`
+            : "*";
+        const sql = `SELECT ${columns} FROM tasks ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+        args.push(filter.limit ?? 100, filter.offset ?? 0);
+        return (db.prepare(sql).all(...(args as never[])) as TaskRow[]).map(toTask);
+    }
+
     return {
         create(kindOrId: string, inputOrKind: string | Record<string, unknown>, paramsOrInput: Record<string, unknown>, maybeParams?: Record<string, unknown>) {
             if (typeof inputOrKind === "string") {
@@ -78,28 +95,26 @@ export function createEngineTaskStore(db: EngineDatabase): TaskStore {
             return insert(crypto.randomUUID(), kindOrId, inputOrKind ?? {}, paramsOrInput ?? {});
         },
         get(id: string) { const row = read(id); return row ? toTask(row) : null; },
+        queuedIds(ids) {
+            const hits = new Set<string>();
+            for (let start = 0; start < ids.length; start += 500) {
+                const page = ids.slice(start, start + 500);
+                const placeholders = page.map(() => "?").join(",");
+                const rows = db.prepare(`SELECT id FROM tasks WHERE status = 'queued' AND id IN (${placeholders})`).all(...page);
+                for (const row of rows) hits.add(String(row.id));
+            }
+            return hits;
+        },
         getTombstone(id: string) {
             const row = db.prepare("SELECT task_id, terminal_status, pruned_at FROM task_tombstones WHERE task_id = ?").get(id) as
                 { task_id: string; terminal_status: string; pruned_at: string } | undefined;
             return row ? { taskId: row.task_id, terminalStatus: row.terminal_status, prunedAt: row.pruned_at } : null;
         },
-        list(filter = {}) {
-            const where: string[] = [];
-            const args: unknown[] = [];
-            if (filter.status) { where.push("status = ?"); args.push(filter.status); }
-            if (filter.kind) { where.push("kind = ?"); args.push(filter.kind); }
-            if (filter.model) { where.push("model = ?"); args.push(filter.model); }
-            if (filter.projectId) { where.push("project_id = ?"); args.push(filter.projectId); }
-            const sql = `SELECT * FROM tasks ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
-            args.push(filter.limit ?? 100, filter.offset ?? 0);
-            return (db.prepare(sql).all(...(args as never[])) as TaskRow[]).map(toTask);
-        },
+        list(filter) { return listTasks(filter); },
+        listSummaries(filter) { return listTasks(filter, true); },
         modelUsage() {
             const rows = db.prepare(`SELECT model, COUNT(*) AS count FROM tasks WHERE model IS NOT NULL AND model != '' GROUP BY model`).all() as Array<{ model: string; count: number }>;
             return rows.map((row) => ({ model: row.model, channelId: "", count: row.count }));
-        },
-        listSummaries(filter = {}) {
-            return this.list(filter);
         },
         update(id: string, value: TaskPatch) { return patch(id, value); },
         transitionH3(id: string, expectedStatus: RuntimeTaskStatus, expectedRevision: number, value: TaskPatch & { status: RuntimeTaskStatus; result: Record<string, unknown> }, event: { type: string; payload: Record<string, unknown> }) {

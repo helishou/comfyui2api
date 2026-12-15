@@ -445,12 +445,9 @@ export function applyStandardParams(fields: WorkflowField[], request: Record<str
         }
     }
 
-    // output_format / background 由响应层（http.ts）用 sharp 转码兑现，不在工作流字段层处理：
-    // 这里只标记已接管，避免上层把它们当未知自定义键；兑现不了时由响应层在 param report 里说明。
-    for (const param of ["output_format", "background"]) {
-        if (request[param] === undefined || request[param] === null) continue;
-        handled.add(param);
-    }
+    // HTTP 只改变包装方式（URL / base64）；两条路径都回传上游原始字节。
+    if (request.output_format != null) skip("output_format", "引擎返回 ComfyUI 原始字节，不转码");
+    if (request.background != null) skip("background", "引擎保留原图背景，不抠图或修改透明度");
     for (const param of ["moderation", "output_compression", "partial_images", "input_fidelity"]) {
         if (request[param] === undefined || request[param] === null) continue;
         skip(param, "引擎返回 ComfyUI 原始字节，不做审核/压缩改写");

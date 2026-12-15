@@ -456,15 +456,29 @@ export class ComfyUiBackend {
     /** 重启时只查询在途任务。无提交回执的排队/准备阶段沿用 24 小时过期规则。 */
     async reapOrphanTasks(): Promise<{ scanned: number; resumed: number; failed: number; unreachable: number }> {
         const result = { scanned: 0, resumed: 0, failed: 0, unreachable: 0 };
-        // 必须按状态过滤，不能从最近的终态任务里推断哪些执行还在运行。
         const tasks = this.deps.tasks;
-        const candidates = [...tasks.list({ status: "running" }), ...tasks.list({ status: "queued" })];
+        // 先同步取齐 ID，再逐条核对。处理过程中状态会变，边分页边回收会因 offset 漏项。
+        // 只跨页保留 ID，不把所有工作流输入、参数和产物同时常驻内存。
+        const candidates = new Set<string>();
+        const limit = 100;
+        for (const status of ["running", "queued"] as const) {
+            for (let offset = 0; ; offset += limit) {
+                const page = tasks.listSummaries({ status, limit, offset });
+                const before = candidates.size;
+                for (const task of page) candidates.add(task.id);
+                if (page.length < limit || candidates.size === before) break;
+            }
+        }
         const staleCutoff = Date.now() - 24 * 3600_000;
-        for (const { id } of candidates) {
+        for (const id of candidates) {
             const task = tasks.get(id);
-            if (this.owns(id) || !isActiveTask(task)) continue;
-            const { url, promptId } = recoveryTarget(tasks.events(task.id), this.url);
+            if (this.owns(id) || !isActiveTask(task) || task.kind.startsWith("runninghub:")) continue;
+            const events = tasks.events(id);
+            const { url, promptId } = recoveryTarget(events, this.url);
             if (!promptId) {
+                // 已获云端回执或提交状态不明，不能拿本地 promptId 缺失证明“从未提交”。
+                const outcome = readSubmission(task, events)?.record.outcome;
+                if (outcome === "accepted" || outcome === "unknown") continue;
                 const updated = Date.parse(task.updatedAt ?? task.createdAt ?? "");
                 if (!Number.isFinite(updated) || updated > staleCutoff) continue;
                 const message = `超过 24 小时没有更新，也从未提交到 ComfyUI（无 promptId）；判为遗留任务，本次没有产出，可直接重跑。`;
@@ -482,7 +496,7 @@ export class ComfyUiBackend {
                 continue;
             }
             // 探测期间用户可能已取消，或另一路已接回观察。
-            if (this.owns(task.id) || !isActiveTask(tasks.get(task.id))) continue;
+            if (this.owns(id) || !isActiveTask(tasks.get(task.id))) continue;
             if (found) {
                 this.resume(task.id);
                 result.resumed++;

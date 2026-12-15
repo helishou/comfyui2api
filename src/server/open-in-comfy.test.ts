@@ -182,7 +182,7 @@ test("在 ComfyUI 打开：API 格式的工作流靠推送也能打开（这才�
     }
 });
 
-test("在 ComfyUI 打开：没登记根目录 → no-root，远程实例 → remote（推送也失败时）", async () => {
+test("在 ComfyUI 打开：没登记根目录 → no-root，远程实例 → remote（推送也失败时）", async (t) => {
     const ctx = await boot({ respond: false });
     try {
         const noRoot = await fetch(`${ctx.base}/api/workflows/${encodeURIComponent("custom/open-test.json")}/open-in-comfyui`, {
@@ -200,7 +200,16 @@ test("在 ComfyUI 打开：没登记根目录 → no-root，远程实例 → rem
         fs.rmSync(ctx.dataDir, { recursive: true, force: true });
     }
 
-    const remote = await boot({ root: "C:/nope", address: "192.168.1.50:8188", respond: false });
+    // 用内存替身模拟未安装扩展的远程实例；测试绝不能把工作流发到局域网。
+    const remote = await boot({ address: "remote.invalid:8188", respond: false });
+    const localFetch = globalThis.fetch;
+    const pushes: string[] = [];
+    t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (new URL(url).origin === remote.base) return localFetch(input, init);
+        pushes.push(url);
+        return Response.json({}, { status: 404 });
+    });
     try {
         const response = await fetch(`${remote.base}/api/workflows/${encodeURIComponent("custom/open-test.json")}/open-in-comfyui`, {
             method: "POST",
@@ -210,7 +219,8 @@ test("在 ComfyUI 打开：没登记根目录 → no-root，远程实例 → rem
         assert.equal(response.status, 503);
         const payload = (await response.json()) as { reason: string; url?: string };
         assert.equal(payload.reason, "remote");
-        assert.equal(payload.url, "http://192.168.1.50:8188/");
+        assert.equal(payload.url, "http://remote.invalid:8188/");
+        assert.deepEqual(pushes, ["http://remote.invalid:8188/infinite-canvas/open-workflow"]);
     } finally {
         await new Promise<void>((resolve) => remote.server.close(() => resolve()));
         remote.engine.close();

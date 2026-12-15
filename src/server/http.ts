@@ -1298,13 +1298,6 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 const task = engine.tasks.get(id);
                 if (!task) throw new HttpError(404, "任务不存在");
                 const cancelled = engine.cancelTask(id) ?? task;
-                // 长片分段父任务本身不直接提交 ComfyUI：取消要落到它名下的分段子任务上。
-                for (const status of ["running", "queued"] as const) {
-                    for (const child of engine.tasks.list({ status })) {
-                        if (!child.id.startsWith(`${id}-seg`)) continue;
-                        engine.cancelTask(child.id);
-                    }
-                }
                 return send(res, 200, { id: cancelled.id, status: cancelled.status });
             }
             if (method === "GET") {

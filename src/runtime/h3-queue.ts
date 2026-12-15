@@ -31,8 +31,15 @@ export class H3ExecutionQueue {
         const config = this.settings.get("runninghub.config") as { concurrency?: unknown } | undefined;
         const value = Number(config?.concurrency ?? 1);
         const limit = Number.isSafeInteger(value) && value > 0 ? value : 1;
-        const stats = (provider: H3Provider, capacity: number) => ({ capacity, active: [...this.active.values()].filter((item) => item === provider).length + [...this.confirmationHolds.values()].filter((item) => item === provider).length, queued: [...this.pending.values()].filter((item) => item.provider === provider).length + [...this.reserved.values()].filter((item) => item === provider).length });
-        return { local: stats("local", 1), runninghub: stats("runninghub", limit) };
+        const stats = {
+            local: { capacity: 1, active: 0, queued: 0 },
+            runninghub: { capacity: limit, active: 0, queued: 0 },
+        };
+        for (const provider of this.active.values()) stats[provider].active++;
+        for (const provider of this.confirmationHolds.values()) stats[provider].active++;
+        for (const job of this.pending.values()) stats[job.provider].queued++;
+        for (const provider of this.reserved.values()) stats[provider].queued++;
+        return stats;
     }
 
     select(mode: H3ExecutionMode, remoteReady: boolean, localOnlyReason = "", reservationId?: string, localReady = true): H3Provider {
@@ -91,13 +98,18 @@ export class H3ExecutionQueue {
     refresh() { this.drain(); }
 
     private drain() {
-        if (this.paused) return;
+        if (this.paused || !this.pending.size) return;
+        // 一轮同步派发只读一次配置和槽位，不为每个候选反复扫描整张队列。
+        // launch 只登记 active，异步 work 在本轮之后开始。
+        const slots = this.status();
+        const queued = this.tasks.queuedIds?.([...this.pending.keys()]);
         for (const [id, job] of this.pending) {
-            const task = this.tasks.get(id);
-            if (!task || task.status !== "queued") { this.pending.delete(id); continue; }
-            const stats = this.status()[job.provider];
+            const waiting = queued ? queued.has(id) : this.tasks.get(id)?.status === "queued";
+            if (!waiting) { this.pending.delete(id); continue; }
+            const stats = slots[job.provider];
             if (stats.active >= stats.capacity) continue;
             this.pending.delete(id);
+            stats.active++;
             this.launch(id, job, true);
         }
     }
@@ -110,7 +122,11 @@ export class H3ExecutionQueue {
             // 恢复判据一律按 reconcile 处理，既不重提也不误判 failed。
             writeSubmission(this.tasks, id, { outcome: "unknown", retryClass: "reconcile_submission", provider: job.provider });
         }
-        void Promise.resolve().then(job.work).finally(() => { this.active.delete(id); this.drain(); }).catch(() => {});
+        void Promise.resolve().then(() => {
+            // enqueue 返回后到首个微任务之间也能取消。恢复观察仍进入原工作回调做清理。
+            if (dispatched && this.tasks.get(id)?.status !== "queued") return;
+            return job.work();
+        }).finally(() => { this.active.delete(id); this.drain(); }).catch(() => {});
     }
 }
 

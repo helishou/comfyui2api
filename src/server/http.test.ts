@@ -110,12 +110,19 @@ test("服务：图片同步生成 → /media 取回；视频异步 → 轮询到
         fs.mkdirSync(path.join(root, "workflows"), { recursive: true });
         fs.writeFileSync(path.join(root, "workflows", "pipe.json"), JSON.stringify({ "1": { class_type: "SaveImage", inputs: { filename_prefix: "out" } } }));
 
-        const image = await api(base)("/v1/images/generations", { method: "POST", body: JSON.stringify({ model: "pipe.json", prompt: "一只猫", size: "512x512" }) });
+        const request = { model: "pipe.json", prompt: "一只猫", size: "512x512", output_format: "webp", background: "transparent" };
+        const preview = await api(base)("/v1/images/generations", { method: "POST", body: JSON.stringify({ ...request, dry_run: true }) });
+        assert.equal(preview.status, 200);
+        const report = await preview.json() as { standard_unsupported: Array<{ param: string }> };
+        assert.deepEqual(report.standard_unsupported.filter(item => ["output_format", "background"].includes(item.param)).map(item => item.param), ["output_format", "background"]);
+        assert.equal(engine.tasks.list().length, 0);
+        const image = await api(base)("/v1/images/generations", { method: "POST", body: JSON.stringify(request) });
         const imageBody = await image.text();
         assert.equal(image.status, 200, imageBody);
         const parsed = JSON.parse(imageBody) as { data: Array<{ url: string }>; task_id: string };
         assert.ok(parsed.data[0]?.url?.startsWith(base), "产物 URL 必须是服务自身的绝对地址");
         assert.ok(parsed.task_id, "同步接口也要回任务 id");
+        assert.deepEqual(JSON.parse(imageBody).standard_unsupported, report.standard_unsupported);
 
         const media = await fetch(parsed.data[0].url);
         assert.equal(media.status, 200);
@@ -192,7 +199,7 @@ test("服务：视频实时预览 → /v1/videos/:id/preview 给原始帧，完�
         assert.deepEqual(Buffer.from(await frame.arrayBuffer()), frameBytes);
 
         // KJ 逐帧预览也可能是 video/mp4，mime 必须按帧自身返回
-        publishWorkflowLivePreview([task.id], { dataUrl: `data:video/mp4;base64,${Buffer.from("mp4").toString("base64")}`, mime: "video/mp4" });
+        publishWorkflowLivePreview([task.id], { dataUrl: `data:video/mp4;base64,${Buffer.from("mp4").toString("base64")}`, mime: "video/mp4", source: "step" });
         assert.equal((await api(base)(previewPath)).headers.get("content-type"), "video/mp4");
 
         clearWorkflowLivePreview([task.id]);

@@ -35,6 +35,8 @@ export type TaskStore = {
      */
     create(kindOrId: string, inputOrKind: string | Record<string, unknown>, paramsOrInput: Record<string, unknown>, maybeParams?: Record<string, unknown>): RuntimeTask;
     get(id: string): RuntimeTask | null;
+    /** 可选批量查询：只返回仍在排队的候选 ID，不读取大输入、参数和结果。 */
+    queuedIds?(ids: readonly string[]): Set<string>;
     /** 查询已清理任务 ID 的凭据；不存在返回 null。入口在副作用前调用。 */
     getTombstone(id: string): { taskId: string; terminalStatus: string; prunedAt: string } | null;
     list(filter?: { status?: RuntimeTaskStatus; kind?: string; model?: string; scope?: "all" | "canvas" | "image" | "video"; projectId?: string; parentThreadId?: string; nodeIds?: string[]; segmentIds?: string[]; limit?: number; offset?: number }): RuntimeTask[];

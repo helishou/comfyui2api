@@ -935,7 +935,11 @@ export function applyWorkflowFieldDefaults(
 }
 
 export class WorkflowExecutor {
-    private readonly backgroundSubmissions = new Map<string, Promise<{ taskId: string }>>();
+    private readonly backgroundSubmissions = new Map<string, {
+        kind: "workflow" | "runninghub:workflow";
+        profile: string;
+        submission: Promise<{ taskId: string }>;
+    }>();
     private readonly comfyExecutions = new Map<string, ComfyExecution>();
     constructor(
         private readonly bridge: ComfyUiBackend,
@@ -1283,6 +1287,8 @@ export class WorkflowExecutor {
             remainingNodeCount: Object.keys(prepared).length,
             saveImagePresent: Object.values(prepared).some((n) => (n as WfNode)?.class_type === "SaveImage"),
         });
+        // 长片分段准备可能经历异步上传，期间取消的父任务不能启动新段。
+        if (parentTaskId && this.tasks.get(parentTaskId)?.status === "cancelled") throw new Error("父任务已取消");
         const task = clientTaskId
             ? this.tasks.create(clientTaskId, "workflow", { workflow: "custom", fields: persistedFieldValues, prompt: promptText }, { ...params, ...(parentTaskId ? { parentTaskId } : {}) })
             : this.tasks.create("workflow", { workflow: "custom", fields: persistedFieldValues, prompt: promptText }, { ...params, ...(parentTaskId ? { parentTaskId } : {}) });
@@ -1592,7 +1598,7 @@ export class WorkflowExecutor {
                     progress: Math.min(0.95, 0.05 + 0.9 * (segment.index / plan.segments.length)),
                 });
                 const windowed = applySegmentWindow(workflowJson, segment);
-                // 子任务 id 固定为 <父任务>-segN：取消父任务时按这个前缀能找到并中断正在跑的分段。
+                // 子任务 id 固定为 <父任务>-segN：取消时还会核对 parentTaskId，避免仅凭前缀误伤同名任务。
                 const result = await this.run(windowed.workflow, config, fieldValues, clientId, comfyUrl, name, childId, undefined, undefined, parent.id);
                 const video = result.media.find((item) => String(item.mimeType || "").startsWith("video/"));
                 if (!video?.storageKey) throw new Error(`第 ${segment.index + 1} 段没有返回视频`);
@@ -1652,38 +1658,46 @@ export class WorkflowExecutor {
         nodeId?: string,
         parentTaskId?: string,
     ): Promise<{ taskId: string }> {
-        // A client ID identifies one submission, including a failed/completed one. Explicit reruns use a new ID.
+        // 一个 clientTaskId 对应同一次执行，包含规划、上传、云端准备期及已有终态。
+        const kind = isCloudRun(config) ? "runninghub:workflow" : "workflow";
+        const profile = isCloudRun(config) ? String(config.runningHubProfileId || "").trim() : "";
         if (clientTaskId) {
             const existing = this.tasks.get(clientTaskId);
             if (existing) {
-                if (existing.kind !== "workflow") throw new Error("clientTaskId belongs to a different task kind");
+                if (existing.kind !== kind || (kind === "runninghub:workflow" && existing.params.runninghubProfileId !== profile)) {
+                    throw new Error("clientTaskId belongs to a different task kind or profile");
+                }
                 return { taskId: existing.id };
             }
             const pending = this.backgroundSubmissions.get(clientTaskId);
-            if (pending) return pending;
+            if (pending) {
+                if (pending.kind !== kind || pending.profile !== profile) throw new Error("clientTaskId belongs to a different task kind or profile");
+                return pending.submission;
+            }
         }
-        if (isCloudRun(config)) {
-            const started = await this.runOnRunningHub(config, fieldValues, clientTaskId, false) as { taskId: string };
-            return { taskId: started.taskId };
-        }
-        const longVideo = await this.planLongVideoRun(workflowJson, config, fieldValues);
-        if (longVideo) {
-            const taskId = clientTaskId || crypto.randomUUID();
-            const parent = this.tasks.create(taskId, "workflow",
-                { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: longVideo.plan },
-                { model: name ?? "", longVideo: longVideo.plan },
-            );
-            this.tasks.update(parent.id, { model: name ?? undefined, executor: "comfyui" });
-            void this.runLongVideo({ parent, workflowJson, config, fieldValues, clientId, comfyUrl, name, plan: longVideo.plan });
-            return { taskId: parent.id };
-        }
-        const submission = (async () => {
+        // 在第一次 await 之前公布占位，准备失败也释放，以便修正参数后重试。
+        const submission = Promise.resolve().then(async () => {
+            if (isCloudRun(config)) {
+                const started = await this.runOnRunningHub(config, fieldValues, clientTaskId, false) as { taskId: string };
+                return { taskId: started.taskId };
+            }
+            const longVideo = await this.planLongVideoRun(workflowJson, config, fieldValues);
+            if (longVideo) {
+                const taskId = clientTaskId || crypto.randomUUID();
+                const parent = this.tasks.create(taskId, "workflow",
+                    { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: longVideo.plan },
+                    { model: name ?? "", longVideo: longVideo.plan },
+                );
+                this.tasks.update(parent.id, { model: name ?? undefined, executor: "comfyui" });
+                void this.runLongVideo({ parent, workflowJson, config, fieldValues, clientId, comfyUrl, name, plan: longVideo.plan });
+                return { taskId: parent.id };
+            }
             const ctx = await this.prepareRun(workflowJson, config, fieldValues, clientId, comfyUrl, name, clientTaskId, projectId, nodeId, parentTaskId);
             // executeAndFinalize owns terminal state and logs; a detached caller must not rerun it.
             void this.executeAndFinalize(ctx).catch(() => {});
             return { taskId: ctx.task.id };
-        })();
-        if (clientTaskId) this.backgroundSubmissions.set(clientTaskId, submission);
+        });
+        if (clientTaskId) this.backgroundSubmissions.set(clientTaskId, { kind, profile, submission });
         try { return await submission; }
         finally { if (clientTaskId) this.backgroundSubmissions.delete(clientTaskId); }
     }
@@ -1732,7 +1746,7 @@ export class WorkflowExecutor {
 
     /** 本执行器是否正在跟踪该任务：取消必须由持有 controller/promptId 的一方下发。 */
     owns(id: string) {
-        return this.comfyExecutions.has(id) || this.backgroundSubmissions.has(id);
+        return this.comfyExecutions.has(id) || this.backgroundSubmissions.get(id)?.kind === "workflow";
     }
 
     cancel(id: string) {

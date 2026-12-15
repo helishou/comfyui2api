@@ -16,6 +16,15 @@ export type GraphLinkEdit = {
     toSlot?: number;
 };
 
+/** 节点上可直接改的 widget/标量输入：和 ComfyUI 节点面板里那些控件对应。 */
+export type GraphNodeValueInput = {
+    name: string;
+    /** text=Input / number=InputNumber / boolean=Switch / combo=Select（下拉无选项时退回 text） */
+    kind: "text" | "number" | "boolean" | "combo";
+    value: string | number | boolean;
+    options?: string[];
+};
+
 function row(value: unknown): Row | null {
     return value && typeof value === "object" && !Array.isArray(value) ? (value as Row) : null;
 }
@@ -145,4 +154,143 @@ export function listGraphLinks(workflow: Record<string, unknown>): Array<{ key: 
         if (originId && targetId) out.push({ key: `link:${id}`, from: originId, to: targetId, inputName });
     }
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// 节点 widget 值：节点图上直接改值（像 ComfyUI 节点面板），与连线同一落盘通道。
+// UI 图定位规则与 convertComfyWorkflowToApi 一致：node.inputs 里带 widget 的槽
+// 按顺序吃 widgets_values（widgets_values_named 有同名键时优先它），seed/noise_seed
+// 后跟 control_after_generate 占位要跳过；有连线的槽不算 widget 输入（只读不给控件）。
+// ---------------------------------------------------------------------------
+
+const SEED_CONTROL_VALUES = new Set(["fixed", "increment", "decrement", "randomize"]);
+
+/** UI 节点某个输入的 widget 值下标；定位不到（无 widget 槽或越界）返回 -1。 */
+function uiWidgetIndex(node: Row, inputName: string): { index: number; widgetIndex: number } | null {
+    const inputs = Array.isArray(node.inputs) ? node.inputs as Row[] : [];
+    const named = row(node.widgets_values_named) || row(node.widgets_values);
+    const values = Array.isArray(node.widgets_values) ? node.widgets_values : [];
+    let widgetIndex = 0;
+    for (let slot = 0; slot < inputs.length; slot++) {
+        const input = inputs[slot];
+        if (!input?.widget) continue;
+        const widget = row(input.widget);
+        const widgetName = typeof widget?.name === "string" ? widget.name : String(input.name ?? "");
+        const current = widgetIndex;
+        widgetIndex += 1;
+        if ((widgetName === "seed" || widgetName === "noise_seed") && SEED_CONTROL_VALUES.has(String(values[widgetIndex]))) widgetIndex += 1;
+        if (String(input.name ?? "") === inputName) {
+            const hasNamed = Boolean(named) && Object.hasOwn(named as Row, widgetName);
+            return { index: hasNamed ? -1 : current, widgetIndex: current };
+        }
+    }
+    return null;
+}
+
+function valueKind(value: unknown, options?: string[]): GraphNodeValueInput["kind"] | null {
+    if (typeof value === "boolean") return "boolean";
+    if (typeof value === "number" && Number.isFinite(value)) return "number";
+    if (typeof value === "string") return options && options.length ? "combo" : "text";
+    return null;
+}
+
+function isLinkValue(value: unknown): boolean {
+    return Array.isArray(value) && value.length === 2 && typeof value[0] === "string" && typeof value[1] === "number";
+}
+
+/** 列出工作流里每个节点可直接改的标量 widget 输入。options: nodeId -> inputName -> 枚举选项（来自 ComfyUI object_info）。 */
+export function listGraphNodeValues(
+    workflow: Record<string, unknown>,
+    comboOptions?: Record<string, Record<string, string[]>>,
+): Record<string, GraphNodeValueInput[]> {
+    const out: Record<string, GraphNodeValueInput[]> = {};
+    if (isApiGraph(workflow)) {
+        for (const [id, node] of Object.entries(workflow)) {
+            const inputs = row(row(node)?.inputs) ?? {};
+            const list: GraphNodeValueInput[] = [];
+            for (const [name, value] of Object.entries(inputs)) {
+                if (isLinkValue(value)) continue;
+                const options = comboOptions?.[id]?.[name];
+                const kind = valueKind(value, options);
+                if (!kind) continue;
+                list.push({ name, kind, value: value as string | number | boolean, ...(options?.length ? { options } : {}) });
+            }
+            if (list.length) out[id] = list;
+        }
+        return out;
+    }
+    const nodes = Array.isArray(workflow.nodes) ? workflow.nodes as Row[] : [];
+    for (const node of nodes) {
+        const id = String(node?.id ?? "");
+        if (!id || !Array.isArray(node.inputs)) continue;
+        const named = row(node.widgets_values_named) || row(node.widgets_values);
+        const values = Array.isArray(node.widgets_values) ? node.widgets_values : [];
+        const list: GraphNodeValueInput[] = [];
+        let widgetIndex = 0;
+        for (const input of node.inputs as Row[]) {
+            if (!input?.widget) continue;
+            const widget = row(input.widget);
+            const widgetName = typeof widget?.name === "string" ? widget.name : String(input.name ?? "");
+            const value = named && Object.hasOwn(named, widgetName) ? named[widgetName] : values[widgetIndex];
+            widgetIndex += 1;
+            if ((widgetName === "seed" || widgetName === "noise_seed") && SEED_CONTROL_VALUES.has(String(values[widgetIndex]))) widgetIndex += 1;
+            if (input.link !== null && input.link !== undefined) continue;
+            if (value === undefined) continue;
+            const options = comboOptions?.[id]?.[String(input.name ?? "")];
+            const kind = valueKind(value, options);
+            if (!kind || !input.name) continue;
+            list.push({ name: String(input.name), kind, value: value as string | number | boolean, ...(options?.length ? { options } : {}) });
+        }
+        if (list.length) out[id] = list;
+    }
+    return out;
+}
+
+/** 把单个节点标量 widget 值写回工作流原对象（就地修改）。连线槽 / 定位不到的输入一律拒绝。 */
+export function applyGraphNodeValueEdit(
+    workflow: Record<string, unknown>,
+    edit: { nodeId: string; inputName: string; value: unknown },
+): { changed: boolean; error?: string } {
+    const nodeId = String(edit.nodeId ?? "").trim();
+    const inputName = String(edit.inputName ?? "").trim();
+    if (!nodeId) return { changed: false, error: "节点 id 不能为空" };
+    if (!inputName) return { changed: false, error: "输入名不能为空" };
+    const value = edit.value;
+    if (!(typeof value === "string" || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)))) {
+        return { changed: false, error: "只能把标量值（文本/数字/开关）写回节点；连线输入不能改成文本" };
+    }
+
+    if (isApiGraph(workflow)) {
+        const target = row(workflow[nodeId]);
+        if (!target) return { changed: false, error: `节点 ${nodeId} 不存在` };
+        const inputs = row(target.inputs) ?? {};
+        if (!Object.hasOwn(inputs, inputName)) return { changed: false, error: `节点 ${nodeId} 没有输入 ${inputName}` };
+        if (isLinkValue(inputs[inputName])) return { changed: false, error: `输入 ${inputName} 是连线槽，不能直接改值（先删连线）` };
+        inputs[inputName] = value;
+        target.inputs = inputs;
+        return { changed: true };
+    }
+
+    const nodes = Array.isArray(workflow.nodes) ? workflow.nodes as Row[] : [];
+    const target = nodes.find((node) => String(node?.id) === nodeId);
+    if (!target) return { changed: false, error: `节点 ${nodeId} 不存在` };
+    const inputs = Array.isArray(target.inputs) ? target.inputs as Row[] : [];
+    const slot = inputs.find((input) => String(input?.name) === inputName);
+    if (!slot) return { changed: false, error: `节点 ${nodeId} 没有输入 ${inputName}` };
+    if (slot.link !== null && slot.link !== undefined) return { changed: false, error: `输入 ${inputName} 已连线，不能直接改值（先删连线）` };
+    if (!slot.widget) return { changed: false, error: `输入 ${inputName} 不是可编辑的 widget 输入` };
+    const located = uiWidgetIndex(target, inputName);
+    if (!located) return { changed: false, error: `在 UI 图中定位不到 ${nodeId}.${inputName} 的 widget 值，已拒绝写入` };
+    const widget = row(slot.widget);
+    const widgetName = typeof widget?.name === "string" ? widget.name : inputName;
+    if (located.index >= 0) {
+        const values = Array.isArray(target.widgets_values) ? [...target.widgets_values] : [];
+        values[located.index] = value;
+        target.widgets_values = values;
+    } else {
+        const named = { ...(row(target.widgets_values_named) ?? {}) };
+        named[widgetName] = value;
+        target.widgets_values_named = named;
+    }
+    return { changed: true };
 }

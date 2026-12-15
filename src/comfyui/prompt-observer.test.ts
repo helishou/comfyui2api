@@ -210,7 +210,7 @@ test("归档后等待 /free 时取消，迟到的成功与预览不得复活任�
     const releasing = Promise.withResolvers<void>();
     const preview = Promise.withResolvers<Response>();
     const app = fixture(t, url => {
-        if (url.pathname === "/queue") return Response.json({});
+        if (url.pathname === "/queue") return Response.json({ queue_running: [], queue_pending: [] });
         if (url.pathname === "/free") { releasing.resolve(); return free.promise; }
         if (url.pathname === "/view" && url.searchParams.get("filename") === "preview.png") return preview.promise;
     });
