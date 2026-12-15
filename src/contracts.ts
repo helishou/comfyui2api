@@ -35,6 +35,8 @@ export type TaskStore = {
      */
     create(kindOrId: string, inputOrKind: string | Record<string, unknown>, paramsOrInput: Record<string, unknown>, maybeParams?: Record<string, unknown>): RuntimeTask;
     get(id: string): RuntimeTask | null;
+    /** 只读当前状态和进度；旧宿主可沿用 get。 */
+    getState?(id: string): Pick<RuntimeTask, "status" | "progress"> | null;
     /** 可选批量查询：只返回仍在排队的候选 ID，不读取大输入、参数和结果。 */
     queuedIds?(ids: readonly string[]): Set<string>;
     /** 查询已清理任务 ID 的凭据；不存在返回 null。入口在副作用前调用。 */

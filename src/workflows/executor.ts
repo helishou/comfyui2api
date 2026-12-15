@@ -1,3 +1,4 @@
+import { readTaskState } from "../runtime/task-state.js";
 import { comfyWorkflowSwitch } from "../comfyui/workflow-switch.js";
 import { createReadStream } from "node:fs";
 import fsp from "node:fs/promises";
@@ -1288,7 +1289,7 @@ export class WorkflowExecutor {
             saveImagePresent: Object.values(prepared).some((n) => (n as WfNode)?.class_type === "SaveImage"),
         });
         // 长片分段准备可能经历异步上传，期间取消的父任务不能启动新段。
-        if (parentTaskId && this.tasks.get(parentTaskId)?.status === "cancelled") throw new Error("父任务已取消");
+        if (parentTaskId && readTaskState(this.tasks, parentTaskId)?.status === "cancelled") throw new Error("父任务已取消");
         const task = clientTaskId
             ? this.tasks.create(clientTaskId, "workflow", { workflow: "custom", fields: persistedFieldValues, prompt: promptText }, { ...params, ...(parentTaskId ? { parentTaskId } : {}) })
             : this.tasks.create("workflow", { workflow: "custom", fields: persistedFieldValues, prompt: promptText }, { ...params, ...(parentTaskId ? { parentTaskId } : {}) });
@@ -1437,7 +1438,7 @@ export class WorkflowExecutor {
             await this.releaseAfterRun(url);
             released = true;
             // 取消可能发生在最后一帧下载、槽位归一或 /free 期间，不能把 cancelled 覆写为成功。
-            if (controller.signal.aborted || this.tasks.get(task.id)?.status === "cancelled") throw new Error("任务已取消");
+            if (controller.signal.aborted || readTaskState(this.tasks, task.id)?.status === "cancelled") throw new Error("任务已取消");
             const llmMs = Number(llmReport?.ms ?? 0) || 0;
             const genMs = Date.now() - runStartedAt;
             const timing = {
@@ -1476,7 +1477,7 @@ export class WorkflowExecutor {
                 message = COMFY_OOM_FIX;
             }
             if (!released) await this.releaseAfterRun(url);
-            if (this.tasks.get(task.id)?.status !== "cancelled") {
+            if (readTaskState(this.tasks, task.id)?.status !== "cancelled") {
                 this.tasks.update(task.id, { status: "failed", error: message });
                 this.events?.publish({ type: "task.failed", entityId: task.id, payload: { error: message } });
             }
@@ -1487,7 +1488,7 @@ export class WorkflowExecutor {
             if (llmReport) this.tasks.addEvent(task.id, "generation_timing", failureTiming);
             // 取消的任务记为 cancelled（原先统一记 failed，与任务表状态不一致）。
             const finalStatus: "cancelled" | "failed" =
-                this.tasks.get(task.id)?.status === "cancelled" ? "cancelled" : "failed";
+                readTaskState(this.tasks, task.id)?.status === "cancelled" ? "cancelled" : "failed";
             const failedResult = {
                 status: finalStatus,
                 finishedAt: failedAt,
@@ -1590,7 +1591,7 @@ export class WorkflowExecutor {
         const finished: Array<Record<string, unknown>> = [];
         try {
             for (const segment of plan.segments) {
-                const current = this.tasks.get(parent.id);
+                const current = readTaskState(this.tasks, parent.id);
                 if (!current || current.status === "cancelled") throw new Error("长片分段任务已取消");
                 const childId = `${parent.id}-seg${segment.index + 1}`;
                 this.tasks.update(parent.id, {
@@ -1615,7 +1616,7 @@ export class WorkflowExecutor {
             const stored = await this.media.storeStream(createReadStream(combined), {
                 name: `long-video-${parent.id}.mp4`, mimeType: "video/mp4", category: "output",
             });
-            const latest = this.tasks.get(parent.id);
+            const latest = readTaskState(this.tasks, parent.id);
             if (!latest || latest.status === "cancelled") return;
             this.tasks.update(parent.id, {
                 status: "succeeded",
@@ -1631,7 +1632,7 @@ export class WorkflowExecutor {
             });
             this.tasks.addEvent(parent.id, "result", { longVideo: { segments: plan.segments.length } });
         } catch (error) {
-            const latest = this.tasks.get(parent.id);
+            const latest = readTaskState(this.tasks, parent.id);
             if (latest && latest.status !== "cancelled") {
                 this.tasks.update(parent.id, { status: "failed", error: error instanceof Error ? error.message : String(error) });
             }

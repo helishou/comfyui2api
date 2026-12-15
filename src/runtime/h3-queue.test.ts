@@ -119,3 +119,37 @@ test("派发与工作回调之间被取消，不得调用生成函数，且槽�
         assert.deepEqual(queue.status().local, { capacity: 1, active: 0, queued: 0 });
     } finally { db.close(); }
 });
+
+test("恢复确认槽使用摘要；派发后取消仍读最新状态，老宿主无轻量查询时也生效", async () => {
+    for (const legacy of [true, false]) {
+        const db = openEngineDatabase(":memory:");
+        try {
+            const store = createEngineTaskStore(db);
+            const hold = store.create("waiting", "canvas-h3-run", { text: "x".repeat(1024) }, {});
+            store.update(hold.id, { status: "awaiting_confirmation" });
+            let fullLists = 0, fullReads = 0;
+            const tasks: import("../contracts.js").TaskStore = {
+                ...store,
+                list(filter) { fullLists++; return store.list(filter); },
+                get(id) { fullReads++; return store.get(id); },
+            };
+            if (legacy) {
+                delete tasks.getState;
+                Reflect.deleteProperty(tasks, "listSummaries");
+            }
+            const queue = new H3ExecutionQueue(tasks, createEngineSettingStore(db));
+            assert.equal(fullLists, legacy ? 1 : 0);
+            assert.equal(queue.status().local.active, 1);
+            let starts = 0;
+            const job = tasks.create("job", "canvas-h3-run", {}, {});
+            queue.enqueue(job, "local", async () => { starts++; });
+            queue.releaseConfirmationHold(hold.id);
+            fullReads = 0;
+            tasks.cancel(job.id);
+            await setImmediate();
+            assert.equal(fullReads, legacy ? 1 : 0);
+            assert.equal(starts, 0);
+            assert.deepEqual(queue.status().local, { capacity: 1, active: 0, queued: 0 });
+        } finally { db.close(); }
+    }
+});

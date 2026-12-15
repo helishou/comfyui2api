@@ -227,3 +227,26 @@ test("流式入库：同键并发写互不串流，最终文件、字节数与�
         fs.rmSync(root, { recursive: true, force: true });
     }
 });
+
+test("单任务轻量查询不缓存状态，不解析原图与工作流，视频只保留两个选项", () => {
+    const db = openEngineDatabase(":memory:");
+    try {
+        const tasks = createEngineTaskStore(db);
+        const options = { seconds: "07", size: "720×1280" };
+        const task = tasks.create("video", { image: "raw" }, { graph: "large", ...options });
+        const { id } = task;
+        assert.deepEqual(tasks.getSummary(id), { ...task, input: {}, params: {} });
+        assert.deepEqual(tasks.getSummary(id, true), { ...task, input: {}, params: options });
+        assert.equal(tasks.getState(id)?.status, "queued");
+        const changed = tasks.update(id, { progress: 0.5, status: "running", result: { seed: 7, media: [{ storageKey: "frame" }] } });
+        assert.equal(tasks.getState(id)?.progress, 0.5);
+        assert.deepEqual(tasks.getSummary(id), { ...changed, input: {}, params: {} });
+        assert.deepEqual(tasks.get(id), changed);
+        db.prepare("UPDATE tasks SET params_json = 'invalid' WHERE id = ?").run(id);
+        assert.deepEqual(tasks.getSummary(id, true)?.params, {});
+        db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
+        assert.equal(tasks.getState(id), null);
+        assert.equal(tasks.getSummary(id), null);
+        assert.throws(() => tasks.update(id, { status: "failed" }), /任务不存在/);
+    } finally { db.close(); }
+});

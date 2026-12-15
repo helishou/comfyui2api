@@ -95,3 +95,83 @@ test("readComfyQueueState：区分 running / pending / 探测失败", async () =
         globalThis.fetch = originalFetch;
     }
 });
+
+test("并发排队观察按实例合并，精确匹配各自的 prompt；完成后下一轮重新查", async t => {
+    const reads: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+        reads.push(url);
+        await gate;
+        return Response.json(url === "http://one/queue"
+            ? { queue_running: [[1, "p10"], ["old"]], queue_pending: [[2, "p1"], [3, "p10"]] }
+            : { queue_running: [[1, "p1"]] });
+    });
+    const check = (base: string, id: string) => readComfyQueueState(base, id, new AbortController().signal);
+    const batch = Promise.all([
+        check("http://one/", "p10"), check("http://one", "p1"), check("http://one", "p"),
+        check("http://one", "old"), check("http://two", "p1"),
+    ]);
+    release();
+    const running = { running: true, queued: true };
+    assert.deepEqual(await batch, [running, { running: false, queued: true }, { running: false, queued: false }, running, running]);
+    assert.deepEqual(reads, ["http://one/queue", "http://two/queue"]);
+    await check("http://one", "p1");
+    assert.equal(reads.length, 3);
+});
+
+test("取消只移除本次观察；最后一个退出时中止请求，迟到的响应不能覆盖下一轮", async t => {
+    t.mock.timers.enable({ apis: ["Date"] });
+    const requests: Array<{ signal: AbortSignal; finish: (response: Response) => void }> = [];
+    t.mock.method(globalThis, "fetch", (_: string, { signal }: { signal: AbortSignal }) =>
+        new Promise<Response>(finish => requests.push({ signal, finish })));
+    const check = (controller: AbortController) => readComfyQueueState("http://one", "p", controller.signal);
+    const a = new AbortController(), b = new AbortController(), c = new AbortController();
+    const first = check(a), second = check(b);
+    assert.equal(requests.length, 1);
+    a.abort();
+    assert.equal(await first, null);
+    assert.equal(requests[0].signal.aborted, false);
+    b.abort();
+    assert.equal(requests[0].signal.aborted, true);
+    const third = check(c);
+    assert.equal(await second, null);
+    assert.equal(await check(a), null);
+    requests[0].finish(Response.json({ queue_running: [[1, "p"]] }));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const fourth = check(new AbortController());
+    assert.equal(requests.length, 2);
+    requests[1].finish(Response.json({ queue_pending: [[1, "p"]] }));
+    for (const state of await Promise.all([third, fourth])) assert.deepEqual(state, { running: false, queued: true });
+});
+
+test("并发队列探测失败不保留失败结果，重试仍能找到任务", async t => {
+    let calls = 0;
+    t.mock.method(globalThis, "fetch", async () => {
+        if (++calls === 1) throw new Error("offline");
+        if (calls === 2) return new Response(null, { status: 503 });
+        if (calls === 3) return new Response("{");
+        return Response.json({ queue_running: [[1, "p"]] });
+    });
+    const probe = () => readComfyQueueState("http://one", "p", new AbortController().signal);
+    for (let i = 0; i < 3; i++) assert.deepEqual(await Promise.all([probe(), probe()]), [null, null]);
+    assert.deepEqual(await probe(), { running: true, queued: true });
+    assert.equal(calls, 4);
+});
+
+test("旧队列响应卡住时下一轮可独立查询，旧响应只交给原观察者", async t => {
+    t.mock.timers.enable({ apis: ["Date"] });
+    const replies: Array<(response: Response) => void> = [];
+    t.mock.method(globalThis, "fetch", () => new Promise<Response>(resolve => replies.push(resolve)));
+    const read = () => readComfyQueueState("http://one", "p", new AbortController().signal);
+    const slow = read();
+    t.mock.timers.tick(1500);
+    const fresh = read();
+    assert.equal(replies.length, 2);
+    replies[0](Response.json({ queue_pending: [[1, "p"]] }));
+    assert.deepEqual(await slow, { running: false, queued: true });
+    const joined = read();
+    assert.equal(replies.length, 2);
+    replies[1](Response.json({ queue_running: [[1, "p"]] }));
+    for (const state of await Promise.all([fresh, joined])) assert.deepEqual(state, { running: true, queued: true });
+});

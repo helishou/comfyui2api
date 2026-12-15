@@ -28,8 +28,28 @@ function toTask(row: TaskRow): RuntimeTask {
     return task;
 }
 
+const SUMMARY = `id, kind, status, progress, '{}' AS input_json, result_json, error,
+    outputs_json, parent_task_id, project_id, node_id, segment_id, executor, model, created_at, updated_at`;
+
+// OpenAI 视频状态还要两个原字符串。不要为此把整份工作流和输入素材搬回 JS。
+const VIDEO_OPTIONS = `CASE WHEN json_valid(params_json)
+    THEN json_object('seconds', json_extract(params_json, '$.seconds'), 'size', json_extract(params_json, '$.size'))
+    ELSE '{}' END`;
+
+export type EngineTaskStore = TaskStore & {
+    getState(id: string): Pick<RuntimeTask, "status" | "progress"> | null;
+    getSummary(id: string, video?: boolean): RuntimeTask | null;
+};
+
 /** 独立服务的任务台账：tasks + task_events 两张表，语义对齐宿主实现（status 变更自动追事件）。 */
-export function createEngineTaskStore(db: EngineDatabase): TaskStore {
+export function createEngineTaskStore(db: EngineDatabase): EngineTaskStore {
+    const state = db.prepare("SELECT status, progress FROM tasks WHERE id = ?");
+    const summary = db.prepare(`SELECT ${SUMMARY}, '{}' AS params_json FROM tasks WHERE id = ?`);
+    const videoSummary = db.prepare(`SELECT ${SUMMARY}, ${VIDEO_OPTIONS} AS params_json FROM tasks WHERE id = ?`);
+    function getState(id: string) {
+        const row = state.get(id) as Pick<RuntimeTask, "status" | "progress"> | undefined;
+        return row ?? null;
+    }
     const read = (id: string) => db.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as TaskRow | undefined;
     const mustRead = (id: string) => {
         const row = read(id);
@@ -46,7 +66,8 @@ export function createEngineTaskStore(db: EngineDatabase): TaskStore {
     }
 
     function patch(id: string, value: TaskPatch): RuntimeTask {
-        const row = mustRead(id);
+        const row = getState(id);
+        if (!row) throw new Error(`任务不存在：${id}`);
         const columns: string[] = ["updated_at = ?"];
         const args: unknown[] = [nowIso()];
         if (value.status !== undefined) { columns.push("status = ?"); args.push(value.status); }
@@ -78,10 +99,7 @@ export function createEngineTaskStore(db: EngineDatabase): TaskStore {
         if (filter.model) { where.push("model = ?"); args.push(filter.model); }
         if (filter.projectId) { where.push("project_id = ?"); args.push(filter.projectId); }
         // 摘要和详情共用 WHERE / ORDER，避免列表轮询时读取并解析大段提示词、内联图与工作流参数。
-        const columns = summary
-            ? `id, kind, status, progress, '{}' AS input_json, '{}' AS params_json, result_json, error,
-                outputs_json, parent_task_id, project_id, node_id, segment_id, executor, model, created_at, updated_at`
-            : "*";
+        const columns = summary ? `${SUMMARY}, '{}' AS params_json` : "*";
         const sql = `SELECT ${columns} FROM tasks ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
         args.push(filter.limit ?? 100, filter.offset ?? 0);
         return (db.prepare(sql).all(...(args as never[])) as TaskRow[]).map(toTask);
@@ -95,6 +113,11 @@ export function createEngineTaskStore(db: EngineDatabase): TaskStore {
             return insert(crypto.randomUUID(), kindOrId, inputOrKind ?? {}, paramsOrInput ?? {});
         },
         get(id: string) { const row = read(id); return row ? toTask(row) : null; },
+        getState,
+        getSummary(id, video = false) {
+            const row = (video ? videoSummary : summary).get(id) as TaskRow | undefined;
+            return row ? toTask(row) : null;
+        },
         queuedIds(ids) {
             const hits = new Set<string>();
             for (let start = 0; start < ids.length; start += 500) {

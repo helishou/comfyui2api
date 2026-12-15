@@ -1,3 +1,4 @@
+import { readTaskState } from "./task-state.js";
 import type { RuntimeTask } from "../contracts.js";
 import type { SettingStore, TaskStore } from "../contracts.js";
 import { submissionCanResubmit, writeSubmission } from "./submission-outcome.js";
@@ -21,7 +22,8 @@ export class H3ExecutionQueue {
     private readonly confirmationHolds = new Map<string, H3Provider>();
     constructor(private readonly tasks: TaskStore, private readonly settings: SettingStore, private paused = false, taskKind = "canvas-h3-run") {
         for (let offset = 0; ; offset += 500) {
-            const waiting = tasks.list({ kind: taskKind, status: "awaiting_confirmation", limit: 500, offset });
+            const filter = { kind: taskKind, status: "awaiting_confirmation", limit: 500, offset } as const;
+            const waiting = tasks.listSummaries?.(filter) ?? tasks.list(filter);
             for (const task of waiting) this.confirmationHolds.set(task.id, "local");
             if (waiting.length < 500) break;
         }
@@ -124,7 +126,7 @@ export class H3ExecutionQueue {
         }
         void Promise.resolve().then(() => {
             // enqueue 返回后到首个微任务之间也能取消。恢复观察仍进入原工作回调做清理。
-            if (dispatched && this.tasks.get(id)?.status !== "queued") return;
+            if (dispatched && readTaskState(this.tasks, id)?.status !== "queued") return;
             return job.work();
         }).finally(() => { this.active.delete(id); this.drain(); }).catch(() => {});
     }
