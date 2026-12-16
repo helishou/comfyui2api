@@ -28,7 +28,7 @@ import { watchSlowOperation } from "../runtime/slow-operation.js";
 import { mediaToolPath } from "../runtime/media-tools.js";
 import { holdUnknownSubmission, isDefiniteRejection, readSubmission, submissionDecision, writeSubmission } from "../runtime/submission-outcome.js";
 
-import { findComfyPromptByClientId, findMatchingPrompt, submitTrackedPrompt } from "./prompt-client.js";
+import { findComfyPromptByClientId, lookupComfyPrompt, submitTrackedPrompt, type ComfyPromptMatch } from "./prompt-client.js";
 import { ComfyExecution, observePrompt } from "./prompt-observer.js";
 import { decodeKjPreviewMessage } from "../workflows/live-preview.js";
 
@@ -428,6 +428,10 @@ export class ComfyUiBackend {
     }
 
     resume(id: string) {
+        this.resumeFromProbe(id);
+    }
+
+    private resumeFromProbe(id: string, probe?: ComfyPromptMatch & { url: string }) {
         const task = this.deps.tasks.get(id);
         if (!isActiveTask(task) || this.owns(id)) return;
         const taskEvents = this.deps.tasks.events(id);
@@ -445,6 +449,8 @@ export class ComfyUiBackend {
         const execution = this.track(id, url, promptId);
         const work = () => observePrompt({
             taskId: id, execution, outputNodes, ...this.deps, stallMs: effectiveProgressStallMs(this.deps.settings),
+            // 核对期间可能已切换到下一段，只复用同一实例、同一回执的结果。
+            initialItem: probe?.url === url && probe.promptId === promptId ? probe.item : undefined,
         })
             .then(async result => { await this.complete(task, attachH3ActualSubmission(result, actualSubmission, promptId), execution.controller.signal); })
             .catch((error) => this.fail(id, error))
@@ -488,9 +494,9 @@ export class ComfyUiBackend {
                 continue;
             }
             result.scanned++;
-            let found: string | undefined;
+            let found: ComfyPromptMatch | undefined;
             try {
-                found = await findMatchingPrompt(url, task.id, AbortSignal.timeout(20_000), promptId);
+                found = await lookupComfyPrompt(url, task.id, AbortSignal.timeout(20_000), { promptId });
             } catch {
                 result.unreachable++;
                 continue;
@@ -498,7 +504,7 @@ export class ComfyUiBackend {
             // 探测期间用户可能已取消，或另一路已接回观察。
             if (this.owns(id) || !isActiveTask(tasks.get(task.id))) continue;
             if (found) {
-                this.resume(task.id);
+                this.resumeFromProbe(task.id, { ...found, url });
                 result.resumed++;
             } else {
                 const message = `引擎进程重启后本任务仍停留在执行中，但 ComfyUI 的 /queue 与 /history 都没有 clientId=${task.id}、promptId=${promptId} 的对应记录；本次没有产出任何媒体，可直接重跑。`;
