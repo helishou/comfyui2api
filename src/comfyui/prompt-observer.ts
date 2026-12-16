@@ -2,7 +2,7 @@ import type { SettingStore } from "../contracts.js";
 import { ComfyExecutionClock, comfyTimeoutMessage, readComfyQueueState } from "./execution-clock.js";
 import { effectiveComfyOfflineGraceMs, effectiveComfyOfflinePollMs, observeComfyOfflineRecovery } from "./offline-recovery.js";
 import { h3WatchdogState, isExecutionStalled } from "./progress-watchdog.js";
-import { ComfyUnavailableError, exactHistoryEntry, findMatchingPrompt, readComfyHistory } from "./prompt-client.js";
+import { ComfyUnavailableError, exactHistoryEntry, findMatchingPrompt, lookupComfyPrompt, readComfyHistory, type ComfyPromptMatch } from "./prompt-client.js";
 import { PromptEvents, type PromptCallbacks } from "./prompt-events.js";
 import { collectPromptResult, type PromptContext } from "./prompt-result.js";
 
@@ -32,7 +32,7 @@ type Observation = Omit<PromptContext, "signal" | "comfyUrl"> & PromptCallbacks 
     stallMs?: number;
 } & (
     | { submit: () => Promise<string>; timeoutMs: number }
-    | { submit?: never; timeoutMs?: never }
+    | { submit?: never; timeoutMs?: never; initialItem?: ComfyPromptMatch["item"] }
 );
 
 const POLL_MS = 1500;
@@ -72,7 +72,7 @@ export async function observePrompt(options: Observation) {
         if (!promptId) throw new Error("ComfyUI did not return prompt_id");
         const clock = new ComfyExecutionClock(Date.now(), options.timeoutMs);
         if (submit) events.bind(promptId, clock);
-        else await events.wait(RECOVERY_POLL_MS);
+        else if (!options.initialItem) await events.wait(RECOVERY_POLL_MS);
         return await poll({ ...options, signal, comfyUrl: execution.url }, promptId, clock, events);
     } finally {
         events.close();
@@ -85,6 +85,7 @@ async function poll(context: Observation & PromptContext, promptId: string, cloc
     const recovered = !context.submit;
     const probe = (id: string, probeSignal: AbortSignal) => findMatchingPrompt(comfyUrl, id, probeSignal, promptId);
     const gone = () => new Error(`ComfyUI 已重启，队列与 history 中都找不到本任务（clientId=${taskId}，promptId=${promptId}）；本次未产出任何媒体，可直接重跑。`);
+    let initialItem = context.submit ? undefined : context.initialItem;
     let unknownQueuePolls = 0;
     let successObservedAt: number | undefined;
     for (;;) {
@@ -119,7 +120,11 @@ async function poll(context: Observation & PromptContext, promptId: string, cloc
             const result = await collectPromptResult(context, promptId, socket, true);
             if (result) return result;
         }
-        const read = await readComfyHistory(comfyUrl, promptId, signal);
+        // 启动扫描已拿到的历史只用一次，未完成时下一轮仍拉取新状态。
+        const read = initialItem
+            ? { kind: "history" as const, history: { [promptId]: initialItem } }
+            : await readComfyHistory(comfyUrl, promptId, signal);
+        initialItem = undefined;
         signal.throwIfAborted();
         if (read.kind === "unavailable") {
             // 可能是最后一条 WS 回执先到，紧接着服务离线；先消费真实回执。
@@ -135,22 +140,24 @@ async function poll(context: Observation & PromptContext, promptId: string, cloc
             if (outcome.kind === "gone") throw gone();
             if (outcome.kind === "unavailable") throw new ComfyUnavailableError(promptId, read.code);
             events.lastActivityAt = Date.now();
-        } else if (read.kind === "history") {
-            const item = exactHistoryEntry(read.history, promptId);
-            if (item) {
-                const status = item.status;
-                if (status?.status_str === "success" || status?.completed === true) successObservedAt ??= Date.now();
-                const result = await collectPromptResult(context, promptId,
-                    { source: "history", outputs: item.outputs, status }, !!outputNodes || events.terminal);
-                if (result) return result;
-            }
         }
-        // 恢复观察没有 WS 活动证据。404 或长时间不见进展时只核对本 prompt，不中断其他执行。
-        if (recovered && (read.kind === "missing" || isExecutionStalled(Date.now(), events.lastActivityAt, stallMs))) {
-            const found = await probe(taskId, signal).catch(() => null);
+        let item = read.kind === "history" ? exactHistoryEntry(read.history, promptId) : undefined;
+        // 已查过的 404 不再重查。仅消费同时命中 clientId 与本段回执的列表记录，仍走统一归档出口。
+        if (recovered && !item && (read.kind === "missing" || isExecutionStalled(Date.now(), events.lastActivityAt, stallMs))) {
+            const found = await lookupComfyPrompt(comfyUrl, taskId, signal, {
+                promptId, detailMissing: read.kind === "missing",
+            }).catch(() => null);
             signal.throwIfAborted();
             if (found === undefined) throw gone();
+            item = found?.item;
             events.lastActivityAt = Date.now();
+        }
+        if (item) {
+            const status = item.status;
+            if (status?.status_str === "success" || status?.completed === true) successObservedAt ??= Date.now();
+            const result = await collectPromptResult(context, promptId,
+                { source: "history", outputs: item.outputs, status }, !!outputNodes || events.terminal);
+            if (result) return result;
         }
         // 完成信号和 history 落盘有时间差。宽限从首次完成起算，重复消息不能延长期限。
         if (!socket && events.terminal) continue;
