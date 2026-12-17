@@ -1,3 +1,4 @@
+import { readTaskState } from "./task-state.js";
 import { inspectH3Result } from "../canvas/h3-execution-contract.js";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -458,13 +459,17 @@ export class RunningHubBackend {
         const work = async () => {
             let closeWs = () => {};
             try {
-                if (this.tasks.get(task.id)?.status === "cancelled") return;
+                if (readTaskState(this.tasks, task.id)?.status === "cancelled") return;
                 if (!recovered) {
                     this.update(task.id, { status: "running", progress: 0.02 });
                     // 本地准备（读平台图、解析字段）阶段尚未发出任何提交请求。
                     writeSubmission(this.tasks, task.id, { outcome: "not_submitted", retryClass: "correct_input", provider: "runninghub" });
                     const graph = config.mode === "workflow" ? await this.fetchWorkflowWithFallback(task, config, controller.signal) : undefined;
+                    if (controller.signal.aborted || readTaskState(this.tasks, task.id)?.status === "cancelled") return;
                     const resolved = await this.resolveFields(task, config, controller.signal);
+                    // 读取平台图 / 上传素材可能在取消后仍成功返回。不能再发出创建请求；
+                    // 若创建请求已发出，下面仍须等待回执并按 remoteId 撤销。
+                    if (controller.signal.aborted || readTaskState(this.tasks, task.id)?.status === "cancelled") return;
                     const fields = resolved.values;
                     const body: Json = { apiKey: keyFor(config), instanceType: config.instanceType || "default", addMetadata: true };
                     if (config.mode === "workflow") {
@@ -486,7 +491,7 @@ export class RunningHubBackend {
                     if (!config.remoteId) throw new Error("RunningHub 未返回 taskId，提交状态不明；请核对平台任务");
                     this.tasks.addEvent(task.id, "submitted", { taskId: config.remoteId, backend: "runninghub", mode: config.mode, config: publicRunConfig(config), credentialFingerprint: fingerprint(keyFor(config)) });
                     writeSubmission(this.tasks, task.id, { outcome: "accepted", retryClass: "recover_result", provider: "runninghub", providerRequestId: config.remoteId, credentialFingerprint: fingerprint(keyFor(config)) });
-                    if (controller.signal.aborted || this.tasks.get(task.id)?.status === "cancelled") {
+                    if (controller.signal.aborted || readTaskState(this.tasks, task.id)?.status === "cancelled") {
                         this.cancellations.set(task.id, this.cancelRemote(task.id, config));
                         return;
                     }
@@ -522,6 +527,7 @@ export class RunningHubBackend {
         try {
             return await this.fetchWorkflow(config, signal);
         } catch (error) {
+            if (signal.aborted) throw error;
             const local = localGraphOf(task.params);
             if (!local) throw error;
             this.tasks.addEvent(task.id, "workflow_graph_fallback_local", { reason: redact(error instanceof Error ? error.message : String(error), config) });
@@ -539,7 +545,7 @@ export class RunningHubBackend {
     private async waitForRunningHubWsUrl(id: string, config: RunConfig, signal: AbortSignal) {
         const maxPolls = 120;
         for (let attempt = 1; attempt <= maxPolls; attempt++) {
-            if (signal.aborted || this.tasks.get(id)?.status === "cancelled") return "";
+            if (signal.aborted || readTaskState(this.tasks, id)?.status === "cancelled") return "";
             try {
                 const response = await fetch(`${config.baseUrl}/task/openapi/outputs`, {
                     method: "POST",
@@ -651,7 +657,7 @@ export class RunningHubBackend {
     private async poll(task: RuntimeTask, config: RunConfig, signal: AbortSignal) {
         let lastStatus = "";
         for (;;) {
-            if (signal.aborted || this.tasks.get(task.id)?.status === "cancelled") return;
+            if (signal.aborted || readTaskState(this.tasks, task.id)?.status === "cancelled") return;
             const response = await this.request(config, "/openapi/v2/query", { apiKey: keyFor(config), taskId: config.remoteId }, signal);
             const data = normalizeRunningHubQuery(response);
             if (data.status !== lastStatus) { this.tasks.addEvent(task.id, "remote_status", { taskId: config.remoteId, status: data.status }); lastStatus = data.status; }
@@ -717,7 +723,7 @@ export class RunningHubBackend {
                         ? `指定的输出节点没有产物：${selectedNodes.join("、")}${available.length ? `（平台返回的可选节点：${available.join("、")}）` : ""}`
                         : "RunningHub 工作流完成但没有可归档的媒体或文本结果");
                 }
-                if (signal.aborted || this.tasks.get(task.id)?.status === "cancelled") return;
+                if (signal.aborted || readTaskState(this.tasks, task.id)?.status === "cancelled") return;
                 const result = { media: all, ...(texts.length ? { texts } : {}), taskId: config.remoteId, backend: "runninghub", mode: config.mode, ...(outputNodeFallback ? { warning: `指定的输出节点没有对应产物，已改用工作流全部输出节点（${selectedNodes.join("、")}）的结果` } : {}) };
                 this.tasks.addEvent(task.id, "result", result);
                 const checked: Record<string, any> = this.media ? await inspectH3Result(result, task.params, this.media) : result;
@@ -814,7 +820,7 @@ export class RunningHubBackend {
         let lastProgressLogAt = 0;
         let lastProgressNode = "";
         const maxAttempts = 12;
-        const active = () => !closed && !signal.aborted && this.tasks.get(id)?.status === "running";
+        const active = () => !closed && !signal.aborted && readTaskState(this.tasks, id)?.status === "running";
         const clearOpenTimer = () => { if (openTimer) clearTimeout(openTimer); openTimer = undefined; };
         const scheduleRetry = () => {
             if (!active() || retryTimer || attempt >= maxAttempts) return;
@@ -894,7 +900,7 @@ export class RunningHubBackend {
                 }
                 if (message.type !== "progress") return;
                 const value = Number(message.data?.value); const max = Number(message.data?.max);
-                if (Number.isFinite(value) && Number.isFinite(max) && max > 0) this.update(id, { progress: Math.max(this.tasks.get(id)?.progress || 0, Math.min(0.95, value / max * 0.9 + 0.05)) });
+                if (Number.isFinite(value) && Number.isFinite(max) && max > 0) this.update(id, { progress: Math.max(readTaskState(this.tasks, id)?.progress || 0, Math.min(0.95, value / max * 0.9 + 0.05)) });
             } catch (error) {
                 const rawText = String(raw);
                 this.tasks.addEvent(id, "ws_message_unparsed", {

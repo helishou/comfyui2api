@@ -81,3 +81,23 @@ test("队列里还有运行中或排队中的 prompt 时跳过释放", async () 
         globalThis.fetch = original;
     }
 });
+
+test("释放显存前必须取得两张完整空队列；响应缺字段、非数组一律保留缓存", async (t) => {
+    const policy = new ComfyWorkflowSwitch();
+    let payload: unknown;
+    let releases = 0;
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+        if (url.endsWith("/queue")) return Response.json(payload);
+        releases++;
+        return new Response(null, { status: 200 });
+    });
+    const options = [[], [[1, "busy"]], null, undefined, 0, "", { length: 0 }];
+    for (const queue_running of options) for (const queue_pending of options) {
+        payload = { queue_running, queue_pending };
+        const idle = Array.isArray(queue_running) && !queue_running.length && Array.isArray(queue_pending) && !queue_pending.length;
+        assert.equal(await policy.releaseIfIdle("http://comfy/"), idle, JSON.stringify(payload));
+    }
+    payload = null;
+    assert.equal(await policy.releaseIfIdle("http://comfy/"), false);
+    assert.equal(releases, 1);
+});

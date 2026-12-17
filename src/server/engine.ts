@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { RuntimeTask } from "../contracts.js";
 import type { EngineEventBus } from "../events.js";
 import { resolveEngineDirs, setEngineDirs, type EngineDirs } from "../dirs.js";
 import { ComfyUiBackend } from "../comfyui/bridge.js";
@@ -37,12 +38,45 @@ export function createEngine(options: EngineBuildOptions = {}) {
     const bus: EngineEventBus = createEngineEventBus();
 
     if (options.comfyUrl && !settings.get("comfyui.url")) settings.set("comfyui.url", options.comfyUrl);
-    const bridge = new ComfyUiBackend({ tasks, settings, media, events: bus });
+    // 重启时原 WorkflowExecutor 已退出，接回的任务由 bridge 收尾。
+    // 仅更新本次工作流留下的 running 日志，不创建新记录或覆盖画布的日志。
+    function finishRecoveredLog(task: RuntimeTask) {
+        if (task.kind !== "workflow") return;
+        const { status } = task;
+        if (status !== "succeeded" && status !== "failed" && status !== "cancelled") return;
+        try {
+            const [log] = persistence.listGenerationLogs({ runtimeTaskId: task.id, platform: "workflow", status: "running", limit: 1 });
+            if (!log) return;
+            const outputs = Array.isArray(task.result?.media) ? task.result.media : [];
+            const elapsed = Date.parse(task.updatedAt) - Date.parse(log.startedAt);
+            persistence.updateGenerationLog(log.id, {
+                status: status === "succeeded" ? "success" : status,
+                finishedAt: task.updatedAt,
+                durationMs: Number.isFinite(elapsed) ? Math.max(0, elapsed) : 0,
+                outputs: outputs.map(({ url, storageKey, mimeType, filename }) => ({ url, storageKey, mimeType, name: filename })),
+                error: status === "cancelled" ? "任务已取消" : task.error ?? undefined,
+            });
+        } catch (error) {
+            console.warn("[workflows:recover] 运行日志更新失败", error);
+        }
+    }
+    const bridge = new ComfyUiBackend({ tasks, settings, media, events: bus, onTaskTerminal: finishRecoveredLog });
     const workflows = new WorkflowStore(persistence);
     // 云端一路：RunningHub 客户端（配置与档案存 settings，任务落同一个 TaskStore）。
     // 先建好再注入 executor：运行位置=cloud 的工作流由它整条执行。
     const runningHub = new RunningHubBackend(tasks, settings, bus, media);
     const executor = new WorkflowExecutor(bridge, tasks, media, bus, persistence, options.mediaBaseUrl, runningHub);
+
+    function cancelOne(id: string) {
+        if (executor.owns(id)) return executor.cancel(id);
+        if (runningHub.owns(id)) return runningHub.cancel(id);
+        if (bridge.owns(id)) return bridge.cancel(id);
+        // 没有任何活跃执行（进程重启遗留）：只收敛状态，避免永远挂在 running。
+        const cancelled = tasks.cancel(id);
+        finishRecoveredLog(cancelled);
+        bus.publish({ type: "task.updated", entityId: id, payload: cancelled });
+        return cancelled;
+    }
 
     return {
         dirs, db, tasks, media, settings, persistence, workflows, bridge, executor, runningHub, bus,
@@ -60,12 +94,18 @@ export function createEngine(options: EngineBuildOptions = {}) {
             const task = tasks.get(id);
             if (!task) return undefined;
             if (!["queued", "running"].includes(task.status)) return task;
-            if (executor.owns(id)) return executor.cancel(id);
-            if (runningHub.owns(id)) return runningHub.cancel(id);
-            if (bridge.owns(id)) return bridge.cancel(id);
-            // 没有任何活跃执行（进程重启遗留）：只收敛状态，避免永远挂在 running。
-            const cancelled = tasks.cancel(id);
-            bus.publish({ type: "task.updated", entityId: id, payload: cancelled });
+            const cancelled = cancelOne(id);
+            // 长片父任务不直接提交给 ComfyUI。按计划精确寻址分段并核对归属，
+            // 两个 HTTP 入口都不依赖默认只返回最近 100 条的列表或 ID 前缀猜测。
+            const plan = task.params.longVideo as { segments?: Array<{ index: number }> } | undefined;
+            if (task.kind === "workflow" && Array.isArray(plan?.segments)) {
+                for (const segment of plan.segments) {
+                    if (!Number.isSafeInteger(segment?.index) || segment.index < 0) continue;
+                    const child = tasks.get(`${id}-seg${segment.index + 1}`);
+                    if (child?.kind !== "workflow" || child.params.parentTaskId !== id) continue;
+                    if (child.status === "running" || child.status === "queued") cancelOne(child.id);
+                }
+            }
             return cancelled;
         },
         close() {

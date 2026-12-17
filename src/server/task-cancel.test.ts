@@ -143,3 +143,36 @@ test("取消：HTTP 取消路由走统一入口（工作流任务落到执行器
         app.close();
     }
 });
+
+for (const api of ["api", "v1"]) {
+    test(`${api} 取消长视频：超过 100 个活跃任务时仍只取消有明确归属的分段`, async (t) => {
+        const app = boot();
+        const { engine } = app;
+        const server = createEngineServer(engine);
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        t.after(async () => {
+            await new Promise<void>(resolve => server.close(() => resolve()));
+            app.close();
+        });
+        const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+        const { tasks } = engine;
+        tasks.create("film", "workflow", {}, { longVideo: { segments: [{ index: 0 }, { index: 1 }, { index: 2 }] } });
+        tasks.create("film-seg1", "workflow", {}, { parentTaskId: "film" });
+        tasks.update("film-seg1", { status: "running" });
+        for (let i = 0; i < 110; i++) runningTask(engine, `other-${i}`);
+        tasks.create("film-seg2", "workflow", {}, { parentTaskId: "film" });
+        tasks.create("film-seg3", "workflow", {}, { parentTaskId: "another" });
+        tasks.create("film-segment-not-a-child", "workflow", {}, {});
+        assert.equal(tasks.list({ status: "running" }).some(row => row.id === "film-seg1"), false);
+        for (let i = 0; i < 2; i++) {
+            const res = await fetch(`${base}/${api}/tasks/film/cancel`, { method: "POST" });
+            assert.equal(res.status, 200);
+            assert.equal((await res.json() as { status: string }).status, "cancelled");
+            for (const id of ["film", "film-seg1", "film-seg2"]) {
+                assert.equal(tasks.get(id)?.status, "cancelled", id);
+                assert.equal(tasks.events(id).filter(e => e.payload.status === "cancelled").length, 1);
+            }
+            for (const id of ["film-seg3", "film-segment-not-a-child"]) assert.equal(tasks.get(id)?.status, "queued", id);
+        }
+    });
+}

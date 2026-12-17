@@ -74,26 +74,71 @@ export function comfyTimeoutMessage(timeout: ComfyTimeout, promptId: string): st
     return `ComfyUI 任务执行超时（本任务已执行 ${durationLabel(timeout.limitMs)}；promptId: ${promptId}），请检查 ComfyUI 是否仍在运行`;
 }
 
-/**
- * 探测本 prompt 是否已进入 ComfyUI 的 running 队列。
- * 探测失败（服务忙、代理断开）返回 null，由调用方继续靠 WebSocket / history 判定，
- * 不能因为一次 /queue 失败就认为任务已经结束。
- */
+// 只共享同一实例正在读取的 GET。取消、恢复核对和工作流切换仍各自查实时队列。
+type QueueIndex = Map<string, boolean>; // true: running, false: pending
+type QueueRead = {
+    started: number;
+    controller: AbortController;
+    listeners: Set<(index: QueueIndex | null) => void>;
+};
+const queueReads = new Map<string, QueueRead>();
+// 只合并同一小批请求。实例卡顿时，下一轮观察不能挂在过时的慢请求上。
+const QUEUE_JOIN_MS = 250;
+
+async function fetchQueueIndex(url: string, signal: AbortSignal): Promise<QueueIndex | null> {
+    try {
+        const response = await fetch(url, { signal });
+        if (!response.ok) { await response.body?.cancel().catch(() => {}); return null; }
+        const body = await response.json() as { queue_running?: unknown[]; queue_pending?: unknown[] };
+        const index: QueueIndex = new Map();
+        for (const [entries, running] of [[body.queue_pending, false], [body.queue_running, true]] as const) {
+            if (entries == null) continue;
+            if (!Array.isArray(entries)) return null;
+            for (const entry of entries) {
+                // 只认完整 prompt_id，不把序号当 ID；若两表都出现则 running 优先。
+                if (!Array.isArray(entry)) continue;
+                const id = typeof entry[1] === "string" ? entry[1] : entry[0];
+                if (typeof id === "string") index.set(id, running);
+            }
+        }
+        return index;
+    } catch {
+        return null;
+    }
+}
+
+/** 一个观察者退出不能中断同实例的其他任务；最后一个退出时立即释放请求。 */
 export async function readComfyQueueState(
     comfyUrl: string,
     promptId: string,
     signal: AbortSignal,
 ): Promise<{ running: boolean; queued: boolean } | null> {
-    try {
-        const response = await fetch(`${comfyUrl.replace(/\/+$/, "")}/queue`, { signal });
-        if (!response.ok) return null;
-        const body = await response.json() as { queue_running?: unknown[]; queue_pending?: unknown[] };
-        // /queue 条目形如 [序号, prompt_id, prompt, extra, outputs]；不同版本序号位置略有差异。
-        const contains = (items: unknown[]) => items.some((entry) =>
-            Array.isArray(entry) && [entry[0], entry[1]].some((value) => value != null && String(value).includes(promptId)));
-        const running = contains(body.queue_running || []);
-        return { running, queued: running || contains(body.queue_pending || []) };
-    } catch {
-        return null;
-    }
+    if (signal.aborted) return null;
+    const url = `${comfyUrl.replace(/\/+$/, "")}/queue`;
+    const now = Date.now();
+    const previous = queueReads.get(url);
+    const current = previous && now >= previous.started && now - previous.started < QUEUE_JOIN_MS ? previous : undefined;
+    const read: QueueRead = current ?? { started: now, controller: new AbortController(), listeners: new Set() };
+    return new Promise(resolve => {
+        const finish = (index: QueueIndex | null) => {
+            signal.removeEventListener("abort", cancel);
+            resolve(index ? { running: index.get(promptId) === true, queued: index.has(promptId) } : null);
+        };
+        const cancel = () => {
+            read.listeners.delete(finish);
+            if (!read.listeners.size) {
+                if (queueReads.get(url) === read) queueReads.delete(url);
+                read.controller.abort();
+            }
+            finish(null);
+        };
+        read.listeners.add(finish);
+        signal.addEventListener("abort", cancel, { once: true });
+        if (current) return;
+        queueReads.set(url, read);
+        void fetchQueueIndex(url, read.controller.signal).then(index => {
+            if (queueReads.get(url) === read) queueReads.delete(url);
+            for (const listener of read.listeners) listener(index);
+        });
+    });
 }

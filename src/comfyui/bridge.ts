@@ -1,7 +1,7 @@
 import { comfyWorkflowSwitch } from "./workflow-switch.js";
-import { effectiveComfyOfflineGraceMs, effectiveComfyOfflinePollMs, effectiveSubmitAttempts, effectiveSubmitRetryMs, observeComfyOfflineRecovery } from "./offline-recovery.js";
-import { effectiveProgressStallMs, isExecutionStalled, resolveProgressStallMs } from "./progress-watchdog.js";
-import { ComfyExecutionClock, comfyTimeoutMessage, readComfyQueueState, resolveComfyTimeoutMs } from "./execution-clock.js";
+import { effectiveSubmitAttempts, effectiveSubmitRetryMs } from "./offline-recovery.js";
+import { effectiveProgressStallMs, resolveProgressStallMs } from "./progress-watchdog.js";
+import { resolveComfyTimeoutMs } from "./execution-clock.js";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -12,8 +12,7 @@ import { mkdir, readFile, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import { engineDirs } from "../dirs.js";
-import type { RuntimeTask } from "../contracts.js";
-import type { MediaStore, SettingStore, TaskPatch, TaskStore } from "../contracts.js";
+import type { MediaStore, RuntimeTask, RuntimeTaskEvent, SettingStore, TaskPatch, TaskStore } from "../contracts.js";
 import type { EngineEventBus } from "../events.js";
 import { splitVideo } from "./video-segment.js";
 import { buildMotionContextClip } from "./motion-context.js";
@@ -27,7 +26,18 @@ import { durationToFrames } from "../workflows/duration.js";
 import { createLogger } from "../logger.js";
 import { watchSlowOperation } from "../runtime/slow-operation.js";
 import { mediaToolPath } from "../runtime/media-tools.js";
-import { holdUnknownSubmission, isDefiniteRejection, notSentCode, notSentDiagnostic, readSubmission, submissionDecision, writeSubmission } from "../runtime/submission-outcome.js";
+import { holdUnknownSubmission, isDefiniteRejection, readSubmission, submissionDecision, writeSubmission } from "../runtime/submission-outcome.js";
+
+import { findComfyPromptByClientId, lookupComfyPrompt, submitTrackedPrompt, type ComfyPromptMatch } from "./prompt-client.js";
+import { ComfyExecution, observePrompt } from "./prompt-observer.js";
+import { decodeKjPreviewMessage } from "../workflows/live-preview.js";
+
+// 保持已有的 comfyui/bridge 包入口。
+export {
+    collectOutputMedia, exactHistoryEntry, extractComfyErrorMessage, findComfyPromptByClientId,
+    formatComfyNodeErrors, formatComfyPromptErrorDetails, readComfyHistory, submitComfyPrompt,
+    type CollectedMedia, type ComfyHistoryRead, type ComfyPromptSubmission,
+} from "./prompt-client.js";
 
 let slowOperationLogger: ReturnType<typeof createLogger> | undefined;
 
@@ -55,79 +65,6 @@ const PRESETS: ComfyPreset[] = [
     { id: "minimax-h3", name: "H3导演台 视频生成", kind: "video", inputs: ["video", "references", "audios", "segments"], params: ["mode", "duration", "aspectRatio", "megapixels", "steps", "denoise", "seed", "modelName", "textEncoder", "textEncoderType", "textEncoderDevice", "videoVae", "audioVae", "precision", "sageAttention", "allowCompile", "sampler", "scheduler", "loraSlots", "dedicatedAttention", "reservedVramGb", "runtimeReserveEnabled", "uniBlockSwapEnabled", "uniBlockSwapBlocks", "latentUpscaleEnabled", "h3FirstSteps", "h3SecondSteps", "h3FullSigma", "v81ManualSigma", "latentUpscaleModel", "latentUpscaleMegapixels", "latentUpscaleAlign", "latentUpscalePrecision", "realtimePreviewEnabled", "realtimePreviewLongEdge", "realtimePreviewFrames", "realtimePreviewFps", "realtimePreviewJpegQuality", "rtxEnabled", "rtxResizeMode", "rtxScale", "rtxWidth", "rtxHeight", "rtxQuality", "faceRefineEnabled", "faceRefineDetector", "faceRefineConfidence", "faceRefineCropFactor", "faceRefineCanvasSize", "faceRefineDenoise", "faceRefineSteps", "faceRefineSampler", "faceRefineScheduler", "faceRefinePasteRegion", "faceRefineMaskDilation", "faceRefineFeather", "faceRefineColourMatch", "faceRefineBlend", "slaEnabled", "slaSparsity", "slaBlockSize", "slaMinSequence", "slaDenseLastSteps", "slaProtectAudio", "slaDenseSteps", "slaBackend", "slaDisableFp16Accum", "slaStabilizeMotion", "lockAudio", "audioDrive", "audioDriveFile", "audioDriveStart", "audioDriveEnd", "emptyFiveMinuteTimeline", "taeh3Enabled", "motionContextEnabled", "contextLength", "audioContextLength", "continuationTask", "continuationAudioRefineEnabled", "continuationSeamNoiseEnabled", "continuationSeamNoiseMode", "continuationSeamNoise", "continuationSeamNoiseSeed", "continuationSeamNoiseRamp", "continuationAudioDenoise", "continuationAudioSteps", "continuationAudioSampler", "continuationAudioScheduler", "trtVideoVaeEnabled", "trtDecoderEngine", "trtEncoderEngine", "dlssUpscaleMode", "dlssFrameInterpolationEnabled", "dlssVideoUpscaleMode", "dlssVideoRequireNeuralUpscaling", "dlssVideoNrPreset", "dlssVideoNrStyle", "dlssVideoNrIntensity", "dlssVideoLocalToneStrength", "dlssVideoLocalStructureStrength", "dlssVideoSkinStructureStrength", "dlssVideoAutomaticMask", "dlssVideoModelPreset", "dlssVideoEncodingQuality", "dlssVideoCodec", "dlssVideoContainer", "dlssVideoRename", "dlssVideoCustomSuffix", "dlssVideoHdrMode", "dlssVideoOutputDetailStrength", "dlssFgOutputFps", "dlssFgEngine", "dlssFgEncodingQuality", "dlssFgVideoCodec", "dlssFgContainer", "dlssFgRename", "dlssFgCustomSuffix", "dlssFgHdrMode", "erSolverType", "erMaxStage", "erEta", "erSNoise", "constantTriggerWord"] },
 ];
 
-/** 从 ComfyUI 任务历史的状态对象中抽取可读的错误信息。
- * ComfyUI 节点执行失败时，status.messages 里含 ["execution_error", { node_id, node_type, exception_message, ... }]。 */
-export function extractComfyErrorMessage(status: any): string {
-    if (!status) return "ComfyUI 执行失败（无状态信息）";
-    const messages: unknown[] = Array.isArray(status.messages) ? status.messages : [];
-    for (const entry of messages) {
-        if (Array.isArray(entry) && entry.length >= 2 && entry[0] === "execution_error") {
-            const data = entry[1] as Record<string, unknown>;
-            const where = data.node_type ? `节点 ${data.node_id ?? "?"} (${data.node_type})` : `节点 ${data.node_id ?? "?"}`;
-            const msg = data.exception_message || data.exception_type || "未知错误";
-            return `ComfyUI ${where} 报错：${msg}`;
-        }
-    }
-    if (typeof status.status_str === "string") return `ComfyUI 执行失败（${status.status_str}）`;
-    try { return `ComfyUI 执行失败：${JSON.stringify(status).slice(0, 1500)}`; } catch { return "ComfyUI 执行失败"; }
-}
-
-/**
- * 把 ComfyUI /prompt 回执里的 node_errors 排成可读的多行文本。
- * 保留 "Prompt outputs failed validation" 头部（上层 failureLayer 分类依赖 validation 关键字）；
- * 缺 class_type / errors、非对象、循环引用一律容错，最后回落成截断的原始 JSON。
- */
-export function formatComfyNodeErrors(nodeErrors: unknown): string {
-    const header = "Prompt outputs failed validation";
-    const fallback = () => {
-        try { return `${header}: ${JSON.stringify(nodeErrors).slice(0, 1500)}`; }
-        catch { return `${header}: [node_errors 无法序列化]`; }
-    };
-    if (!nodeErrors || typeof nodeErrors !== "object" || Array.isArray(nodeErrors)) return fallback();
-    try {
-        const lines = Object.entries(nodeErrors as Record<string, unknown>).map(([id, raw]) => {
-            const node = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-            const classType = node.class_type == null || node.class_type === "" ? "?" : String(node.class_type);
-            const errors = Array.isArray(node.errors) ? node.errors : [];
-            const detail = errors.map((entry) => {
-                if (entry && typeof entry === "object") {
-                    const item = entry as Record<string, unknown>;
-                    return String(item.message || item.details || item.type || "");
-                }
-                return String(entry ?? "");
-            }).filter(Boolean).join("; ");
-            let extra = detail;
-            if (!extra) {
-                try { extra = JSON.stringify(raw).slice(0, 300); } catch { extra = "无错误详情"; }
-            }
-            return `${id}(${classType}): ${extra}`;
-        });
-        return lines.length ? `${header}:\n${lines.join("\n")}` : fallback();
-    } catch {
-        return fallback();
-    }
-}
-
-/**
- * HTTP 非 200 的 details 文本：先试着按 JSON 解析，命中 node_errors 走排版；
- * 只有 error.message 时保留其校验头；解析失败回落原文。
- */
-export function formatComfyPromptErrorDetails(details: string): string {
-    if (!details) return "";
-    try {
-        const parsed = JSON.parse(details) as Record<string, unknown>;
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            if (parsed.node_errors !== undefined) return formatComfyNodeErrors(parsed.node_errors);
-            const error = parsed.error;
-            if (error && typeof error === "object") {
-                const message = String((error as Record<string, unknown>).message ?? "");
-                if (message) return message;
-            }
-        }
-    } catch { /* 非 JSON 原文，照原样回传 */ }
-    return details;
-}
-
 export type H3ActualSubmission = {
     promptId: string;
     seed?: number;
@@ -149,19 +86,9 @@ export type H3ActualSubmission = {
     mediaInputs?: { images: string[]; videos: string[]; audios: string[] };
 };
 
-export type H3WatchdogState = { stalled: boolean; stagnantForMs: number; progress: number };
-
-export function h3WatchdogState(now: number, lastActivityAt: number, timeoutMs: number, progress: number): H3WatchdogState {
-    const stagnantForMs = Math.max(0, now - lastActivityAt);
-    return { stalled: timeoutMs > 0 && stagnantForMs >= timeoutMs, stagnantForMs, progress };
-}
+export { h3WatchdogState, type H3WatchdogState } from "./progress-watchdog.js";
 
 export type H3LivePreview = { promptId: string; dataUrl: string; step?: number; total?: number; mime?: string };
-
-/** 只接受目标 promptId 的历史记录；绝不按时间猜测其他任务的输出。 */
-export function exactHistoryEntry(history: Record<string, any>, promptId: string): Record<string, any> | undefined {
-    return history[promptId];
-}
 
 export function attachH3ActualSubmission(result: Record<string, any>, actualSubmission: H3ActualSubmission | undefined, promptId: string) {
     return actualSubmission ? { ...result, actualSubmission: { ...actualSubmission, promptId } } : result;
@@ -230,15 +157,30 @@ function pickNativeSlots(native: Record<string, any>, prefix: string, count: num
     return Array.from({ length: count }, (_, index) => String(native[`${prefix}${index + 1}`] ?? "").trim()).filter((value) => value && value !== "未选择");
 }
 
+function isActiveTask(task: RuntimeTask | null): task is RuntimeTask & { status: "queued" | "running" } {
+    return task?.status === "queued" || task?.status === "running";
+}
+
+// 同一任务可能有多段提交或人工回捞。只用最后一条有效回执，审计参数也按该 promptId 取。
+function recoveryTarget(events: RuntimeTaskEvent[], fallbackUrl: string) {
+    const url = String(events.find((event) => event.type === "h3_queued")?.payload.comfyUrl || fallbackUrl);
+    const latest = events.findLast(({ type, payload }) => type === "submitted" && typeof payload.promptId === "string" && payload.promptId);
+    const promptId = latest?.payload.promptId as string | undefined;
+    const audit = promptId && events.findLast(({ type, payload }) =>
+        type === "submitted" && payload.promptId === promptId && payload.actualSubmission);
+    const actualSubmission = audit ? audit.payload.actualSubmission as H3ActualSubmission : undefined;
+    const selection = promptId && events.findLast(({ type, payload }) =>
+        type === "submitted" && payload.promptId === promptId && Array.isArray(payload.outputNodes));
+    const outputNodes = selection ? (selection.payload.outputNodes as unknown[]).map(String) : undefined;
+    return { url, promptId, actualSubmission, outputNodes };
+}
+
 /** 总后台侧 ComfyUI Bridge：任务持久化统一走总后台 SQLite。 */
 export class ComfyUiBackend {
     private url: string;
     private readonly deps: ComfyUiDeps;
-    private readonly controllers = new Map<string, AbortController>();
-    private readonly cancellations = new Map<string, Promise<void>>();
-    private readonly comfyExecutions = new Map<string, { url: string; promptId?: string }>();
+    private readonly comfyExecutions = new Map<string, ComfyExecution>();
     private readonly livePreviews = new Map<string, H3LivePreview>();
-    private readonly pendingPreviews = new Map<string, Omit<H3LivePreview, "promptId">>();
 
     constructor(deps: ComfyUiDeps, baseUrl?: string) {
         this.deps = deps;
@@ -434,27 +376,33 @@ export class ComfyUiBackend {
      * prompt 会继续占满显存跑到自己结束。
      */
     owns(id: string) {
-        return this.controllers.has(id) || this.comfyExecutions.has(id) || this.resuming.has(id);
+        return this.comfyExecutions.has(id);
+    }
+
+    private track(id: string, url: string, promptId?: string) {
+        const controller = new AbortController();
+        const execution = new ComfyExecution(url, controller, target => this.cancelPromptExecution(url, target, id), promptId);
+        this.comfyExecutions.set(id, execution);
+        return execution;
+    }
+
+    private async release(id: string) {
+        const execution = this.comfyExecutions.get(id);
+        try { await execution?.cancellation; }
+        finally {
+            if (this.comfyExecutions.get(id) === execution) this.comfyExecutions.delete(id);
+        }
     }
 
     cancel(id: string) {
-        this.controllers.get(id)?.abort();
-        this.cancellations.set(id, this.cancelComfyExecution(id));
+        const current = this.deps.tasks.get(id);
+        if (current && !isActiveTask(current)) return current;
         const task = this.deps.tasks.cancel(id);
+        void this.comfyExecutions.get(id)?.cancel();
         this.deps.h3Queue?.cancel(id);
-        this.deps.events?.publish({ type: "task.updated", entityId: id, payload: task });
-        void this.deps.onTaskTerminal?.(task);
-        return task;
+        return this.publishTask(task);
     }
 
-    private readonly resuming = new Set<string>();
-
-    /**
-     * backend 重启（tsx --watch 源码变更等）会杀掉内存中的执行循环，遗留 status=running 的任务
-     * 永远无人跟踪。这里懒恢复：GET 任务时发现 running/queued 且本进程没有活跃执行，
-     * 就用 task_events 里 "submitted" 事件记录的 promptId 重新挂一个 /history 观察循环，
-     * 任务真正跑完后照常回写结果，前端轮询方（已加重试）无需感知重启。
-     */
     /**
      * 失败/取消后按 clientId 把仍在 ComfyUI 里的同一次执行接回来。
      * 用于"引擎判失败，但 ComfyUI 其实还在跑或已跑完"的补救：不重新提交、不重新加载模型。
@@ -464,13 +412,14 @@ export class ComfyUiBackend {
         if (!task) throw Object.assign(new Error(`任务不存在：${id}`), { code: "TASK_NOT_FOUND" });
         if (task.status !== "failed" && task.status !== "cancelled") return { status: "noop" };
         const events = this.deps.tasks.events(id);
-        const comfyUrl = this.comfyExecutions.get(id)?.url || String(events.find((event) => event.type === "h3_queued")?.payload?.comfyUrl || this.url);
+        const { url: comfyUrl } = recoveryTarget(events, this.comfyExecutions.get(id)?.url || this.url);
         let promptId: string | undefined;
         try {
             promptId = await findComfyPromptByClientId(comfyUrl, id, AbortSignal.timeout(20_000));
         } catch (error) {
             throw Object.assign(new Error(`ComfyUI 不可用，暂时无法回捞：${error instanceof Error ? error.message : String(error)}`), { code: "COMFY_UNAVAILABLE" });
         }
+        if (this.owns(id) || this.deps.tasks.get(id)?.status !== task.status) return { status: "noop" };
         if (!promptId) throw Object.assign(new Error(`ComfyUI 的 /queue 与 /history 里都没有本任务（clientId=${id}）；这次执行没有产出，可直接重跑。`), { code: "NOT_RECLAIMABLE" });
         this.updateTask(id, { status: "running", progress: 0.05, error: null });
         this.deps.tasks.addEvent(id, "submitted", { promptId, reclaimed: true });
@@ -479,88 +428,86 @@ export class ComfyUiBackend {
     }
 
     resume(id: string) {
+        this.resumeFromProbe(id);
+    }
+
+    private resumeFromProbe(id: string, probe?: ComfyPromptMatch & { url: string }) {
         const task = this.deps.tasks.get(id);
-        if (!task || !["queued", "running"].includes(task.status) || this.comfyExecutions.has(id) || this.resuming.has(id)) return;
+        if (!isActiveTask(task) || this.owns(id)) return;
         const taskEvents = this.deps.tasks.events(id);
-        const promptId = taskEvents.find((event) => event.type === "submitted")?.payload?.promptId;
-        const queued = taskEvents.find((event) => event.type === "h3_queued");
-        if (typeof promptId !== "string" || !promptId) {
+        const { url, promptId, actualSubmission, outputNodes } = recoveryTarget(taskEvents, this.url);
+        if (!promptId) {
             const decision = submissionDecision(task, taskEvents);
             if (task.kind === "comfyui:minimax-h3" && task.status === "queued" && decision === "resubmit") {
                 const definition = PRESETS.find((item) => item.id === "minimax-h3")!;
-                this.deps.h3Queue?.enqueue(task, "local", () => this.execute(task, definition, String(queued?.payload.comfyUrl || this.url)).catch((error) => this.fail(id, error)));
-                return;
+                this.deps.h3Queue?.enqueue(task, "local", () => this.execute(task, definition, url).catch((error) => this.fail(id, error)));
+            } else if (decision === "reconcile") {
+                void this.reconcileUnknownSubmission(id, url).catch(() => {});
             }
-            // 提交窗口内的 unknown 不判 failed：/prompt 可能已入队，先按 client_id 回查，
-            // 查得到就按原 promptId 恢复观察，查不到（且已过宽限期）才判「从未提交」。
-            if (decision === "reconcile") { void this.reconcileUnknownSubmission(id, String(queued?.payload.comfyUrl || this.url)).catch(() => {}); return; }
             return;
         }
-        this.resuming.add(id);
-        const comfyUrl = String(queued?.payload.comfyUrl || this.url);
-        this.comfyExecutions.set(id, { url: comfyUrl, promptId });
-        const controller = new AbortController();
-        this.controllers.set(id, controller);
-        const work = () => this.watchRecovered(id, comfyUrl, promptId, controller)
+        const execution = this.track(id, url, promptId);
+        const work = () => observePrompt({
+            taskId: id, execution, outputNodes, ...this.deps, stallMs: effectiveProgressStallMs(this.deps.settings),
+            // 核对期间可能已切换到下一段，只复用同一实例、同一回执的结果。
+            initialItem: probe?.url === url && probe.promptId === promptId ? probe.item : undefined,
+        })
+            .then(async result => { await this.complete(task, attachH3ActualSubmission(result, actualSubmission, promptId), execution.controller.signal); })
             .catch((error) => this.fail(id, error))
-            .finally(async () => { await this.cancellations.get(id); this.cancellations.delete(id); this.controllers.delete(id); this.comfyExecutions.delete(id); this.resuming.delete(id); });
+            .finally(() => this.release(id));
         if (task.kind === "comfyui:minimax-h3" && this.deps.h3Queue) this.deps.h3Queue.recover(task, "local", work);
         else void work();
     }
 
-    /**
-     * 进程重启（dev watcher 热重载 / 崩溃恢复）后，status=running|queued 的任务可能没有任何
-     * 活跃执行循环在跟踪——旧进程的内存 controller 已随进程消失，但任务还卡在执行中。
-     * 注释里说的「GET 任务时懒恢复」一直没接线，这才是卡 8~75h 僵尸任务的根因。
-     *
-     * 只处理「有 submitted.promptId 且本进程无活跃 controller」的任务——这些确实提交到了
-     * ComfyUI。导演台排队（h3_queued）、H3 多段父任务、还没提交的准备阶段都没有 promptId，
-     * 一律跳过，绝不误杀。核对结果：
-     *  - /queue 或 /history 仍找得到（按 clientId）→ resume() 接回观察，结果照常回写；
-     *  - ComfyUI 不可达（fetch 抛错）→ 保留任务，等下次扫描，不误判失败；
-     *  - ComfyUI 在线但队列/history 都没有 → 明确判失败并写可读错误，用户可直接重跑。
-     *
-     * 返回计数供启动日志与真接口验证使用。
-     */
+    /** 重启时只查询在途任务。无提交回执的排队/准备阶段沿用 24 小时过期规则。 */
     async reapOrphanTasks(): Promise<{ scanned: number; resumed: number; failed: number; unreachable: number }> {
         const result = { scanned: 0, resumed: 0, failed: 0, unreachable: 0 };
-        // 注意：必须用 status 过滤（走 SQL WHERE）。tasks.list() 默认只回最近 100 条，
-        // 而僵尸恰恰是最老的那些，用默认列表会全部漏掉（实测 10 个僵尸都不在最近 100 条内）。
-        const candidates = [...this.deps.tasks.list({ status: "running" }), ...this.deps.tasks.list({ status: "queued" })]
-            .filter((task) => !this.controllers.has(task.id)
-                && !this.comfyExecutions.has(task.id)
-                && !this.resuming.has(task.id)
-                && typeof this.deps.tasks.events(task.id).find((event) => event.type === "submitted")?.payload?.promptId === "string",
-            );
-        result.scanned = candidates.length;
-        // 另有一类僵尸：从未提交到 ComfyUI（没有 submitted.promptId），所以上面的扫描永远选不到它，
-        // 它会一直挂在「进行中」。实测有一条停了 9 天。按「24 小时没有任何更新且无 promptId」收敛，
-        // 不误杀正在跑的父任务——它们在跑时 updatedAt 会持续刷新。
-        const staleCutoff = Date.now() - 24 * 3600_000;
-        for (const task of [...this.deps.tasks.list({ status: "running" }), ...this.deps.tasks.list({ status: "queued" })]) {
-            if (this.controllers.has(task.id) || this.comfyExecutions.has(task.id) || this.resuming.has(task.id)) continue;
-            const submitted = this.deps.tasks.events(task.id).some((event) => event.type === "submitted" && typeof event.payload?.promptId === "string");
-            if (submitted) continue;
-            const updated = Date.parse(task.updatedAt ?? task.createdAt ?? "");
-            if (!Number.isFinite(updated) || updated > staleCutoff) continue;
-            const message = `超过 24 小时没有更新，也从未提交到 ComfyUI（无 promptId）；判为遗留任务，本次没有产出，可直接重跑。`;
-            this.updateTask(task.id, { status: "failed", error: message });
-            this.deps.tasks.addEvent(task.id, "error", { error: message, orphanReaped: true, reason: "stale-no-prompt" });
-            result.failed++;
+        const tasks = this.deps.tasks;
+        // 先同步取齐 ID，再逐条核对。处理过程中状态会变，边分页边回收会因 offset 漏项。
+        // 只跨页保留 ID，不把所有工作流输入、参数和产物同时常驻内存。
+        const candidates = new Set<string>();
+        const limit = 100;
+        for (const status of ["running", "queued"] as const) {
+            for (let offset = 0; ; offset += limit) {
+                const page = tasks.listSummaries({ status, limit, offset });
+                const before = candidates.size;
+                for (const task of page) candidates.add(task.id);
+                if (page.length < limit || candidates.size === before) break;
+            }
         }
-        for (const task of candidates) {
-            let found: string | undefined;
+        const staleCutoff = Date.now() - 24 * 3600_000;
+        for (const id of candidates) {
+            const task = tasks.get(id);
+            if (this.owns(id) || !isActiveTask(task) || task.kind.startsWith("runninghub:")) continue;
+            const events = tasks.events(id);
+            const { url, promptId } = recoveryTarget(events, this.url);
+            if (!promptId) {
+                // 已获云端回执或提交状态不明，不能拿本地 promptId 缺失证明“从未提交”。
+                const outcome = readSubmission(task, events)?.record.outcome;
+                if (outcome === "accepted" || outcome === "unknown") continue;
+                const updated = Date.parse(task.updatedAt ?? task.createdAt ?? "");
+                if (!Number.isFinite(updated) || updated > staleCutoff) continue;
+                const message = `超过 24 小时没有更新，也从未提交到 ComfyUI（无 promptId）；判为遗留任务，本次没有产出，可直接重跑。`;
+                this.updateTask(task.id, { status: "failed", error: message });
+                tasks.addEvent(task.id, "error", { error: message, orphanReaped: true, reason: "stale-no-prompt" });
+                result.failed++;
+                continue;
+            }
+            result.scanned++;
+            let found: ComfyPromptMatch | undefined;
             try {
-                found = await findComfyPromptByClientId(this.url, task.id, AbortSignal.timeout(20_000));
+                found = await lookupComfyPrompt(url, task.id, AbortSignal.timeout(20_000), { promptId });
             } catch {
                 result.unreachable++;
                 continue;
             }
+            // 探测期间用户可能已取消，或另一路已接回观察。
+            if (this.owns(id) || !isActiveTask(tasks.get(task.id))) continue;
             if (found) {
-                this.resume(task.id);
+                this.resumeFromProbe(task.id, { ...found, url });
                 result.resumed++;
             } else {
-                const message = `引擎进程重启后本任务仍停留在执行中，但 ComfyUI 的 /queue 与 /history 都没有 clientId=${task.id} 的对应记录；本次没有产出任何媒体，可直接重跑。`;
+                const message = `引擎进程重启后本任务仍停留在执行中，但 ComfyUI 的 /queue 与 /history 都没有 clientId=${task.id}、promptId=${promptId} 的对应记录；本次没有产出任何媒体，可直接重跑。`;
                 this.updateTask(task.id, { status: "failed", error: message });
                 this.deps.tasks.addEvent(task.id, "error", { error: message, orphanReaped: true });
                 result.failed++;
@@ -573,37 +520,6 @@ export class ComfyUiBackend {
     private static readonly UNKNOWN_RECONCILE_GRACE_MS = 60_000;
 
     /**
-     * ComfyUI 掉线（进程重启、被 OOM 杀掉、网络瞬断）时的观察窗口。
-     * 之前 `/history` 一返回 unavailable 就立刻判失败，导致"ComfyUI 其实还在跑/已完成、
-     * 只是这一刻连不上"被记成失败；这里先按 clientId 观察一段时间，能接回来就继续等结果。
-     * 窗口与间隔可用 `COMFY_OFFLINE_GRACE_MS`（默认 30s，10s~10min）与
-     * `COMFY_OFFLINE_POLL_MS`（默认 5s，1s~30s）覆盖。
-     */
-    private offlineGraceMs() { return effectiveComfyOfflineGraceMs(this.deps.settings); }
-
-    private offlinePollMs() { return effectiveComfyOfflinePollMs(this.deps.settings); }
-
-    /**
-     * 掉线期间按 clientId 复查 ComfyUI：
-     * - reclaimed：恢复后仍能按 clientId 找到同一次执行，继续观察结果；
-     * - gone：ComfyUI 回来了但队列/history 里没有本任务（重启清空了队列），本次没有产出；
-     * - unavailable：整个窗口都没恢复。
-     */
-    private async awaitComfyOfflineRecovery(comfyUrl: string, taskId: string, promptId: string, signal: AbortSignal): Promise<{ kind: "reclaimed" | "gone" | "unavailable"; promptId?: string }> {
-        const outcome = await observeComfyOfflineRecovery({
-            clientId: taskId,
-            promptId,
-            signal,
-            graceMs: this.offlineGraceMs(),
-            pollMs: this.offlinePollMs(),
-            probe: (clientId, probeSignal) => findComfyPromptByClientId(comfyUrl, clientId, probeSignal),
-            onOffline: ({ graceMs }) => this.deps.tasks.addEvent(taskId, "comfy_offline", { promptId, comfyUrl, graceMs }),
-            onReclaimed: ({ promptId: reclaimedId, waitedMs }) => this.deps.tasks.addEvent(taskId, "comfy_reclaimed", { promptId: reclaimedId, waitedMs }),
-        });
-        return outcome.kind === "reclaimed" ? { kind: "reclaimed", promptId: outcome.promptId } : { kind: outcome.kind };
-    }
-
-    /**
      * unknown 的可证明收敛。
      *
      * 提交时已经把 taskId 当作 client_id 发给 /prompt，所以 ComfyUI 侧只要有这条任务，
@@ -612,141 +528,72 @@ export class ComfyUiBackend {
      * 让「改完就能重跑」成立，而不是把任务和用户一起挂在 5% 上等人工核对。
      */
     private async reconcileUnknownSubmission(id: string, comfyUrl: string) {
-        if (this.resuming.has(id)) return;
-        this.resuming.add(id);
-        let recoveredPromptId: string | undefined;
+        const { controller } = this.track(id, comfyUrl);
         try {
+            const recoveredPromptId = await findComfyPromptByClientId(comfyUrl, id, controller.signal);
             const task = this.deps.tasks.get(id);
-            if (!task || !["queued", "running"].includes(task.status)) return;
-            const controller = new AbortController();
-            recoveredPromptId = await findComfyPromptByClientId(comfyUrl, id, controller.signal);
+            if (controller.signal.aborted || !isActiveTask(task)) return;
             if (recoveredPromptId) {
                 this.deps.tasks.addEvent(id, "submitted", { promptId: recoveredPromptId });
                 writeSubmission(this.deps.tasks, id, { outcome: "accepted", retryClass: "recover_result", provider: "local", providerRequestId: recoveredPromptId });
+            } else {
+                const intentAt = readSubmission(task, this.deps.tasks.events(id))?.record.intentAt || 0;
+                if (intentAt && Date.now() - intentAt >= ComfyUiBackend.UNKNOWN_RECONCILE_GRACE_MS) {
+                    writeSubmission(this.deps.tasks, id, { outcome: "not_submitted", retryClass: "correct_input", provider: "local", force: true });
+                    const message = "提交从未到达 ComfyUI：/queue 与 /history 里都没有本任务的 client_id。本次没有产生任何生成任务，可直接重跑。";
+                    this.updateTask(id, { status: "failed", error: message });
+                    this.deps.tasks.addEvent(id, "error", { error: message });
+                    return;
+                }
+                holdUnknownSubmission(this.deps.tasks, id, "ComfyUI 提交状态未确认，正在按 client_id 回查 /queue 与 /history");
                 return;
             }
-            const intentAt = readSubmission(task, this.deps.tasks.events(id))?.record.intentAt || 0;
-            if (intentAt && Date.now() - intentAt >= ComfyUiBackend.UNKNOWN_RECONCILE_GRACE_MS) {
-                writeSubmission(this.deps.tasks, id, { outcome: "not_submitted", retryClass: "correct_input", provider: "local", force: true });
-                const message = "提交从未到达 ComfyUI：/queue 与 /history 里都没有本任务的 client_id。本次没有产生任何生成任务，可直接重跑。";
-                this.updateTask(id, { status: "failed", error: message });
-                this.deps.tasks.addEvent(id, "error", { error: message });
-                return;
-            }
-            holdUnknownSubmission(this.deps.tasks, id, "ComfyUI 提交状态未确认，正在按 client_id 回查 /queue 与 /history");
         } catch {
-            holdUnknownSubmission(this.deps.tasks, id, "ComfyUI 提交状态未确认，请核对 /queue 与 /history 后按 promptId 恢复");
+            if (!controller.signal.aborted) holdUnknownSubmission(this.deps.tasks, id, "ComfyUI 提交状态未确认，请核对 /queue 与 /history 后按 promptId 恢复");
+            return;
         } finally {
-            this.resuming.delete(id);
+            await this.release(id);
         }
-        // 找到 promptId 后走既有的恢复观察路径（此时 resuming 已释放）。
-        if (recoveredPromptId) this.resume(id);
+        // 先释放查询，再按已确认的回执启动观察；无需另一次 GET，绝不重提。
+        this.resume(id);
     }
 
-    /** 重启恢复专用的观察循环：只依赖 /history（无 WS 通道），ComfyUI 自身没重启就能等到结果。 */
-    private async watchRecovered(taskId: string, comfyUrl: string, promptId: string, controller: AbortController) {
-        const started = Date.now();
-        // 恢复观察只看 /history，没有 WS 进度事件；「活动」= 每次能在 /queue 里看到这次执行。
-        // 连续 stallTimeoutMs 都看不到它，就按「引擎判定卡住」收口，别等满 1 小时。
-        const stallMs = effectiveProgressStallMs(this.deps.settings);
-        let lastActivityAt = Date.now();
-        const submitted = this.deps.tasks.events(taskId).find((event) => event.type === "submitted")?.payload as { actualSubmission?: H3ActualSubmission } | undefined;
-        for (;;) {
-            if (controller.signal.aborted) return;
-            await new Promise((resolve) => setTimeout(resolve, 2000));
-            try {
-                const read = await readComfyHistory(comfyUrl, promptId, controller.signal);
-                if (read.kind === "unavailable") {
-                    const recovered = await this.awaitComfyOfflineRecovery(comfyUrl, taskId, promptId, controller.signal);
-                    if (recovered.kind === "reclaimed") continue;
-                    if (recovered.kind === "gone") throw new Error(`ComfyUI 已重启，队列与 history 中都找不到本任务（promptId=${promptId}）；本次未产出任何媒体，可直接重跑。`);
-                    throw new ComfyUnavailableError(promptId, read.code);
-                }
-                if (read.kind === "missing") {
-                    // 走恢复观察意味着进程刚重启；history 404 通常是 ComfyUI 重启清空了记录。
-                    // 按 clientId 复查一次，确认执行确实没了就明确收敛，别空转到 1 小时超时。
-                    let alive: string | undefined;
-                    try {
-                        alive = await findComfyPromptByClientId(comfyUrl, taskId, controller.signal);
-                    } catch {
-                        // 网络抖动：保留任务继续观察（下一轮 offline recovery 会处理）。
-                        continue;
-                    }
-                    if (!alive || alive !== promptId) {
-                        throw new Error(`ComfyUI 已重启，队列与 history 中都找不到本任务（clientId=${taskId}，promptId=${promptId}）；本次未产出任何媒体，可直接重跑。`);
-                    }
-                }
-                if (read.kind === "history") {
-                    const item = exactHistoryEntry(read.history, promptId);
-                    const statusStr = item?.status?.status_str;
-                    if (statusStr === "error" || statusStr === "failed") throw new Error(extractComfyErrorMessage(item?.status));
-                    const hasOutputs = !!(item?.outputs && typeof item.outputs === "object" && Object.keys(item.outputs).length > 0);
-                    if (statusStr === "success" || item?.status?.completed || hasOutputs) {
-                        if (!hasOutputs) throw new Error(`ComfyUI 执行结束但未产出任何输出，节点可能执行失败：${extractComfyErrorMessage(item?.status)}`);
-                        const result = await inspectH3Result(attachH3ActualSubmission({ promptId, outputs: item!.outputs, media: await collectOutputMedia(item!.outputs, comfyUrl, this.deps.media, controller.signal), status: item!.status || {} }, submitted?.actualSubmission, promptId), this.deps.tasks.get(taskId)!.params, this.deps.media);
-                        const current = this.deps.tasks.get(taskId);
-                        if (controller.signal.aborted || !current || !["queued", "running"].includes(current.status)) return;
-                        this.updateTask(taskId, { status: result.specification?.status === 'mismatch' ? 'failed' : 'succeeded', progress: 1, result, ...(result.specification?.status === 'mismatch' ? { error: result.specification.issues.join('；') } : {}) });
-                        this.deps.tasks.addEvent(taskId, "result", result);
-                        return;
-                    }
-                }
-            } catch (error) {
-                if (controller.signal.aborted) return;
-                // 网络抖动和不完整 JSON 保留原 task/promptId 继续观察；确定性错误向上抛给 fail()。
-                if (!(error instanceof SyntaxError) && !isTransientComfyNetworkError(error)) throw error;
-            }
-            if (stallMs > 0 && isExecutionStalled(Date.now(), lastActivityAt, stallMs)) {
-                let alive = "";
-                try {
-                    alive = (await findComfyPromptByClientId(comfyUrl, taskId, controller.signal)) || "";
-                } catch {
-                    // 连不上 ComfyUI：交给掉线恢复判定，不算「无进展」。
-                    alive = promptId;
-                }
-                if (!alive) {
-                    throw new Error(`ComfyUI 执行已无进展超过 ${Math.round(stallMs / 60_000)} 分钟（/queue 与 /history 都找不到 promptId=${promptId}）；本次未产出任何媒体，可直接重跑。`);
-                }
-                lastActivityAt = Date.now();
-            }
-            if (Date.now() - started > 60 * 60 * 1000) throw new Error(`恢复观察超时（1 小时）：目标 promptId ${promptId} 的 history 与 WebSocket 输出均不可用；未写入任何媒体，可从 ComfyUI 输出目录按 promptId 手动恢复。`);
-        }
+    private async complete(task: RuntimeTask, output: Record<string, unknown>, signal: AbortSignal) {
+        const result = await inspectH3Result(output, task.params, this.deps.media);
+        if (signal.aborted || !isActiveTask(this.deps.tasks.get(task.id))) return false;
+        const mismatch = result.specification?.status === "mismatch";
+        this.updateTask(task.id, {
+            status: mismatch ? "failed" : "succeeded", progress: 1, result,
+            error: mismatch ? result.specification.issues.join("；") : null,
+        });
+        this.deps.tasks.addEvent(task.id, "result", result);
+        return true;
     }
 
     private async execute(task: RuntimeTask, preset: ComfyPreset, comfyUrl: string) {
-        if (this.deps.tasks.get(task.id)?.status === "cancelled") return;
-        const controller = new AbortController(); this.controllers.set(task.id, controller);
-        this.comfyExecutions.set(task.id, { url: comfyUrl });
+        if (this.owns(task.id) || !isActiveTask(this.deps.tasks.get(task.id))) return;
+        const execution = this.track(task.id, comfyUrl);
         let modelsReleased = false;
         let executionCompleted = false;
         const keepModelCache = task.params.keepModelCache === true;
         try {
-            const completedTask = this.deps.tasks.get(task.id);
-            if (controller.signal.aborted || !completedTask || !["queued", "running"].includes(completedTask.status)) return;
             this.updateTask(task.id, { status: "running", progress: 0.05 });
             this.deps.tasks.addEvent(task.id, "status", { status: "running" });
             // 本地准备（建 workflow、上传输入）阶段尚未向 ComfyUI 提交任何 prompt。
             writeSubmission(this.deps.tasks, task.id, { outcome: "not_submitted", retryClass: "correct_input", provider: "local" });
             const result = preset.id === "minimax-h3" && task.params.autoSplit === true && typeof task.input.video === "string"
-                ? await this.executeH3Segments(task, preset.id, task.input, task.params, comfyUrl, controller)
-                : await this.executeWorkflow(task, preset.id, task.input, task.params, comfyUrl, controller);
+                ? await this.executeH3Segments(task, preset.id, task.input, task.params, execution)
+                : await this.executeWorkflow(task, preset.id, task.input, task.params, execution);
             if (preset.id === "minimax-h3" && !keepModelCache) {
                 await this.releaseComfyModels(comfyUrl);
                 modelsReleased = true;
             }
-            const checked = await inspectH3Result(result, task.params, this.deps.media);
-            const current = this.deps.tasks.get(task.id);
-            if (controller.signal.aborted || !current || !["queued", "running"].includes(current.status)) return;
-            this.updateTask(task.id, { status: checked.specification?.status === 'mismatch' ? 'failed' : 'succeeded', progress: 1, result: checked, ...(checked.specification?.status === 'mismatch' ? { error: checked.specification.issues.join('；') } : {}) });
-            this.deps.tasks.addEvent(task.id, "result", checked);
-            executionCompleted = true;
+            executionCompleted = await this.complete(task, result, execution.controller.signal);
         } finally {
             if (preset.id === "minimax-h3" && !modelsReleased && (!keepModelCache || !executionCompleted)) {
                 try { await this.releaseComfyModels(comfyUrl); } catch (error) { console.warn("[comfyui] H3 模型释放失败:", error instanceof Error ? error.message : String(error)); }
             }
-            await this.cancellations.get(task.id);
-            this.cancellations.delete(task.id);
-            this.controllers.delete(task.id); this.comfyExecutions.delete(task.id);
+            await this.release(task.id);
         }
     }
 
@@ -767,7 +614,8 @@ export class ComfyUiBackend {
         if (!response.ok) throw new Error(`ComfyUI /free failed: HTTP ${response.status}`);
     }
 
-    private async executeH3Segments(task: RuntimeTask, preset: string, input: Record<string, unknown>, params: Record<string, unknown>, comfyUrl: string, controller: AbortController) {
+    private async executeH3Segments(task: RuntimeTask, preset: string, input: Record<string, unknown>, params: Record<string, unknown>, execution: ComfyExecution) {
+        const { url: comfyUrl, controller } = execution;
         const duration = Math.max(1, Math.min(15, Number(params.segmentDuration || params.duration || 6)));
         const split = await splitVideo(String(input.video), duration, Math.max(1, Math.min(240, Number(params.maxSegments || 60))));
         const segments: Array<Record<string, unknown>> = [];
@@ -775,7 +623,8 @@ export class ComfyUiBackend {
         let previousVideo = "";
         try {
             for (const [index, file] of split.files.entries()) {
-                const result = await this.executeWorkflow(task, preset, { ...input, video: file, ...(previousVideo ? { previousVideo } : {}) }, { ...params, motionContext: index > 0 && params.motionContext !== false }, comfyUrl, controller);
+                controller.signal.throwIfAborted();
+                const result = await this.executeWorkflow(task, preset, { ...input, video: file, ...(previousVideo ? { previousVideo } : {}) }, { ...params, motionContext: index > 0 && params.motionContext !== false }, execution);
                 const media = Array.isArray(result.media) ? result.media : [];
                 segments.push({ index, ...result, media });
                 const video = media.find((item) => String((item as Record<string, unknown>).mimeType || "").startsWith("video/")) as Record<string, unknown> | undefined;
@@ -796,29 +645,11 @@ export class ComfyUiBackend {
         } finally { await split.cleanup(); }
     }
 
-    private async executeWorkflow(task: RuntimeTask, preset: string, input: Record<string, unknown>, params: Record<string, unknown>, comfyUrl: string, controller: AbortController) {
+    private async executeWorkflow(task: RuntimeTask, preset: string, input: Record<string, unknown>, params: Record<string, unknown>, execution: ComfyExecution) {
+        const { url: comfyUrl, controller } = execution;
         const prepared = preset === "minimax-h3"
             ? { input, cleanup: async () => undefined }
             : await prepareH3MotionContext(input, params);
-        // 提前声明 WebSocket 相关变量（置于 try 之前），避免早期异常触发 finally 时
-        // closeWs 仍处于 TDZ（const 尚未初始化）而抛出 "closeWs is not defined"，掩盖真实错误。
-        let capturedPromptId: string | null = null;
-        let ws: any = null;
-        let wsExecutionDone = false;
-        let wsCompletedAt = 0;
-        let wsError: Error | null = null;
-        let wsOutputs: any = null;
-        let wsExecutionSuccessOutputs: any = null;
-        let wsExecutionSuccessAt = 0;
-        let wsClosed = false;
-        let wsCloseError: Error | null = null;
-        let warnedWsFallback = false;
-        let lastActivityAt = Date.now();
-        // /prompt 只是入队；只有本 prompt 真正开始执行才启动执行超时。
-        // WS 在提交前注册，所以用可空引用，提交后再赋值。
-        let executionClock: ComfyExecutionClock | null = null;
-        let lastProgress = 0.05;
-        let closeWs: () => void = () => {};
         try {
             const uploadFn = preset === "minimax-h3"
                 ? (file: string) => this.localH3Input(file, controller.signal, comfyUrl)
@@ -829,319 +660,47 @@ export class ComfyUiBackend {
                 : await buildWorkflow(preset, prepared.input, params, uploadFn);
             if (preset === 'minimax-h3' && params.h3ExecutionContract) assertH3WorkflowContract(workflow, (params.h3ExecutionContract as any).expectedRuntime);
             const actualSubmission = preset === "minimax-h3" ? summarizeH3Workflow(workflow, "") : undefined;
-            const withActualSubmission = (result: Record<string, any>, promptId: string) => attachH3ActualSubmission(result, actualSubmission, promptId);
-
-            // 在提交 /prompt 之前就建立 ComfyUI WebSocket 并监听 executed 事件。
-            // 关键修复：ComfyUI 的 executed 消息本身直接携带 outputs（文件名/路径），
-            // 无需再去查 /history——后者是有限队列（默认仅保留最近若干条），任务一多或
-            // 间隔稍长就被清理，导致"跑完了但取不回结果/历史记录找不到"的回写失败。
-            // 这里把 outputs 直接缓存下来，作为回写的主路径。
-            const Ctor = (globalThis as any).WebSocket;
-            if (typeof Ctor === "function") {
-                try {
-                    const wsBase = comfyUrl.replace(/^http/, "ws");
-                    const socket = new Ctor(`${wsBase}/ws?clientId=${encodeURIComponent(task.id)}`);
-                    socket.onmessage = (event: any) => {
-                        try {
-                            const raw = typeof event.data === "string" ? event.data : (event.data != null ? String(event.data) : "");
-                            if (!raw) return;
-                            const msg = JSON.parse(raw);
-                            if (!msg?.type) return;
-                            if (msg.type === "kj_preview_override") {
-                                const data = (msg.data || msg) as Record<string, unknown>;
-                                const encoded = typeof data?.image === "string" ? data.image : "";
-                                // KJ 没有在自定义预览事件里重复 prompt_id；该 WS 使用本 task 专属 clientId，
-                                // 且要求 /prompt 已返回当前 promptId，故事件归属仍是一对一的。
-                                if (encoded) {
-                                    const preview = {
-                                    dataUrl: `data:${typeof data?.mime === "string" ? data.mime : "image/jpeg"};base64,${encoded}`,
-                                    ...(Number.isFinite(Number(data?.step)) ? { step: Number(data?.step) } : {}),
-                                    ...(Number.isFinite(Number(data?.total)) ? { total: Number(data?.total) } : {}),
-                                    ...(typeof data?.mime === "string" ? { mime: data.mime } : {}),
-                                    };
-                                    if (capturedPromptId) this.livePreviews.set(task.id, { promptId: capturedPromptId, ...preview });
-                                    else this.pendingPreviews.set(task.id, preview);
-                                    // 预览帧就是活动证据：采样在推进，只是没有 progress 事件（KJ 桥只在步进时发帧）。
-                                    lastActivityAt = Date.now();
-                                }
-                                return;
-                            }
-                            // 只处理与当前 prompt_id 相关的事件，避免历史/别人的事件干扰
-                            if (!capturedPromptId || msg?.data?.prompt_id !== capturedPromptId) {
-                                // 仍然记录 execution_success 的 prompt_id 匹配失败，但不接管
-                                return;
-                            }
-                            // 属于本 prompt 的事件说明它已离开队列开始执行；排队时间不计入执行预算。
-                            executionClock?.markRunning();
-                            if (msg.type === "progress") {
-                                const data = msg.data || {};
-                                const value = Number(data.value);
-                                const total = Number(data.max);
-                                if (Number.isFinite(value) && Number.isFinite(total) && total > 0) {
-                                    lastProgress = Math.min(0.95, Math.max(0.05, 0.05 + 0.9 * (value / total)));
-                                    this.updateTask(task.id, { progress: lastProgress });
-                                    this.deps.tasks.addEvent(task.id, "progress", { promptId: capturedPromptId, value, total, progress: lastProgress });
-                                }
-                                lastActivityAt = Date.now();
-                            }
-                            if (msg.type === "executing" || msg.type === "executed" || msg.type === "execution_error" || msg.type === "execution_success") lastActivityAt = Date.now();
-                            if ((msg.type === "executing" && msg.data?.node === null) || msg.type === "execution_success") {
-                                // `executed` is emitted per node, not when the whole prompt finishes.
-                                // ComfyUI's global completion signal is `executing` with node=null.
-                                wsExecutionDone = true;
-                                wsCompletedAt = Date.now();
-                            }
-                            if (msg.type === "executed" || msg.type === "execution_success") {
-                                // 多输出节点的工作流（如 Z-Image 的 PreviewImage + rgthree Image Comparer）
-                                // 每个节点都会发 executed；若直接覆盖，后执行节点的 outputs 会顶掉先执行的，
-                                // 若最后执行节点用非标准键（rgthree 用 a_images/b_images）就会得到空媒体。
-                                // 这里按节点合并而非覆盖（execution_success 在当前 ComfyUI 只带 prompt_id，无 output）。
-                                if (msg.data?.output && typeof msg.data.output === "object") wsOutputs = { ...(wsOutputs || {}), ...(msg.data.output as Record<string, unknown>) };
-                                // 兼容会在 execution_success 中附带整图 outputs 的服务端；标准 ComfyUI 通常只发 prompt_id。
-                                if (msg.type === "execution_success" && msg.data?.output && typeof msg.data.output === "object") {
-                                    wsExecutionSuccessOutputs = msg.data.output;
-                                    wsExecutionSuccessAt = Date.now();
-                                }
-                            } else if (msg.type === "execution_error") {
-                                const d = msg.data || {};
-                                wsError = new Error(`ComfyUI 节点 ${d.node_id ?? "?"} (${d.node_type ?? "?"}) 报错：${d.exception_message || d.exception_type || "未知错误"}`);
-                            }
-                        } catch {}
-                    };
-                    // 监听 WS 异常/关闭：之前没 onerror/onclose handler，连接静默断掉时 for 循环
-                    // 不知道，单纯靠 /history 兜底。但 ComfyUI 的 /history 是 LRU（默认 10000 条），
-                    // 任务一多就会被挤掉，导致"WebSocket 早断了 / 之后 /history 找不到 / 3 分钟后抛错"。
-                    // 这里记录错误，for 循环会看到 wsClosed 提前 fail。
-                    socket.onerror = () => { wsCloseError = new Error("ComfyUI WebSocket 连接出错，可能被代理/防火墙中断"); };
-                    socket.onclose = (event: any) => {
-                        wsClosed = true;
-                        if (!wsCloseError && event?.code && event.code !== 1000) {
-                            wsCloseError = new Error(`ComfyUI WebSocket 异常关闭 (code ${event.code}${event.reason ? `: ${event.reason}` : ""})`);
-                        }
-                    };
-                    ws = socket;
-                } catch {}
-            }
-            closeWs = () => { try { ws?.close(); } catch {} };
-
-            const body = await comfyWorkflowSwitch.submit(comfyUrl, `preset:${preset}`, async () => {
-                // /prompt 一旦发出，ComfyUI 就可能已把任务入队；拿到 prompt_id 之前按 unknown 冻结。
-                writeSubmission(this.deps.tasks, task.id, { outcome: "unknown", retryClass: "reconcile_submission", provider: "local" });
-                return submitComfyPrompt({
-                    comfyUrl, workflow, clientId: task.id, signal: controller.signal,
-                    attempts: effectiveSubmitAttempts(this.deps.settings),
-                    delayMs: effectiveSubmitRetryMs(this.deps.settings),
-                    // 连接未建立的失败证明请求没发出去：退回 not_submitted 再重试，
-                    // 不能像「可能已入队」那样冻结成 unknown（那会让任务停在 5% 等不到人核对）。
-                    onNotSent: () => { writeSubmission(this.deps.tasks, task.id, { outcome: "not_submitted", retryClass: "correct_input", provider: "local", force: true }); },
-                });
-            }, controller.signal);
-            const promptId: string = body.prompt_id!;
-            capturedPromptId = promptId;
-            const pendingPreview = this.pendingPreviews.get(task.id);
-            if (pendingPreview) {
-                this.livePreviews.set(task.id, { promptId, ...pendingPreview });
-                this.pendingPreviews.delete(task.id);
-            }
-            const execution = this.comfyExecutions.get(task.id);
-            if (execution) execution.promptId = body.prompt_id;
-            this.deps.tasks.addEvent(task.id, "submitted", actualSubmission ? { promptId: body.prompt_id, actualSubmission: { ...actualSubmission, promptId: body.prompt_id } } : { promptId: body.prompt_id });
-            writeSubmission(this.deps.tasks, task.id, { outcome: "accepted", retryClass: "recover_result", provider: "local", providerRequestId: String(body.prompt_id) });
-            const clock = new ComfyExecutionClock(Date.now(), resolveComfyTimeoutMs(params.maxExecutionMs));
-            executionClock = clock;
-            let unknownQueuePolls = 0;
-            // 无进展超时由引擎判定（设置页 comfy.stallTimeoutMs / 环境变量 COMFY_STALL_TIMEOUT_MS），
-            // 默认 30 分钟；单任务仍可用 params.stallTimeoutMs 覆盖，0 = 关闭。
-            const stallTimeoutMs = params.stallTimeoutMs === undefined
-                ? effectiveProgressStallMs(this.deps.settings)
-                : resolveProgressStallMs(params.stallTimeoutMs);
-            // 排队阶段按提交时刻单独计排队预算，进入 running 后自动切换为本任务的执行预算。
-            lastActivityAt = clock.submittedAt;
-            let missingHistoryCount = 0;
-            let consecutiveMissingInQueue = 0;
-            // 收到 executed 信号后，先直接用消息携带的 outputs 回写（绕过 /history 被清理的坑）；
-            // 仅当 executed 没带 outputs 时才退回紧凑回查 history。
-            const fetchHistoryNow = async (attempts = 10): Promise<any | undefined> => {
-                for (let i = 0; i < attempts; i++) {
-                    if (controller.signal.aborted) return undefined;
-                    try {
-                        const res = await fetch(`${comfyUrl}/history/${encodeURIComponent(promptId)}`, { signal: controller.signal });
-                        if (res.ok) {
-                            const history = await res.json() as Record<string, any>;
-                            const item = exactHistoryEntry(history, promptId);
-                            if (item && item.outputs && typeof item.outputs === "object" && Object.keys(item.outputs).length > 0) return item;
-                            if (item && (item.status?.status_str === "error" || item.status?.status_str === "failed")) return item;
-                        }
-                    } catch {}
-                    await new Promise((resolve) => setTimeout(resolve, 400));
-                }
-                return undefined;
-            };
-            for (;;) {
-                if (controller.signal.aborted) { closeWs(); throw new Error("任务已取消"); }
-                // 排队与执行各用一份预算：前序任务耗时不能吃掉本任务的执行时间。
-                if (clock.phase === "queued") {
-                    const queueState = await readComfyQueueState(comfyUrl, body.prompt_id, controller.signal);
-                    if (queueState === null) {
-                        // 拿不到队列状态时按「已经在执行」兜底，避免执行预算永远不启动。
-                        if (++unknownQueuePolls >= 3) clock.markRunning();
-                    } else {
-                        unknownQueuePolls = 0;
-                        if (queueState.running) {
-                            clock.markRunning();
-                            this.deps.tasks.addEvent(task.id, "execution_started", { promptId: body.prompt_id, queuedForMs: Date.now() - clock.submittedAt });
-                        }
-                    }
-                    // 排队不算「无进度」：队列里前序任务在跑时 watchdog 不该把本任务判成卡住。
-                    lastActivityAt = Date.now();
-                }
-                const timedOut = clock.timeout();
-                if (timedOut) { closeWs(); throw new Error(comfyTimeoutMessage(timedOut, body.prompt_id)); }
-                const watchdog = h3WatchdogState(Date.now(), lastActivityAt, stallTimeoutMs, lastProgress);
-                // watchdog 只在本任务真正开始执行后才生效。
-                if (clock.phase === "running" && watchdog.stalled) {
-                    let queueState = "unknown";
-                    try {
-                        const queueResponse = await fetch(`${comfyUrl}/queue`, { signal: controller.signal });
-                        if (queueResponse.ok) {
-                            const queue = await queueResponse.json() as { queue_running?: unknown[]; queue_pending?: unknown[] };
-                            const contains = (items: unknown[]) => items.some((entry) => Array.isArray(entry) && String(entry[1] || entry[0] || "").includes(promptId));
-                            queueState = contains(queue.queue_running || []) ? "running" : contains(queue.queue_pending || []) ? "pending" : "not-found";
-                        } else queueState = `queue-http-${queueResponse.status}`;
-                    } catch (error) {
-                        queueState = `queue-error:${error instanceof Error ? error.message : String(error)}`;
-                    }
-                    const stalledMessage = `ComfyUI 任务无进展超时：${Math.round(watchdog.stagnantForMs / 1000)} 秒没有任何进度/预览/节点事件，当前进度 ${Math.round(watchdog.progress * 100)}%，队列状态 ${queueState}；引擎已停止本次执行（可调大设置页 comfy.stallTimeoutMs 或环境变量 COMFY_STALL_TIMEOUT_MS 再重试）`;
-                    this.deps.tasks.addEvent(task.id, "watchdog_stalled", { promptId: body.prompt_id, progress: watchdog.progress, stagnantForMs: watchdog.stagnantForMs, queueState });
-                    await this.cancelComfyExecution(task.id);
-                    closeWs();
-                    throw new Error(stalledMessage);
-                }
-                if (wsError) { closeWs(); throw wsError; }
-                // WebSocket 已确认整条 prompt 完成：优先用 execution_success 的整图 outputs（若服务端提供），
-                // 否则使用逐节点 executed 输出；仍无可用媒体时回查 /history。
-                if (wsExecutionDone) {
-                    // 优先用 execution_success（whole-graph）outputs，回退到 executed（单节点）outputs
-                    const useOutputs = (wsExecutionSuccessOutputs && typeof wsExecutionSuccessOutputs === "object" && Object.keys(wsExecutionSuccessOutputs).length > 0)
-                        ? wsExecutionSuccessOutputs
-                        : (wsOutputs && typeof wsOutputs === "object" && Object.keys(wsOutputs).length > 0 ? wsOutputs : null);
-                    if (useOutputs) {
-                        const media = await collectOutputMedia(useOutputs, comfyUrl, this.deps.media, controller.signal);
-                        // NanFeng emits an intermediate executed event with a placeholder
-                        // text output before VHS_VideoCombine emits the final MP4. Do not
-                        // close the socket or mark the task complete until real media exists.
-                        if (media.length > 0) {
-                            closeWs();
-                            return withActualSubmission({ promptId: body.prompt_id, outputs: useOutputs, media, status: { status_str: "success", completed: true } }, body.prompt_id);
-                        }
-                    }
-                    const item = await fetchHistoryNow();
-                    if (item) {
-                        const statusStr = item?.status?.status_str;
-                        if (statusStr === "error" || statusStr === "failed") { closeWs(); throw new Error(extractComfyErrorMessage(item.status)); }
-                        const media = await collectOutputMedia(item!.outputs, comfyUrl, this.deps.media, controller.signal);
-                        // /history can expose an intermediate H3 node result before the
-                        // final VHS_VideoCombine output is written. Keep waiting if it has
-                        // no retrievable media yet.
-                        if (media.length > 0) {
-                            closeWs();
-                            return withActualSubmission({ promptId: body.prompt_id, outputs: item!.outputs, media, status: item!.status || {} }, body.prompt_id);
-                        }
-                    }
-                    if (wsClosed) {
-                        const reason = (wsCloseError as Error | null)?.message || "WebSocket 已关闭";
-                        closeWs();
-                        throw new Error(`ComfyUI ${reason}；目标 promptId ${body.prompt_id} 的 history 与 WebSocket 输出均不可用。未写入任何媒体，可从 ComfyUI 输出目录按 promptId 手动恢复。`);
-                    }
-                    // executed 没带 outputs 且 history 也取不到：再等一会，但不再走慢速 missing 计数
-                    if (Date.now() - wsCompletedAt > 60000) { closeWs(); throw new Error(`ComfyUI 已在 WebSocket 中报告目标 promptId ${body.prompt_id} 完成，但 history 与 WebSocket 输出均不可用；未写入任何媒体。`); }
-                    await new Promise((resolve) => setTimeout(resolve, 1500));
-                    continue;
-                }
-                // WS 在我们拿到 executed 之前就关闭了：不再直接 fail，
-                // 而是退回 /history 轮询——ComfyUI 可能已完成但 WS 因代理超时/负载高等原因提前断开，
-                // 任务本身仍在执行或已完成，结果在 /history 或 /output 里。
-                // 仅在 /history 也长期无果时才最终 fail，避免"ComfyUI 实际跑完了但前端收不到结果"。
-                if (wsClosed && !wsExecutionDone && !warnedWsFallback) {
-                    warnedWsFallback = true;
-                    const reason = (wsCloseError as Error | null)?.message || "WebSocket 已关闭但未收到 executed 事件";
-                    console.warn(`[comfyui] WS 提前断开，退回 /history 轮询：${reason}`);
-                    // 不再 throw，继续走下面的 /history 轮询
-                }
-                const historyRead = await readComfyHistory(comfyUrl, body.prompt_id, controller.signal);
-                if (historyRead.kind === "unavailable") {
-                    // ComfyUI 可能只是重启/瞬断：先按 clientId 观察一段时间再决定失败，
-                    // 否则"跑完了但此刻连不上"会被记成失败，重跑又要再加载一遍大模型。
-                    const recovered = await this.awaitComfyOfflineRecovery(comfyUrl, task.id, body.prompt_id, controller.signal);
-                    if (recovered.kind === "reclaimed") {
-                        missingHistoryCount = 0;
-                        consecutiveMissingInQueue = 0;
-                        await new Promise((resolve) => setTimeout(resolve, 1500));
-                        continue;
-                    }
-                    closeWs();
-                    if (recovered.kind === "gone") throw new Error(`ComfyUI 已重启，队列与 history 中都找不到本任务（clientId=${task.id}，promptId=${body.prompt_id}）；本次未产出任何媒体，可直接重跑。`);
-                    throw new ComfyUnavailableError(body.prompt_id, historyRead.code);
-                }
-                if (historyRead.kind === "history") {
-                    const item = exactHistoryEntry(historyRead.history, body.prompt_id);
-                    const statusStr = item?.status?.status_str;
-                    if (statusStr === "error" || statusStr === "failed") {
-                        throw new Error(extractComfyErrorMessage(item?.status));
-                    }
-                    const hasOutputs = !!(item?.outputs && typeof item.outputs === "object" && Object.keys(item.outputs).length > 0);
-                    if (statusStr === "success" || item?.status?.completed || hasOutputs) {
-                        if (!hasOutputs) {
-                            throw new Error(`ComfyUI 执行结束但未产出任何输出，节点可能执行失败：${extractComfyErrorMessage(item?.status)}`);
-                        }
-                        closeWs();
-                        const media = await collectOutputMedia(item!.outputs, comfyUrl, this.deps.media, controller.signal);
-                        if (media.length === 0) {
-                            throw new Error(`ComfyUI 执行完成但未取回媒体输出，promptId ${body.prompt_id}`);
-                        }
-                        return withActualSubmission({ promptId: body.prompt_id, outputs: item!.outputs, media, status: item!.status || {} }, body.prompt_id);
-                    }
-                    if (item === undefined || (typeof item === "object" && Object.keys(item).length === 0)) {
-                        missingHistoryCount++;
-                        if (missingHistoryCount > 120) {
-                            try {
-                                const queueResponse = await fetch(`${comfyUrl}/queue`, { signal: controller.signal });
-                                if (queueResponse.ok) {
-                                    const queue = await queueResponse.json() as { queue_running?: unknown[]; queue_pending?: unknown[] };
-                                    const entries = [...(queue.queue_running || []), ...(queue.queue_pending || [])];
-                                    const stillQueued = entries.some((entry) => Array.isArray(entry) && entry.length > 0 && (String(entry[0] || "") === body.prompt_id || String(entry[0] || "").includes(body.prompt_id || "")));
-                                    if (!stillQueued) {
-                                        consecutiveMissingInQueue++;
-                                        if (consecutiveMissingInQueue >= 2) throw new Error(`目标 promptId ${body.prompt_id} 的 history 与 WebSocket 输出均不可用；未写入任何媒体，可从 ComfyUI 输出目录按 promptId 手动恢复。`);
-                                    } else {
-                                        consecutiveMissingInQueue = 0;
-                                    }
-                                }
-                            } catch (error) {
-                                if (error instanceof Error && error.message.includes("ComfyUI 执行记录中找不到")) throw error;
-                            }
-                            missingHistoryCount = 90;
-                        }
-                    } else {
-                        missingHistoryCount = 0;
-                        consecutiveMissingInQueue = 0;
-                    }
-                } else if (historyRead.kind === "missing") {
-                    // A missing history entry is not proof that this prompt failed.
-                    missingHistoryCount++;
-                }
-                await new Promise((resolve) => setTimeout(resolve, 1500));
-            }
+            const result = await observePrompt({
+                taskId: task.id, execution, ...this.deps,
+                timeoutMs: resolveComfyTimeoutMs(params.maxExecutionMs),
+                stallMs: params.stallTimeoutMs === undefined
+                    ? effectiveProgressStallMs(this.deps.settings)
+                    : resolveProgressStallMs(params.stallTimeoutMs),
+                onPreview: (message, promptId) => {
+                    const frame = decodeKjPreviewMessage(message, "preset", promptId);
+                    if (!frame) return;
+                    const { dataUrl, step, total, mime } = frame;
+                    this.livePreviews.set(task.id, { promptId, dataUrl, step, total, mime });
+                },
+                onProgress: (progress, value, total, promptId) => {
+                    this.updateTask(task.id, { progress });
+                    this.deps.tasks.addEvent(task.id, "progress", { promptId, value, total, progress });
+                },
+                submit: async () => {
+                    const body = await comfyWorkflowSwitch.submit(comfyUrl, `preset:${preset}`, async () => {
+                        // /prompt 一旦发出，ComfyUI 就可能已把任务入队；拿到 prompt_id 之前按 unknown 冻结。
+                        writeSubmission(this.deps.tasks, task.id, { outcome: "unknown", retryClass: "reconcile_submission", provider: "local" });
+                        return submitTrackedPrompt({
+                            comfyUrl, workflow, clientId: task.id, signal: controller.signal,
+                            attempts: effectiveSubmitAttempts(this.deps.settings),
+                            delayMs: effectiveSubmitRetryMs(this.deps.settings),
+                            // 连接未建立的失败证明请求没发出去：退回 not_submitted 再重试，
+                            // 不能像「可能已入队」那样冻结成 unknown（那会让任务停在 5% 等不到人核对）。
+                            onNotSent: () => { writeSubmission(this.deps.tasks, task.id, { outcome: "not_submitted", retryClass: "correct_input", provider: "local", force: true }); },
+                        });
+                    }, controller.signal);
+                    const promptId = body.prompt_id;
+                    this.deps.tasks.addEvent(task.id, "submitted", actualSubmission ? { promptId, actualSubmission: { ...actualSubmission, promptId } } : { promptId });
+                    if (!controller.signal.aborted) writeSubmission(this.deps.tasks, task.id, {
+                        outcome: "accepted", retryClass: "recover_result", provider: "local", providerRequestId: promptId,
+                    });
+                    return promptId;
+                },
+            });
+            return attachH3ActualSubmission(result, actualSubmission, result.promptId);
         } finally {
-            closeWs();
             await prepared.cleanup();
         }
-    }
-
-    private async cancelComfyExecution(taskId: string) {
-        const execution = this.comfyExecutions.get(taskId);
-        if (!execution) return;
-        await this.cancelPromptExecution(execution.url, execution.promptId, taskId);
     }
 
     async cancelPromptExecution(comfyUrl: string, promptId: string | undefined, taskId: string) {
@@ -1212,7 +771,7 @@ export class ComfyUiBackend {
 
     private fail(id: string, error: unknown) {
         const current = this.deps.tasks.get(id);
-        if (!current || ["succeeded", "failed", "cancelled"].includes(current.status)) return;
+        if (!isActiveTask(current)) return;
         const message = error instanceof Error ? error.message : String(error);
         const events = this.deps.tasks.events(id);
         const outcome = readSubmission(current, events)?.record.outcome;
@@ -1229,12 +788,17 @@ export class ComfyUiBackend {
     }
 
     private updateTask(id: string, patch: TaskPatch) {
-        const task = this.deps.tasks.update(id, patch);
-        if (["succeeded", "failed", "cancelled"].includes(task.status)) this.livePreviews.delete(id);
-        if (["succeeded", "failed", "cancelled"].includes(task.status)) this.pendingPreviews.delete(id);
-        const type = task.status === "succeeded" ? "task.completed" : task.status === "failed" ? "task.failed" : task.status === "queued" || task.status === "running" || task.status === "cancelled" ? "task.updated" : "task.updated";
-        this.deps.events?.publish({ type, entityId: id, payload: task });
-        if (["succeeded", "failed", "cancelled"].includes(task.status)) void this.deps.onTaskTerminal?.(task);
+        return this.publishTask(this.deps.tasks.update(id, patch));
+    }
+
+    private publishTask(task: RuntimeTask) {
+        const terminal = ["succeeded", "failed", "cancelled"].includes(task.status);
+        if (terminal) {
+            this.livePreviews.delete(task.id);
+        }
+        const type = task.status === "succeeded" ? "task.completed" : task.status === "failed" ? "task.failed" : "task.updated";
+        this.deps.events?.publish({ type, entityId: task.id, payload: task });
+        if (terminal) void this.deps.onTaskTerminal?.(task);
         return task;
     }
 }
@@ -2546,250 +2110,6 @@ function normalizeH3AspectRatio(value: string) {
 export function h3V15FirstPassDimensions(aspectRatio: string, megapixels: number) {
     const size = estimateH3Dimensions({ aspectRatio, megapixels });
     return size ? { width: size.width, height: size.height } : null;
-}
-
-const RETRYABLE_COMFY_HTTP_STATUSES = new Set([404, 408, 425, 429, 500, 502, 503, 504]);
-const TRANSIENT_COMFY_NETWORK_CODES = new Set([
-    "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "EAI_AGAIN",
-    "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET",
-]);
-const UNAVAILABLE_COMFY_NETWORK_CODES = new Set(["ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"]);
-
-class ComfyUnavailableError extends Error {
-    constructor(promptId: string, code: string) {
-        super(comfyUnavailableMessage(promptId, code));
-        this.name = "ComfyUnavailableError";
-    }
-}
-
-function isRetryableComfyHttpStatus(status: number) {
-    return RETRYABLE_COMFY_HTTP_STATUSES.has(status);
-}
-
-/** ComfyUI/Undici 网络错误可能把具体 socket 错误放在 cause 链中。 */
-function isTransientComfyNetworkError(error: unknown) {
-    if (error instanceof ComfyUnavailableError) return false;
-    let current: unknown = error;
-    for (let depth = 0; depth < 5 && current && typeof current === "object"; depth += 1) {
-        const item = current as { code?: unknown; message?: unknown; cause?: unknown };
-        if (typeof item.code === "string" && TRANSIENT_COMFY_NETWORK_CODES.has(item.code)) return true;
-        if (typeof item.message === "string" && /fetch failed|socket hang up|network error|connection reset|connection refused|ECONN|ETIMEDOUT|timed? out|terminated|EAI_AGAIN|UND_ERR_/i.test(item.message)) return true;
-        current = item.cause;
-    }
-    return false;
-}
-
-function unavailableComfyNetworkCode(error: unknown) {
-    const pending = [error];
-    const visited = new Set<unknown>();
-    while (pending.length) {
-        const current = pending.pop();
-        if (!current || typeof current !== "object" || visited.has(current)) continue;
-        visited.add(current);
-        const item = current as { code?: unknown; cause?: unknown; errors?: unknown };
-        if (typeof item.code === "string" && UNAVAILABLE_COMFY_NETWORK_CODES.has(item.code)) return item.code;
-        if (item.cause && typeof item.cause === "object") pending.push(item.cause);
-        if (Array.isArray(item.errors)) pending.push(...item.errors);
-    }
-    return null;
-}
-
-function comfyUnavailableMessage(promptId: string, code: string) {
-    return `ComfyUI 已停止或当前不可达（${code}）；目标 promptId ${promptId} 未收到终态回执，画布任务已停止等待。请检查 ComfyUI 输出目录，确认是否已有可恢复的部分结果。`;
-}
-
-export type ComfyHistoryRead = { kind: "history"; history: Record<string, any> } | { kind: "missing" } | { kind: "retry" } | { kind: "unavailable"; code: string };
-
-export type ComfyPromptSubmission = { prompt_id: string; node_errors?: unknown };
-
-/**
- * POST /prompt：只在「可证明请求没有到达 ComfyUI」时重试。
- *
- * 旧实现把首发失败一律冻结成 unknown 等人工核对。ComfyUI 重启窗口里提交必然连接失败，
- * 于是任务永远停在 5%，既没有远端任务可核对，也不会自己恢复。连接级失败（端口未监听、
- * 主机不可达、DNS 失败）证明请求从未发出，重试不会产生重复任务，也不需要人工核对；
- * 一旦请求可能已经发出（超时、连接被重置、读响应失败），仍然冻结为 unknown 交给回查。
- */
-export async function submitComfyPrompt(options: {
-    comfyUrl: string;
-    workflow: unknown;
-    clientId: string;
-    signal: AbortSignal;
-    attempts?: number;
-    delayMs?: number;
-    /** 每次出现「确定没发出」的失败时回调，调用方借此把提交记录退回 not_submitted。 */
-    onNotSent?: (error: unknown, attempt: number) => void;
-}): Promise<ComfyPromptSubmission> {
-    const attempts = Math.max(1, options.attempts ?? 12);
-    const delayMs = Math.max(0, options.delayMs ?? 2500);
-    for (let attempt = 1; ; attempt += 1) {
-        options.signal.throwIfAborted();
-        try {
-            const response = await fetch(`${options.comfyUrl}/prompt`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: options.workflow, client_id: options.clientId }), signal: options.signal });
-            if (!response.ok) { const raw = (await response.text()).trim().replace(/\s+/g, " ").slice(0, 4000); const details = formatComfyPromptErrorDetails(raw); throw new Error(`ComfyUI /prompt failed: HTTP ${response.status}${details ? `: ${details}` : ""}`); }
-            const body = await response.json() as { prompt_id?: string; node_errors?: unknown };
-            if (!body.prompt_id) throw new Error(body.node_errors ? formatComfyNodeErrors(body.node_errors) : "ComfyUI did not return prompt_id");
-            return { prompt_id: body.prompt_id, ...(body.node_errors === undefined ? {} : { node_errors: body.node_errors }) };
-        } catch (error) {
-            const code = notSentCode(error);
-            if (!code) throw error;
-            options.onNotSent?.(error, attempt);
-            if (attempt >= attempts) throw Object.assign(new Error(notSentDiagnostic(code)), { code, cause: error });
-            await new Promise((resolve) => setTimeout(resolve, delayMs));
-        }
-    }
-}
-
-type ComfyPromptIdentity = { clientId?: string; promptId?: string };
-
-/** ComfyUI /queue 的条目是数组、/history 的条目是带 prompt 数组的对象，统一取 client_id。 */
-function comfyPromptIdentity(entry: unknown): ComfyPromptIdentity {
-    if (Array.isArray(entry)) {
-        const promptId = typeof entry[1] === "string" ? entry[1] as string : undefined;
-        const extra = entry[3] && typeof entry[3] === "object" ? entry[3] as Record<string, unknown> : undefined;
-        const nested = extra?.extra_data && typeof extra.extra_data === "object" ? extra.extra_data as Record<string, unknown> : undefined;
-        const clientId = [extra?.client_id, nested?.client_id].find((value): value is string => typeof value === "string" && !!value);
-        return { clientId, promptId };
-    }
-    if (entry && typeof entry === "object") {
-        const record = entry as Record<string, unknown>;
-        const inner = record.prompt;
-        const found = comfyPromptIdentity(inner);
-        return { ...found, promptId: found.promptId || (typeof record.prompt_id === "string" ? record.prompt_id : undefined) };
-    }
-    return {};
-}
-
-/**
- * 按 client_id（提交时用 taskId）在 /queue 与 /history 里找回 promptId。
- * 这是 unknown 的正解：ComfyUI 侧既接受过就能查到，查不到就是这次提交从未落地。
- */
-export async function findComfyPromptByClientId(comfyUrl: string, clientId: string, signal: AbortSignal): Promise<string | undefined> {
-    const base = comfyUrl.replace(/\/+$/, "");
-    const queueResponse = await fetch(`${base}/queue`, { signal });
-    if (!queueResponse.ok) throw new Error(`ComfyUI /queue failed: HTTP ${queueResponse.status}`);
-    const queue = await queueResponse.json() as { queue_running?: unknown[]; queue_pending?: unknown[] };
-    for (const entry of [...(queue.queue_running || []), ...(queue.queue_pending || [])]) {
-        const identity = comfyPromptIdentity(entry);
-        if (identity.clientId === clientId && identity.promptId) return identity.promptId;
-    }
-    const historyResponse = await fetch(`${base}/history?max_items=200`, { signal });
-    if (!historyResponse.ok) throw new Error(`ComfyUI /history failed: HTTP ${historyResponse.status}`);
-    const history = await historyResponse.json() as Record<string, unknown>;
-    for (const [promptId, item] of Object.entries(history || {})) {
-        if (comfyPromptIdentity({ ...(item as Record<string, unknown>), prompt_id: promptId }).clientId === clientId) return promptId;
-    }
-    return undefined;
-}
-
-/** Read the exact submitted prompt's history without turning transport failures into task failures. */
-export async function readComfyHistory(comfyUrl: string, promptId: string, signal: AbortSignal): Promise<ComfyHistoryRead> {
-    if (signal.aborted) throw new Error("任务已取消");
-    let response: Response;
-    try {
-        response = await fetch(`${comfyUrl}/history/${encodeURIComponent(promptId)}`, { signal });
-    } catch (error) {
-        if (signal.aborted) throw error;
-        const unavailableCode = unavailableComfyNetworkCode(error);
-        if (unavailableCode) return { kind: "unavailable", code: unavailableCode };
-        if (isTransientComfyNetworkError(error)) return { kind: "retry" };
-        throw error;
-    }
-    if (response.status === 404) {
-        await response.body?.cancel().catch(() => undefined);
-        return { kind: "missing" };
-    }
-    if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
-        if (isRetryableComfyHttpStatus(response.status)) return { kind: "retry" };
-        throw new Error(`ComfyUI /history failed: HTTP ${response.status}`);
-    }
-    try {
-        return { kind: "history", history: await response.json() as Record<string, any> };
-    } catch (error) {
-        if (signal.aborted) throw error;
-        if (error instanceof SyntaxError || isTransientComfyNetworkError(error)) return { kind: "retry" };
-        throw error;
-    }
-}
-
-/** 有界重试：输出可能尚未落盘；临时服务错误也不能伪装成成功媒体。 */
-async function fetchWithRetry(url: string, signal: AbortSignal, attempts = 4, delayMs = 400): Promise<Response> {
-    let lastError: unknown;
-    for (let i = 0; i < attempts; i += 1) {
-        if (signal.aborted) throw new Error("任务已取消");
-        try {
-            const res = await fetch(url, { signal });
-            if (res.ok) return res;
-            if (isRetryableComfyHttpStatus(res.status) && i < attempts - 1) {
-                await res.body?.cancel().catch(() => undefined);
-                await new Promise((resolve) => setTimeout(resolve, delayMs));
-                continue;
-            }
-            return res;
-        } catch (error) {
-            if (signal.aborted) throw new Error("任务已取消");
-            lastError = error;
-            if (i < attempts - 1) await new Promise((resolve) => setTimeout(resolve, delayMs));
-        }
-    }
-    if (lastError) throw lastError;
-    throw new Error(`fetch ${url} 失败`);
-}
-
-export type CollectedMedia = { url: string; storageKey?: string; mimeType: string; filename: string; sourceUrl?: string };
-
-export async function collectOutputMedia(outputs: Record<string, any>, baseUrl: string, mediaStore: MediaStore, signal: AbortSignal): Promise<CollectedMedia[]> {
-    // 对齐旧版 Python 项目的做法：递归遍历 outputs 的所有键，收集任何带 filename 的条目，
-    // 不局限于 images/gifs/videos 三个固定键——自定义节点（rgthree 的 a_images/b_images、
-    // 各类 Save 节点的自定义键）也能被捞起。仅按 filename+subfolder+type 去重。
-    const seen = new Set<string>();
-    const items: Array<Record<string, any>> = [];
-    const visit = (value: any) => {
-        if (!value) return;
-        if (Array.isArray(value)) { value.forEach(visit); return; }
-        if (typeof value !== "object") return;
-        if (typeof value.filename === "string" && value.filename) {
-            // LoadImage/LoadVideo 等节点会把输入素材以 type=input 写进 history outputs。
-            // 一采缓存也位于 input/infinite-canvas-cache/output，不能因目录名含 output 就当成精修结果；
-            // 只保留确实来自 H3 VHS `infinite-canvas/output` 子目录的特殊输出。
-            const outputType = String(value.type || "").trim().toLowerCase();
-            const subfolder = String(value.subfolder || "");
-            const isH3VideoOutput = /\.(mp4|webm|mov|m4v|mkv)$/i.test(String(value.filename)) && /(^|[\\/])infinite-canvas[\\/]output([\\/]|$)/i.test(subfolder);
-            if (outputType === "input" && !isH3VideoOutput) return;
-            const key = `${value.filename}|${value.subfolder || ""}|${value.type || ""}`;
-            if (!seen.has(key)) { seen.add(key); items.push(value); }
-            return;
-        }
-        Object.values(value).forEach(visit);
-    };
-    visit(outputs);
-    return (await Promise.all(items.map(async (item) => {
-        const query = new URLSearchParams({ filename: String(item.filename), subfolder: String(item.subfolder || ""), type: String(item.type || "output") });
-        const sourceUrl = `${baseUrl}/view?${query.toString()}`;
-        const response = await fetchWithRetry(sourceUrl, signal);
-        if (!response.ok) {
-            await response.body?.cancel().catch(() => undefined);
-            throw new Error(`ComfyUI 输出归档失败：HTTP ${response.status}，文件 ${String(item.filename)}`);
-        }
-        if (!response.body) throw new Error(`ComfyUI 输出没有媒体数据：${String(item.filename)}`);
-        const stored = await mediaStore.storeStream(Readable.fromWeb(response.body as unknown as import("node:stream/web").ReadableStream), { name: String(item.filename), mimeType: mimeForOutput(item), category: "output" });
-        return [{ url: mediaStore.url(stored), storageKey: stored.storageKey, mimeType: stored.mimeType, filename: String(item.filename), sourceUrl }];
-    }))).flat();
-}
-
-function mimeForOutput(item: Record<string, any>) {
-    const name = String(item.filename || "").toLowerCase();
-    if (/\.(mp4|webm|mov|m4v|mkv)$/.test(name)) return "video/mp4";
-    if (/\.wav$/.test(name)) return "audio/wav";
-    if (/\.flac$/.test(name)) return "audio/flac";
-    if (/\.ogg$/.test(name)) return "audio/ogg";
-    if (/\.opus$/.test(name)) return "audio/opus";
-    if (/\.aac$/.test(name)) return "audio/aac";
-    if (/\.m4a$/.test(name)) return "audio/mp4";
-    if (/\.mp3$/.test(name)) return "audio/mpeg";
-    if (/\.gif$/.test(name)) return "image/gif";
-    return "image/png";
 }
 
 export { PRESETS, buildWorkflow };

@@ -74,14 +74,14 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
     if (path === "/api/tasks" && method === "GET") {
         const limit = Number(url.searchParams.get("limit") ?? 50);
         const status = url.searchParams.get("status") ?? undefined;
-        const tasks = engine.tasks.list({ ...(status ? { status: status as never } : {}), limit: Number.isFinite(limit) ? limit : 50 });
+        const tasks = engine.tasks.listSummaries({ ...(status ? { status: status as never } : {}), limit: Number.isFinite(limit) ? limit : 50 });
         return { status: 200, body: { object: "list", data: tasks.map((task) => taskSummary(task)) } };
     }
 
     const taskMatch = /^\/api\/tasks\/([^/]+)(\/cancel|\/reclaim)?$/.exec(path);
     if (taskMatch) {
         const id = decode(taskMatch[1]);
-        const task = engine.tasks.get(id);
+        const task = engine.tasks.getSummary(id);
         if (!task) return error(404, `任务不存在：${id}`);
         if (taskMatch[2] === "/cancel" && method === "POST") {
             const cancelled = engine.cancelTask(id) ?? task;
@@ -91,7 +91,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             // 引擎判失败但 ComfyUI 可能已经跑完：按 clientId 接回原执行，不重新提交。
             try {
                 const reclaim = await engine.bridge.reclaim(id);
-                return { status: 200, body: { ...taskSummary(engine.tasks.get(id) ?? task), reclaim } };
+                return { status: 200, body: { ...taskSummary(engine.tasks.getSummary(id) ?? task), reclaim } };
             } catch (failure) {
                 const code = (failure as { code?: string }).code ?? "RECLAIM_FAILED";
                 const message = failure instanceof Error ? failure.message : String(failure);

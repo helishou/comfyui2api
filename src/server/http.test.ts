@@ -110,12 +110,19 @@ test("服务：图片同步生成 → /media 取回；视频异步 → 轮询到
         fs.mkdirSync(path.join(root, "workflows"), { recursive: true });
         fs.writeFileSync(path.join(root, "workflows", "pipe.json"), JSON.stringify({ "1": { class_type: "SaveImage", inputs: { filename_prefix: "out" } } }));
 
-        const image = await api(base)("/v1/images/generations", { method: "POST", body: JSON.stringify({ model: "pipe.json", prompt: "一只猫", size: "512x512" }) });
+        const request = { model: "pipe.json", prompt: "一只猫", size: "512x512", output_format: "webp", background: "transparent" };
+        const preview = await api(base)("/v1/images/generations", { method: "POST", body: JSON.stringify({ ...request, dry_run: true }) });
+        assert.equal(preview.status, 200);
+        const report = await preview.json() as { standard_unsupported: Array<{ param: string }> };
+        assert.deepEqual(report.standard_unsupported.filter(item => ["output_format", "background"].includes(item.param)).map(item => item.param), ["output_format", "background"]);
+        assert.equal(engine.tasks.list().length, 0);
+        const image = await api(base)("/v1/images/generations", { method: "POST", body: JSON.stringify(request) });
         const imageBody = await image.text();
         assert.equal(image.status, 200, imageBody);
         const parsed = JSON.parse(imageBody) as { data: Array<{ url: string }>; task_id: string };
         assert.ok(parsed.data[0]?.url?.startsWith(base), "产物 URL 必须是服务自身的绝对地址");
         assert.ok(parsed.task_id, "同步接口也要回任务 id");
+        assert.deepEqual(JSON.parse(imageBody).standard_unsupported, report.standard_unsupported);
 
         const media = await fetch(parsed.data[0].url);
         assert.equal(media.status, 200);
@@ -192,7 +199,7 @@ test("服务：视频实时预览 → /v1/videos/:id/preview 给原始帧，完�
         assert.deepEqual(Buffer.from(await frame.arrayBuffer()), frameBytes);
 
         // KJ 逐帧预览也可能是 video/mp4，mime 必须按帧自身返回
-        publishWorkflowLivePreview([task.id], { dataUrl: `data:video/mp4;base64,${Buffer.from("mp4").toString("base64")}`, mime: "video/mp4" });
+        publishWorkflowLivePreview([task.id], { dataUrl: `data:video/mp4;base64,${Buffer.from("mp4").toString("base64")}`, mime: "video/mp4", source: "step" });
         assert.equal((await api(base)(previewPath)).headers.get("content-type"), "video/mp4");
 
         clearWorkflowLivePreview([task.id]);
@@ -310,4 +317,51 @@ test("服务：动态 LoRA（实验性）按请求补图，dry_run 回实验标�
         await comfy.close();
         fs.rmSync(root, { recursive: true, force: true });
     }
+});
+
+test("轮询任务、视频、预览、产物不回读原始大字段，保留事件、视频选项和最新状态", async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "status-probe-"));
+    const engine = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") } });
+    const server = createEngineServer(engine);
+    const base = await listen(server);
+    const id = "check";
+    t.after(async () => {
+        clearWorkflowLivePreview([id]);
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        engine.close();
+        fs.rmSync(root, { recursive: true, force: true });
+    });
+    const big = "x".repeat(128 * 1024);
+    const { tasks, media } = engine;
+    tasks.create(id, "workflow", { prompt: big }, { graph: big, seconds: "09", size: "1280x720" });
+    tasks.update(id, { status: "running", progress: 0.42, model: "one" });
+    const full = t.mock.method(tasks, "get");
+    const get = api(base);
+    publishWorkflowLivePreview([id], { source: "step", step: 4, dataUrl: "data:image/png;base64," + PNG.toString("base64") });
+    const detail = await (await get("/api/tasks/check")).json() as Record<string, any>;
+    assert.equal(detail.progress, 0.42);
+    assert.equal(detail.preview.step, 4);
+    assert.deepEqual(detail.events, tasks.events(id));
+    assert.ok(!("input" in detail || "params" in detail));
+    const running = await (await get("/v1/videos/check")).json() as Record<string, any>;
+    assert.equal(running.status, "in_progress");
+    assert.equal(running.model, "one");
+    assert.equal(running.seconds, "09");
+    assert.equal(running.size, "1280x720");
+    assert.deepEqual(Buffer.from(await (await fetch(running.preview_url)).arrayBuffer()), PNG);
+    assert.equal((await get("/v1/videos/check/content")).status, 409);
+    clearWorkflowLivePreview([id]);
+    const file = media.store(PNG, { name: "test.png", mimeType: "image/png", category: "output" });
+    tasks.update(id, { status: "succeeded", progress: 1, result: { media: [{ url: media.url(file), storageKey: file.storageKey }] } });
+    const done = await (await get("/v1/tasks/check")).json() as Record<string, any>;
+    assert.equal(done.status, "succeeded");
+    assert.equal(done.media[0].storage_key, file.storageKey);
+    const video = await (await get("/v1/videos/check")).json() as Record<string, any>;
+    assert.equal(video.status, "completed");
+    assert.deepEqual(video.media, done.media);
+    assert.deepEqual(Buffer.from(await (await get("/v1/videos/check/content")).arrayBuffer()), PNG);
+    assert.equal((await get("/v1/videos/check/preview")).status, 404);
+    for (const route of ["/v1/tasks", "/api/tasks", "/v1/videos"]) assert.equal((await get(route + "/missing")).status, 404);
+    assert.equal(full.mock.callCount(), 0);
+    assert.equal(tasks.get(id)?.params.graph, big);
 });

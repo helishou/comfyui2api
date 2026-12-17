@@ -45,7 +45,9 @@ export class ComfyWorkflowSwitch {
             const queue = await fetch(`${endpoint}/queue`, { signal });
             if (!queue.ok) throw new Error(`ComfyUI /queue failed: HTTP ${queue.status}`);
             const body = await queue.json() as { queue_running?: unknown[]; queue_pending?: unknown[] };
-            if ((body.queue_running?.length ?? 0) > 0 || (body.queue_pending?.length ?? 0) > 0) return false;
+            // 代理返回空对象、错误信封或不完整的队列都不能证明空闲。
+            if (!Array.isArray(body?.queue_running) || !Array.isArray(body.queue_pending)
+                || body.queue_running.length || body.queue_pending.length) return false;
             signal?.throwIfAborted();
             const response = await fetch(`${endpoint}/free`, {
                 method: "POST",

@@ -644,7 +644,7 @@ async function runAndWait(
     const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config, values, clientId, undefined, detail.name, clientTaskId);
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-        const task = engine.tasks.get(taskId);
+        const task = engine.tasks.getSummary(taskId);
         if (!task) throw new HttpError(500, `任务丢失：${taskId}`);
         if (task.status === "succeeded") return task;
         if (task.status === "failed") throw new HttpError(502, task.error || "执行失败", { task_id: taskId });
@@ -925,7 +925,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             //   没有任务 / 还在跑 / 已成功且仍在幂等窗口内 → 用同一个键接回去，重投不再新建任务；
             //   已失败或已取消 → 换随机 id 正常重跑，别让一次失败把键永久占住；
             //   成功但已过窗口 → 当作新的意图，换随机 id 重跑。
-            const prior = engine.tasks.get(idempotencyKey);
+            const prior = engine.tasks.getSummary(idempotencyKey);
             const priorAgeMs = prior ? Date.now() - Date.parse(prior.createdAt) : Number.POSITIVE_INFINITY;
             const reuseKey = !prior
                 || (prior.kind === "workflow"
@@ -1042,7 +1042,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         const videoPreviewMatch = /^\/v1\/videos\/([^/]+)\/preview$/.exec(path);
         if (videoPreviewMatch && method === "GET") {
             const id = decodeURIComponent(videoPreviewMatch[1]);
-            if (!engine.tasks.get(id)) throw new HttpError(404, "任务不存在", { code: "video_not_found" });
+            if (!engine.tasks.getState(id)) throw new HttpError(404, "任务不存在", { code: "video_not_found" });
             const frame = livePreviewOf(engine, id);
             if (!frame) throw new HttpError(404, "当前没有可用的预览帧", { code: "preview_not_ready" });
             const decoded = decodePreviewFrame(frame);
@@ -1059,7 +1059,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
         const videoMatch = /^\/v1\/videos\/([^/]+)(\/content)?$/.exec(path);
         if (videoMatch && method === "GET") {
-            const task = engine.tasks.get(decodeURIComponent(videoMatch[1]));
+            const task = engine.tasks.getSummary(decodeURIComponent(videoMatch[1]), !videoMatch[2]);
             if (!task) throw new HttpError(404, "任务不存在", { code: "video_not_found" });
             const media = mediaOf(task, baseUrlOf(req));
 
@@ -1295,20 +1295,13 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         if (taskMatch) {
             const id = decodeURIComponent(taskMatch[1]);
             if (taskMatch[2] && method === "POST") {
-                const task = engine.tasks.get(id);
+                const task = engine.tasks.getSummary(id);
                 if (!task) throw new HttpError(404, "任务不存在");
                 const cancelled = engine.cancelTask(id) ?? task;
-                // 长片分段父任务本身不直接提交 ComfyUI：取消要落到它名下的分段子任务上。
-                for (const status of ["running", "queued"] as const) {
-                    for (const child of engine.tasks.list({ status })) {
-                        if (!child.id.startsWith(`${id}-seg`)) continue;
-                        engine.cancelTask(child.id);
-                    }
-                }
                 return send(res, 200, { id: cancelled.id, status: cancelled.status });
             }
             if (method === "GET") {
-                const task = engine.tasks.get(id);
+                const task = engine.tasks.getSummary(id);
                 if (!task) throw new HttpError(404, "任务不存在");
                 return send(res, 200, {
                     id: task.id, object: "task", status: task.status, progress: task.progress,

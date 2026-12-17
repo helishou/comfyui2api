@@ -103,3 +103,34 @@ test("孤儿回收：僵尸落在最近 100 条之外仍能回收（不能依赖
         assert.equal(app.engine.tasks.get("task-ancient")!.status, "failed");
     } finally { await app.close(); }
 });
+
+test("重启回收在同状态超过两页时，旧执行仍可见；不能因缺本地 promptId 就判云端或未确认的提交失败", async () => {
+    const app = await boot("gone");
+    try {
+        const { db, tasks, bridge } = app.engine;
+        for (const status of ["running", "queued"] as const) {
+            const id = "old-" + status;
+            tasks.create(id, "workflow", {}, {});
+            tasks.update(id, { status });
+            tasks.addEvent(id, "submitted", { promptId: "p-" + id });
+            for (let i = 0; i < 210; i++) {
+                const key = status + "-" + i;
+                tasks.create(key, "workflow", {}, {});
+                if (status === "running") tasks.update(key, { status });
+            }
+            assert.equal(tasks.list({ status }).some(t => t.id === id), false);
+        }
+        tasks.create("cloud", "runninghub:workflow", {}, {});
+        tasks.update("cloud", { status: "running" });
+        tasks.addEvent("cloud", "submitted", { taskId: "remote-id", backend: "runninghub" });
+        tasks.create("unknown", "workflow", {}, {});
+        tasks.addEvent("unknown", "h3_dispatching", { provider: "local" });
+        db.exec("UPDATE tasks SET updated_at = '2000-01-01T00:00:00.000Z' WHERE id IN ('cloud','unknown')");
+        const result = await bridge.reapOrphanTasks();
+        assert.equal(tasks.get("cloud")?.status, "running");
+        assert.equal(tasks.get("unknown")?.status, "queued");
+        assert.equal(result.scanned, 2);
+        assert.equal(result.failed, 2);
+        for (const id of ["old-running", "old-queued"]) assert.equal(tasks.get(id)?.status, "failed");
+    } finally { await app.close(); }
+});

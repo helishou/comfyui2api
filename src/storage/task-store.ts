@@ -28,8 +28,28 @@ function toTask(row: TaskRow): RuntimeTask {
     return task;
 }
 
+const SUMMARY = `id, kind, status, progress, '{}' AS input_json, result_json, error,
+    outputs_json, parent_task_id, project_id, node_id, segment_id, executor, model, created_at, updated_at`;
+
+// OpenAI 视频状态还要两个原字符串。不要为此把整份工作流和输入素材搬回 JS。
+const VIDEO_OPTIONS = `CASE WHEN json_valid(params_json)
+    THEN json_object('seconds', json_extract(params_json, '$.seconds'), 'size', json_extract(params_json, '$.size'))
+    ELSE '{}' END`;
+
+export type EngineTaskStore = TaskStore & {
+    getState(id: string): Pick<RuntimeTask, "status" | "progress"> | null;
+    getSummary(id: string, video?: boolean): RuntimeTask | null;
+};
+
 /** 独立服务的任务台账：tasks + task_events 两张表，语义对齐宿主实现（status 变更自动追事件）。 */
-export function createEngineTaskStore(db: EngineDatabase): TaskStore {
+export function createEngineTaskStore(db: EngineDatabase): EngineTaskStore {
+    const state = db.prepare("SELECT status, progress FROM tasks WHERE id = ?");
+    const summary = db.prepare(`SELECT ${SUMMARY}, '{}' AS params_json FROM tasks WHERE id = ?`);
+    const videoSummary = db.prepare(`SELECT ${SUMMARY}, ${VIDEO_OPTIONS} AS params_json FROM tasks WHERE id = ?`);
+    function getState(id: string) {
+        const row = state.get(id) as Pick<RuntimeTask, "status" | "progress"> | undefined;
+        return row ?? null;
+    }
     const read = (id: string) => db.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as TaskRow | undefined;
     const mustRead = (id: string) => {
         const row = read(id);
@@ -46,7 +66,8 @@ export function createEngineTaskStore(db: EngineDatabase): TaskStore {
     }
 
     function patch(id: string, value: TaskPatch): RuntimeTask {
-        const row = mustRead(id);
+        const row = getState(id);
+        if (!row) throw new Error(`任务不存在：${id}`);
         const columns: string[] = ["updated_at = ?"];
         const args: unknown[] = [nowIso()];
         if (value.status !== undefined) { columns.push("status = ?"); args.push(value.status); }
@@ -70,6 +91,20 @@ export function createEngineTaskStore(db: EngineDatabase): TaskStore {
         return { id: Number(result.lastInsertRowid), taskId, type, payload: payload ?? {}, createdAt: at };
     }
 
+    function listTasks(filter: Parameters<TaskStore["list"]>[0] = {}, summary = false) {
+        const where: string[] = [];
+        const args: unknown[] = [];
+        if (filter.status) { where.push("status = ?"); args.push(filter.status); }
+        if (filter.kind) { where.push("kind = ?"); args.push(filter.kind); }
+        if (filter.model) { where.push("model = ?"); args.push(filter.model); }
+        if (filter.projectId) { where.push("project_id = ?"); args.push(filter.projectId); }
+        // 摘要和详情共用 WHERE / ORDER，避免列表轮询时读取并解析大段提示词、内联图与工作流参数。
+        const columns = summary ? `${SUMMARY}, '{}' AS params_json` : "*";
+        const sql = `SELECT ${columns} FROM tasks ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+        args.push(filter.limit ?? 100, filter.offset ?? 0);
+        return (db.prepare(sql).all(...(args as never[])) as TaskRow[]).map(toTask);
+    }
+
     return {
         create(kindOrId: string, inputOrKind: string | Record<string, unknown>, paramsOrInput: Record<string, unknown>, maybeParams?: Record<string, unknown>) {
             if (typeof inputOrKind === "string") {
@@ -78,28 +113,31 @@ export function createEngineTaskStore(db: EngineDatabase): TaskStore {
             return insert(crypto.randomUUID(), kindOrId, inputOrKind ?? {}, paramsOrInput ?? {});
         },
         get(id: string) { const row = read(id); return row ? toTask(row) : null; },
+        getState,
+        getSummary(id, video = false) {
+            const row = (video ? videoSummary : summary).get(id) as TaskRow | undefined;
+            return row ? toTask(row) : null;
+        },
+        queuedIds(ids) {
+            const hits = new Set<string>();
+            for (let start = 0; start < ids.length; start += 500) {
+                const page = ids.slice(start, start + 500);
+                const placeholders = page.map(() => "?").join(",");
+                const rows = db.prepare(`SELECT id FROM tasks WHERE status = 'queued' AND id IN (${placeholders})`).all(...page);
+                for (const row of rows) hits.add(String(row.id));
+            }
+            return hits;
+        },
         getTombstone(id: string) {
             const row = db.prepare("SELECT task_id, terminal_status, pruned_at FROM task_tombstones WHERE task_id = ?").get(id) as
                 { task_id: string; terminal_status: string; pruned_at: string } | undefined;
             return row ? { taskId: row.task_id, terminalStatus: row.terminal_status, prunedAt: row.pruned_at } : null;
         },
-        list(filter = {}) {
-            const where: string[] = [];
-            const args: unknown[] = [];
-            if (filter.status) { where.push("status = ?"); args.push(filter.status); }
-            if (filter.kind) { where.push("kind = ?"); args.push(filter.kind); }
-            if (filter.model) { where.push("model = ?"); args.push(filter.model); }
-            if (filter.projectId) { where.push("project_id = ?"); args.push(filter.projectId); }
-            const sql = `SELECT * FROM tasks ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
-            args.push(filter.limit ?? 100, filter.offset ?? 0);
-            return (db.prepare(sql).all(...(args as never[])) as TaskRow[]).map(toTask);
-        },
+        list(filter) { return listTasks(filter); },
+        listSummaries(filter) { return listTasks(filter, true); },
         modelUsage() {
             const rows = db.prepare(`SELECT model, COUNT(*) AS count FROM tasks WHERE model IS NOT NULL AND model != '' GROUP BY model`).all() as Array<{ model: string; count: number }>;
             return rows.map((row) => ({ model: row.model, channelId: "", count: row.count }));
-        },
-        listSummaries(filter = {}) {
-            return this.list(filter);
         },
         update(id: string, value: TaskPatch) { return patch(id, value); },
         transitionH3(id: string, expectedStatus: RuntimeTaskStatus, expectedRevision: number, value: TaskPatch & { status: RuntimeTaskStatus; result: Record<string, unknown> }, event: { type: string; payload: Record<string, unknown> }) {

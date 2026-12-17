@@ -156,3 +156,97 @@ test("媒体路径校正：DB 里旧根目录下的路径改到当前 mediaDir�
     assert.equal(row.file_path, currentFile);
     assert.equal(repairMediaFilePaths(db, legacyRoot, currentRoot), 0, "重复调用应幂等");
 });
+
+test("任务摘要排除原始输入及选项，过滤分页、产物和完整查询不变", () => {
+    const { db, tasks, root } = fixture();
+    try {
+        const big = "x".repeat(128 * 1024);
+        for (let i = 0; i < 18; i++) {
+            const id = `task-${i}`;
+            tasks.create(id, i % 2 ? "image" : "workflow", { prompt: big }, { graph: big });
+            tasks.update(id, { model: i % 3 ? "a" : "b", status: i % 4 ? "succeeded" : "failed", result: { media: [{ storageKey: id }] } });
+        }
+        for (const status of [undefined, "failed", "succeeded"] as const) for (const model of [undefined, "a", "b"]) {
+            for (const kind of [undefined, "image", "workflow"]) for (const offset of [0, 2]) {
+                const filter = { kind, status, model, limit: 3, offset };
+                const full = tasks.list(filter);
+                const lite = tasks.listSummaries(filter);
+                assert.deepEqual(lite, full.map(task => ({ ...task, input: {}, params: {} })));
+                for (const task of full) assert.equal(task.input.prompt, big);
+            }
+        }
+    } finally {
+        db.close();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("流式入库：读流或文件类型判断失败不得遗留临时文件或覆盖旧文件", async () => {
+    const { db, media, dirs, root } = fixture();
+    const { Readable } = await import("node:stream");
+    try {
+        const old = Buffer.from("old");
+        const { storageKey } = media.store(old, { storageKey: "output:keep" });
+        const files = () => fs.readdirSync(path.join(dirs.mediaDir, "output"));
+        const before = files();
+        const broken = Readable.from((async function* () { yield Buffer.from("new"); throw new Error("断流"); })());
+        await assert.rejects(media.storeStream(broken, { storageKey }), /断流/);
+        await assert.rejects(media.storeStream(Readable.from(["new"]), {
+            storageKey, resolveMimeType: () => { throw new Error("类型无效"); },
+        }), /类型无效/);
+        assert.deepEqual(files(), before);
+        assert.deepEqual(await media.read(storageKey), old);
+        assert.equal(media.list().length, 1);
+    } finally {
+        db.close();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("流式入库：同键并发写互不串流，最终文件、字节数与哈希一致", async () => {
+    const { db, media, root } = fixture();
+    const { Readable } = await import("node:stream");
+    const { createHash } = await import("node:crypto");
+    try {
+        const storageKey = "output:race";
+        const inputs = [Buffer.alloc(512, 4), Buffer.alloc(32, 1), Buffer.alloc(2048, 2)];
+        const writes = await Promise.allSettled(inputs.map(bytes =>
+            media.storeStream(Readable.from([bytes.subarray(0, 1), bytes.subarray(1)]), { storageKey })));
+        const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+        for (const [i, result] of writes.entries()) {
+            assert.equal(result.status, "fulfilled");
+            assert.equal(result.value.sha256, sha(inputs[i]));
+            assert.deepEqual(result.value.prefix, inputs[i].subarray(0, 64));
+        }
+        const bytes = await media.read(storageKey);
+        assert.ok(inputs.some(input => input.equals(bytes)));
+        assert.equal(media.meta(storageKey)?.bytes, bytes.length);
+        assert.equal(media.meta(storageKey)?.sha256, sha(bytes));
+    } finally {
+        db.close();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("单任务轻量查询不缓存状态，不解析原图与工作流，视频只保留两个选项", () => {
+    const db = openEngineDatabase(":memory:");
+    try {
+        const tasks = createEngineTaskStore(db);
+        const options = { seconds: "07", size: "720×1280" };
+        const task = tasks.create("video", { image: "raw" }, { graph: "large", ...options });
+        const { id } = task;
+        assert.deepEqual(tasks.getSummary(id), { ...task, input: {}, params: {} });
+        assert.deepEqual(tasks.getSummary(id, true), { ...task, input: {}, params: options });
+        assert.equal(tasks.getState(id)?.status, "queued");
+        const changed = tasks.update(id, { progress: 0.5, status: "running", result: { seed: 7, media: [{ storageKey: "frame" }] } });
+        assert.equal(tasks.getState(id)?.progress, 0.5);
+        assert.deepEqual(tasks.getSummary(id), { ...changed, input: {}, params: {} });
+        assert.deepEqual(tasks.get(id), changed);
+        db.prepare("UPDATE tasks SET params_json = 'invalid' WHERE id = ?").run(id);
+        assert.deepEqual(tasks.getSummary(id, true)?.params, {});
+        db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
+        assert.equal(tasks.getState(id), null);
+        assert.equal(tasks.getSummary(id), null);
+        assert.throws(() => tasks.update(id, { status: "failed" }), /任务不存在/);
+    } finally { db.close(); }
+});

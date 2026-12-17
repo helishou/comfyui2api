@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import {
     durationToFrames,
     inferDurationUnit,
@@ -85,7 +85,11 @@ describe("workflows/duration 注入", () => {
 });
 
 describe("workflows/duration 真实模板回归", () => {
-    const flow = JSON.parse(readFileSync(new URL("../../workflows/MiniMax_H3.json", import.meta.url), "utf8")) as Record<string, { inputs: Record<string, unknown> }>;
+    // 发行包已移除旧模板。保留真实图做回归，不把它重新上架为可执行工作流。
+    // 快照来自本仓 26420558cd5b7103f18a4c0de45366eb7409ffe6:workflows/MiniMax_H3.json。
+    const template = new URL("../../workflows/MiniMax_H3.json", import.meta.url);
+    const fixture = new URL("./testdata/MiniMax_H3.json", import.meta.url);
+    const flow = JSON.parse(readFileSync(existsSync(template) ? template : fixture, "utf8")) as Record<string, { inputs: Record<string, unknown> }>;
 
     it("MiniMax_H3.json 的秒入口 132.value 与帧入口 136.length 都能按单位落值", () => {
         assert.equal(flow["132"].inputs.value, 8);
