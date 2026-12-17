@@ -1,3 +1,4 @@
+import { readFieldOptions } from "../../../src/workflows/field-options";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     Alert, App as AntApp, Button, Card, Collapse, Divider, Empty, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography,
@@ -619,7 +620,8 @@ export function PlaygroundPage() {
                 />
             );
         }
-        if (spec.options?.length) {
+        const choices = readFieldOptions(spec.options);
+        if (choices.length) {
             return (
                 <Select
                     size="small"
@@ -628,7 +630,7 @@ export function PlaygroundPage() {
                     value={value as string | undefined}
                     onChange={(next) => setValue(next)}
                     placeholder={spec.default !== undefined ? String(spec.default) : "默认"}
-                    options={spec.options.map((option) => ({ value: option, label: option }))}
+                    options={choices.map((option) => ({ value: option, label: String(option) }))}
                 />
             );
         }
@@ -881,7 +883,7 @@ export function PlaygroundPage() {
                                                 allowClear
                                                 value={std[param.key] as string | undefined}
                                                 onChange={(next) => setStd((prev) => ({ ...prev, [param.key]: next }))}
-                                                options={(param.options ?? []).map((option) => ({ value: option, label: option || "（不传）" }))}
+                                                options={readFieldOptions(param.options).map((option) => ({ value: String(option), label: option === "" ? "（不传）" : String(option) }))}
                                             />
                                         ) : (
                                             <Input

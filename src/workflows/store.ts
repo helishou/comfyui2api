@@ -4,6 +4,7 @@ import path from "node:path";
 import { engineDirs } from "../dirs.js";
 import type { EnginePersistence } from "../contracts.js";
 import type { WorkflowConfig, WorkflowField } from "../contracts.js";
+import { readFieldOptions } from "./field-options.js";
 import { mergeInheritedFields } from "./workflow-field-inherit.js";
 import { convertComfyWorkflowToApi } from "./comfyui-workflow-conversion.js";
 import { parseWorkflowDurationTarget } from "./duration.js";
@@ -23,6 +24,15 @@ let drama3VoiceOptions: string[] = [];
 /** 让画布的音色下拉跟随真实档案：新造一个 session 就自动出现在下拉里，不用改代码。 */
 export function setDrama3VoiceOptions(names: string[]): void {
     drama3VoiceOptions = names.filter((n) => typeof n === "string" && n.trim().endsWith(".safetensors")).sort();
+}
+
+function normalizeConfigFieldOptions(config: WorkflowConfig): WorkflowConfig {
+    return {
+        ...config,
+        fields: config.fields.map((field) => field?.options === undefined
+            ? field
+            : { ...field, options: readFieldOptions(field.options) as WorkflowField["options"] }),
+    };
 }
 
 function withLiveVoiceOptions(config: WorkflowConfig | null, name: string): WorkflowConfig | null {
@@ -296,6 +306,7 @@ export class WorkflowStore {
     }
 
     async saveConfig(name: string, config: WorkflowConfig): Promise<{ config: WorkflowConfig }> {
+        config = normalizeConfigFieldOptions(config);
         const filePath = workflowFilePath(name);
         try { await fs.access(filePath); } catch { throw new Error("Workflow not found"); }
         this.db.upsertWorkflowConfig(name, {
@@ -377,7 +388,8 @@ export class WorkflowStore {
     }
 
     getConfig(name: string): WorkflowConfig | null {
-        return withLiveVoiceOptions(this.readConfig(name), name);
+        const config = this.readConfig(name);
+        return config ? withLiveVoiceOptions(normalizeConfigFieldOptions(config), name) : null;
     }
 
     private readConfigSidecar(name: string): WorkflowConfig | null {
@@ -396,16 +408,18 @@ export class WorkflowStore {
         if (!row) {
             // 仓库里跟着工作流一起维护的配置（新克隆/换机时直接生效，不依赖旧 DB）
             const sidecar = this.readConfigSidecar(name);
-            if (sidecar) return withLiveVoiceOptions(sidecar, name);
+            if (sidecar) return sidecar;
             return null;
         }
         try {
+            const fields: unknown = JSON.parse(row.fieldsJson);
+            if (!Array.isArray(fields)) return null;
             const config: WorkflowConfig = {
                 title: row.title,
                 backend: row.backend,
                 operation: row.operation,
                 description: row.description,
-                fields: JSON.parse(row.fieldsJson) as WorkflowField[],
+                fields: fields as WorkflowField[],
                 mediaInputs: JSON.parse(row.mediaInputsJson),
                 miniCards: JSON.parse(row.miniCardsJson),
                 ...(row.runningHubProfileId ? { runningHubProfileId: row.runningHubProfileId } : {}),

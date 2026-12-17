@@ -13,6 +13,7 @@ import crypto from "node:crypto";
 
 import type { Engine } from "./engine.js";
 import type { WorkflowConfig, WorkflowField, WorkflowLlmConfig } from "../contracts.js";
+import { readFieldOptions } from "../workflows/field-options.js";
 import { STANDARD_ROLES } from "../workflows/standard-fields.js";
 import { deriveTemplate } from "../workflows/derive-expr.js";
 import { resolveTextModel, forwardChat, textModelViews, applyReasoningEffort, normalizeEffort } from "./text-channels.js";
@@ -293,12 +294,13 @@ async function chatJson(engine: Engine, options: {
 /* -------------------------------------------------------------- 提示词编译 */
 
 function fieldLine(field: WorkflowField): string {
+    const choices = readFieldOptions(field.options);
     const bits = [
         `id=${field.id}`,
         `name=${field.name ?? field.id}`,
         `type=${field.type}`,
         field.role ? `role=${field.role}` : "",
-        field.options?.length ? `options=[${field.options.slice(0, 24).join(" | ")}]` : "",
+        choices.length ? `options=${JSON.stringify(choices.slice(0, 24))}` : "",
         field.default !== undefined ? `default=${JSON.stringify(field.default).slice(0, 60)}` : "",
         field.min !== undefined && field.max !== undefined ? `range=${field.min}~${field.max}` : "",
         // LoRA 强度：告诉模型这是开关量，提示词里的同名触发词要摘掉
@@ -420,7 +422,7 @@ export async function compilePrompt(
             options.llm.maxOutputTokens ?? 2400,
             original,
             options.provided ?? {},
-            fields.map((field) => fieldLine(field)),
+            fields.map((field) => [fieldLine(field), readFieldOptions(field.options)]),
         ]))
         .digest("hex");
     const cachedResult = (value: PromptCompileResult): PromptCompileResult => ({
@@ -524,12 +526,16 @@ export function sanitizeParams(fields: WorkflowField[], raw: unknown): Record<st
             else if (value === "true" || value === "false") out[field.id] = value === "true";
             continue;
         }
-        if (field.type === "dropdown" && field.options?.length) {
-            const text = String(value);
-            const hit = field.options.find((option) => option === text)
-                ?? field.options.find((option) => option.toLowerCase() === text.toLowerCase());
-            if (hit) out[field.id] = hit;
-            continue;
+        if (field.type === "dropdown") {
+            const choices = readFieldOptions(field.options);
+            if (choices.length) {
+                const text = String(value);
+                const hit = choices.find((option) => option === value)
+                    ?? choices.find((option) => String(option) === text)
+                    ?? choices.find((option) => typeof option === "string" && option.toLowerCase() === text.toLowerCase());
+                if (hit !== undefined) out[field.id] = hit;
+                continue;
+            }
         }
         out[field.id] = String(value).slice(0, 4_000);
     }

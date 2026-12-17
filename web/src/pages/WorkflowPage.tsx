@@ -38,6 +38,7 @@ import { HistorySection } from "./workflow-sections/HistorySection";
 import { moveMediaId, reorderMediaFields } from "../lib/run-fields";
 import { ROLE_OPTIONS, coverageText } from "../lib/roles";
 import { groupRunFields } from "../lib/run-fields";
+import { readFieldOptions } from "../../../src/workflows/field-options";
 
 const FIELD_TYPES: WorkflowFieldCfg["type"][] = ["text", "number", "boolean", "image", "video", "audio", "dropdown"];
 const PROMPT_HINT = /prompt|text|description|instruction|台词|提示/i;
@@ -297,7 +298,8 @@ export function WorkflowPage() {
         if (field.type === "image" || field.type === "video" || field.type === "audio") {
             return <MediaPicker kind={field.type} value={typeof field.default === "string" ? field.default : undefined} onChange={(value) => updateField(index, { default: value })} />;
         }
-        if (field.type === "dropdown" && (field.options ?? []).length) {
+        const choices = readFieldOptions(field.options);
+        if (field.type === "dropdown" && choices.length) {
             return (
                 <Select
                     size="small"
@@ -306,7 +308,7 @@ export function WorkflowPage() {
                     placeholder="默认选项"
                     value={field.default === undefined || field.default === null ? undefined : String(field.default)}
                     onChange={(value) => updateField(index, { default: value })}
-                    options={(field.options ?? []).map((value) => ({ value, label: value }))}
+                    options={choices.map((value) => ({ value: String(value), label: String(value) }))}
                 />
             );
         }
@@ -656,7 +658,7 @@ export function WorkflowPage() {
                                 size="small"
                                 style={{ width: 260 }}
                                 placeholder="逗号分隔，dropdown 用"
-                                value={(field.options ?? []).join(",")}
+                                value={readFieldOptions(field.options).join(",")}
                                 onChange={(event) => updateField(index, { options: event.target.value.split(",").map((item) => item.trim()).filter(Boolean) })}
                             />
                         </Space>

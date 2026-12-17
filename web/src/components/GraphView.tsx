@@ -3,6 +3,7 @@ import { App as AntApp, Button, Empty, Input, InputNumber, Modal, Select, Space,
 import { DeleteOutlined, ExpandOutlined, MinusOutlined, PlusOutlined, RedoOutlined, SaveOutlined, SearchOutlined, UndoOutlined } from "@ant-design/icons";
 
 import { api, type GraphNodeValueInput } from "../api";
+import { readFieldOptions } from "../../../src/workflows/field-options";
 import { GraphMinimap } from "./GraphMinimap";
 
 type RawNode = { id?: number | string; type?: string; title?: string; pos?: [number, number]; size?: [number, number]; class_type?: string; inputs?: Record<string, unknown> | Array<Record<string, unknown>>; widgets_values?: unknown; widgets_values_named?: Record<string, unknown>; _meta?: { title?: string } };
@@ -732,12 +733,13 @@ function NodeValueControl({ input, saving, onCommit }: { input: GraphNodeValueIn
             </span>
         );
     }
-    if (input.kind === "combo" && input.options?.length) {
+    const choices = readFieldOptions(input.options);
+    if (input.kind === "combo" && choices.length) {
         return (
             <span {...stop} style={{ display: "block" }}>
                 <Select
                     size="small" style={{ width: "100%" }} value={String(input.value)} loading={saving} disabled={saving}
-                    options={input.options.map((option) => ({ value: option, label: option }))}
+                    options={choices.map((option) => ({ value: String(option), label: String(option) }))}
                     onChange={(value) => onCommit(String(value))}
                 />
             </span>

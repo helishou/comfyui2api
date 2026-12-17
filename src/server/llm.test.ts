@@ -740,3 +740,38 @@ test("长提示词整段进上游：2000 字符之后的正文不能被丢掉", 
 
 
 
+
+test("LLM dropdowns accept legacy strings and preserve numeric and literal-comma choices", async () => {
+    const ctx = await boot();
+    try {
+        const config = ctx.engine.workflows.getConfig(WORKFLOW);
+        assert.ok(config);
+        const dropdown = (id: string, options: unknown) => ({
+            id, node: "5", input: id, type: "dropdown" as const,
+            options: options as NonNullable<typeof config>["fields"][number]["options"],
+        });
+        const fields = [
+            dropdown("legacy", "fast, slow"),
+            dropdown("numeric", [0, 2]),
+            dropdown("filename", [0, "a,b.safetensors"]),
+            dropdown("broken", { length: 1 }),
+            dropdown("distinct", [0, "0"]),
+        ];
+        assert.deepEqual(sanitizeParams(fields, {
+            legacy: "FAST", numeric: "0", filename: "A,B.SAFETENSORS", broken: "manual", distinct: "0",
+        }), { legacy: "fast", numeric: 0, filename: "a,b.safetensors", broken: "manual", distinct: "0" });
+        assert.deepEqual(sanitizeParams(fields, { filename: "a", numeric: "bad" }), {});
+        const result = await compilePrompt(ctx.engine, {
+            config: { ...config, fields }, llm: { enabled: true, model: "mock-llm" }, prompt: "一只猫", noCache: true,
+        });
+        assert.ok(result.llm);
+        assert.equal(result.llm.error, undefined);
+        const prompt = ctx.upstream.calls.at(-1)?.user;
+        assert.ok(prompt?.includes('options=["fast","slow"]'));
+        assert.ok(prompt?.includes('options=[0,2]'));
+        assert.ok(prompt?.includes('options=[0,"a,b.safetensors"]'));
+    } finally {
+        ctx.server.close();
+        await ctx.upstream.close();
+    }
+});
