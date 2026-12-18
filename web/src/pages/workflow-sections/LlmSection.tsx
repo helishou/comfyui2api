@@ -1,16 +1,12 @@
 import { Alert, Button, Card, Input, Select, Space, Switch, Typography } from "antd";
 
+import { Link } from "react-router-dom";
+
 import { JsonBlock, PromptBlock } from "../../lib/prompt-display";
 
 type LlmSectionProps = {
     config: any;
     update: (patch: any) => void;
-    llmGlobalModel: string;
-    setLlmGlobalModel: (value: string) => void;
-    llmGlobalEffort: string;
-    setLlmGlobalEffort: (value: string) => void;
-    llmSavingGlobal: boolean;
-    saveGlobalLlm: () => void;
     llmModels: Array<{ id: string; qualifiedId: string; channel: string }>;
     llmDefault: string;
     llmBusy: string;
@@ -23,8 +19,7 @@ type LlmSectionProps = {
 
 export function LlmSection(props: LlmSectionProps) {
     const {
-        config, update, llmGlobalModel, setLlmGlobalModel, llmGlobalEffort, setLlmGlobalEffort,
-        llmSavingGlobal, saveGlobalLlm, llmModels, llmDefault, llmBusy, runLlmFields,
+        config, update, llmModels, llmDefault, llmBusy, runLlmFields,
         llmProbe, setLlmProbe, runLlmPreview, llmPreview,
     } = props;
 
@@ -44,38 +39,6 @@ export function LlmSection(props: LlmSectionProps) {
                 })}
             />
         } size="small">
-            <Alert
-                type="info"
-                showIcon
-                style={{ marginBottom: 12 }}
-                message="全局默认（所有工作流的提示词解析共用；思考等级只作用于解析请求，不改文字模型渠道、不影响下游生成）"
-                description={
-                    <Space size={8} wrap style={{ marginTop: 8 }}>
-                        <Select
-                            allowClear
-                            style={{ width: 240 }}
-                            placeholder="默认解析模型"
-                            value={llmGlobalModel || undefined}
-                            onChange={(value) => setLlmGlobalModel(value ?? "")}
-                            options={llmModels.map((item) => ({ value: item.qualifiedId, label: `${item.id}（${item.channel}）` }))}
-                        />
-                        <Select
-                            style={{ width: 180 }}
-                            value={llmGlobalEffort}
-                            onChange={setLlmGlobalEffort}
-                            options={[
-                                { value: "", label: "跟随渠道默认" },
-                                { value: "off", label: "关闭思考（off）" },
-                                { value: "minimal", label: "minimal" },
-                                { value: "low", label: "low" },
-                                { value: "medium", label: "medium" },
-                                { value: "high", label: "high" },
-                            ]}
-                        />
-                        <Button size="small" type="primary" loading={llmSavingGlobal} onClick={saveGlobalLlm}>保存全局设置</Button>
-                    </Space>
-                }
-            />
             <Space direction="vertical" size={8} style={{ width: "100%" }}>
                 <Space size={12} wrap>
                     <Space size={4}>
@@ -83,7 +46,7 @@ export function LlmSection(props: LlmSectionProps) {
                         <Select
                             allowClear
                             style={{ width: 260 }}
-                            placeholder={llmDefault ? `跟随全局默认（${llmDefault}）` : "先接入文字模型"}
+                            placeholder={llmDefault ? `跟随全局默认（${llmDefault}）` : "跟随全局默认"}
                             value={config.llm?.model}
                             onChange={(model) => update({ llm: { ...(config.llm ?? { enabled: false }), enabled: Boolean(config.llm?.enabled), model: model ?? undefined } })}
                             options={llmModels.map((item) => ({ value: item.qualifiedId, label: `${item.id}（${item.channel}）` }))}
@@ -108,6 +71,9 @@ export function LlmSection(props: LlmSectionProps) {
                     </Space>
                     <Button size="small" loading={llmBusy === "fields"} onClick={runLlmFields}>LLM 分析字段</Button>
                 </Space>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    此处只覆盖当前工作流。留空则跟随 <Link to="/settings#text-model-defaults">全局文字模型设置</Link>。
+                </Typography.Text>
                 <Space direction="vertical" size={4} style={{ width: "100%" }}>
                     <Typography.Text type="secondary">
                         额外指令（引擎硬截 500 字，超出部分会被静默丢弃；右下角看字数）

@@ -98,9 +98,6 @@ export function WorkflowPage() {
     const [config, setConfig] = useState<WorkflowDetail["config"] | null>(null);
     const [llmModels, setLlmModels] = useState<Array<{ id: string; qualifiedId: string; channel: string }>>([]);
     const [llmDefault, setLlmDefault] = useState("");
-    const [llmGlobalModel, setLlmGlobalModel] = useState("");
-    const [llmGlobalEffort, setLlmGlobalEffort] = useState("");
-    const [llmSavingGlobal, setLlmSavingGlobal] = useState(false);
     const [llmProbe, setLlmProbe] = useState("");
     const [llmPreview, setLlmPreview] = useState<{ prompt: string; params: Record<string, unknown>; notes: string; ms: number; error?: string } | null>(null);
     const [llmBusy, setLlmBusy] = useState<"" | "preview" | "fields">("");
@@ -198,24 +195,9 @@ export function WorkflowPage() {
             .then((value) => {
                 setLlmModels(value.models);
                 setLlmDefault(value.settings.defaultModel);
-                setLlmGlobalModel(value.settings.defaultModel);
-                setLlmGlobalEffort(value.settings.reasoningEffort ?? "");
             })
             .catch(() => undefined);
     }, []);
-
-    const saveGlobalLlm = () => {
-        setLlmSavingGlobal(true);
-        api.saveLlmSettings({ defaultModel: llmGlobalModel || undefined, reasoningEffort: llmGlobalEffort })
-            .then((value) => {
-                setLlmDefault(value.defaultModel);
-                setLlmGlobalModel(value.defaultModel);
-                setLlmGlobalEffort(value.reasoningEffort ?? "");
-                message.success("全局解析设置已保存");
-            })
-            .catch((error: unknown) => message.error(`保存失败：${(error as Error).message}`))
-            .finally(() => setLlmSavingGlobal(false));
-    };
 
     const update = (change: Partial<WorkflowDetail["config"]>) => {
         setConfig((current) => (current ? { ...current, ...change } : current));
@@ -1136,12 +1118,6 @@ export function WorkflowPage() {
             <LlmSection
                 config={config}
                 update={update}
-                llmGlobalModel={llmGlobalModel}
-                setLlmGlobalModel={setLlmGlobalModel}
-                llmGlobalEffort={llmGlobalEffort}
-                setLlmGlobalEffort={setLlmGlobalEffort}
-                llmSavingGlobal={llmSavingGlobal}
-                saveGlobalLlm={saveGlobalLlm}
                 llmModels={llmModels}
                 llmDefault={llmDefault}
                 llmBusy={llmBusy}

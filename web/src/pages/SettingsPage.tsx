@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { Alert, App as AntApp, Button, Card, Descriptions, Input, InputNumber, Space, Switch, Tag, Typography } from "antd";
 import { api } from "../api";
+import { TextModelDefaultsCard } from "./settings-sections/TextModelDefaultsCard";
 
 type SettingsState = Awaited<ReturnType<typeof api.settingsState>>;
 
 /**
- * 杂项设置：runtime_settings 里没有专门页面的引擎级开关，集中在这里管理。
- * debug.mock / text.channels / models.registry / llm.settings 有各自的页面，这里不重复。
+ * 杂项设置：集中管理引擎级默认值与开关。
  */
 export function SettingsPage() {
     const { message } = AntApp.useApp();
@@ -140,10 +140,12 @@ export function SettingsPage() {
                 <div>
                     <Typography.Title level={4} style={{ margin: 0 }}>杂项设置</Typography.Title>
                     <Typography.Text type="secondary">
-                        引擎级配置里没有专门页面的部分；调试模式、文字渠道、模型库、解析设置请到各自页面修改。
+                        集中管理文字模型默认值、ComfyUI 连接和引擎运行设置。
                     </Typography.Text>
                 </div>
             </div>
+
+            <TextModelDefaultsCard />
 
             {diag && !diag.localStagingReady && (
                 <Alert
