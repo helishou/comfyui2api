@@ -23,6 +23,7 @@ import { applyReasoningEffort, channelById, DEFAULT_TEXT_MODEL_ID, forwardChat, 
 import { compilePrompt, literalTriggerHits, resolveMaxInputChars, routeOmniModel, softTriggerHits, workflowLlmOf } from "./llm.js";
 import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel, ROUTE_UNSUPPORTED } from "../models/registry.js";
 import { bindStyleRecipeStore } from "../models/style-recipe.js";
+import { videoWorkflowRevision } from "./video-workflow-revision.js";
 import { CONSOLE_HTML } from "./console.js";
 
 /** 前端构建产物：`npm run build:web` 生成 `<包>/dist/web`，serve 直接托管。 */
@@ -241,7 +242,7 @@ function baseUrlOf(req: http.IncomingMessage) {
  * 所以这里先按"模型名/别名 + 参考图数量"解析出工作流，再取实体。
  * 解析不到模型时，退一步按工作流名直调（兼容只传文件名的老调用方）。
  */
-async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 0, prompt = ""): Promise<{
+async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 0, prompt = "", pinned = false): Promise<{
     detail: WorkflowDetail;
     params: Record<string, unknown>;
     omni?: {
@@ -268,6 +269,8 @@ async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 
         let omniInfo: Awaited<ReturnType<typeof resolveWorkflow>>["omni"];
         const omni = resolved.model.omni;
         if (omni?.enabled) {
+            // A workflow pin may never call a routing LLM, even to discover a mismatch.
+            if (pinned) throw new HttpError(409, "动态模型路由无法固定工作流版本", { code: "workflow_revision_unavailable" });
             const fallback = omni.defaultByScenario?.[resolved.scenario];
             if (fallback && fallback !== ROUTE_UNSUPPORTED) workflow = fallback;
             if (prompt.trim()) {
@@ -817,6 +820,17 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         const modelMatch = /^\/v1\/models\/(.+)$/.exec(path);
         if (modelMatch && method === "GET") {
             const id = decodeURIComponent(modelMatch[1]);
+            if (url.searchParams.get("video_workflow_plan") === "1") {
+                res.setHeader("cache-control", "no-store");
+                const rawCount = url.searchParams.get("reference_count") ?? "0";
+                const count = Number(rawCount);
+                if (!/^\d+$/.test(rawCount) || !Number.isSafeInteger(count)) throw new HttpError(400, "reference_count 必须是非负整数");
+                // No prompt, no LLM, no media processing and no task. Discovery reflects
+                // the same reference-count scenario as POST, not a catalog's first workflow.
+                const resolved = await resolveWorkflow(engine, id, count);
+                return send(res, 200, { ...modelDetailOf(resolved.detail),
+                    workflow_revision: videoWorkflowRevision(resolved, isMocked(engine)) });
+            }
             // 与 /v1/models 一致：不对外暴露时文字模型详情也不可达（显式 /v1/chat/completions 仍可用）。
             const textModel = textModelsExposed(engine) ? resolveTextModel(engine, id) : null;
             if (textModel) {
@@ -842,15 +856,20 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             // 模型详情必须与"带几张参考图"无关：图生图模型在 0 张图的场景里是 __unsupported__，
             // 但那只是路由限制，不是模型不存在。这里直接按模型登记的第一个工作流取详情。
             let detail: Awaited<ReturnType<typeof resolveWorkflow>>["detail"];
+            let revision: string | null = null;
             try {
-                detail = (await resolveWorkflow(engine, id)).detail;
+                const resolved = await resolveWorkflow(engine, id);
+                detail = resolved.detail;
+                // Only advertise an executable zero-reference plan, never a catalog fallback.
+                revision = videoWorkflowRevision(resolved, isMocked(engine));
             } catch (error) {
                 const name = id.includes("::") ? id.split("::").slice(1).join("::") : id;
                 const entry = readRegistry(engine.settings).find((item) => item.name === name || item.alias === name);
                 if (!entry || !entry.workflows.length) throw error;
                 detail = await engine.workflows.get(entry.workflows[0]);
             }
-            return send(res, 200, modelDetailOf(detail));
+            if (revision) res.setHeader("cache-control", "no-store");
+            return send(res, 200, { ...modelDetailOf(detail), ...(revision ? { workflow_revision: revision } : {}) });
         }
 
         if ((path === "/v1/images/generations" || path === "/v1/images/edits") && method === "POST") {
@@ -981,25 +1000,43 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             });
         }
 
-        if (path === "/v1/videos" && method === "POST") {
+        if ((path === "/v1/videos" || path === "/v1/videos/pinned") && method === "POST") {
             const { json, uploads } = await parseRequest(req);
-            
-            const resolved = await resolveWorkflowForRequest(engine, json.model, uploads.length + jsonReferenceCount(json), String(json.prompt ?? ""));
+            const pinned = path === "/v1/videos/pinned";
+            if (pinned && (typeof json.expected_workflow_revision !== "string" || !/^v1:[a-f0-9]{64}$/.test(json.expected_workflow_revision))) {
+                throw new HttpError(400, "缺少有效的 expected_workflow_revision", { code: "invalid_workflow_revision" });
+            }
+            const count = uploads.length + jsonReferenceCount(json);
+            const prompt = String(json.prompt ?? "");
+            const resolved = pinned ? await resolveWorkflow(engine, json.model, count, prompt, true)
+                : await resolveWorkflowForRequest(engine, json.model, count, prompt);
+            // Validate exactly the objects passed to the executor below, before any
+            // provider I/O. A race after this point cannot swap the named graph.
+            const mock = isMocked(engine);
+            const revision = pinned ? videoWorkflowRevision(resolved, mock) : null;
+            if (pinned && (!revision || json.styleRecipeId || (json.params as Record<string, unknown> | undefined)?.styleRecipeId)) {
+                throw new HttpError(409, "当前工作流的外部配置无法固定", { code: "workflow_revision_unavailable" });
+            }
+            if (pinned && revision !== json.expected_workflow_revision) {
+                throw new HttpError(409, "工作流版本已变化，未提交", { code: "workflow_revision_changed" });
+            }
             const detail = resolved.detail;
             const clientId = `comfyui2api-${crypto.randomUUID()}`;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
-            const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
+            const defaults = mergeModelParams(resolved.params, mapped.values);
+            const prefetch = pinned ? { values: defaults, report: null } : await applyLlmPrefetch(engine, detail, defaults, json);
             if (json.dry_run === true) {
                 // 视频/音频模型也要能看到选路结果：否则「到底路由到文戏还是武戏」只能靠真跑一次才知道。
                 const values: Record<string, unknown> = { ...prefetch.values };
                 if (resolved.omni) values.__route = { requestedModel: String(json.model ?? ""), omni: resolved.omni };
                 return send(res, 200, {
                     object: "params_preview", model: detail.name, workflow: detail.name, values,
+                    ...(revision ? { workflow_revision: revision } : {}),
                     ...paramReportFields(mapped.report, mapped.values), ...llmReportOf(prefetch.report),
                 });
             }
             // 调试模式：造一个已完成的任务，GET /v1/videos/{id} 与 /content 都能正常读到假产物
-            if (isMocked(engine)) {
+            if (mock) {
                 await mockDelay(engine);
                 const file = await mockMediaFile(engine, "video", `${detail.name}|${typeof json.prompt === "string" ? json.prompt : ""}`);
                 const mockTask = engine.tasks.create("video", { prompt: typeof json.prompt === "string" ? json.prompt : null, mock: true }, mergeModelParams(resolved.params, mapped.values));
@@ -1030,6 +1067,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 prefetch.values, clientId, undefined, detail.name);
             return send(res, 202, {
                 id: taskId, object: "video", status: "queued", model: detail.name,
+                ...(revision ? { workflow_revision: revision } : {}),
                 ...llmReportOf(prefetch.report),
                 seconds: typeof json.seconds === "string" || typeof json.seconds === "number" ? String(json.seconds) : null,
                 size: typeof json.size === "string" ? json.size : null,
