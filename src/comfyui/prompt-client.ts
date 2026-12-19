@@ -2,6 +2,10 @@
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Readable } from "node:stream";
+import type { ObjectInfoMap } from "../workflows/api-to-ui.js";
+import { readRunnerCatalog } from "./runner-catalog.js";
+import { comfyWorkflowSwitch } from "./workflow-switch.js";
+import { MissingRequiredNodeError } from "./required-node.js";
 import type { MediaStore } from "../contracts.js";
 import { notSentCode, notSentDiagnostic } from "../runtime/submission-outcome.js";
 
@@ -145,6 +149,13 @@ export type ComfyPromptSubmission = { prompt_id: string; node_errors?: unknown }
 export async function readPromptSubmission(response: Response): Promise<ComfyPromptSubmission> {
     if (!response.ok) {
         const raw = (await response.text()).trim().replace(/\s+/g, " ").slice(0, 4000);
+        if (response.status === 400) {
+            let problem;
+            try { problem = JSON.parse(raw)?.error; } catch { /* preserve original diagnostics */ }
+            const detail = problem?.extra_info;
+            if (problem?.type === "missing_node_type" && typeof detail?.class_type === "string" && detail.class_type)
+                throw new MissingRequiredNodeError(detail.class_type, String(detail.node_id ?? "?"), true);
+        }
         const details = formatComfyPromptErrorDetails(raw);
         throw new Error(`ComfyUI /prompt failed: HTTP ${response.status}${details ? `: ${details}` : ""}`);
     }
@@ -158,8 +169,11 @@ type SubmitOptions = {
     workflow: unknown;
     clientId: string;
     signal: AbortSignal;
+    switchKey?: string;
     attempts?: number;
     delayMs?: number;
+    /** Synchronous ledger transition immediately before each POST, including retries. */
+    beforeSend?: () => void;
     /** 每次出现「确定没发出」的失败时回调，调用方借此把提交记录退回 not_submitted。 */
     onNotSent?: (error: unknown, attempt: number) => void;
 };
@@ -194,11 +208,12 @@ export async function submitComfyPrompt(options: SubmitOptions): Promise<ComfyPr
 
 // Both saved workflows and dynamically expanded H3 graphs reach this boundary.
 // Keep the authored graph intact for contract checks and V15 installations.
-export async function resolveExpandedH3Nodes({ workflow, comfyUrl, signal }: Pick<SubmitOptions, "workflow" | "comfyUrl" | "signal">) {
+export async function resolveExpandedH3Nodes({ workflow, comfyUrl, signal }: Pick<SubmitOptions, "workflow" | "comfyUrl" | "signal">, catalog?: ObjectInfoMap) {
     const graph = workflow as Record<string, { class_type: string; inputs: Record<string, unknown> }>;
     if (graph?.nf_start?.class_type !== "NanFengH3ReleaseAtStartV15") return workflow;
     const schema = async (name: string) => {
-        const response = await fetch(`${comfyUrl}/object_info/${encodeURIComponent(name)}`, { signal });
+        if (catalog) return Object.hasOwn(catalog, name) ? catalog[name] : undefined;
+        const response = await fetch(`${comfyUrl}/object_info/${encodeURIComponent(name)}`, { signal, redirect: "error" });
         if (!response.ok) throw new Error(`ComfyUI object_info/${name}: HTTP ${response.status}`);
         return (await response.json() as Record<string, { input: { required?: Record<string, unknown> } }>)[name];
     };
@@ -208,12 +223,15 @@ export async function resolveExpandedH3Nodes({ workflow, comfyUrl, signal }: Pic
     await Promise.all([...names].map(async old => {
         const name = old.replace("V15", "V17");
         const info = await schema(name);
-        if (!info) throw new Error(`ComfyUI 未提供展开流所需节点 ${name}（原节点 ${old}）`);
+        if (!info) {
+            if (catalog) throw new MissingRequiredNodeError(name, Object.keys(graph).find(id => graph[id].class_type === old)!);
+            throw new Error(`ComfyUI 未提供展开流所需节点 ${name}（原节点 ${old}）`);
+        }
         for (const [id, node] of Object.entries(graph)) {
             if (node.class_type !== old) continue;
             const inputs = { ...node.inputs };
             if (/^NanFengH3Release/.test(name)) delete inputs.keep_loader_cache;
-            for (const key of Object.keys(info.input.required ?? {})) {
+            for (const key of Object.keys(info.input?.required ?? {})) {
                 if (!(key in inputs)) throw new Error(`ComfyUI ${name} (${id}) 缺少参数 ${key}`);
             }
             updated[id] = { ...node, class_type: name, inputs };
@@ -222,16 +240,54 @@ export async function resolveExpandedH3Nodes({ workflow, comfyUrl, signal }: Pic
     return updated;
 }
 
+const isRecord = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+
+/** Read-only. Inspect exactly the graph going to /prompt, after optional branches and the H3 version have been resolved. */
+export async function prepareComfyPrompt(options: Pick<SubmitOptions, "workflow" | "comfyUrl" | "signal">) {
+    options.signal.throwIfAborted();
+    const info = await readRunnerCatalog(options.comfyUrl, options.signal);
+    options.signal.throwIfAborted();
+    // An empty response, proxy error or incomplete/malformed schema is not evidence that a class is absent.
+    const entries = info && isRecord(info) ? Object.values(info) : [];
+    const catalog = info && entries.length && entries.every(node => isRecord(node) && isRecord(node.input) && Array.isArray(node.output)) ? info : undefined;
+    const workflow = await resolveExpandedH3Nodes({ ...options, signal: AbortSignal.any([options.signal, AbortSignal.timeout(2500)]) }, catalog);
+    if (!catalog || !isRecord(workflow)) return { workflow, compatibility: "unknown" as const };
+    const nodes = Object.entries(workflow);
+    if (!nodes.length || nodes.some(([, n]) => !isRecord(n) || typeof n.class_type !== "string" || !n.class_type))
+        return { workflow, compatibility: "unknown" as const };
+    for (const [id, node] of nodes) {
+        const name = (node as { class_type: string }).class_type;
+        if (!Object.hasOwn(catalog, name)) throw new MissingRequiredNodeError(name, id);
+    }
+    return { workflow, compatibility: "compatible" as const };
+}
+
 async function submit(options: SubmitOptions, receiptSignal: AbortSignal, requestError?: (error: unknown) => Error) {
-    const workflow = await resolveExpandedH3Nodes(options);
+    const prepare = async () => {
+        const { workflow } = await prepareComfyPrompt(options);
+        return JSON.stringify({ prompt: workflow, client_id: options.clientId });
+    };
+    const send = (body: string) => sendPreparedPrompt(options, body, receiptSignal, requestError);
+    // Adjacent jobs may share an in-flight metadata read without serializing a large catalog fetch.
+    // Re-check in the runner's turn if another dispatch or retry kept us waiting.
+    const body = await prepare();
+    const sampledAt = performance.now();
+    return options.switchKey
+        ? comfyWorkflowSwitch.submitPrepared(options.comfyUrl, options.switchKey, () =>
+            performance.now() - sampledAt > 500 ? prepare() : body, send, options.signal)
+        : send(body);
+}
+
+async function sendPreparedPrompt(options: SubmitOptions, body: string, receiptSignal: AbortSignal, requestError?: (error: unknown) => Error) {
     const attempts = Math.max(1, options.attempts ?? 12);
     const delayMs = Math.max(0, options.delayMs ?? 2500);
     for (let attempt = 1; ; attempt += 1) {
         options.signal.throwIfAborted();
+        options.beforeSend?.();
         try {
             const response = await fetch(`${options.comfyUrl}/prompt`, {
                 method: "POST", headers: { "content-type": "application/json" },
-                body: JSON.stringify({ prompt: workflow, client_id: options.clientId }), signal: receiptSignal,
+                body, signal: receiptSignal,
             }).catch(error => { throw requestError ? requestError(error) : error; });
             return await readPromptSubmission(response);
         } catch (error) {

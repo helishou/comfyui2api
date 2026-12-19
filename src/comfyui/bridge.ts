@@ -1,4 +1,3 @@
-import { comfyWorkflowSwitch } from "./workflow-switch.js";
 import { effectiveSubmitAttempts, effectiveSubmitRetryMs } from "./offline-recovery.js";
 import { effectiveProgressStallMs, resolveProgressStallMs } from "./progress-watchdog.js";
 import { resolveComfyTimeoutMs } from "./execution-clock.js";
@@ -28,6 +27,7 @@ import { watchSlowOperation } from "../runtime/slow-operation.js";
 import { mediaToolPath } from "../runtime/media-tools.js";
 import { holdUnknownSubmission, isDefiniteRejection, readSubmission, submissionDecision, writeSubmission } from "../runtime/submission-outcome.js";
 
+import { comfyFailurePatch, MissingRequiredNodeError } from "./required-node.js";
 import { findComfyPromptByClientId, lookupComfyPrompt, submitTrackedPrompt, type ComfyPromptMatch } from "./prompt-client.js";
 import { ComfyExecution, observePrompt } from "./prompt-observer.js";
 import { decodeKjPreviewMessage } from "../workflows/live-preview.js";
@@ -574,6 +574,7 @@ export class ComfyUiBackend {
         if (this.owns(task.id) || !isActiveTask(this.deps.tasks.get(task.id))) return;
         const execution = this.track(task.id, comfyUrl);
         let modelsReleased = false;
+        let rejectedBeforeExecution = false;
         let executionCompleted = false;
         const keepModelCache = task.params.keepModelCache === true;
         try {
@@ -589,8 +590,12 @@ export class ComfyUiBackend {
                 modelsReleased = true;
             }
             executionCompleted = await this.complete(task, result, execution.controller.signal);
+        } catch (error) {
+            // A later failed segment can still follow an accepted segment that used GPU memory.
+            rejectedBeforeExecution = error instanceof MissingRequiredNodeError && readSubmission(this.deps.tasks.get(task.id))?.record.outcome !== "accepted";
+            throw error;
         } finally {
-            if (preset.id === "minimax-h3" && !modelsReleased && (!keepModelCache || !executionCompleted)) {
+            if (preset.id === "minimax-h3" && !rejectedBeforeExecution && !modelsReleased && (!keepModelCache || !executionCompleted)) {
                 try { await this.releaseComfyModels(comfyUrl); } catch (error) { console.warn("[comfyui] H3 模型释放失败:", error instanceof Error ? error.message : String(error)); }
             }
             await this.release(task.id);
@@ -676,19 +681,19 @@ export class ComfyUiBackend {
                     this.updateTask(task.id, { progress });
                     this.deps.tasks.addEvent(task.id, "progress", { promptId, value, total, progress });
                 },
-                submit: async () => {
-                    const body = await comfyWorkflowSwitch.submit(comfyUrl, `preset:${preset}`, async () => {
-                        // /prompt 一旦发出，ComfyUI 就可能已把任务入队；拿到 prompt_id 之前按 unknown 冻结。
-                        writeSubmission(this.deps.tasks, task.id, { outcome: "unknown", retryClass: "reconcile_submission", provider: "local" });
-                        return submitTrackedPrompt({
-                            comfyUrl, workflow, clientId: task.id, signal: controller.signal,
-                            attempts: effectiveSubmitAttempts(this.deps.settings),
-                            delayMs: effectiveSubmitRetryMs(this.deps.settings),
-                            // 连接未建立的失败证明请求没发出去：退回 not_submitted 再重试，
-                            // 不能像「可能已入队」那样冻结成 unknown（那会让任务停在 5% 等不到人核对）。
-                            onNotSent: () => { writeSubmission(this.deps.tasks, task.id, { outcome: "not_submitted", retryClass: "correct_input", provider: "local", force: true }); },
-                        });
-                    }, controller.signal);
+                submit: async connect => {
+                    const body = await submitTrackedPrompt({
+                        comfyUrl, workflow, switchKey: `preset:${preset}`, clientId: task.id, signal: controller.signal,
+                        attempts: effectiveSubmitAttempts(this.deps.settings),
+                        delayMs: effectiveSubmitRetryMs(this.deps.settings),
+                        // 连接未建立的失败证明请求没发出去：退回 not_submitted 再重试，
+                        // 不能像「可能已入队」那样冻结成 unknown（那会让任务停在 5% 等不到人核对）。
+                        beforeSend: () => {
+                            connect();
+                            writeSubmission(this.deps.tasks, task.id, { outcome: "unknown", retryClass: "reconcile_submission", provider: "local" });
+                        },
+                        onNotSent: () => { writeSubmission(this.deps.tasks, task.id, { outcome: "not_submitted", retryClass: "correct_input", provider: "local", force: true }); },
+                    });
                     const promptId = body.prompt_id;
                     this.deps.tasks.addEvent(task.id, "submitted", actualSubmission ? { promptId, actualSubmission: { ...actualSubmission, promptId } } : { promptId });
                     if (!controller.signal.aborted) writeSubmission(this.deps.tasks, task.id, {
@@ -777,13 +782,13 @@ export class ComfyUiBackend {
         const outcome = readSubmission(current, events)?.record.outcome;
         // 提交窗口内的失败不能简单置 failed：/prompt 可能已入队，只能回查不能重提。
         if (outcome === "unknown") {
-            if (isDefiniteRejection(error)) {
+            if (error instanceof MissingRequiredNodeError || isDefiniteRejection(error)) {
                 writeSubmission(this.deps.tasks, id, { outcome: "not_submitted", retryClass: "correct_input", provider: "local", force: true });
             } else if (holdUnknownSubmission(this.deps.tasks, id, message)) {
                 return;
             }
         }
-        this.updateTask(id, { status: "failed", error: message });
+        this.updateTask(id, { status: "failed", error: message, ...comfyFailurePatch(error, () => this.deps.tasks.get(id)?.result) });
         this.deps.tasks.addEvent(id, "error", { error: message });
     }
 

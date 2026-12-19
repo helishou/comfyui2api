@@ -91,7 +91,7 @@ test("排队轮询不重复查 history；非目标历史和完整文件的运行
     await tick();
     await app.advance(1500);
     await app.advance(1500);
-    assert.deepEqual(app.requests, ["POST /prompt", "GET /queue", "GET /queue", "GET /queue"]);
+    assert.deepEqual(app.requests, ["GET /object_info", "POST /prompt", "GET /queue", "GET /queue", "GET /queue"]);
     await app.advance(1500);
     app.send("executed", { node: "9", output: image("partial.png") });
     app.send("execution_error", { prompt_id: "p11" });
@@ -187,7 +187,7 @@ for (const path of ["preset", "workflow"]) test(`${path}：回执之前取消，
     await tick();
     assert.equal(owner.owns(id), false);
     assert.equal(app.tasks.get(id)?.status, "cancelled");
-    assert.deepEqual(app.requests, ["POST /prompt", "POST /queue", "POST /interrupt"]);
+    assert.deepEqual(app.requests, ["GET /object_info", "POST /prompt", "POST /queue", "POST /interrupt"]);
 });
 
 test("取消时服务端始终不回提交 ID，5 秒结束跟踪；无目标绝不发中断", { timeout: 5000 }, async t => {
@@ -202,7 +202,7 @@ test("取消时服务端始终不回提交 ID，5 秒结束跟踪；无目标绝
     await app.advance(1);
     await run;
     assert.equal(app.executor.owns(id), false);
-    assert.deepEqual(app.requests, ["POST /prompt"]);
+    assert.deepEqual(app.requests, ["GET /object_info", "POST /prompt"]);
 });
 
 test("归档后等待 /free 时取消，迟到的成功与预览不得复活任务或覆盖取消日志", { timeout: 5000 }, async t => {

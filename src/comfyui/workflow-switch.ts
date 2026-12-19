@@ -2,10 +2,17 @@
 export class ComfyWorkflowSwitch {
     private endpoints = new Map<string, { previous?: string; tail: Promise<unknown> }>();
 
-    async submit<T>(url: string, workflow: string, submit: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    submit<T>(url: string, workflow: string, submit: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+        return this.submitPrepared(url, workflow, () => undefined, submit, signal);
+    }
+
+    /** Check this runner inside its serialized turn, before /free can affect the previous workflow. */
+    async submitPrepared<P, T>(url: string, workflow: string, prepare: () => P | Promise<P>, submit: (value: P) => Promise<T>, signal?: AbortSignal): Promise<T> {
         const endpoint = url.replace(/\/+$/, "");
         const state = this.state(endpoint);
         const result = state.tail.catch(() => {}).then(async () => {
+            signal?.throwIfAborted();
+            const prepared = await prepare();
             signal?.throwIfAborted();
             const changed = state.previous !== workflow;
             if (state.previous !== undefined && changed) {
@@ -20,7 +27,7 @@ export class ComfyWorkflowSwitch {
                 if (!response.ok) throw new Error(`ComfyUI /free failed: HTTP ${response.status}`);
             }
             signal?.throwIfAborted();
-            const value = await submit();
+            const value = await submit(prepared);
             state.previous = workflow;
             return value;
         });

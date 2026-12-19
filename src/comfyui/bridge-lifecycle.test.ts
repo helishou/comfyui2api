@@ -156,6 +156,7 @@ test("取消预设任务清除预览，迟到帧不能复活任务；远端取�
     const cancels: unknown[] = [];
     const app = fixture(t, (url, init) => {
         if (url.pathname === "/prompt") return Response.json({ prompt_id: promptId });
+        if (url.pathname === "/object_info") return Response.json({}); // legacy runner has no catalog
         if (init?.method === "POST") {
             cancels.push(JSON.parse(String(init.body)));
             return url.pathname === "/interrupt" ? interrupt.promise : Response.json({});

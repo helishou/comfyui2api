@@ -8,6 +8,7 @@ import type { RunningHubBackend } from "../runtime/runninghub.js";
 import { resolveComfyTimeoutMs } from "../comfyui/execution-clock.js";
 import type { WorkflowConfig, WorkflowField, RuntimeTask, EnginePersistence } from "../contracts.js";
 import type { ComfyUiBackend } from "../comfyui/bridge.js";
+import { MissingRequiredNodeError, comfyFailurePatch } from "../comfyui/required-node.js";
 import { submitTrackedPrompt } from "../comfyui/prompt-client.js";
 import { ComfyExecution, observePrompt } from "../comfyui/prompt-observer.js";
 import type { MediaStore, TaskStore } from "../contracts.js";
@@ -1411,7 +1412,7 @@ export class WorkflowExecutor {
                 finalResult = await runOnce();
             } catch (firstError) {
                 // OOM：先 POST /free 彻底释放模型与执行缓存，再原样重跑一次。只重试一次，避免死循环。
-                if (!isComfyOomError(firstError) || oomRetried || controller.signal.aborted) throw firstError;
+                if (firstError instanceof MissingRequiredNodeError || !isComfyOomError(firstError) || oomRetried || controller.signal.aborted) throw firstError;
                 oomRetried = true;
                 const firstMessage = firstError instanceof Error ? firstError.message : String(firstError);
                 this.tasks.addEvent(task.id, "oom_retry", { attempt: 1, error: firstMessage });
@@ -1476,9 +1477,9 @@ export class WorkflowExecutor {
                 this.tasks.addEvent(task.id, "oom_retry_exhausted", { originalError: message, fix: COMFY_OOM_FIX });
                 message = COMFY_OOM_FIX;
             }
-            if (!released) await this.releaseAfterRun(url);
+            if (!released && (oomRetried || !(error instanceof MissingRequiredNodeError))) await this.releaseAfterRun(url);
             if (readTaskState(this.tasks, task.id)?.status !== "cancelled") {
-                this.tasks.update(task.id, { status: "failed", error: message });
+                this.tasks.update(task.id, { status: "failed", error: message, ...comfyFailurePatch(error, () => this.tasks.get(task.id)?.result) });
                 this.events?.publish({ type: "task.failed", entityId: task.id, payload: { error: message } });
             }
             const failedAt = new Date().toISOString();
@@ -1634,7 +1635,7 @@ export class WorkflowExecutor {
         } catch (error) {
             const latest = readTaskState(this.tasks, parent.id);
             if (latest && latest.status !== "cancelled") {
-                this.tasks.update(parent.id, { status: "failed", error: error instanceof Error ? error.message : String(error) });
+                this.tasks.update(parent.id, { status: "failed", error: error instanceof Error ? error.message : String(error), ...comfyFailurePatch(error, () => this.tasks.get(parent.id)?.result) });
             }
         } finally {
             await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -1831,12 +1832,12 @@ export class WorkflowExecutor {
                     publishedPreviewSeq = ++previewSeq;
                     publishWorkflowLivePreview(previewTaskIds, frame);
                 },
-                submit: async () => {
-                    const body = await comfyWorkflowSwitch.submit(comfyUrl, `workflow:${workflowName}`, () =>
-                        submitTrackedPrompt({
-                            comfyUrl, workflow, clientId: task.id, signal: controller.signal, attempts: 1,
-                            requestError: error => workflowRequestError("提交 ComfyUI 工作流", `${comfyUrl}/prompt`, error),
-                        }), controller.signal);
+                submit: async connect => {
+                    const body = await submitTrackedPrompt({
+                        comfyUrl, workflow, switchKey: `workflow:${workflowName}`, clientId: task.id, signal: controller.signal, attempts: 1,
+                        beforeSend: connect,
+                        requestError: error => workflowRequestError("提交 ComfyUI 工作流", `${comfyUrl}/prompt`, error),
+                    });
                     const promptId = body.prompt_id;
                     this.tasks.addEvent(task.id, "submitted", { promptId, outputNodes });
                     return promptId;

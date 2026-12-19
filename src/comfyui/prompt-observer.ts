@@ -31,7 +31,7 @@ type Observation = Omit<PromptContext, "signal" | "comfyUrl"> & PromptCallbacks 
     settings?: Pick<SettingStore, "get">;
     stallMs?: number;
 } & (
-    | { submit: () => Promise<string>; timeoutMs: number }
+    | { submit: (connect: () => void) => Promise<string>; timeoutMs: number }
     | { submit?: never; timeoutMs?: never; initialItem?: ComfyPromptMatch["item"] }
 );
 
@@ -63,8 +63,12 @@ export async function observePrompt(options: Observation) {
         if (submit) {
             // OOM 重试/分段不能沿用上一段的取消目标。WS 必须先于 /prompt 建立。
             execution.promptId = undefined;
-            events.connect(execution.url, taskId);
-            execution.promptId = await submit();
+            let connected = false;
+            execution.promptId = await submit(() => {
+                if (connected) return;
+                connected = true;
+                events.connect(execution.url, taskId);
+            });
             if (signal.aborted) await execution.interrupt();
         }
         signal.throwIfAborted();

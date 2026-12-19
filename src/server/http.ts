@@ -1,3 +1,4 @@
+import { videoFailureCode } from "../comfyui/required-node.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { Readable } from "node:stream";
@@ -1125,7 +1126,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 status: openAIvideoStatus(task.status),
                 progress: task.progress,
                 model: task.model,
-                error: task.error ? { code: "generation_failed", message: task.error } : null,
+                error: task.error ? { code: videoFailureCode(task), message: task.error } : null,
                 seconds: typeof task.params?.seconds === "string" ? task.params.seconds : null,
                 size: typeof task.params?.size === "string" ? task.params.size : null,
                 created_at: Math.floor(new Date(task.createdAt).getTime() / 1000),

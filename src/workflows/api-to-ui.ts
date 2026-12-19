@@ -12,7 +12,7 @@
 
 export type ApiGraph = Record<string, { class_type?: string; inputs?: Record<string, unknown>; _meta?: Record<string, unknown> }>;
 
-type ObjectInfoMap = Record<string, {
+export type ObjectInfoMap = Record<string, {
     input?: { required?: Record<string, unknown>; optional?: Record<string, unknown> };
     output?: unknown[];
     output_name?: string[];
@@ -188,12 +188,37 @@ export function convertApiWorkflowToUi(api: ApiGraph, options: ConvertOptions = 
     };
 }
 
-/** 从 ComfyUI 拉一次全量 object_info；失败返回 null（转换会退回顺序猜测）。 */
-export async function loadObjectInfo(comfyUrl: string, timeoutMs = 5000): Promise<ObjectInfoMap | null> {
+/** Limit decoded bytes too: Content-Length may be compressed, absent or understated. Never use a partial catalog. */
+async function readBoundedJson(response: Response, limit: number): Promise<unknown> {
+    if (!response.body || Number(response.headers.get("content-length")) > limit) {
+        void response.body?.cancel().catch(() => {});
+        return null;
+    }
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    const parts: string[] = [];
+    let bytes = 0;
     try {
-        const response = await fetch(`${comfyUrl.replace(/\/+$/, "")}/object_info`, { signal: AbortSignal.timeout(timeoutMs) });
-        if (!response.ok) return null;
-        const body = (await response.json()) as ObjectInfoMap;
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            bytes += value.byteLength;
+            if (bytes > limit) { void reader.cancel().catch(() => {}); return null; }
+            parts.push(decoder.decode(value, { stream: true }));
+        }
+        parts.push(decoder.decode());
+        return JSON.parse(parts.join(""));
+    } finally { reader.releaseLock(); }
+}
+
+/** 从 ComfyUI 拉一次全量 object_info；失败返回 null（转换会退回顺序猜测）。 */
+export async function loadObjectInfo(comfyUrl: string, timeoutMs = 5000, signal?: AbortSignal, maxBytes?: number): Promise<ObjectInfoMap | null> {
+    try {
+        const timeout = AbortSignal.timeout(timeoutMs);
+        const response = await fetch(`${comfyUrl.replace(/\/+$/, "")}/object_info`, {
+            signal: signal ? AbortSignal.any([signal, timeout]) : timeout, ...(signal ? { redirect: "error" as const } : {}),
+        });
+        if (!response.ok) { await response.body?.cancel().catch(() => {}); return null; }
+        const body = (maxBytes === undefined ? await response.json() : await readBoundedJson(response, maxBytes)) as ObjectInfoMap | null;
         return body && typeof body === "object" ? body : null;
     } catch {
         return null;
