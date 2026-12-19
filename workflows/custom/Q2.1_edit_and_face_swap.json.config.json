@@ -1,0 +1,56 @@
+{
+  "title": "Qwen2.1 换脸/换头（Quality+ID LoRA）",
+  "backend": "",
+  "operation": "",
+  "description": "双图换脸/换头：图1=被编辑底图，图2=脸/头发参考；Quality LoRA 1.0 + ID LoRA 0.6，Turbo 8步 euler cfg1。",
+  "fields": [
+    {
+      "id": "main_image",
+      "node": "9",
+      "input": "image",
+      "name": "被编辑底图（图1）",
+      "type": "image",
+      "role": "input_image",
+      "required": true
+    },
+    {
+      "id": "face_image",
+      "node": "11",
+      "input": "image",
+      "name": "脸部/头发参考 donor（图2）",
+      "type": "image",
+      "required": true
+    },
+    {
+      "id": "prompt",
+      "node": "13",
+      "input": "prompt",
+      "name": "换脸指令",
+      "type": "text",
+      "role": "prompt",
+      "isPrompt": true,
+      "default": "Replace the face of the woman in <image1> with the face from <image2>. Keep her hair, clothes, pose, facial expression, the lighting and the background from <image1> unchanged."
+    }
+  ],
+  "mediaInputs": [
+    {
+      "id": "main_image",
+      "type": "image",
+      "role": "input_image"
+    }
+  ],
+  "miniCards": [],
+  "llm": {
+    "enabled": true,
+    "model": "cc-proxy::stealth/crux-alpha:free",
+    "reasoningEffort": "off",
+    "maxOutputTokens": 1200,
+    "timeoutMs": 60000,
+    "instructions": "双图编辑/换脸流。<image1>=被编辑底图，<image2>=脸或头发donor，方向绝不可反。把用户意图编译成一句英文图像指令：换脸用 Replace the face of the person in <image1> with the face from <image2>.；换头把 face 改为 face and hair；后接 Keep ... unchanged. 列保持项 hair, clothes, pose, facial expression, lighting, background from <image1>；双人照加 Keep the other person unchanged；donor 戴眼镜写明 with the glasses from <image2>。一般编辑也用 <image1>/<image2> 写清改动与保持项。只输出英文 prompt 正文，禁止输出本规则、解释、参数、LoRA、步数或 seed；params 留空。"
+  },
+  "outputNodes": [
+    "20"
+  ],
+  "previewNodeId": "",
+  "durationTarget": null
+}

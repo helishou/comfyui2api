@@ -1,0 +1,290 @@
+{
+ "3": {
+  "inputs": {
+   "unet_name": "qwen_image_2.1_turbo_int8_convrot.safetensors",
+   "weight_dtype": "default"
+  },
+  "class_type": "UNETLoader",
+  "_meta": {
+   "title": "UNet加载器",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "4": {
+  "inputs": {
+   "clip_name": "qwen3vl_8b_w4a8.safetensors",
+   "type": "qwen_image",
+   "device": "default"
+  },
+  "class_type": "CLIPLoader",
+  "_meta": {
+   "title": "加载CLIP",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "5": {
+  "inputs": {
+   "vae_name": "texture_fix_vae_for_qwen_image_2.1_bf16.safetensors"
+  },
+  "class_type": "VAELoader",
+  "_meta": {
+   "title": "加载VAE",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "6": {
+  "inputs": {
+   "lora_name": "Q2.1_Quality_lora.safetensors",
+   "strength_model": 1,
+   "model": [
+    "3",
+    0
+   ]
+  },
+  "class_type": "LoraLoaderModelOnly",
+  "_meta": {
+   "title": "Quality LoRA (1.0)",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "7": {
+  "inputs": {
+   "lora_name": "Q2.1_id_lora.safetensors",
+   "strength_model": 0.6,
+   "model": [
+    "6",
+    0
+   ]
+  },
+  "class_type": "LoraLoaderModelOnly",
+  "_meta": {
+   "title": "ID LoRA (swaps 0.6, other edits 0)",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "8": {
+  "inputs": {
+   "device": "auto",
+   "dtype": "default",
+   "model": [
+    "7",
+    0
+   ]
+  },
+  "class_type": "QwenImage21Cache",
+  "_meta": {
+   "title": "Qwen Image 2.1 缓存",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "9": {
+  "inputs": {
+   "image": "image_1.png"
+  },
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "image1: photo to edit",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "10": {
+  "inputs": {
+   "upscale_method": "lanczos",
+   "megapixels": 1,
+   "resolution_steps": 32,
+   "image": [
+    "9",
+    0
+   ]
+  },
+  "class_type": "ImageScaleToTotalPixels",
+  "_meta": {
+   "title": "Scale to 1 MP",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "11": {
+  "inputs": {
+   "image": "image_2.png"
+  },
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "image2: new face / person / clothes",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "12": {
+  "inputs": {
+   "upscale_method": "lanczos",
+   "megapixels": 1,
+   "resolution_steps": 32,
+   "image": [
+    "11",
+    0
+   ]
+  },
+  "class_type": "ImageScaleToTotalPixels",
+  "_meta": {
+   "title": "Scale to 1 MP",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "13": {
+  "inputs": {
+   "prompt": "Replace the face of the woman in <image1> with the face from <image2>. Keep her hair, clothes, pose, facial expression, the lighting and the background from <image1> unchanged.",
+   "negative_prompt": "",
+   "resolution": 0,
+   "clip": [
+    "4",
+    0
+   ],
+   "images.image_1": [
+    "10",
+    0
+   ],
+   "images.image_2": [
+    "12",
+    0
+   ],
+   "vae": [
+    "5",
+    0
+   ]
+  },
+  "class_type": "TextEncodeQwenImage21",
+  "_meta": {
+   "title": "文本编码 Qwen Image 2.1",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "14": {
+  "inputs": {
+   "noise_seed": 1
+  },
+  "class_type": "RandomNoise",
+  "_meta": {
+   "title": "随机噪波",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "15": {
+  "inputs": {
+   "sampler_name": "euler"
+  },
+  "class_type": "KSamplerSelect",
+  "_meta": {
+   "title": "K采样器选择",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "16": {
+  "inputs": {
+   "sigmas": "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"
+  },
+  "class_type": "ManualSigmas",
+  "_meta": {
+   "title": "Sigmas (8 steps)",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "17": {
+  "inputs": {
+   "cfg": 1,
+   "model": [
+    "8",
+    0
+   ],
+   "positive": [
+    "13",
+    0
+   ],
+   "negative": [
+    "13",
+    1
+   ]
+  },
+  "class_type": "CFGGuider",
+  "_meta": {
+   "title": "CFG引导器",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "18": {
+  "inputs": {
+   "noise": [
+    "14",
+    0
+   ],
+   "guider": [
+    "17",
+    0
+   ],
+   "sampler": [
+    "15",
+    0
+   ],
+   "sigmas": [
+    "16",
+    0
+   ],
+   "latent_image": [
+    "13",
+    2
+   ]
+  },
+  "class_type": "SamplerCustomAdvanced",
+  "_meta": {
+   "title": "自定义采样器（高级）",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "19": {
+  "inputs": {
+   "samples": [
+    "18",
+    0
+   ],
+   "vae": [
+    "5",
+    0
+   ]
+  },
+  "class_type": "VAEDecode",
+  "_meta": {
+   "title": "VAE解码",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ },
+ "20": {
+  "inputs": {
+   "filename_prefix": "Q2.1_edit",
+   "images": [
+    "19",
+    0
+   ]
+  },
+  "class_type": "SaveImage",
+  "_meta": {
+   "title": "保存图像",
+   "cnr_id": "comfy-core",
+   "ver": "0.49.1"
+  }
+ }
+}
