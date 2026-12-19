@@ -67,12 +67,16 @@ export function formatComfyPromptErrorDetails(details: string): string {
     try {
         const parsed = JSON.parse(details) as Record<string, unknown>;
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            if (parsed.node_errors !== undefined) return formatComfyNodeErrors(parsed.node_errors);
+            if (parsed.node_errors && Object.keys(parsed.node_errors).length) return formatComfyNodeErrors(parsed.node_errors);
             const error = parsed.error;
             if (error && typeof error === "object") {
+                const failure = error as { type?: string; extra_info?: { class_type?: string; node_id?: string } };
+                if (failure.type === "missing_node_type" && failure.extra_info?.class_type)
+                    return `Prompt outputs failed validation: 缺少 ComfyUI 节点 ${failure.extra_info.class_type} (${failure.extra_info.node_id || "unknown"})`;
                 const message = String((error as Record<string, unknown>).message ?? "");
                 if (message) return message;
             }
+            if (parsed.node_errors !== undefined) return formatComfyNodeErrors(parsed.node_errors);
         }
     } catch { /* 非 JSON 原文，照原样回传 */ }
     return details;
@@ -188,7 +192,38 @@ export async function submitComfyPrompt(options: SubmitOptions): Promise<ComfyPr
     return submit(options, options.signal);
 }
 
+// Both saved workflows and dynamically expanded H3 graphs reach this boundary.
+// Keep the authored graph intact for contract checks and V15 installations.
+export async function resolveExpandedH3Nodes({ workflow, comfyUrl, signal }: Pick<SubmitOptions, "workflow" | "comfyUrl" | "signal">) {
+    const graph = workflow as Record<string, { class_type: string; inputs: Record<string, unknown> }>;
+    if (graph?.nf_start?.class_type !== "NanFengH3ReleaseAtStartV15") return workflow;
+    const schema = async (name: string) => {
+        const response = await fetch(`${comfyUrl}/object_info/${encodeURIComponent(name)}`, { signal });
+        if (!response.ok) throw new Error(`ComfyUI object_info/${name}: HTTP ${response.status}`);
+        return (await response.json() as Record<string, { input: { required?: Record<string, unknown> } }>)[name];
+    };
+    if (await schema(graph.nf_start.class_type)) return workflow;
+    const updated = { ...graph };
+    const names = new Set(Object.values(graph).map(n => n.class_type).filter(name => /^(NanFeng|MiniMaxH3).*V15/.test(name)));
+    await Promise.all([...names].map(async old => {
+        const name = old.replace("V15", "V17");
+        const info = await schema(name);
+        if (!info) throw new Error(`ComfyUI 未提供展开流所需节点 ${name}（原节点 ${old}）`);
+        for (const [id, node] of Object.entries(graph)) {
+            if (node.class_type !== old) continue;
+            const inputs = { ...node.inputs };
+            if (/^NanFengH3Release/.test(name)) delete inputs.keep_loader_cache;
+            for (const key of Object.keys(info.input.required ?? {})) {
+                if (!(key in inputs)) throw new Error(`ComfyUI ${name} (${id}) 缺少参数 ${key}`);
+            }
+            updated[id] = { ...node, class_type: name, inputs };
+        }
+    }));
+    return updated;
+}
+
 async function submit(options: SubmitOptions, receiptSignal: AbortSignal, requestError?: (error: unknown) => Error) {
+    const workflow = await resolveExpandedH3Nodes(options);
     const attempts = Math.max(1, options.attempts ?? 12);
     const delayMs = Math.max(0, options.delayMs ?? 2500);
     for (let attempt = 1; ; attempt += 1) {
@@ -196,7 +231,7 @@ async function submit(options: SubmitOptions, receiptSignal: AbortSignal, reques
         try {
             const response = await fetch(`${options.comfyUrl}/prompt`, {
                 method: "POST", headers: { "content-type": "application/json" },
-                body: JSON.stringify({ prompt: options.workflow, client_id: options.clientId }), signal: receiptSignal,
+                body: JSON.stringify({ prompt: workflow, client_id: options.clientId }), signal: receiptSignal,
             }).catch(error => { throw requestError ? requestError(error) : error; });
             return await readPromptSubmission(response);
         } catch (error) {
