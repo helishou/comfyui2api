@@ -106,6 +106,8 @@ function serveWeb(res: http.ServerResponse, pathname: string): boolean {
 export type EngineServerOptions = {
     /** 非空时要求 `Authorization: Bearer <token>`（/health 除外）。 */
     token?: string;
+    /** Allow the built-in, directly loopback-bound CLI to control its own engines without a token. */
+    allowLocalEngineControl?: boolean;
     host?: string;
     port?: number;
     /** 同步接口等待执行完成的上限；超时返回 504 + task_id，任务继续跑。 */
@@ -698,6 +700,22 @@ async function waitForImageOrAudioTask(engine: Engine, taskId: string, timeoutMs
     throw new HttpError(504, "等待执行结果超时；任务仍在运行，可用 task_id 轮询", { task_id: taskId });
 }
 
+const isLoopbackAddress = (address: string | undefined) => address === "127.0.0.1" || address === "::1";
+
+function directLocalRequest(req: http.IncomingMessage, server: http.Server) {
+    const listener = server.address();
+    if (!listener || typeof listener === "string" || !isLoopbackAddress(listener.address)
+        || !isLoopbackAddress(req.socket.remoteAddress) || !isLoopbackAddress(req.socket.localAddress)) return false;
+    if (Object.keys(req.headers).some(name => name === "forwarded" || name.startsWith("x-forwarded-")
+        || name === "x-real-ip" || name === "via")) return false;
+    const host = req.headers.host;
+    if (!host || !["127.0.0.1", "localhost", "[::1]"].some(name =>
+        host === name + ":" + listener.port || (listener.port === 80 && host === name))) return false;
+    const origin = req.headers.origin;
+    const site = req.headers["sec-fetch-site"];
+    return (origin === undefined || origin === "http://" + host) && (site === undefined || site === "same-origin");
+}
+
 export function createEngineServer(engine: Engine, options: EngineServerOptions = {}) {
     const localEngines = localEngineApi(engine);
     const onDemand = process.env.COMFYUI2API_LAUNCH_ON_DEMAND === "1";
@@ -783,20 +801,26 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         };
         // /v1/* 请求里的 styleRecipeId 要按当前 engine 的设置查配方，先绑一次。
         bindStyleRecipeStore(engine.settings);
-        if (path === "/api/local-engines" || path.startsWith("/api/local-engines/")) {
-            // Process control is opt-in via server-side executables and requires explicit Bearer auth.
-            if (!options.token) throw new HttpError(403, "请先为 comfyui2api 配置控制台令牌，再使用启动入口", { code: "local_engine_server_token_missing" });
-            const header = String(req.headers.authorization ?? "");
-            if (!header.toLowerCase().startsWith("bearer ") || header.slice(7).trim() !== options.token) throw new HttpError(401, "启动入口需要控制台令牌");
-            const result = await localEngines(method, path, readJsonBody);
-            return send(res, result.status, result.body);
-        }
         const auth = String(req.headers.authorization ?? "");
         const bearer = !!options.token && /^bearer /i.test(auth) && auth.slice(7).trim() === options.token;
+        const localAccess = !options.token && options.allowLocalEngineControl === true && directLocalRequest(req, server);
+        if (path === "/api/local-engines" || path.startsWith("/api/local-engines/")) {
+            if (options.token && !bearer) throw new HttpError(401, "启动入口需要控制台令牌");
+            if (!options.token && !localAccess) throw new HttpError(403, "请从本机回环地址直连控制台，或由部署者配置控制台令牌", { code: "local_engine_server_token_missing" });
+            if (!bearer && method !== "GET" && req.headers["x-comfyui2api-local-engine"] !== "1") {
+                throw new HttpError(403, "请从本机控制台操作引擎", { code: "local_engine_control_header_required" });
+            }
+            const result = await localEngines(method, path, readJsonBody);
+            res.setHeader("Cache-Control", "no-store");
+            return send(res, result.status, result.body);
+        }
+        const consoleRequest = req.headers["x-comfyui2api-local-engine"] === "1";
+        const nativeRequest = req.headers.origin === undefined && req.headers["sec-fetch-site"] === undefined;
+        const canStart = bearer || (localAccess && (consoleRequest || nativeRequest));
         const prepareComfy = async () => {
             const target = engine.bridge.getUrl();
             releases.push(localEngines.beginUse("comfyui", target));
-            if (onDemand) await localEngines.ensureReady("comfyui", target, bearer);
+            if (onDemand) await localEngines.ensureReady("comfyui", target, canStart);
             return target;
         };
         const apiResult = await handleControlApi(engine, method, path, url, readJsonBody, prepareComfy);
@@ -1100,7 +1124,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 if (isMocked(engine)) throw new HttpError(409, "调试模式不提交真实 Tela 任务", { code: "mock_mode_enabled" });
                 const target = engine.tela.serviceUrl();
                 releases.push(localEngines.beginUse("tela", target));
-                if (onDemand) await localEngines.ensureReady("tela", target, bearer);
+                if (onDemand) await localEngines.ensureReady("tela", target, canStart);
                 const task = engine.tela.run(input, model, preset?.checkpoint);
                 return send(res, 200, { id: task.id, object: "video", status: "queued", model,
                     seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });

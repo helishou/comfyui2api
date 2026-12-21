@@ -41,9 +41,13 @@ export function LocalEngineQuickControls({ revision, onOpenTokenSettings }: { re
     }, [refresh, revision]);
     const transitioning = rows.some(row => row.phase === "starting" || row.phase === "stopping");
     useEffect(() => {
-        if (!open && !transitioning) return;
-        const timer = setInterval(() => void refresh(), 2500);
-        return () => clearInterval(timer);
+        const updateVisible = () => { if (!document.hidden) void refresh(); };
+        const timer = setInterval(updateVisible, open || transitioning ? 2500 : 10_000);
+        document.addEventListener("visibilitychange", updateVisible);
+        return () => {
+            clearInterval(timer);
+            document.removeEventListener("visibilitychange", updateVisible);
+        };
     }, [open, refresh, transitioning]);
 
     async function change(driver: LocalEngineName, instanceId?: string) {
@@ -81,7 +85,7 @@ export function LocalEngineQuickControls({ revision, onOpenTokenSettings }: { re
                     <Typography.Text><Badge status={badge} text={label} /></Typography.Text>
                     {row?.url ? <Typography.Text type="secondary" className="engine-quick-address">{row.url}</Typography.Text> : null}
                     {description ? <Alert type={row?.error ? "error" : "info"} message={description} showIcon /> : null}
-                    {issue === "server-token" && <Alert type="warning" message="服务端未配置控制台令牌，请在启动服务时配置后重启。" showIcon />}
+                    {issue === "server-token" && <Alert type="warning" message="请通过 127.0.0.1 直连本机控制台。远程访问需要服务端令牌。" showIcon />}
                     {(issue === "browser-token" || issue === "wrong-token") &&
                         <Button size="small" onClick={() => { setOpen(undefined); onOpenTokenSettings(); }}>打开接口设置</Button>}
                     {issue === "unavailable" && <Alert type="warning" message="无法读取引擎状态" showIcon />}

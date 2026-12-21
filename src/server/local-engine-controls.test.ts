@@ -47,7 +47,7 @@ server.listen(port,"127.0.0.1");
 setTimeout(()=>process.exit(0),30_000).unref();
 `;
 
-async function setup(t: import("node:test").TestContext, onDemand = false) {
+async function setup(t: import("node:test").TestContext, onDemand = false, passwordless = false) {
     const root=await fs.mkdtemp(path.join(os.tmpdir(),"local-engine-controls-"));
     const comfy=await freeAddress(), tela=await freeAddress();
     const exe=path.join(root,process.platform==="win32"?"tela.exe":"tela");
@@ -57,9 +57,9 @@ async function setup(t: import("node:test").TestContext, onDemand = false) {
         COMFYUI2API_LAUNCH_TELA_EXE:exe,COMFYUI2API_LAUNCH_COMFYUI_ROOT:root,COMFYUI2API_LAUNCH_COMFYUI_EXE:process.execPath};
     const prev=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]])); Object.assign(process.env,env);
     const engine=createEngine({dirs:{dataDir:root},comfyUrl:comfy,tela:{url:tela}});
-    const server=createEngineServer(engine,{token:"secret"});const url=await listen(server);
-    const call=(route:string, data?:unknown, auth="Bearer secret")=>fetch(url+route, {method:data===undefined?"GET":"POST",
-        headers:{authorization:auth,"content-type":"application/json"}, ...(data===undefined?{}:{body:JSON.stringify(data)})});
+    const server=createEngineServer(engine,passwordless ? {allowLocalEngineControl:true} : {token:"secret"});const url=await listen(server);
+    const call=(route:string, data?:unknown, auth=passwordless?"":"Bearer secret", overrides: Record<string,string>={})=>fetch(url+route, {method:data===undefined?"GET":"POST",
+        headers:{authorization:auth,"content-type":"application/json",...(passwordless?{"x-comfyui2api-local-engine":"1"}:{}),...overrides}, ...(data===undefined?{}:{body:JSON.stringify(data)})});
     const local=(driver:string, action:string, input:unknown={})=>call("/api/local-engines/"+driver+"/"+action,input);
     const read=(file:string)=>fs.readFile(path.join(root,file),"utf8").catch(()=>"");
     const status=async(driver:string)=>(await (await call("/api/local-engines")).json()).data.find((row: {driver:string})=>row.driver===driver);
@@ -74,7 +74,7 @@ async function setup(t: import("node:test").TestContext, onDemand = false) {
     });
     await fs.mkdir(path.join(root,"workflows"),{recursive:true});
     await fs.writeFile(path.join(root,"workflows","pipe.json"),'{"1":{"class_type":"SaveImage","inputs":{"filename_prefix":"x"}}}');
-    return {engine,call,local,read,status,flag,clear,comfy,tela};
+    return {engine,call,local,read,status,flag,clear,comfy,tela,url};
 }
 
 test("only exact managed child may stop; browser token and request shape unchanged",async t=>{
@@ -177,4 +177,46 @@ test("cancelling a managed launch during preflight does not spawn any process",a
     }
     await waitFor(async()=>(await status("comfyui")).phase==="offline");
     assert.equal(await read("comfyui.pid"),"");
+});
+
+test("loopback console works without a token and starts only its own configured engines", async t => {
+    const {call, local, status, flag, read, url} = await setup(t, true, true);
+    const external = http.createServer((_req,res)=>res.end(JSON.stringify({ok:true,ready:true,jobs_queued:0,jobs_in_progress:0})));
+    const externalUrl = await listen(external);
+    t.after(()=>close(external));
+    const name = "/api/local-engines";
+    const start = name + "/comfyui/start";
+    assert.equal((await fetch(url + name)).status, 200);
+    assert.equal((await fetch(url + start, {method:"POST"})).status, 403);
+    for (const headers of [{origin:externalUrl}, {"sec-fetch-site":"same-site"}, {"x-forwarded-for":"127.0.0.1"}] as Record<string,string>[]) {
+        assert.equal((await call(start, {}, "", headers)).status, 403);
+    }
+    const wrongHost = await new Promise<number | undefined>((resolve, reject) => {
+        const req = http.request(url + start, {method:"POST", headers:{host:"other.example","x-comfyui2api-local-engine":"1"}},
+            res=>{res.resume(); resolve(res.statusCode);});
+        req.on("error",reject).end();
+    });
+    assert.equal(wrongHost,403);
+    assert.equal(await read("comfyui.pid"), "");
+    const preflight = await fetch(url+start,{method:"OPTIONS", headers:{origin:externalUrl,"access-control-request-headers":"x-comfyui2api-local-engine"}});
+    assert.equal(preflight.headers.get("access-control-allow-origin"), null);
+    await flag("comfyui.ready");
+    assert.equal((await call(start, {}, "", {origin:url,"sec-fetch-site":"same-origin"})).status, 200);
+    const row = await waitFor(async()=>{const x=await status("comfyui");return x?.phase==="online"&&x});
+    assert.equal(row.canStop,true);
+    assert.equal((await local("comfyui","stop",{instanceId:row.instanceId})).status,200);
+    await waitFor(async()=>(await status("comfyui")).phase==="offline");
+    assert.equal((await call("/v1/videos",{model:"pipe.json",prompt:"fixture"})).status,202);
+    await waitFor(async()=>Boolean(await read("comfyui.submit")));
+});
+
+test("wildcard listener cannot enable passwordless controls even from a local client", async t=>{
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),"local-engine-no-wildcard-"));
+    const engine=createEngine({dirs:{dataDir:root}});
+    const server=createEngineServer(engine,{allowLocalEngineControl:true});
+    t.after(async()=>{await close(server);engine.close();await fs.rm(root,{recursive:true,force:true});});
+    await new Promise<void>(done=>server.listen(0,"0.0.0.0",done));
+    const port=(server.address() as {port:number}).port;
+    const result=await fetch("http://127.0.0.1:"+port+"/api/local-engines");
+    assert.equal(result.status,403);
 });

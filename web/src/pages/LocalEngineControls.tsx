@@ -76,7 +76,7 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
 
 const drivers: LocalEngineName[] = ["comfyui", "tela"];
 const accessMessages: Record<AccessIssue, string> = {
-    "server-token": "服务端没有收到控制台令牌。请在启动 comfyui2api 的环境中配置 COMFYUI2API_TOKEN，并重新启动服务；只在浏览器填写无法解锁。",
+    "server-token": "请通过 127.0.0.1 直连本机控制台。远程访问需要部署者配置服务端令牌。",
     "browser-token": "服务端已启用鉴权。请在接口设置中填入该服务使用的控制台令牌，然后保存并重连。",
     "wrong-token": "浏览器保存的令牌未通过验证。请核对当前服务地址和令牌，再保存并重连。",
     unavailable: "读取启动状态失败。请检查 comfyui2api 服务及代理是否可达，再刷新状态。",
@@ -86,7 +86,7 @@ function SetupGuide({ driver }: { driver: LocalEngineName }) {
     return <details>
         <summary>{labels[driver]} 服务端配置说明</summary>
         {driver === "comfyui" ? <p>COMFYUI2API_LAUNCH_COMFYUI_EXE 填已安装的 Python 可执行文件绝对路径；COMFYUI2API_LAUNCH_COMFYUI_ROOT 填直接包含 main.py 的目录。选择同机回环 HTTP 实例地址。</p>
-            : <p>COMFYUI2API_LAUNCH_TELA_EXE 填已安装的 Tela 可执行文件绝对路径；COMFYUI2API_TELA_URL 填同机回环 HTTP 地址（可带 /v1），端口要与计划启动的服务一致。</p>}
+            : <p>COMFYUI2API_LAUNCH_TELA_EXE 填已安装的 Tela 可执行文件绝对路径；默认地址为 http://127.0.0.1:8765；若使用其他端口，在 COMFYUI2API_TELA_URL 填实际的同机 HTTP 地址。</p>}
         <p>Windows 只支持直接启动 .exe。用户环境变量改动不会回写已打开的终端：请退出旧启动器，从开始菜单新开 PowerShell，按原方式重启。若由画布 dev:local 托管，还需重启其父启动器。</p>
     </details>;
 }

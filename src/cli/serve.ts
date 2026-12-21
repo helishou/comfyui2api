@@ -14,7 +14,7 @@ const USAGE = `用法：
   --media-dir <path>    媒体目录（默认 <data-dir>/runtime-media）
   --token <value>       Bearer 鉴权令牌（环境变量 COMFYUI2API_TOKEN）
   COMFYUI2API_LAUNCH_ON_DEMAND=1   真实生成请求按需启动已配置本机引擎（默认关闭）
-  COMFYUI2API_TELA_URL   可选 Tela 服务地址（启用 tela-h3 模型）
+  COMFYUI2API_TELA_URL   Tela 服务地址（配置启动路径时默认 http://127.0.0.1:8765）
   --sync-timeout <sec>  同步接口等待上限（默认 600）`;
 
 function flag(name: string) {
@@ -37,17 +37,20 @@ function main() {
 
     // 执行器遇到 /media/<storageKey> 会回来拉，所以要把自己的回环地址告诉它
     const loopback = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
-    const telaUrl = process.env.COMFYUI2API_TELA_URL?.trim();
+    const telaUrl = process.env.COMFYUI2API_TELA_URL?.trim()
+        || (process.env.COMFYUI2API_LAUNCH_TELA_EXE?.trim() ? "http://127.0.0.1:8765" : undefined);
     const tela = telaUrl ? { url: telaUrl, model: process.env.COMFYUI2API_TELA_MODEL?.trim(), key: process.env.COMFYUI2API_TELA_API_KEY } : undefined;
     const engine = createEngine({ dirs: { dataDir, mediaDir }, comfyUrl, mediaBaseUrl: `http://${loopback}:${port}`, tela });
-    const server = createEngineServer(engine, { token: token || undefined, syncTimeoutMs });
+    const localOnly = host === "127.0.0.1" || host === "::1" || host === "localhost";
+    const server = createEngineServer(engine, { token: token || undefined, syncTimeoutMs, allowLocalEngineControl: localOnly });
     server.listen(port, host, () => {
         console.log(`comfyui2api 已启动：http://${host}:${port}`);
         console.log(`  数据目录 ${engine.dirs.dataDir}`);
         console.log(`  媒体目录 ${engine.dirs.mediaDir}`);
         console.log(`  ComfyUI  ${engine.bridge.getUrl()}`);
         console.log(token ? "  本机引擎启动：服务端令牌已配置；在「实例」检查各引擎启动条件。"
-            : "  ⚠ 本机引擎启动已锁定：本进程未取得 COMFYUI2API_TOKEN 或 --token。只在浏览器填写无效；请勿将未鉴权服务暴露到回环以外。");
+            : localOnly ? "  本机引擎启动：回环直连免令牌；在「实例」检查各引擎启动条件。"
+            : "  ⚠ 本机引擎启动已锁定：非本机监听必须配置服务端令牌。");
         // 进程重启后遗留的 running/queued 任务没有活跃执行循环跟踪：启动后异步核对一次，
         // 能按 clientId 接回的接回，ComfyUI 在线但已消失的收敛成 failed 供用户重跑。
         // 保留期：默认 0 = 不清理，只有用户设了天数才会删；启动跑一次，之后每 6 小时一次。

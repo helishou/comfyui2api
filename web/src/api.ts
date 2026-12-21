@@ -27,6 +27,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
         headers: {
             ...(init.body ? { "content-type": "application/json" } : {}),
             ...(token ? { authorization: `Bearer ${token}` } : {}),
+            "x-comfyui2api-local-engine": "1",
             ...(init.headers ?? {}),
         },
     });

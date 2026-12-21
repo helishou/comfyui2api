@@ -16,6 +16,8 @@ type Destination = { base: string; port: number };
 type State = { port?: number; base?: string; instanceId?: string; child?: ChildProcess; pending?: Promise<void>;
     startedAt?: number; error?: string; uses: number; stopping?: boolean; stopLock?: boolean; seenOnline?: boolean; cancelled?: boolean; stoppingSince?: number };
 const engineSlots = new WeakMap<Engine, Record<Driver, State>>();
+// This documented server address is a read-only discovery hint, never a launch or dispatch target.
+const defaultTelaBase = "http://127.0.0.1:8765";
 const defaults: Profile = { device: null, vram: "auto", idleUnload: null };
 
 export class LaunchError extends Error {
@@ -44,14 +46,23 @@ function targetOf(raw: string | undefined, driver: Driver) {
     } catch { return null; }
 }
 
-async function probe(base: string, driver: Driver, signal?: AbortSignal): Promise<"online" | "starting" | null> {
+const queueCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+async function probe(base: string, driver: Driver, opts: { signal?: AbortSignal; discovering?: boolean } = {}): Promise<"online" | "starting" | "stopping" | null> {
+    const { signal, discovering } = opts;
     try {
         const response = await fetch(base + (driver === "tela" ? "/health" : "/system_stats"), {
             signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(900)]) : AbortSignal.timeout(900), redirect: "error",
         });
         if (!response.ok) { await response.body?.cancel(); return null; }
         const body = await response.json();
-        if (driver === "tela") return body?.ok === true && typeof body?.ready === "boolean" ? body.ready ? "online" : "starting" : null;
+        if (driver === "tela") {
+            if (body?.ok !== true || typeof body.ready !== "boolean") return null;
+            // At an implicit address, generic JSON liveness isn't enough. Confirm
+            // the Tela /health job fields; explicitly configured older adapters can omit them.
+            if (discovering && !(queueCount(body.jobs_queued) && queueCount(body.jobs_in_progress))) return null;
+            return body.ready ? "online" : body.status === "draining" ? "stopping" : "starting";
+        }
         return body?.system && Array.isArray(body.devices) ? "online" : null;
     } catch { return null; }
 }
@@ -70,7 +81,7 @@ async function idleQueue(destination: Destination, driver: Driver): Promise<bool
         }
         const queued = body?.jobs_queued, running = body?.jobs_in_progress;
         return body?.ok === true && typeof body?.ready === "boolean"
-            && Number.isSafeInteger(queued) && queued >= 0 && Number.isSafeInteger(running) && running >= 0
+            && queueCount(queued) && queueCount(running)
             ? queued === 0 && running === 0 : null;
     } catch { return null; }
 }
@@ -179,7 +190,11 @@ export function localEngineApi(engine: Engine, env = process.env) {
     async function status(driver: Driver) {
         const slot = slots[driver];
         const { destination, reason } = await config(driver);
-        const actual = destination ? await probe(destination.base, driver) : null;
+        // An absent adapter permits discovery of Tela's default listener. An explicit
+        // remote/non-launchable adapter never falls back to an unrelated local service.
+        const discovering = driver === "tela" && !engine.tela;
+        const probeBase = discovering ? defaultTelaBase : destination?.base;
+        const actual = probeBase ? await probe(probeBase, driver, { discovering }) : null;
         const same = destination?.base === slot.base;
         const owns = same && !!(slot.child || slot.pending);
         const instanceId = slot.instanceId;
@@ -188,9 +203,9 @@ export function localEngineApi(engine: Engine, env = process.env) {
             : actual ?? (owns ? slot.seenOnline ? "unreachable" : "starting" : reason ? "disabled" : same && slot.error ? "failed" : "offline");
         let blocked: Parameters<typeof unavailableStop>[0] | undefined;
         if (!same && (slot.child || slot.pending)) blocked = "identity";
-        else if (!owns && (phase === "online" || phase === "starting")) blocked = "external";
+        else if (!owns && actual) blocked = "external";
         else if (owns) {
-            blocked = slot.stopping ? "stopping" : slot.stopLock ? "checking" : stopProblem(driver);
+            blocked = phase === "stopping" ? "stopping" : slot.stopLock ? "checking" : stopProblem(driver);
             if (!blocked && slot.child && destination) {
                 const idle = await idleQueue(destination, driver);
                 if (idle !== true) blocked = idle === false ? "busy" : "unknown";
@@ -202,10 +217,13 @@ export function localEngineApi(engine: Engine, env = process.env) {
         const managed = owns && (slot.child || slot.pending) !== undefined && slot.instanceId === instanceId
             && destination?.base === target(driver)?.base;
         const slowExit = phase === "stopping" && slot.stoppingSince !== undefined && Date.now() - slot.stoppingSince >= 10_000;
-        return { driver, phase, configured: !reason, reason, notice, error: phase === "failed" ? slot.error : undefined,
+        const launchReason = discovering && actual
+            ? "默认端口已检测到外部 Tela。若要提交生成任务，请为服务端设置 COMFYUI2API_TELA_URL；当前进程由原启动器管理。"
+            : reason;
+        return { driver, phase, configured: !reason, reason: launchReason, notice, error: phase === "failed" ? slot.error : undefined,
             managed, instanceId: managed ? slot.instanceId : undefined, canStop: managed && !blocked,
             stopReason: slowExit ? "进程还未退出，未强制结束；请检查引擎或原启动器。" : blocked ? unavailableStop(blocked) : undefined,
-            url: destination?.base, profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram } : { device: profile.device, idleUnload: profile.idleUnload } };
+            url: probeBase, profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram } : { device: profile.device, idleUnload: profile.idleUnload } };
     }
     function checkTarget(driver: Driver, expected: Destination) {
         if (target(driver)?.base !== expected.base) throw new LaunchError(409, "引擎地址已变更，本次未提交，请重试", "local_engine_target_changed");
@@ -232,7 +250,7 @@ export function localEngineApi(engine: Engine, env = process.env) {
         const launching = Promise.resolve().then(async () => {
             const { command, reason } = await config(driver, destination);
             if (!command) throw new LaunchError(409, reason ?? "引擎未配置", "local_engine_not_configured");
-            if (await probe(destination.base, driver, signal)) return;
+            if (await probe(destination.base, driver, { signal })) return;
             // The launcher binds v4; localhost clients may prefer ::1. Neither may have a foreign listener.
             if (await occupied(destination.port) || (new URL(destination.base).hostname === "localhost" && await occupied(destination.port, "::1"))) throw new LaunchError(409, "端口已被占用，未重复启动");
             const logDir = path.join(engine.dirs.dataDir, "engine-logs");
@@ -329,15 +347,15 @@ export function localEngineApi(engine: Engine, env = process.env) {
     const flights = new Map<string, Promise<void>>();
     const timeout = Number(env.COMFYUI2API_LAUNCH_TIMEOUT_MS);
     const timeoutMs = Number.isSafeInteger(timeout) && timeout >= 100 && timeout <= 600_000 ? timeout : 120_000;
-    async function ensureReady(driver: Driver, url: string, bearer: boolean) {
+    async function ensureReady(driver: Driver, url: string, canStart: boolean) {
         const destination = targetOf(url, driver);
         if (!destination) return; // Remote and non-launchable endpoints retain normal execution.
         checkTarget(driver, destination);
-        // A query token or an unsecured server can use an already-ready upstream, but
-        // cannot initiate or grant startup, even by joining an unrelated authorized request.
-        if (!bearer) {
+        // A caller without launch authority can use an already-ready upstream, but
+        // cannot initiate startup or join an unrelated authorized launch.
+        if (!canStart) {
             if (await probe(destination.base, driver) === "online") { checkTarget(driver, destination); return; }
-            throw new LaunchError(403, "按需启动需要服务端令牌和 Authorization: Bearer 请求头", "local_engine_start_unauthorized");
+            throw new LaunchError(403, "按需启动需要经授权的本机连接或 Authorization: Bearer 请求头", "local_engine_start_unauthorized");
         }
         const key = driver + ":" + destination.base;
         let flight = flights.get(key);
@@ -350,7 +368,7 @@ export function localEngineApi(engine: Engine, env = process.env) {
                 timer = setTimeout(() => { controller.abort(expired); reject(expired); }, timeoutMs);
             });
             const ready = async () => {
-                let state = await probe(destination.base, driver, signal);
+                let state = await probe(destination.base, driver, { signal });
                 signal.throwIfAborted();
                 checkTarget(driver, destination);
                 if (state === "online") return;
@@ -362,7 +380,7 @@ export function localEngineApi(engine: Engine, env = process.env) {
                     const slot = slots[driver];
                     if (slot.port === destination.port && slot.error && !slot.child && !slot.pending && !state)
                         throw new LaunchError(503, slot.error);
-                    state = await probe(destination.base, driver, signal);
+                    state = await probe(destination.base, driver, { signal });
                     if (state === "online") return;
                     await new Promise(resolve => setTimeout(resolve, Math.min(200, timeoutMs)));
                 }
