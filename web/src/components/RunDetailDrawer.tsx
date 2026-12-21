@@ -11,7 +11,7 @@ import { runDetailPath } from "../lib/task-views";
 import { useRunResource } from "../hooks/use-run-resource";
 import { DiagnosticDisclosure, ExecutionTimeline } from "./RunDiagnostics";
 import { RunLogPanel } from "./RunLogPanel";
-import { OutputPreview } from "./RunMediaPreview";
+import { RunOutputs } from "./RunOutputs";
 import { PromptBlock } from "../lib/prompt-display";
 import "./run-detail.css";
 
@@ -49,7 +49,7 @@ function RunDetailBody({ detail }: { detail: RunDetail }) {
     const copyLink = async () => {
         // Only include navigation IDs; never carry across a token or unrelated search parameters.
         const url = new URL(runDetailPath(detail.id), window.location.origin);
-        if (tab === "logs" && log && detail.logs.length > 1) url.searchParams.set("log", log.id);
+        if (tab === "logs" && log) url.searchParams.set("log", log.id);
         try { await navigator.clipboard.writeText(url.href); setManualLink(""); message.success("详情链接已复制"); }
         catch { setManualLink(url.href); }
     };
@@ -82,16 +82,16 @@ function RunDetailBody({ detail }: { detail: RunDetail }) {
         </figure>}
         {detail.task?.longVideoRecovery && <DiagnosticDisclosure title="长视频接续信息" value={detail.task.longVideoRecovery} />}
         <Tabs activeKey={tab} onChange={key => { setTab(key); setManualLink(""); }} className="run-detail-tabs" items={[
-            { key: "logs", label: `生成日志（${detail.logs.length}）`, children: <>
+            { key: "logs", destroyOnHidden: true, label: `生成日志（${detail.logs.length}）`, children: <>
                 {missing && <Alert type="warning" showIcon message={log ? "链接指定的日志已不存在，以下显示最近一条。" : "链接指定的日志已不存在。"} />}
                 {detail.logs.length > 1 && <label className="run-log-picker">查看日志<Select aria-label="选择生成日志" value={log?.id} onChange={changeLog}
                     options={detail.logs.map((item, i) => ({ value: item.id, label: `${i === 0 ? "最近 · " : ""}${formatLocalTime(item.createdAt)} · ${runStatusLabel(item.status)} · ${item.id}` }))} /></label>}
-                {log ? <RunLogPanel key={log.id} opened={log} taskError={detail.error} linkedOutputs={detail.logs.length > 1 ? detail.outputs : undefined} /> :
+                {log ? <RunLogPanel key={log.id} opened={log} taskError={detail.error} linkedOutputs={detail.outputs} /> :
                     <>{detail.prompt && <PromptBlock text={detail.prompt} label="任务提示词" />}<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无生成日志" /></>}
             </> },
-            { key: "outputs", label: `产物（${detail.outputs.length}）`, children: detail.outputs.length ? <ul className="run-output-list drawer-outputs">
-                {detail.outputs.map((output, index) => <li key={output.storageKey || output.url}><OutputPreview output={output} index={index} className="drawer-output" />
-                    <span>{output.name || `产物 ${index + 1}`}</span></li>)}</ul> :
+            { key: "outputs", destroyOnHidden: true, label: `产物（${detail.outputs.length}）`, children: detail.outputs.length ? <>
+                <p className="run-asset-note">整个任务的产物，含执行结果和各条生成日志中记录的文件，重复文件只列一次。</p>
+                <RunOutputs outputs={detail.outputs} label="任务全部产物" /></> :
                 <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={pending(detail) ? "执行尚未结束，暂无产物" : "此次执行未记录产物"} /> },
             { key: "events", label: `执行事件（${events.length}）`, children: <ExecutionTimeline events={events} /> },
         ]} />

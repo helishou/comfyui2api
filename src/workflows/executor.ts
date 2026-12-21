@@ -1,3 +1,4 @@
+import { retainRunInput, type LoggedInput, type InputKind } from "./input-references.js";
 import { readTaskState } from "../runtime/task-state.js";
 import { comfyWorkflowSwitch } from "../comfyui/workflow-switch.js";
 import { createHash } from "node:crypto";
@@ -831,6 +832,7 @@ export async function uploadMediaRefToComfy(
     signal: AbortSignal,
     stageLocal?: (data: Uint8Array, filename: string) => string | null,
     mediaBaseUrl?: string,
+    onStaged?: (bytes: Uint8Array, mimeType: string) => void,
 ): Promise<string> {
     let bytes: Uint8Array;
     let mimeType: string;
@@ -861,7 +863,7 @@ export async function uploadMediaRefToComfy(
     // 本地实例直接平铺落盘 input/，绕开新版 ComfyUI /upload/image 对真实视频的资产注册崩溃；
     // 远程实例或未配置本地根目录时 stageLocal 返回 null，回退 HTTP 上传。
     const staged = stageLocal?.(bytes, filename);
-    if (staged) return staged;
+    if (staged) { onStaged?.(bytes, mimeType); return staged; }
     const form = new FormData();
     form.set("image", new Blob([bytes as BlobPart], { type: mimeType }), filename);
     form.set("overwrite", "true");
@@ -878,6 +880,7 @@ export async function uploadMediaRefToComfy(
     }
     const body = (await uploadResp.json()) as { name?: string };
     if (!body.name) throw new Error("ComfyUI 未返回文件名");
+    onStaged?.(bytes, mimeType);
     return body.name;
 }
 
@@ -892,11 +895,13 @@ async function processMediaFields(
     signal: AbortSignal,
     stageLocal?: (data: Uint8Array, filename: string) => string | null,
     mediaBaseUrl?: string,
+    onStaged?: (field: WorkflowField, kind: InputKind, value: string, bytes: Uint8Array, mime: string) => void,
 ): Promise<FieldValues> {
     const result: FieldValues = { ...fieldValues };
     for (const field of fields) {
         if (!isMediaField(field, workflow)) continue;
-        const mediaKind = isAudioField(field, workflow) ? "音频" : isVideoField(field, workflow) ? "视频" : "图片";
+        const kind = isAudioField(field, workflow) ? "audio" : isVideoField(field, workflow) ? "video" : "image";
+        const mediaKind = { image: "图片", video: "视频", audio: "音频" }[kind];
         const value = fieldValues[field.id];
         if ((!value || typeof value !== "string") && field.required === true) {
             throw new Error(`工作流缺少必选${mediaKind}：${field.name || field.id}`);
@@ -917,7 +922,8 @@ async function processMediaFields(
             result[field.id] = null;
             continue;
         }
-        result[field.id] = await uploadMediaRefToComfy(value, `字段「${field.name || field.id}」的${mediaKind}`, comfyUrl, signal, stageLocal, mediaBaseUrl);
+        result[field.id] = await uploadMediaRefToComfy(value, `字段「${field.name || field.id}」的${mediaKind}`, comfyUrl, signal, stageLocal, mediaBaseUrl,
+            onStaged && ((bytes, mime) => onStaged(field, kind, value, bytes, mime)));
     }
     return result;
 }
@@ -1017,8 +1023,8 @@ export class WorkflowExecutor {
         execution: ComfyExecution;
         promptText: string;
         persistedFieldValues: FieldValues;
-        /** 输入参考图的落盘文件名引用（不复制图片本体），写进生成日志。 */
-        inputRefs: Array<Record<string, string>>;
+        /** 本次实际上传的媒体；可预览的原件由归档键定位。 */
+        inputRefs: LoggedInput[];
         projectId: string | undefined;
         nodeId: string | undefined;
         name: string | undefined;
@@ -1082,7 +1088,19 @@ export class WorkflowExecutor {
         // 先处理媒体字段：上传 dataURL → 获取 ComfyUI input 文件名
         // 本地实例优先平铺落盘 input/，绕开新版 ComfyUI /upload/image 对真实视频的资产注册崩溃。
         const stageLocal = (data: Uint8Array, filename: string) => this.bridge.stageLocalInput(data, filename, url);
-        const processedValues = await processMediaFields(config.fields, workflowJson, effectiveFieldValues, url, controller.signal, stageLocal, this.mediaBaseUrl);
+        const inputRefs: LoggedInput[] = [];
+        const processedValues = await processMediaFields(config.fields, workflowJson, effectiveFieldValues, url, controller.signal, stageLocal, this.mediaBaseUrl,
+            !parentTaskId && this.db ? (field, type, value, bytes, mime) => {
+                const ref: LoggedInput = { type, name: field.name || field.id, fieldId: field.id };
+                inputRefs.push(ref);
+                try {
+                    const key = retainRunInput(this.media, value, bytes, mime, type);
+                    if (key) ref.storageKey = key;
+                } catch {
+                    // A preview is optional; it must never turn a successfully staged run into a failure.
+                    console.warn("[workflows:run] 输入原件未能归档，仍继续生成");
+                }
+            } : undefined);
         // 潜空间续写（H3 节点集成，非侵入）：源段开关让本次运行把采样器 AV latent 无损存进
         // 自己运行目录；上一段开关让本次运行从上一段运行目录载入种子。只动本次执行的克隆图，
         // 存储的原工作流从不改动。仅本机 ComfyUI 适用；缺种子或探测不到结构时回退到加载视频续写。
@@ -1175,16 +1193,10 @@ export class WorkflowExecutor {
         }
         const promptText = buildPrompt(config.fields, processedValues) || config.title;
         const persistedFieldValues = redactInlineMedia(effectiveFieldValues);
-        // 输入参考图的轻量引用：只记上传后落盘的 ComfyUI 文件名，不复制图片本体。
-        // 显示时按文件名去 ComfyUI input/ 读，文件还在就显示、被清了就标记丢失。
-        const inputRefs: Array<Record<string, string>> = [];
-        for (const field of config.fields || []) {
-            if (!isImageField(field, workflowJson)) continue;
-            const staged = processedValues[field.id];
-            if (typeof staged === "string" && !staged.startsWith("data:") && !/^https?:\/\//.test(staged) && !staged.startsWith("/media/")) {
-                inputRefs.push({ type: "image", name: field.name || field.id, file: staged });
-            }
-        }
+        // Never retain a signed source URL or inline bytes in this log's diagnostic fields.
+        // The archive key was bound above to the actual staged bytes, not guessed from the URL.
+        for (const ref of inputRefs) persistedFieldValues[ref.fieldId] = ref.storageKey
+            ? `/media/${encodeURIComponent(ref.storageKey)}` : `[input:${ref.type}]`;
         // 处理 seed=-1 随机化：-1 是「让引擎随机」的哨兵，绝不原样回传；
         // 把实际落图值记住，供网关回执与画布「实际提交配置」日志使用（seed=0 合法，用 ?? 不用 ||）。
         let actualSeed: number | undefined;
@@ -1346,8 +1358,8 @@ export class WorkflowExecutor {
         execution: ComfyExecution;
         promptText: string;
         persistedFieldValues: FieldValues;
-        /** 输入参考图的落盘文件名引用（不复制图片本体），写进生成日志。 */
-        inputRefs: Array<Record<string, string>>;
+        /** 本次实际上传的媒体；可预览的原件由归档键定位。 */
+        inputRefs: LoggedInput[];
         projectId: string | undefined;
         nodeId: string | undefined;
         name: string | undefined;
@@ -1388,11 +1400,12 @@ export class WorkflowExecutor {
             ...(routeInfo ? { model: routeInfo.requestedModel } : {}),
             prompt: promptText,
             references: inputRefs,
-            inputCounts: {},
+            inputCounts: inputRefs.reduce<Record<string, number>>((counts, ref) => { counts[ref.type] = (counts[ref.type] || 0) + 1; return counts; }, {}),
             startedAt: new Date(runStartedAt).toISOString(),
         };
         const baseParams: Record<string, unknown> = {
             fields: persistedFieldValues,
+            inputRefVersion: 2,
             configTitle,
             ...(llmReport ? { llm: llmReport } : {}),
             ...(routeInfo ? { omni: routeInfo.omni } : {}),

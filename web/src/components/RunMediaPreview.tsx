@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { mediaUrl, type RunOutput } from "../api";
+import "./input-ref-preview.css";
+import { mediaUrl, type GenerationLog, type RunOutput } from "../api";
 
 type OutputLike = RunOutput;
 
@@ -18,32 +19,33 @@ function isAudio(output: OutputLike) {
     return /audio|(wav|mp3|flac|m4a|ogg)/i.test(`${output.storageKey ?? ""}${output.url}${output.name ?? ""}`);
 }
 
-/** 输入参考图：按文件名读本地 ComfyUI input 原件；不在了就显示「丢失」。 */
-export function InputRefPreview({ refItem, index }: { refItem: { type?: string; name?: string; file?: string; storageKey?: string }; index: number }) {
-    const [lost, setLost] = useState(false);
-    const label = refItem.name || `输入 ${index + 1}`;
-    const href = refItem.file
-        ? mediaUrl(`/api/logs/input-image?file=${encodeURIComponent(refItem.file)}`)
-        : refItem.storageKey ? mediaUrl(`/media/${encodeURIComponent(refItem.storageKey)}`) : "";
-    if (!href || lost) {
-        return (
-            <div className="log-thumb log-thumb-lost" title={`${label}：本地文件已丢失`}>
-                <span>丢失</span>
-                <small>{label}</small>
-            </div>
-        );
-    }
-    const isAudio = /\.wav$|\.mp3$|\.flac$|\.m4a$/i.test(refItem.file || "");
-    if (isAudio) {
-        return (
-            <a className="log-thumb log-thumb-audio" href={href} target="_blank" rel="noreferrer" title={label}>♪</a>
-        );
-    }
-    return (
-        <a href={href} target="_blank" rel="noreferrer" title={`${label}（本地原件）`}>
-            <img className="log-thumb" src={href} alt={label} loading="lazy" onError={() => setLost(true)} />
-        </a>
-    );
+type InputRef = NonNullable<GenerationLog["references"]>[number];
+
+/** Only link typed, bound archives or legacy image filenames. Never navigate to a raw source URL. */
+export function InputRefPreview({ refItem, index }: { refItem: InputRef; index: number }) {
+    const type = refItem.type || "image";
+    const kind = type === "video" || type === "audio" ? type : "image";
+    const href = refItem.storageKey ? mediaUrl(`/media/${encodeURIComponent(refItem.storageKey)}`)
+        : kind === "image" && refItem.file && !/[\\/:?#]/.test(refItem.file)
+            ? mediaUrl(`/api/logs/input-image?file=${encodeURIComponent(refItem.file)}`) : "";
+    return <InputAsset key={kind + href} kind={kind} href={href} label={refItem.name || `输入 ${index + 1}`} />;
+}
+
+function InputAsset({ kind, href, label }: { kind: "image" | "video" | "audio"; href: string; label: string }) {
+    const [failed, setFailed] = useState(false);
+    const type = { image: "图片", video: "视频", audio: "音频" }[kind];
+    const title = `输入${type}：${label}`;
+    return <figure className="run-input-ref">
+        <figcaption><strong>{type}</strong><span>{label}</span></figcaption>
+        {!href ? <span className="input-ref-unavailable">未记录可预览的原件</span> :
+            failed ? <span className="input-ref-unavailable">原件不可用或浏览器无法预览</span> :
+            kind === "video" ? <video aria-label={title} controls playsInline preload="metadata" src={href} onError={() => setFailed(true)} /> :
+            kind === "audio" ? <audio aria-label={title} controls preload="metadata" src={href} onError={() => setFailed(true)} /> :
+            <a href={href} target="_blank" rel="noreferrer" title={title}>
+                <img className="log-thumb" src={href} alt={title} loading="lazy" onError={() => setFailed(true)} />
+            </a>}
+        {href && (kind !== "image" || failed) && <a href={href} target="_blank" rel="noreferrer" aria-label={`打开${title}原件`}>打开原件</a>}
+    </figure>;
 }
 
 /** 视频缩略图：先试服务端首帧 PNG，404/抽帧失败再退回 <video> 元数据首帧。 */

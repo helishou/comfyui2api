@@ -1,0 +1,7 @@
+.run-input-ref { display: grid; margin: 0; gap: 4px; max-width: 100%; min-width: 0; align-content: start }
+.run-input-ref figcaption { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; overflow-wrap: anywhere; font-size: 12px }
+.run-input-ref figcaption strong { font-weight: 600 }
+.run-input-ref a { font-size: 12px }
+.run-input-ref video, .run-input-ref audio { max-width: 100%; width: 280px }
+.run-input-ref video { max-height: 200px; background: #16181c; border-radius: 6px }
+.run-input-ref .input-ref-unavailable { color: var(--text-secondary); font-size: 12px }

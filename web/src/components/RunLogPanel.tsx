@@ -6,7 +6,8 @@ import { formatLocalTime } from "../lib/local-time";
 import { PromptBlock } from "../lib/prompt-display";
 import { formatDuration } from "../lib/format-duration";
 import { outputsForLog, runStatusColor, runStatusLabel } from "../lib/run-history";
-import { InputRefPreview, OutputPreview } from "./RunMediaPreview";
+import { InputRefPreview } from "./RunMediaPreview";
+import { RunOutputs } from "./RunOutputs";
 
 /** 标准参数 key → 中文名，与后端 log-stats.PARAM_LABELS 一致（单一协议，前端只负责显示）。 */
 const STANDARD_LABEL: Record<string, string> = {
@@ -15,8 +16,8 @@ const STANDARD_LABEL: Record<string, string> = {
     style: "风格", language: "语言", voice: "音色",
 };
 
-export function RunLogPanel({ opened, taskError, linkedOutputs }: { opened: GenerationLog; taskError: string | null; linkedOutputs?: RunOutput[] }) {
-    const outputs = linkedOutputs ? outputsForLog(opened.outputs, linkedOutputs) : [];
+export function RunLogPanel({ opened, taskError, linkedOutputs }: { opened: GenerationLog; taskError: string | null; linkedOutputs: RunOutput[] }) {
+    const outputs = outputsForLog(opened.outputs, linkedOutputs, window.location.origin);
     const references = Array.isArray(opened.references) ? opened.references.filter((ref) => ref && typeof ref === "object") : [];
     // 前置解析报告与耗时拆分由执行器写进日志 params（老日志没有这两块，自动隐藏）
     const llmReport = (opened?.params?.llm ?? null) as Record<string, unknown> | null;
@@ -79,24 +80,25 @@ export function RunLogPanel({ opened, taskError, linkedOutputs }: { opened: Gene
                     <DiagnosticDisclosure title="查看完整生成参数" value={opened.params} />}
 
             </div>
-            {outputs.length > 0 ? (
-                <div><Typography.Text type="secondary">本条日志的产物（{outputs.length}）</Typography.Text><div className="drawer-outputs">
-                    {outputs.map((output, index) => (
-                        <OutputPreview key={index} output={output} index={index} className="drawer-output" />
-                    ))}
-                </div></div>
-            ) : null}
+            <section aria-label="日志产物">
+                <Typography.Text type="secondary">本条日志的产物（{outputs.length}）</Typography.Text>
+                {outputs.length ? <RunOutputs outputs={outputs} label="本条日志的产物" /> :
+                    <p className="run-asset-note">本条日志没有可确认归属的产物。{linkedOutputs.length > 0 ? "整个任务的文件可在“产物”页查看。" : ""}</p>}
+            </section>
 
-            {references.length ? (
-                <div>
-                    <Typography.Text type="secondary">输入参考素材（{references.length}）</Typography.Text>
+            {(["video", "image", "audio"] as const).map(kind => {
+                const items = references.filter(ref => (ref.type === "video" || ref.type === "audio" ? ref.type : "image") === kind);
+                if (!items.length) return null;
+                const label = { video: "输入视频", image: "输入参考图", audio: "输入音频" }[kind];
+                return <section key={kind} aria-label={label}>
+                    <Typography.Text type="secondary">{label}（{items.length}）</Typography.Text>
                     <div className="drawer-outputs" style={{ marginTop: 4 }}>
-                        {references.map((refItem, index) => (
-                            <InputRefPreview key={index} refItem={refItem} index={index} />
+                        {items.map((refItem, index) => (
+                            <InputRefPreview key={`${refItem.storageKey || refItem.file || refItem.name || ""}:${index}`} refItem={refItem} index={index} />
                         ))}
                     </div>
-                </div>
-            ) : null}
+                </section>;
+            })}
 
             {omniRoute ? (
                 <div>

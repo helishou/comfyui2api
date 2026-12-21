@@ -1,3 +1,4 @@
+import { historicalInputRefs } from "../workflows/input-references.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import type { Engine } from "./engine.js";
 import type { WorkflowField } from "../contracts.js";
@@ -47,13 +48,23 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
     const task = run.taskId ? engine.tasks.getSummary(run.taskId) : undefined;
     const preview = run.taskId && (engine.bridge.getLivePreview(run.taskId) || readWorkflowLivePreview(run.taskId));
     const fields = new Map<string,WorkflowField[]>();
+    // Project two scalar properties only when a legacy snapshot has a candidate. Do not
+    // load the full graph/task inputs or expose the captured Comfy filename to the browser.
+    const historicalStage = engine.db.prepare(`SELECT json_extract(params_json, ?) AS file FROM tasks
+        WHERE id=? AND kind='workflow' AND json_valid(params_json) AND json_valid(input_json)
+          AND json_extract(input_json, ?) = ?`);
+    const wasStaged = (task: string, field: WorkflowField, value: string) => field.node.split(",").slice(0, 16).some(id => {
+        const row = historicalStage.get(`$.${JSON.stringify(id.trim())}.${JSON.stringify(field.input)}`, task,
+            `$.fields.${JSON.stringify(field.id)}`, value);
+        return typeof row?.file === "string" && /^workflow_[\w.-]+_[0-9]{10,}\.[\w.-]+$/i.test(row.file);
+    });
     return { status: 200, body: {
         ...run, task: task ? { ...taskSummary(task), events: engine.tasks.events(task.id), ...(preview ? { preview } : {}),
             ...(task.result?.longVideoRecovery ? { longVideoRecovery: task.result.longVideoRecovery } : {}) } : null,
         logs: run.logs.map(log => {
             const wf = log.workflow || "";
             if (!fields.has(wf)) fields.set(wf,fieldsFor(engine,wf));
-            return { ...log, standard: standardParamsOfLog(log,fields.get(wf)!) };
+            return { ...log, references: historicalInputRefs(log, engine.media, url.origin, fields.get(wf)!, wasStaged), standard: standardParamsOfLog(log,fields.get(wf)!) };
         }),
     } };
 }

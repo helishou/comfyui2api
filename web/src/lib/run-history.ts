@@ -1,4 +1,4 @@
-import type { RunSummary } from "../api";
+import type { RunOutput, RunSummary } from "../api";
 
 const LABELS: Record<string, [string, string]> = {
     awaiting_confirmation: ["待确认", "gold"], active: ["进行中", "processing"], running: ["运行中", "processing"], queued: ["排队中", "blue"],
@@ -15,15 +15,43 @@ export const canClearRunLogs = (run: Pick<RunSummary, "logCount" | "status">) =>
 export const runName = (run: Pick<RunSummary, "model" | "workflow" | "kind">) => run.model || run.workflow || run.kind || "未命名";
 export const shortName = (name: string) => name.replace(/^custom\//, "").replace(/\.json$/i, "");
 
-/** Archived logs can contain old or incomplete media shapes. Only display their matching,
- * normalized run outputs; raw archived records remain untouched in the JSON export. */
-export function outputsForLog(raw: unknown, outputs: import("../api").RunOutput[]) {
-    if (!Array.isArray(raw)) return [];
-    const keys = new Set<string>(), urls = new Set<string>();
-    for (const item of raw) {
-        if (!item || typeof item !== "object") continue;
-        for (const key of [item.storageKey, item.storage_key]) if (typeof key === "string") keys.add(key);
-        if (typeof item.url === "string") urls.add(item.url);
+/** Return the archive key only for our engine's /media route. Foreign paths with the same
+ * basename (or different signed URLs) are not evidence that two files are the same. */
+function localMediaKey(raw: string, origin?: string): string | undefined {
+    if (!raw || /[\\\u0000-\u001f\u007f]/.test(raw) || raw.startsWith("//")) return;
+    const relative = raw.startsWith("/media/");
+    if (!relative && (!origin || !/^https?:\/\//i.test(raw))) return;
+    try {
+        const url = new URL(raw, origin ?? "https://engine.invalid");
+        if (url.username || url.password || (!relative && url.origin !== origin) || !url.pathname.startsWith("/media/")) return;
+        return decodeURIComponent(url.pathname.slice(7)) || undefined;
+    } catch { return; }
+}
+
+/** The server's actionable output list is run-wide. Match each historical reference back to
+ * that list, in snapshot order; never navigate to a URL copied directly from a raw record. */
+export function outputsForLog(raw: unknown, outputs: RunOutput[], origin?: string): RunOutput[] {
+    const byKey = new Map<string, RunOutput>(), byUrl = new Map<string, RunOutput>();
+    for (const output of outputs) {
+        const key = output.storageKey || localMediaKey(output.url, origin);
+        if (key) byKey.set(key, output);
+        byUrl.set(output.url, output);
     }
-    return outputs.filter((output) => (output.storageKey && keys.has(output.storageKey)) || urls.has(output.url));
+    const matches = new Set<RunOutput>();
+    for (const value of Array.isArray(raw) ? raw : [raw]) {
+        if (!value || typeof value !== "object") continue;
+        const item = value as Record<string, unknown>;
+        const explicit = [item.storageKey, item.storage_key].find((key): key is string => typeof key === "string" && key.length > 0);
+        const url = typeof item.url === "string" ? item.url : "";
+        // A recorded storage key is authoritative even if a stale URL points to a different file.
+        let output: RunOutput | undefined;
+        if (explicit) output = byKey.get(explicit);
+        else if (url) {
+            const key = localMediaKey(url, origin);
+            const exact = byUrl.get(url);
+            output = exact && (!key || !exact.storageKey || exact.storageKey === key) ? exact : key ? byKey.get(key) : undefined;
+        }
+        if (output) matches.add(output);
+    }
+    return [...matches];
 }

@@ -19,3 +19,10 @@
     .tasks-page-filter-fields .tasks-page-date { flex: 1 1 100%; }
     .run-history .tasks-page-compact-time { display: inline; }
 }
+
+.tasks-page-share-link {
+    display: grid;
+    gap: 4px;
+    max-width: 42rem;
+    width: 100%;
+}

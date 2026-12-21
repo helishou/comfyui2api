@@ -3,7 +3,7 @@ import {
     Alert, App as AntApp, Button, DatePicker, Dropdown, Empty, Grid, Input, Modal, Popconfirm, Progress,
     Segmented, Select, Space, Switch, Tag, Tooltip, Typography,
 } from "antd";
-import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
+import { DownloadOutlined, LinkOutlined, ReloadOutlined } from "@ant-design/icons";
 import { useSearchParams } from "react-router-dom";
 import dayjs from "dayjs";
 import "./tasks-page.css";
@@ -17,8 +17,9 @@ import { formatLocalTime } from "../lib/local-time";
 import { canClearRunLogs, RUN_STATUS_OPTIONS, runName, runStatusColor, runStatusLabel, shortName } from "../lib/run-history";
 import { sortableColumn, sortRows, sortStateFrom, type SortState } from "../lib/table-sort";
 
-type Filters = { status?: string; model?: string; platform?: string; q?: string; from?: string; to?: string };
-const DEFAULT_SORT: SortState = { key: "createdAt", order: "descend" };
+import {
+    DEFAULT_TASK_SORT, readTaskList, TASK_PAGE_SIZES, taskListKey, taskListPath, taskRowParams, type TaskFilters, type TaskListView,
+} from "../lib/task-history-location";
 
 export function TasksPage() {
     const { message } = AntApp.useApp();
@@ -26,11 +27,13 @@ export function TasksPage() {
     const compact = viewport.md === false;
     const standard = !compact && viewport.xl === false;
     const [params, setParams] = useSearchParams();
-    const [filters, setFilters] = useState<Filters>({});
-    const [keyword, setKeyword] = useState("");
-    const [page, setPage] = useState(1);
-    const [size, setSize] = useState(20);
-    const [sort, setSort] = useState<SortState>(DEFAULT_SORT);
+    const listKey = taskListKey(params);
+    const view = useMemo(() => readTaskList(new URLSearchParams(listKey)), [listKey]);
+    const { filters, page, size, sort } = view;
+    const [keyword, setKeyword] = useState(filters.q ?? "");
+    useEffect(() => setKeyword(filters.q ?? ""), [filters.q]);
+    const shareUrl = new URL(taskListPath(view), window.location.origin).href;
+    const [manualLink, setManualLink] = useState("");
     const [selected, setSelected] = useState<string[]>([]);
     const [auto, setAuto] = useState(true);
     const [revision, setRevision] = useState(0);
@@ -53,24 +56,30 @@ export function TasksPage() {
     const summaryGroups = summary.data?.data;
     const groups = useMemo(() => sortRows(summaryGroups ?? [], summarySort, (row, key) => row[key as keyof LogSummary]), [summaryGroups, summarySort]);
 
+    const updateView = useCallback((next: TaskListView, replace = false) => {
+        // Keep a specific run/log open when normalizing an out-of-range shared page.
+        const nextParams = taskRowParams(next, params.get("run"), params);
+        if (nextParams.toString() !== params.toString()) setParams(nextParams, { replace });
+    }, [params, setParams]);
+
+    useEffect(() => { setSelected([]); setManualLink(""); }, [view]);
     useEffect(() => {
         if (!list.data) return;
         const lastPage = Math.max(1, Math.ceil(list.data.total / size));
-        if (page > lastPage) { setSelected([]); setPage(lastPage); }
-    }, [list.data, page, size]);
+        if (page > lastPage) updateView({ ...view, page: lastPage }, true);
+    }, [list.data, page, size, updateView, view]);
 
-    function applyFilter(patch: Filters) {
-        setPage(1); setSelected([]);
-        setFilters((old) => ({ ...old, ...patch }));
-    }
-    function runParams(id: string | null) {
-        const next = new URLSearchParams(params);
-        if (id !== params.get("run") || !id) next.delete("log");
-        if (id) next.set("run", id); else next.delete("run");
-        return next;
+    function applyFilter(patch: TaskFilters) {
+        updateView({ ...view, filters: { ...filters, ...patch }, page: 1 });
     }
     function open(id: string | null) {
-        setParams(runParams(id), { replace: !id });
+        setParams(taskRowParams(view, id, params), { replace: !id });
+    }
+    async function copyListLink() {
+        try {
+            await navigator.clipboard.writeText(shareUrl);
+            setManualLink(""); message.success("列表链接已复制");
+        } catch { setManualLink(shareUrl); }
     }
     const refresh = () => setRevision((n) => n + 1);
     async function action(row: RunSummary, mode: "cancel" | "reclaim") {
@@ -139,6 +148,7 @@ export function TasksPage() {
             <Space wrap>
                 <Space size={6}><Typography.Text type="secondary">自动刷新</Typography.Text><Switch aria-label="每 5 秒自动刷新任务" size="small" checked={auto} onChange={setAuto} /></Space>
                 <Button onClick={() => setSummaryOpen(true)}>工作流汇总</Button>
+                <Tooltip title="链接包含已提交的搜索词、筛选、排序和页码"><Button icon={<LinkOutlined />} onClick={copyListLink}>复制列表链接</Button></Tooltip>
                 <Dropdown disabled={!rows.length || exporting} menu={{ items: [
                     { key: "page", label: selectedRows.length ? `导出选中 ${selectedRows.length} 条` : "导出本页" },
                     { key: "all", label: `导出全部筛选结果（${total} 条）` },
@@ -148,12 +158,14 @@ export function TasksPage() {
                 <Button icon={<ReloadOutlined />} onClick={refresh} loading={list.loading}>刷新</Button>
             </Space>
         </div>
+        {manualLink === shareUrl && <label className="tasks-page-share-link">请手动复制列表链接
+            <Input readOnly value={shareUrl} onFocus={e => e.target.select()} /></label>}
         <div className="toolbar-card run-filters">
             <div className="run-status-filters"><Segmented aria-label="按任务状态筛选" value={filters.status ?? ""} options={RUN_STATUS_OPTIONS}
                 onChange={(value) => applyFilter({ status: value || undefined })} /></div>
             <div className="tasks-page-filter-fields">
                 <Input.Search aria-label="搜索任务" allowClear value={keyword} className="tasks-page-search" placeholder="任务 ID / 提示词 / 错误" onChange={(e) => setKeyword(e.target.value)}
-                    onSearch={(q) => applyFilter({ q: q.trim() || undefined })} />
+                    onSearch={(q) => { setKeyword(q.trim()); applyFilter({ q: q.trim() || undefined }); }} />
                 <Select allowClear showSearch aria-label="筛选工作流或模型" className="tasks-page-model" placeholder="工作流 / 模型" value={filters.model}
                     onChange={(model) => applyFilter({ model })} options={groups.map(({ workflow }) => ({ value: workflow, label: workflow }))} />
                 <Select allowClear aria-label="筛选平台" className="tasks-page-platform" placeholder="平台" value={filters.platform}
@@ -161,7 +173,7 @@ export function TasksPage() {
                 <DatePicker.RangePicker allowClear showTime className="tasks-page-date"
                     value={filters.from && filters.to ? [dayjs(filters.from), dayjs(filters.to)] : null}
                     onChange={(range) => applyFilter({ from: range?.[0]?.toISOString(), to: range?.[1]?.toISOString() })} />
-                {Object.values(filters).some(Boolean) && <Button size="small" type="link" onClick={() => { setFilters({}); setKeyword(""); setPage(1); setSelected([]); }}>清除筛选</Button>}
+                {Object.values(filters).some(Boolean) && <Button size="small" type="link" onClick={() => { setKeyword(""); updateView({ ...view, filters: {}, page: 1 }); }}>清除筛选</Button>}
             </div>
         </div>
         {list.error && <Alert type="error" showIcon message="读取任务失败" description={list.error} action={<Button size="small" onClick={refresh}>重试</Button>} />}
@@ -177,13 +189,13 @@ export function TasksPage() {
         <PrefTable<RunSummary> tableKey={compact ? "run-history-compact" : standard ? "run-history-standard" : "run-history-v1"} size="small" rowKey="id" loading={list.loading} dataSource={rows}
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={list.error ? "暂时无法显示任务" : "没有匹配的任务记录"} /> }}
             rowSelection={{ selectedRowKeys: selectedRows.map((row) => row.id), onChange: (keys) => setSelected(keys.map(String)) }}
-            pagination={{ current: page, pageSize: size, total, showSizeChanger: true, pageSizeOptions: [20, 50, 100], showTotal: (n) => `共 ${n} 次执行`,
-                onChange: (n, perPage) => { setPage(perPage === size ? n : 1); setSize(perPage); setSelected([]); } }}
-            onChange={(_p, _f, sorter, extra) => { if (extra.action === "sort") { setSort(sortStateFrom(sorter, DEFAULT_SORT)); setPage(1); setSelected([]); } }}
+            pagination={{ current: page, pageSize: size, total, showSizeChanger: true, pageSizeOptions: TASK_PAGE_SIZES, showTotal: (n) => `共 ${n} 次执行`,
+                onChange: (n, perPage) => updateView({ ...view, page: perPage === size ? n : 1, size: perPage }) }}
+            onChange={(_p, _f, sorter, extra) => { if (extra.action === "sort") updateView({ ...view, sort: sortStateFrom(sorter, DEFAULT_TASK_SORT) ?? DEFAULT_TASK_SORT, page: 1 }); }}
             columns={([
                 { title: "任务 / 工作流", width: compact ? 145 : 224, ...sortableColumn("model", sort), render: (_, row) => {
                     const name = runName(row); const id = row.taskId || row.runtimeTaskId || row.logId || row.id;
-                    return <div className="run-name"><a href={`?${runParams(row.id).toString()}`} title={name} onClick={(event) => {
+                    return <div className="run-name"><a href={`?${taskRowParams(view, row.id, params).toString()}`} title={name} onClick={(event) => {
                         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                         event.preventDefault(); open(row.id);
                     }}>{shortName(name)}</a><Typography.Text type="secondary" copyable={{ text: id }} title={id}>{id.slice(0, 12)}</Typography.Text>

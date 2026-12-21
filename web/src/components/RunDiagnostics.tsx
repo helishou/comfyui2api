@@ -1,7 +1,9 @@
-import { useState } from "react";
-import { Button, Empty, Typography } from "antd";
+import { useMemo, useState } from "react";
+import { Button, Empty, Input, Typography } from "antd";
 import { formatLocalTime } from "../lib/local-time";
-import { diagnosticJson, eventLabel, type RunEvent } from "../lib/run-diagnostics";
+import { diagnosticJson, type RunEvent } from "../lib/run-diagnostics";
+import { describeEvent, matchEvents, type EventFilter } from "../lib/run-event-view";
+import "./run-event-timeline.css";
 
 /** A closed native <details> still renders its children. Defer formatting potentially large payloads. */
 export function DiagnosticDisclosure({ title, value }: { title: string; value: unknown }) {
@@ -13,17 +15,40 @@ export function DiagnosticDisclosure({ title, value }: { title: string; value: u
 }
 
 const EVENT_PAGE_SIZE = 24;
+const filters: [EventFilter, string][] = [["all", "全部"], ["error", "错误"], ["warning", "提醒"]];
+
 export function ExecutionTimeline({ events }: { events: RunEvent[] }) {
+    const [filter, setFilter] = useState<EventFilter>("all");
+    const [query, setQuery] = useState("");
     const [limit, setLimit] = useState(EVENT_PAGE_SIZE);
+    const rows = useMemo(() => events.map(describeEvent), [events]);
+    const { matches, counts } = useMemo(() => matchEvents(rows, query), [rows, query]);
+    const filtered = useMemo(() => filter === "all" ? matches : matches.filter(row => row.level === filter), [matches, filter]);
+    const visible = filtered.slice(-limit), earlier = filtered.length - visible.length;
     if (!events.length) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这次执行没有记录事件" />;
-    const visible = events.slice(-limit);
     return <div className="run-timeline">
-        {events.length > visible.length && <Button size="small" onClick={() => setLimit(n => n + EVENT_PAGE_SIZE)}>显示更早事件（还有 {events.length - visible.length} 条）</Button>}
-        <ol aria-label="执行时间线">{visible.map(event => <li key={event.id}>
+        <div className="event-toolbar">
+            <div role="group" aria-label="按事件级别筛选" className="event-filters">
+                {filters.map(([key, label]) => <Button key={key} size="small" aria-pressed={filter === key}
+                    type={filter === key ? "primary" : "default"} onClick={() => { setFilter(key); setLimit(EVENT_PAGE_SIZE); }}>
+                    {label} {counts[key]}</Button>)}
+            </div>
+            <Input aria-label="搜索执行事件" placeholder="搜索事件、节点或错误原因" allowClear maxLength={200} value={query}
+                onChange={e => { setQuery(e.target.value); setLimit(EVENT_PAGE_SIZE); }} />
+        </div>
+        <div className="event-match-summary" role="status">{earlier ? `显示最近 ${visible.length} 条，共 ${filtered.length} 条` : `共 ${filtered.length} 条`}</div>
+        {!filtered.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合条件的事件">
+            <Button size="small" onClick={() => { setFilter("all"); setQuery(""); setLimit(EVENT_PAGE_SIZE); }}>清除筛选</Button>
+        </Empty>}
+        {earlier > 0 && <Button size="small" onClick={() => setLimit(n => n + EVENT_PAGE_SIZE)}>显示更早事件（还有 {earlier} 条）</Button>}
+        {visible.length > 0 && <ol aria-label="执行时间线">{visible.map(({ event, level, label, facts, reason }) => <li key={event.id} data-level={level}>
             <time dateTime={event.createdAt}>{formatLocalTime(event.createdAt)}</time>
-            <div><Typography.Text strong>{eventLabel(event)}</Typography.Text>
+            <div className="event-body"><Typography.Text strong>{label}</Typography.Text>
+                {level !== "info" && <span className="event-level">{level === "error" ? "错误" : "提醒"}</span>}
+                {facts.length > 0 && <div className="event-facts">{facts.join(" · ")}</div>}
+                {reason && <p className="event-reason">{reason}</p>}
                 {event.payload && Object.keys(event.payload).length > 0 && <DiagnosticDisclosure title="事件数据" value={event.payload} />}
             </div>
-        </li>)}</ol>
+        </li>)}</ol>}
     </div>;
 }
