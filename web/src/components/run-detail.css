@@ -1,7 +1,7 @@
-.run-detail { display: grid; gap: 16px; min-width: 0; overflow-wrap: anywhere }
-.run-detail-head { border-bottom: 1px solid var(--border); padding-bottom: 14px; }
-.run-detail-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.run-detail-title h4.ant-typography { flex: 1; min-width: 9ch; margin: 0; font-size: 19px; line-height: 1.4 }
+.run-detail { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere }
+.run-detail-head { border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+.run-detail-title { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; }
+.run-detail-title h4.ant-typography { flex: 0 1 auto; min-width: 0; margin: 0; font-size: 18px; line-height: 1.4 }
 .run-detail-title .ant-tag { margin: 0 }
 .run-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 14px; margin: 12px 0 0; font-size: 13px }
 .run-facts dt, .run-log-picker, .run-timeline time { color: var(--muted) }
@@ -45,3 +45,45 @@
 .run-lora-list { margin: 0; padding-inline-start: 1.6em; }
 .run-lora-list li + li { margin-top: 4px; }
 .run-lora-list small { display: block; color: var(--muted); font-size: 12px; }
+
+/* Task summary is compact; investigation data stays behind its own disclosure. */
+.run-detail-drawer .ant-drawer-header { padding: 14px 20px }
+.run-detail-drawer .ant-drawer-body { padding: 16px 20px 20px }
+.run-detail-title .ant-btn { margin-inline-start: auto; flex: 0 0 auto }
+.run-detail-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; margin: 5px 0; font-size: 12px; color: var(--text-secondary, var(--muted)) }
+.run-detail-meta span:first-child { overflow-wrap: anywhere }
+.run-detail-head .ant-progress { margin: 1px 0 }
+.run-task-identifiers { font-size: 12px }
+.run-task-identifiers .run-facts { margin: 0 0 5px }
+.run-detail .ant-tabs-tab { padding-block: 8px }
+.run-log { display: grid; gap: 14px; min-width: 0 }
+.run-log-historical { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px; color: var(--text-secondary, var(--muted)); font-size: 12px }
+.run-log-summary { display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: center; min-width: 0 }
+.run-log-summary:empty { display: none }
+.run-log-summary > div { display: grid; gap: 1px; min-width: 0 }
+.run-log-summary > div > span { font-size: 11px; color: var(--text-secondary, var(--muted)) }
+.run-log-summary strong { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums }
+.run-log-summary > .ant-btn { margin-inline-start: auto; padding-inline: 0 }
+.run-log-section h3, .run-log-technical h3 { margin: 0 0 7px; font-size: 13px; font-weight: 600 }
+.run-log h3 > span { margin-inline-start: 4px; font-size: 11px; color: var(--text-secondary, var(--muted)); font-weight: 400 }
+.run-reference-grid { display: grid; gap: 9px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 124px), 1fr)) }
+.run-reference-grid:not([data-kind="image"]) { grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)) }
+.run-reference-grid .run-input-ref { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--panel-2); gap: 0 }
+.run-reference-grid .run-input-ref figcaption { font-size: 11px; padding: 5px 7px; order: 2; line-height: 1.35 }
+.run-reference-grid .run-input-ref figcaption strong { display: none }
+.run-reference-grid .run-input-ref > a { padding: 4px 7px }
+.run-reference-grid .run-input-ref[data-kind="image"] > a:has(img) { padding: 0; display: block }
+.run-reference-grid .run-input-ref .log-thumb { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: contain; background: var(--panel); border: none; border-radius: 0; max-height: none }
+.run-reference-grid .run-input-ref video, .run-reference-grid .run-input-ref audio { width: 100%; min-width: 0 }
+.run-reference-grid .input-ref-unavailable { padding: 8px }
+.run-log-section .engine-json { margin: 0; line-height: 1.6 }
+.run-log-technical { border-top: 1px solid var(--border); padding-top: 6px }
+.run-log-technical > :not(summary) { margin-top: 8px }
+@media (max-width: 480px) {
+    .run-detail-drawer .ant-drawer-header, .run-detail-drawer .ant-drawer-body { padding-inline: 12px }
+    .run-log-summary { gap: 5px 14px }
+    .run-reference-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+}
+@media (min-width: 360px) and (max-width: 480px) {
+    .run-reference-grid[data-kind="image"] { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+}

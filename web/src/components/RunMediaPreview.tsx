@@ -35,7 +35,7 @@ function InputAsset({ kind, href, label }: { kind: "image" | "video" | "audio"; 
     const [failed, setFailed] = useState(false);
     const type = { image: "图片", video: "视频", audio: "音频" }[kind];
     const title = `输入${type}：${label}`;
-    return <figure className="run-input-ref">
+    return <figure className="run-input-ref" data-kind={kind}>
         <figcaption><strong>{type}</strong><span>{label}</span></figcaption>
         {!href ? <span className="input-ref-unavailable">未记录可预览的原件</span> :
             failed ? <span className="input-ref-unavailable">原件不可用或浏览器无法预览</span> :
