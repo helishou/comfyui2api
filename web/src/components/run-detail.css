@@ -118,7 +118,6 @@
 }
 .run-image-review { min-width: 0 }
 .run-review-frame { display: grid; place-items: center; min-width: 0; background: var(--panel-2); color: var(--text-secondary) }
-.run-image-review > .run-review-frame { height: clamp(160px, 29vw, 300px); border-radius: 10px; overflow: hidden }
 .run-review-frame img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain }
 .run-image-caption { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; padding-block: 8px; color: var(--text-secondary); font-size: 12px }
 .run-image-caption a { flex: none; color: var(--accent) }
@@ -135,3 +134,19 @@
     .run-input-layout[data-with-media="true"]:has(.run-specs) { grid-template-columns: minmax(0, 1fr) minmax(155px, 26%) }
 }
 .run-image-strip { min-width: 0; max-width: 100% }
+
+.run-review-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px }
+.run-image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 126px), 1fr)); gap: 9px }
+.run-image-grid button { appearance: none; min-width: 0; padding: 0; text-align: start; background: none; color: var(--text); border: 0; cursor: pointer }
+.run-image-grid button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.run-image-grid button .run-review-frame { aspect-ratio: 4 / 3; overflow: hidden; border-radius: 7px }
+.run-image-grid button > span { display: flex; gap: 6px; padding: 5px 1px; color: var(--text-secondary); font-size: 12px; line-height: 1.35 }
+.run-image-grid button b { color: var(--text); font-variant-numeric: tabular-nums }
+.run-review-pane { min-width: 0 }
+.run-review-pane > .run-review-frame { height: clamp(148px, 25vw, 290px); border-radius: 8px; overflow: hidden }
+.run-compare-panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
+.run-compare-panes .run-image-caption { flex-wrap: wrap; gap: 4px 10px }
+.run-pane-target { margin-bottom: 6px }
+.run-image-strip button:disabled { cursor: default }
+.run-specs .run-section-head { margin-bottom: 0 }
+.run-manual-link textarea { min-width: 0; padding: 6px; font: inherit; resize: vertical }

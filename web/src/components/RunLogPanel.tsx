@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Alert, App, Button, Space, Tag, Typography } from "antd";
 import { DiagnosticDisclosure } from "./RunDiagnostics";
-import { diagnosticText } from "../lib/run-diagnostics";
+import { diagnosticJson, diagnosticText } from "../lib/run-diagnostics";
 import type { GenerationLog, RunDetail } from "../api";
 import { formatLocalTime } from "../lib/local-time";
 import { CopyOutlined } from "@ant-design/icons";
@@ -20,11 +20,26 @@ const STANDARD_LABEL: Record<string, string> = {
 
 export function RunLogPanel({ opened, detail, showOutputs }: { opened: GenerationLog; detail: RunDetail; showOutputs: () => void }) {
 
+    const { message } = App.useApp();
+    const [manualParams, setManualParams] = useState<string | null>(null);
     const references = Array.isArray(opened.references) ? opened.references.filter((ref) => ref && typeof ref === "object") : [];
     const order = ["size", "seconds", "fps", "frames", "steps", "seed"];
     const rank = (field: string) => order.includes(field) ? order.indexOf(field) : order.length;
     const metrics = Object.entries(opened.standard ?? {}).filter(([, value]) => value != null && value !== "")
         .sort(([a], [b]) => rank(a) - rank(b));
+
+    const canCopy = metrics.length > 0 || Object.keys(opened.params ?? {}).length > 0;
+    const copyParams = async () => {
+        const snapshot = diagnosticJson({
+            logId: opened.id,
+            ...(opened.workflow ? { workflow: opened.workflow } : {}),
+            ...(opened.model ? { model: opened.model } : {}),
+            ...(metrics.length ? { standard: Object.fromEntries(metrics) } : {}),
+            ...(Object.keys(opened.params ?? {}).length ? { recordedParameters: opened.params } : {}),
+        });
+        try { await navigator.clipboard.writeText(snapshot); message.success("已复制所选记录的参数"); }
+        catch { setManualParams(snapshot); }
+    };
 
     return (
         <div className="run-log">
@@ -49,19 +64,24 @@ export function RunLogPanel({ opened, detail, showOutputs }: { opened: Generatio
                         </section>;
                     })}
                 </div>
-                {metrics.length > 0 && <aside className="run-specs">
-                    <h3>提交参数</h3>
-                    <dl className="run-log-summary">
+                {canCopy && <aside className="run-specs">
+                    <div className="run-section-head"><h3>记录参数</h3>
+                        <Button size="small" type="text" icon={<CopyOutlined />} aria-label="复制记录参数" title="复制记录参数" onClick={copyParams} />
+                    </div>
+                    {metrics.length > 0 && <dl className="run-log-summary">
                         {metrics.map(([key, value]) => <div key={key}>
                             <dt>{STANDARD_LABEL[key] ?? key}</dt>
                             <dd>{diagnosticText(String(value))}{key === "seconds" && /^\d+(?:\.\d+)?$/.test(String(value)) ? " 秒" : ""}</dd>
                         </div>)}
-                    </dl>
+                    </dl>}
                     {detail.outputs.length > 0 && <Button type="link" size="small" onClick={showOutputs}>查看任务产物（{detail.outputs.length}）</Button>}
                 </aside>}
             </div>
-            {!metrics.length && detail.outputs.length > 0 &&
+            {!canCopy && detail.outputs.length > 0 &&
                 <Button className="run-output-shortcut" type="link" size="small" onClick={showOutputs}>查看任务产物（{detail.outputs.length}）</Button>}
+            {manualParams && <label className="run-manual-link">请手动复制记录参数
+                <textarea readOnly value={manualParams} rows={6} onFocus={event => event.currentTarget.select()} />
+            </label>}
             {opened.prompt && <RunPrompt text={opened.prompt} />}
         </div>
     );

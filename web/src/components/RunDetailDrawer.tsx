@@ -1,12 +1,12 @@
 import { useCallback, useState } from "react";
 import { Alert, App as AntApp, Button, Drawer, Empty, Progress, Select, Spin, Tabs, Tag, Typography } from "antd";
-import { LinkOutlined, ReloadOutlined } from "@ant-design/icons";
+import { CopyOutlined, LinkOutlined, ReloadOutlined } from "@ant-design/icons";
 import { useSearchParams } from "react-router-dom";
 import { api, type RunDetail } from "../api";
 import { formatDuration } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
 import { runName, runStatusColor, runStatusLabel } from "../lib/run-history";
-import { diagnosticText, resolveRunLog, runAdvice } from "../lib/run-diagnostics";
+import { diagnosticJson, diagnosticText, resolveRunLog, runAdvice } from "../lib/run-diagnostics";
 import { loraInstruction, parameterText, taskParameterView } from "../lib/task-parameter-view";
 import { runDetailPath } from "../lib/task-views";
 import { useRunResource } from "../hooks/use-run-resource";
@@ -19,10 +19,24 @@ import "./run-detail.css";
 const pending = (detail: RunDetail) => ["queued", "running", "awaiting_confirmation"].includes(detail.status);
 
 function TaskParameters({ detail, showPrompt }: { detail: RunDetail; showPrompt: boolean }) {
+    const { message } = AntApp.useApp();
+    const [manual, setManual] = useState<string | null>(null);
+    const recorded = detail.taskParameters;
+    const copy = async () => {
+        const snapshot = diagnosticJson({ taskId: detail.taskId, model: detail.model, workflow: detail.workflow, recordedParameters: recorded });
+        try { await navigator.clipboard.writeText(snapshot); message.success("已复制任务保存的参数"); }
+        catch { setManual(snapshot); }
+    };
     const { groups, prompt, promptLabel, negative } = taskParameterView(detail.taskParameters, detail.prompt, detail.logs[0]?.prompt);
     const hasPrompt = showPrompt && typeof prompt === "string";
     const hasValues = groups.length > 0 || hasPrompt || negative !== undefined;
     return <section aria-label="任务参数" className="run-task-params">
+        {recorded && Object.keys(recorded).length > 0 && <div className="run-section-head">
+            <h3>任务参数</h3><Button size="small" type="text" icon={<CopyOutlined />} onClick={copy}>复制任务参数</Button>
+        </div>}
+        {manual && <label className="run-manual-link">请手动复制任务参数
+            <textarea readOnly value={manual} rows={6} onFocus={event => event.currentTarget.select()} />
+        </label>}
         {hasValues && detail.task?.kind === "tela:video" &&
             <p className="run-asset-note">仅显示这次任务保存的记录。未列出的参数没有记录，无法确认服务端实际采用的值。</p>}
         {groups.map(({ title, rows }) => <div className="run-param-group" key={title}>

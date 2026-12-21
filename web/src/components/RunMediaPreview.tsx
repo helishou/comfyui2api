@@ -1,3 +1,4 @@
+import { Button } from "antd";
 import { useState } from "react";
 import "./input-ref-preview.css";
 import { mediaUrl, type GenerationLog, type RunOutput } from "../api";
@@ -36,24 +37,62 @@ export function InputRefPreview({ refItem, index }: { refItem: InputRef; index: 
     return <InputAsset key={kind + href} kind={kind} href={href} label={refItem.name || `输入 ${index + 1}`} />;
 }
 
-/** Inspect archived references in place, with the original still one click away. */
+/** All archived inputs in order; drill down or compare them without opening another tab. */
 export function RunImageReview({ items }: { items: InputRef[] }) {
-    const [index, setIndex] = useState(0);
-    const active = Math.min(index, items.length - 1);
-    const item = items[active];
-    if (!item) return null;
-    const href = inputRefUrl(item);
-    const name = item.name || `参考图 ${active + 1}`;
+    const [mode, setMode] = useState<"grid" | "single" | "compare">(items.length > 1 ? "grid" : "single");
+    const [left, setLeft] = useState(0);
+    const [right, setRight] = useState(1);
+    const [side, setSide] = useState<"left" | "right">("right");
+    if (!items.length) return null;
+    const first = Math.min(left, items.length - 1);
+    const second = right < items.length && right !== first ? right : first === 0 ? 1 : 0;
+    const effective = items.length < 2 ? "single" : mode;
+    const nameAt = (index: number) => items[index].name || `参考图 ${index + 1}`;
+    const select = (index: number) => {
+        if (effective === "compare" && side === "right") {
+            if (index !== first) setRight(index);
+        } else if (effective !== "compare" || index !== second) setLeft(index);
+    };
     return <div className="run-image-review">
-        <PreviewFrame key={href} href={href} name={name} />
-        <div className="run-image-caption"><span>{name}</span>
-            {href && <a href={href} target="_blank" rel="noreferrer">打开原图</a>}
-        </div>
-        {items.length > 1 && <div className="run-image-strip" role="group" aria-label="选择参考图">
-            {items.map((ref, i) => <button type="button" key={i} aria-pressed={i === active}
-                aria-label={`参考图 ${i + 1}：${ref.name || "未命名"}`} title={ref.name || `参考图 ${i + 1}`}
-                onClick={() => setIndex(i)}><PreviewFrame key={inputRefUrl(ref)} href={inputRefUrl(ref)} name="" /><small>{i + 1}</small></button>)}
+        {items.length > 1 && <div className="run-review-tools" role="group" aria-label="参考图查看方式">
+            <Button size="small" type={effective === "grid" ? "primary" : "default"} aria-pressed={effective === "grid"} onClick={() => setMode("grid")}>总览</Button>
+            <Button size="small" type={effective === "single" ? "primary" : "default"} aria-pressed={effective === "single"} onClick={() => setMode("single")}>单图</Button>
+            <Button size="small" type={effective === "compare" ? "primary" : "default"} aria-pressed={effective === "compare"} onClick={() => setMode("compare")}>并排对比</Button>
         </div>}
+        {effective === "grid" ? <div className="run-image-grid" role="group" aria-label="全部参考图">
+            {items.map((ref, i) => <button type="button" key={i}
+                onClick={() => { setLeft(i); setMode("single"); }}
+                aria-label={`查看参考图 ${i + 1}：${nameAt(i)}`}>
+                <PreviewFrame key={inputRefUrl(ref)} href={inputRefUrl(ref)} name="" />
+                <span><b>{i + 1}</b>{nameAt(i)}</span>
+            </button>)}
+        </div> : <>
+            <div className={effective === "compare" ? "run-compare-panes" : "run-single-pane"}>
+                {(effective === "compare" ? [first, second] : [first]).map((index, pane) => {
+                    const href = inputRefUrl(items[index]);
+                    const activeSide = pane === 0 ? "left" : "right";
+                    return <div className="run-review-pane" key={pane}>
+                        {effective === "compare" && <Button className="run-pane-target" size="small"
+                            type={side === activeSide ? "primary" : "default"} aria-pressed={side === activeSide}
+                            onClick={() => setSide(activeSide)}>{pane === 0 ? "更换左图" : "更换右图"}</Button>}
+                        <PreviewFrame key={href} href={href} name={nameAt(index)} />
+                        <div className="run-image-caption"><span>{index + 1} · {nameAt(index)}</span>
+                            {href && <a href={href} target="_blank" rel="noreferrer">打开原图</a>}
+                        </div>
+                    </div>;
+                })}
+            </div>
+            {items.length > 1 && <div className="run-image-strip" role="group" aria-label={effective === "compare" ? (side === "left" ? "选择左图" : "选择右图") : "选择参考图"}>
+                {items.map((ref, i) => <button type="button" key={i}
+                    disabled={effective === "compare" && i === (side === "right" ? first : second)}
+                    aria-pressed={i === first || (effective === "compare" && i === second)}
+                    aria-label={`参考图 ${i + 1}：${nameAt(i)}`} title={nameAt(i)}
+                    onClick={() => select(i)}>
+                    <PreviewFrame key={inputRefUrl(ref)} href={inputRefUrl(ref)} name="" />
+                    <small>{effective === "compare" && i === first ? "左" : effective === "compare" && i === second ? "右" : i + 1}</small>
+                </button>)}
+            </div>}
+        </>}
     </div>;
 }
 
