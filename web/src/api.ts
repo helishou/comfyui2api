@@ -57,7 +57,9 @@ export function mediaUrl(url: string): string {
 }
 
 export type LocalEngineName = "comfyui" | "tela";
-export type LocalEngineProfile = { device: number | null; vram?: "auto" | "low" | "high" | "none"; idleUnload?: number | null };
+export type StrataHandoffProfile = { enabled: boolean; routerUrl: string; minFreeRamGb: number };
+export const strataHandoffDefaults: StrataHandoffProfile = { enabled: false, routerUrl: "http://127.0.0.1:8080", minFreeRamGb: 40 };
+export type LocalEngineProfile = { device: number | null; vram?: "auto" | "low" | "high" | "none"; idleUnload?: number | null; strata?: StrataHandoffProfile };
 export type LocalEngineStatus = {
     driver: LocalEngineName;
     phase: "disabled" | "offline" | "starting" | "online" | "stopping" | "unreachable" | "failed";
@@ -71,6 +73,7 @@ export type LocalEngineStatus = {
     error?: string;
     notice?: string;
     profile: LocalEngineProfile;
+    strataHandoff?: { state: "idle" | "unloaded" | "restoring"; restoreModel: string | null };
 };
 
 export type ExposedModel = { id: string; title?: string; capability?: string; driver?: string; channel?: string };

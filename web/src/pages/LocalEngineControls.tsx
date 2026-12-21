@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, App, Button, Card, InputNumber, Select, Space, Tag, Typography } from "antd";
+import { Alert, App, Button, Card, Input, InputNumber, Select, Space, Switch, Tag, Typography } from "antd";
 
-import { api, getToken, type LocalEngineName, type LocalEngineProfile, type LocalEngineStatus } from "../api";
+import { api, getToken, strataHandoffDefaults, type LocalEngineName, type LocalEngineProfile, type LocalEngineStatus } from "../api";
 import { localEngineAccessIssue, type AccessIssue } from "../lib/local-engine-access";
 
 const labels = { comfyui: "ComfyUI", tela: "Tela" } as const;
@@ -20,6 +20,7 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
     const [draft, setDraft] = useState<LocalEngineProfile | null>(null);
     const [busy, setBusy] = useState<"save" | "start" | null>(null);
     const profile = draft ?? row.profile;
+    const strata = profile.strata ?? strataHandoffDefaults;
     function edit(update: Partial<LocalEngineProfile>) {
         setDraft({ ...profile, ...update });
     }
@@ -28,10 +29,10 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
         setBusy("save");
         try {
             await api.saveLocalEngineSettings(row.driver, row.driver === "comfyui" ? { device: profile.device, vram: profile.vram ?? "auto" }
-                : { device: profile.device, idleUnload: profile.idleUnload ?? null });
+                : { device: profile.device, idleUnload: profile.idleUnload ?? null, strata });
             await refresh();
             setDraft(null);
-            message.success("已保存，下次启动生效");
+            message.success("已保存，启动参数下次启动生效");
         } catch (error) { message.error((error as Error).message); }
         finally { setBusy(null); }
     }
@@ -44,7 +45,12 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
     }
     const { text, color } = phases[row.phase];
     return (
-        <Card size="small" title={<Space>{labels[row.driver]}<Tag color={color}>{text}</Tag></Space>}
+        <Card size="small" title={<Space>{labels[row.driver]}<Tag color={color}>{text}</Tag>
+            {row.strataHandoff && row.strataHandoff.state !== "idle" && <Tag color={row.strataHandoff.state === "unloaded" ? "warning" : "processing"}>
+                {row.strataHandoff.state === "unloaded"
+                    ? `Strata 已让卡${row.strataHandoff.restoreModel ? `（${row.strataHandoff.restoreModel}）` : ""}`
+                    : "Strata 恢复中"}</Tag>}
+        </Space>}
             extra={<Button type="primary" onClick={() => void start()} loading={busy === "start"}
                 disabled={!row.configured || ["online", "starting", "stopping", "unreachable"].includes(row.phase) || Boolean(draft || busy)}>启动 {labels[row.driver]}</Button>}>
             <Space wrap size={12}>
@@ -66,7 +72,24 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
                             disabled={Boolean(busy)} onChange={(idleUnload) => edit({ idleUnload })} title="留空使用 Tela 默认值，0 表示不卸载" />
                     </Space>
                 )}
-                <Button onClick={() => void save()} loading={busy === "save"} disabled={!draft || Boolean(busy)}>保存启动参数</Button>
+                {row.driver === "tela" && <>
+                    <Space size={6} title="启动或提交 Tela 任务前卸载本地 Strata 模型，为视频引擎让出内存；任务结束且空闲内存足够后自动恢复。期间本地聊天不可用，可切换云端模型。">
+                        <Switch checked={strata.enabled} disabled={Boolean(busy)} onChange={(enabled) => edit({ strata: { ...strata, enabled } })} />
+                        <Typography.Text>Strata 让卡</Typography.Text>
+                    </Space>
+                    <Space size={4} title="空闲内存达到该值才恢复 Strata，需覆盖 Strata 载入峰值与看门狗余量">
+                        <label htmlFor="strata-min-ram">恢复空闲内存</label>
+                        <InputNumber id="strata-min-ram" min={1} max={512} precision={0} value={strata.minFreeRamGb}
+                            disabled={Boolean(busy)} onChange={(minFreeRamGb) => edit({ strata: { ...strata, minFreeRamGb: minFreeRamGb ?? strataHandoffDefaults.minFreeRamGb } })} />
+                        <Typography.Text type="secondary">GB</Typography.Text>
+                    </Space>
+                    <Space size={4}>
+                        <label htmlFor="strata-router">Router 地址</label>
+                        <Input id="strata-router" value={strata.routerUrl} style={{ width: 180 }} disabled={Boolean(busy)}
+                            onChange={(event) => edit({ strata: { ...strata, routerUrl: event.target.value } })} />
+                    </Space>
+                </>}
+                <Button onClick={() => void save()} loading={busy === "save"} disabled={!draft || Boolean(busy)}>保存设置</Button>
             </Space>
             {(row.reason || row.error || row.notice) && <Alert showIcon style={{ marginTop: 10 }} type={row.error ? "error" : "info"} message={row.error || row.reason || row.notice} />}
             {row.url && <Typography.Text type="secondary" style={{ display: "block", marginTop: 8 }}>{row.url}</Typography.Text>}
