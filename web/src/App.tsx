@@ -157,10 +157,10 @@ export function App() {
                         content={
                             <div style={{ width: 340, display: "flex", flexDirection: "column", gap: 10 }}>
                                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                                    令牌只存在这台机器的浏览器里；数据目录由服务端决定。
+                                    此处仅保存浏览器调用接口时使用的令牌。启动本机引擎还需要在 comfyui2api 服务端配置同一令牌。
                                 </Typography.Text>
                                 <Input.Password
-                                    placeholder="MEDIA_ENGINE_TOKEN（可留空）"
+                                    placeholder="服务端已配置的控制台令牌"
                                     value={tokenDraft}
                                     onChange={(event) => setTokenDraft(event.target.value)}
                                     onPressEnter={() => {
@@ -240,7 +240,7 @@ export function App() {
                         ))}
                         <Route path={OUTPUT_GALLERY_PATH} element={<OutputGalleryPage key={nonce} />} />
                         <Route path="/runninghub" element={<RunningHubPage key={nonce} />} />
-                        <Route path="/instances" element={<InstancesPage key={nonce} />} />
+                        <Route path="/instances" element={<InstancesPage key={nonce} onOpenTokenSettings={() => setSettingsOpen(true)} />} />
                         <Route path="/sync" element={<Navigate to="/library?tab=sync" replace />} />
                         <Route path="/stats" element={<StatsPage key={nonce} />} />
                         <Route path="/text" element={<TextModelsPage key={nonce} />} />

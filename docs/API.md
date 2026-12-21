@@ -322,6 +322,14 @@ POST /v1/images/generations
 
 控制台 API 需 Bearer header，不接受 URL token：`GET /api/local-engines`、`PUT /api/local-engines/{comfyui|tela}/settings`、`POST /api/local-engines/{comfyui|tela}/start`（不带启动参数）。引擎通过自己的健康接口报告在线；端口被别的程序占用时不会再启动。
 
+#### Windows：确认启动器拿到的是哪一套配置
+
+1. 在 Windows「编辑账户的环境变量」中设置上面列出的变量。EXE 填文件本身，ROOT 填含 `main.py` 的目录；含空格的路径不加外层引号。令牌沿用部署者管理的值，不要把它贴到日志、URL 或命令历史里。启用服务端令牌后，使用此网关的其他客户端也必须配置匹配的令牌。
+2. 在原先启动 comfyui2api 的终端，从本仓库运行 `powershell -NoProfile -File .\scripts\serve-local.ps1 -CheckOnly`。`InProcess` 是该终端传给子进程的值是否存在，`InUser` 是当前 Windows 账户的用户级配置是否存在，`Same` 说明两者是否相同。只显示布尔值；这不是对其他账户的 Windows 服务或已经运行的进程的检测。
+3. 若两列不同，关闭旧的启动器（包括长期打开的 IDE/终端宿主），从开始菜单新开 PowerShell，再按原方式重启。画布托管时要重新启动真正启动网关的 `dev:local` 父进程，仅重启子进程可能仍会继承旧值。不要同时启动第二个网关。
+4. 单独运行本网关时，也可以在停好旧网关后使用 `powershell -NoProfile -File .\scripts\serve-local.ps1 -UseUserEnvironment -Port 8300`（端口换成自己的）。此模式明确选择当前用户保存的启动相关变量，清除本次进程中已不在用户级配置的对应变量；仅影响这次子进程，不改注册表、浏览器、其他进程或令牌。若依赖仅在终端或机器作用域设置的值，**不要加该开关**。这个前台辅助入口只绑定 127.0.0.1；高级部署和服务账户仍按原命令启动。
+5. 确认新进程控制台显示「服务端令牌已配置」，打开对应端口的「实例」。若提示缺少浏览器令牌或验证不通过，在「接口设置」填写同一令牌并保存。即使锁定也会显示两张卡，但不会显示受保护的运行状态。解锁后分别检查路径、回环地址和文件可读/可执行情况；点击启动后，ComfyUI 以 `/system_stats`，Tela 以 `/health` 的 ready 状态验证。网关本身的 `/health` 并不代表 GPU 引擎已就绪。卡住时查看该引擎的 `engine-logs` 日志；无需提交媒体任务。
+
 ### 输出图库
 
 控制台的侧栏「输出图库」展示通过 comfyui2api 已归档的图片和视频，包括 ComfyUI 与 Tela 的产物。可按类型筛选、预览和下载；桌面端将指针移到视频卡片上可静音预播。图库不扫描其他程序的输出目录，也不展示参考图等输入素材。

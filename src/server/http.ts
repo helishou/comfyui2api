@@ -781,7 +781,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         bindStyleRecipeStore(engine.settings);
         if (path === "/api/local-engines" || path.startsWith("/api/local-engines/")) {
             // Process control is opt-in via server-side executables and requires explicit Bearer auth.
-            if (!options.token) throw new HttpError(403, "请先为 comfyui2api 配置控制台令牌，再使用启动入口");
+            if (!options.token) throw new HttpError(403, "请先为 comfyui2api 配置控制台令牌，再使用启动入口", { code: "local_engine_server_token_missing" });
             const header = String(req.headers.authorization ?? "");
             if (!header.toLowerCase().startsWith("bearer ") || header.slice(7).trim() !== options.token) throw new HttpError(401, "启动入口需要控制台令牌");
             const result = await localEngines(method, path, readJsonBody);

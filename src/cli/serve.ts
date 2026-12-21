@@ -45,7 +45,8 @@ function main() {
         console.log(`  数据目录 ${engine.dirs.dataDir}`);
         console.log(`  媒体目录 ${engine.dirs.mediaDir}`);
         console.log(`  ComfyUI  ${engine.bridge.getUrl()}`);
-        if (!token) console.log("  ⚠ 未设置 COMFYUI2API_TOKEN：本机回环以外的地址请勿直接暴露");
+        console.log(token ? "  本机引擎启动：服务端令牌已配置；在「实例」检查各引擎启动条件。"
+            : "  ⚠ 本机引擎启动已锁定：本进程未取得 COMFYUI2API_TOKEN 或 --token。只在浏览器填写无效；请勿将未鉴权服务暴露到回环以外。");
         // 进程重启后遗留的 running/queued 任务没有活跃执行循环跟踪：启动后异步核对一次，
         // 能按 clientId 接回的接回，ComfyUI 在线但已消失的收敛成 failed 供用户重跑。
         // 保留期：默认 0 = 不清理，只有用户设了天数才会删；启动跑一次，之后每 6 小时一次。

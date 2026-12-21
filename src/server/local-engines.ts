@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
@@ -10,7 +11,7 @@ type JsonResult = Extract<ApiResult, { body: unknown }>;
 type Driver = "comfyui" | "tela";
 type Profile = { device: number | null; vram: "auto" | "low" | "high" | "none"; idleUnload: number | null };
 type Phase = "disabled" | "offline" | "starting" | "online" | "failed";
-type State = { port?: number; child?: ChildProcess; pending?: boolean; error?: string };
+type State = { port?: number; child?: ChildProcess; pending?: boolean; startedAt?: number; error?: string };
 const defaults: Profile = { device: null, vram: "auto", idleUnload: null };
 
 class LaunchError extends Error {
@@ -65,8 +66,10 @@ function configuredCommand(driver: Driver, profile: Profile, port: number, env: 
     const prefix = `COMFYUI2API_LAUNCH_${driver.toUpperCase()}`;
     const executable = env[prefix + "_EXE"]?.trim();
     const root = env.COMFYUI2API_LAUNCH_COMFYUI_ROOT?.trim();
-    if (!executable || !path.isAbsolute(executable) || (driver === "comfyui" && (!root || !path.isAbsolute(root)))) {
-        throw new LaunchError(409, driver === "tela" ? "请在服务端设置 Tela 可执行文件的绝对路径" : "请在服务端设置 ComfyUI 的 Python 可执行文件及根目录绝对路径");
+    if (!executable) throw new LaunchError(409, `服务进程中未设置 ${prefix}_EXE`);
+    if (!path.isAbsolute(executable)) throw new LaunchError(409, `${prefix}_EXE 必须是可执行文件的绝对路径`);
+    if (driver === "comfyui" && (!root || !path.isAbsolute(root))) {
+        throw new LaunchError(409, "请在服务进程中设置 COMFYUI2API_LAUNCH_COMFYUI_ROOT，指向包含 main.py 的目录（绝对路径）");
     }
     if (process.platform === "win32" && path.extname(executable).toLowerCase() !== ".exe") {
         throw new LaunchError(409, "Windows 只支持直接启动 .exe，不运行批处理或脚本外壳");
@@ -90,24 +93,45 @@ function configuredCommand(driver: Driver, profile: Profile, port: number, env: 
     return { executable, args, cwd: driver === "comfyui" ? root : path.dirname(executable), env: childEnv };
 }
 
+// GET and POST use the same preflight. Only inspect trusted deployment paths; never echo their values.
+async function requireFile(file: string, mode: number, hint: string) {
+    try {
+        if (!(await fs.stat(file)).isFile()) throw new Error();
+        await fs.access(file, mode);
+    } catch { throw new LaunchError(409, hint); }
+}
+
 export function localEngineApi(engine: Engine, env = process.env) {
     const slots: Record<Driver, State> = { comfyui: {}, tela: {} };
     const target = (driver: Driver) => targetOf(driver === "comfyui" ? engine.bridge.getUrl() : engine.tela?.serviceUrl(), driver);
     // ComfyUI considers itself ready only when the actual system-stats endpoint responds.
     const profileOf = (driver: Driver): Profile => ({ ...defaults, ...(engine.settings.get(`local-engines.${driver}`) as Partial<Profile> ?? {}) });
-    function config(driver: Driver) {
+    async function config(driver: Driver) {
         const destination = target(driver);
-        if (!destination) return { destination: null, reason: "仅支持从本机回环 HTTP 地址启动已配置的引擎" };
-        try { configuredCommand(driver, profileOf(driver), destination.port, env); return { destination, reason: undefined }; }
-        catch (error) { return { destination, reason: (error as Error).message }; }
+        if (!destination) return { destination, reason: driver === "tela"
+            ? "请为服务端 COMFYUI2API_TELA_URL 设置同机回环 HTTP 地址（可带 /v1）"
+            : "当前 ComfyUI 默认实例不是同机回环 HTTP 地址；远程实例需独立启动" };
+        try {
+            const command = configuredCommand(driver, profileOf(driver), destination.port, env);
+            const key = `COMFYUI2API_LAUNCH_${driver.toUpperCase()}_EXE`;
+            await requireFile(command.executable, constants.X_OK, `${key} 未指向当前服务账户可执行的文件，请核对路径和运行权限`);
+            if (driver === "comfyui") await requireFile(path.join(command.cwd!, "main.py"), constants.R_OK,
+                "COMFYUI2API_LAUNCH_COMFYUI_ROOT 下没有可读取的 main.py；请选 ComfyUI 根目录而非便携包的上一级");
+            return { destination, command };
+        } catch (error) {
+            if (!(error instanceof LaunchError)) throw error;
+            return { destination, reason: error.message };
+        }
     }
     async function status(driver: Driver) {
         const slot = slots[driver];
-        const { destination, reason } = config(driver);
+        const { destination, reason } = await config(driver);
         const actual = destination ? await probe(destination.base, driver) : null;
         const phase: Phase = actual ?? (slot.child || slot.pending ? "starting" : reason ? "disabled" : slot.error ? "failed" : "offline");
         const profile = profileOf(driver);
-        return { driver, phase, configured: !reason, reason, error: phase === "failed" ? slot.error : undefined,
+        const notice = phase === "starting" && slot.startedAt !== undefined && Date.now() - slot.startedAt >= 120_000
+            ? `进程启动已超过 2 分钟，健康检查仍未就绪。请查看数据目录的 engine-logs/${driver}.log；不会重复启动。` : undefined;
+        return { driver, phase, configured: !reason, reason, notice, error: phase === "failed" ? slot.error : undefined,
             url: destination?.base, profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram } : { device: profile.device, idleUnload: profile.idleUnload } };
     }
     async function start(driver: Driver) {
@@ -115,18 +139,13 @@ export function localEngineApi(engine: Engine, env = process.env) {
         if (slot.pending || slot.child) return;
         slot.pending = true; slot.error = undefined;
         try {
-            const { destination, reason } = config(driver);
-            if (!destination || reason) throw new LaunchError(409, reason ?? "引擎未配置");
+            const { destination, command, reason } = await config(driver);
+            if (!destination || !command) throw new LaunchError(409, reason ?? "引擎未配置");
             const other = slots[driver === "comfyui" ? "tela" : "comfyui"];
             if (other.port === destination.port) throw new LaunchError(409, "另一个引擎正在使用该端口");
             slot.port = destination.port;
             if (await probe(destination.base, driver)) return;
             if (await occupied(destination.port)) throw new LaunchError(409, "端口已被占用，未重复启动");
-            const command = configuredCommand(driver, profileOf(driver), destination.port, env);
-            try {
-                if (!(await fs.stat(command.executable)).isFile()) throw new Error();
-                if (driver === "comfyui" && !(await fs.stat(path.join(command.cwd!, "main.py"))).isFile()) throw new Error();
-            } catch { throw new LaunchError(409, "找不到已配置的可执行文件或 ComfyUI main.py"); }
             const logDir = path.join(engine.dirs.dataDir, "engine-logs");
             await fs.mkdir(logDir, { recursive: true });
             const log = await fs.open(path.join(logDir, `${driver}.log`), "a", 0o600);
@@ -134,7 +153,8 @@ export function localEngineApi(engine: Engine, env = process.env) {
                 const child = spawn(command.executable, command.args, { cwd: command.cwd, env: command.env, shell: false,
                     detached: true, windowsHide: true, stdio: ["ignore", log.fd, log.fd] });
                 slot.child = child;
-                const ended = (message: string) => { if (slot.child === child) { slot.child = undefined; slot.port = undefined; slot.error = message; } };
+                slot.startedAt = Date.now();
+                const ended = (message: string) => { if (slot.child === child) { slot.child = undefined; slot.port = undefined; slot.startedAt = undefined; slot.error = message; } };
                 child.once("exit", (code, signal) => ended(`引擎已退出（${code ?? signal}）；请查看 engine-logs/${driver}.log`));
                 child.once("error", () => ended(`无法启动引擎；请查看 engine-logs/${driver}.log`));
                 await new Promise<void>((resolve, reject) => {
@@ -143,6 +163,9 @@ export function localEngineApi(engine: Engine, env = process.env) {
                 });
                 child.unref();
             } finally { await log.close(); }
+        } catch (error) {
+            if (error instanceof LaunchError) slot.error = error.message;
+            throw error;
         } finally { slot.pending = false; if (!slot.child) slot.port = undefined; }
     }
     return async (method: string, pathname: string, body: () => Promise<Record<string, unknown>>): Promise<JsonResult> => {

@@ -7,7 +7,7 @@ import { LocalEngineControls } from "./LocalEngineControls";
 import { api, type ComfyInstance } from "../api";
 import { sortableColumn, sortRows, sortStateFrom, type SortState } from "../lib/table-sort";
 
-export function InstancesPage() {
+export function InstancesPage({ onOpenTokenSettings }: { onOpenTokenSettings: () => void }) {
     const { message } = AntApp.useApp();
     const [rawRows, setRawRows] = useState<ComfyInstance[]>([]);
     const [sort, setSort] = useState<SortState>(null);
@@ -54,7 +54,7 @@ export function InstancesPage() {
 
     return (
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
-            <LocalEngineControls />
+            <LocalEngineControls onOpenTokenSettings={onOpenTokenSettings} />
             <Space wrap>
                 <Typography.Title level={5} style={{ margin: 0 }}>
                     ComfyUI 实例

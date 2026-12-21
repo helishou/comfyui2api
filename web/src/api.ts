@@ -14,6 +14,7 @@ export class ApiError extends Error {
     constructor(
         message: string,
         readonly status: number,
+        readonly code?: string,
     ) {
         super(message);
     }
@@ -40,7 +41,8 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
         const message =
             (parsed as { error?: { message?: string } } | null)?.error?.message ??
             (typeof parsed === "string" && parsed ? parsed : `HTTP ${response.status}`);
-        throw new ApiError(String(message), response.status);
+        const code = (parsed as { error?: { code?: unknown } } | null)?.error?.code;
+        throw new ApiError(String(message), response.status, typeof code === "string" ? code : undefined);
     }
     return parsed as T;
 }
@@ -61,6 +63,7 @@ export type LocalEngineStatus = {
     url?: string;
     reason?: string;
     error?: string;
+    notice?: string;
     profile: LocalEngineProfile;
 };
 

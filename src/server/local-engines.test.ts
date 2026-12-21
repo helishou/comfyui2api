@@ -7,6 +7,7 @@ import test from "node:test";
 
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
+import { localEngineApi } from "./local-engines.js";
 
 async function listen(server: http.Server) {
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -22,7 +23,16 @@ test("local engines require header auth and are disabled unless configured", asy
     const secured = createEngineServer(engine, { token: "demo" });
     try {
         const a = await listen(unsecured), b = await listen(secured);
-        assert.equal((await fetch(a + "/api/local-engines")).status, 403);
+        for (const [route, method] of [["", "GET"], ["/comfyui/start", "POST"], ["/tela/settings", "PUT"]]) {
+            const locked = await fetch(a + "/api/local-engines" + route, { method, headers: { authorization: "Bearer browser-only" } });
+            assert.equal(locked.status, 403);
+            const payload = await locked.json();
+            assert.equal(payload.error.code, "local_engine_server_token_missing");
+            assert.equal(payload.data, undefined);
+            for (const headers of [{}, { authorization: "Bearer wrong" }] as HeadersInit[]) {
+                assert.equal((await fetch(b + "/api/local-engines" + route, { method, headers })).status, 401);
+            }
+        }
         assert.equal((await fetch(b + "/api/local-engines?token=demo")).status, 401);
         const headers = { authorization: "Bearer demo" };
         const result = await fetch(b + "/api/local-engines", { headers });
@@ -32,11 +42,12 @@ test("local engines require header auth and are disabled unless configured", asy
     } finally { await Promise.all([close(unsecured), close(secured)]); engine.close(); await fs.rm(root, { recursive: true, force: true }); }
 });
 
-test("local engines save fixed parameters, reject unknown commands, start only once and verify actual readiness", { skip: process.platform === "win32" }, async () => {
+test("local engines save fixed parameters, reject unknown commands, start only once and verify actual readiness", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-launch-"));
-    const comfyPath = path.join(root, "main.py"), telaPath = path.join(root, "tela");
+    const comfyPath = path.join(root, "main.py"), telaPath = path.join(root, process.platform === "win32" ? "fixture tela.exe" : "fixture tela");
     const baseScript = `const fs = require("node:fs"), http = require("node:http"), path = require("node:path");
-const args = process.argv.slice(2), tela = args[0] === "serve";
+const tela = path.basename(process.argv[1]) === "serve";
+const args = [...(tela ? ["serve"] : []), ...process.argv.slice(2)];
 const value = flag => args[args.indexOf(flag) + 1];
 const port = Number(tela ? value("--listen").split(":").at(-1) : value("--port"));
 const pidFile = path.join(process.cwd(), (tela ? "tela" : "comfy") + ".pid");
@@ -55,7 +66,11 @@ setTimeout(() => process.exit(0), 10000).unref();`;
     const prior = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]));
     Object.assign(process.env, overrides);
     await fs.writeFile(comfyPath, baseScript);
-    await fs.writeFile(telaPath, `#!${process.execPath}\n${baseScript}`, { mode: 0o700 });
+    // Node interprets Tela's fixed first argument ("serve") as a script in the configured cwd.
+    // On Windows use a real .exe; nothing here requires an installed GPU engine or shell shim.
+    if (process.platform === "win32") await fs.copyFile(process.execPath, telaPath);
+    else await fs.symlink(process.execPath, telaPath);
+    await fs.writeFile(path.join(root, "serve"), baseScript);
     const engine = createEngine({ dirs: { dataDir: root }, comfyUrl, tela: { url: telaUrl } });
     const server = createEngineServer(engine, { token: "demo" });
     try {
@@ -69,6 +84,9 @@ setTimeout(() => process.exit(0), 10000).unref();`;
         assert.equal((await api("/comfyui/settings", "PUT", { device: 1, vram: "low" })).status, 200);
         assert.equal((await api("/tela/settings", "PUT", { device: 2, idleUnload: 30 })).status, 200);
         assert.equal((await api("/tela/start", "POST")).status, 409); // Port belongs to another service.
+        const failed = (await (await api("")).json()).data.find((v: { driver: string }) => v.driver === "tela");
+        assert.equal(failed.phase, "failed");
+        assert.match(failed.error, /端口已被占用/);
         await Promise.all([close(comfy), close(tela)]);
         for (const key of ["tela", "comfyui"]) {
             const responses = await Promise.all([api(`/${key}/start`, "POST"), api(`/${key}/start`, "POST")]);
@@ -97,6 +115,38 @@ setTimeout(() => process.exit(0), 10000).unref();`;
             for (const pid of pids.trim().split("\n").filter(Boolean)) { try { process.kill(Number(pid)); } catch {} }
         }
         for (const [key, old] of Object.entries(prior)) { if (old === undefined) delete process.env[key]; else process.env[key] = old; }
-        await fs.rm(root, { recursive: true, force: true });
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
+});
+
+// No global environment changes: these diagnostics also work for embedded Engine users.
+test("status reports the exact missing launch prerequisite before start and leaves independent healthy engines online", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-preflight-"));
+    const comfy = http.createServer((_req, res) => { res.statusCode = 503; res.end(); });
+    const tela = http.createServer((req, res) => {
+        assert.equal(req.url, "/health");
+        res.end(JSON.stringify({ ok: true, ready: true }));
+    });
+    const engine = createEngine({ dirs: { dataDir: root }, comfyUrl: await listen(comfy), tela: { url: await listen(tela) } });
+    const env: NodeJS.ProcessEnv = {};
+    const api = localEngineApi(engine, env);
+    const read = async () => (await api("GET", "/api/local-engines", async () => ({}))).body as {
+        data: Array<{ driver: string; configured: boolean; reason?: string; phase: string }> };
+    try {
+        const initial = await read();
+        assert.match(initial.data[0].reason!, /COMFYUI2API_LAUNCH_COMFYUI_EXE/);
+        assert.deepEqual([initial.data[1].phase, initial.data[1].configured], ["online", false]);
+        env.COMFYUI2API_LAUNCH_COMFYUI_EXE = path.join(root, "does-not-exist.exe");
+        env.COMFYUI2API_LAUNCH_COMFYUI_ROOT = root;
+        const missing = (await read()).data[0];
+        assert.equal(missing.configured, false);
+        assert.match(missing.reason!, /COMFYUI2API_LAUNCH_COMFYUI_EXE/);
+        assert.equal(missing.reason!.includes(root), false);
+        env.COMFYUI2API_LAUNCH_COMFYUI_EXE = process.execPath;
+        assert.match((await read()).data[0].reason!, /main\.py/);
+        await fs.writeFile(path.join(root, "main.py"), "");
+        assert.equal((await read()).data[0].configured, true);
+        env.COMFYUI2API_LAUNCH_COMFYUI_ARGS = "not-json";
+        assert.match((await read()).data[0].reason!, /JSON/);
+    } finally { await Promise.all([close(comfy), close(tela)]); engine.close(); await fs.rm(root, { recursive: true, force: true }); }
 });
