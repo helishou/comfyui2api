@@ -1,4 +1,3 @@
-import { Button } from "antd";
 import { useState } from "react";
 import "./input-ref-preview.css";
 import { mediaUrl, type GenerationLog, type RunOutput } from "../api";
@@ -37,70 +36,29 @@ export function InputRefPreview({ refItem, index }: { refItem: InputRef; index: 
     return <InputAsset key={kind + href} kind={kind} href={href} label={refItem.name || `输入 ${index + 1}`} />;
 }
 
-/** All archived inputs in order; drill down or compare them without opening another tab. */
+/** Show the submitted images in order; each archived image opens directly. */
 export function RunImageReview({ items }: { items: InputRef[] }) {
-    const [mode, setMode] = useState<"grid" | "single" | "compare">(items.length > 1 ? "grid" : "single");
-    const [left, setLeft] = useState(0);
-    const [right, setRight] = useState(1);
-    const [side, setSide] = useState<"left" | "right">("right");
     if (!items.length) return null;
-    const first = Math.min(left, items.length - 1);
-    const second = right < items.length && right !== first ? right : first === 0 ? 1 : 0;
-    const effective = items.length < 2 ? "single" : mode;
-    const nameAt = (index: number) => items[index].name || `参考图 ${index + 1}`;
-    const select = (index: number) => {
-        if (effective === "compare" && side === "right") {
-            if (index !== first) setRight(index);
-        } else if (effective !== "compare" || index !== second) setLeft(index);
-    };
-    return <div className="run-image-review">
-        {items.length > 1 && <div className="run-review-tools" role="group" aria-label="参考图查看方式">
-            <Button size="small" type={effective === "grid" ? "primary" : "default"} aria-pressed={effective === "grid"} onClick={() => setMode("grid")}>总览</Button>
-            <Button size="small" type={effective === "single" ? "primary" : "default"} aria-pressed={effective === "single"} onClick={() => setMode("single")}>单图</Button>
-            <Button size="small" type={effective === "compare" ? "primary" : "default"} aria-pressed={effective === "compare"} onClick={() => setMode("compare")}>并排对比</Button>
-        </div>}
-        {effective === "grid" ? <div className="run-image-grid" role="group" aria-label="全部参考图">
-            {items.map((ref, i) => <button type="button" key={i}
-                onClick={() => { setLeft(i); setMode("single"); }}
-                aria-label={`查看参考图 ${i + 1}：${nameAt(i)}`}>
-                <PreviewFrame key={inputRefUrl(ref)} href={inputRefUrl(ref)} name="" />
-                <span><b>{i + 1}</b>{nameAt(i)}</span>
-            </button>)}
-        </div> : <>
-            <div className={effective === "compare" ? "run-compare-panes" : "run-single-pane"}>
-                {(effective === "compare" ? [first, second] : [first]).map((index, pane) => {
-                    const href = inputRefUrl(items[index]);
-                    const activeSide = pane === 0 ? "left" : "right";
-                    return <div className="run-review-pane" key={pane}>
-                        {effective === "compare" && <Button className="run-pane-target" size="small"
-                            type={side === activeSide ? "primary" : "default"} aria-pressed={side === activeSide}
-                            onClick={() => setSide(activeSide)}>{pane === 0 ? "更换左图" : "更换右图"}</Button>}
-                        <PreviewFrame key={href} href={href} name={nameAt(index)} />
-                        <div className="run-image-caption"><span>{index + 1} · {nameAt(index)}</span>
-                            {href && <a href={href} target="_blank" rel="noreferrer">打开原图</a>}
-                        </div>
-                    </div>;
-                })}
-            </div>
-            {items.length > 1 && <div className="run-image-strip" role="group" aria-label={effective === "compare" ? (side === "left" ? "选择左图" : "选择右图") : "选择参考图"}>
-                {items.map((ref, i) => <button type="button" key={i}
-                    disabled={effective === "compare" && i === (side === "right" ? first : second)}
-                    aria-pressed={i === first || (effective === "compare" && i === second)}
-                    aria-label={`参考图 ${i + 1}：${nameAt(i)}`} title={nameAt(i)}
-                    onClick={() => select(i)}>
-                    <PreviewFrame key={inputRefUrl(ref)} href={inputRefUrl(ref)} name="" />
-                    <small>{effective === "compare" && i === first ? "左" : effective === "compare" && i === second ? "右" : i + 1}</small>
-                </button>)}
-            </div>}
-        </>}
-    </div>;
+    return <ul className="run-image-grid" aria-label="全部参考图">
+        {items.map((ref, index) => {
+            const href = inputRefUrl(ref);
+            const name = ref.name || "参考图";
+            const content = <>
+                <PreviewFrame key={href} href={href} />
+                <span className="run-image-caption"><b>{index + 1}</b><span>{name}</span></span>
+            </>;
+            return <li key={index}>{href
+                ? <a href={href} target="_blank" rel="noreferrer" aria-label={`打开参考图 ${index + 1}：${name}（新窗口）`}>{content}</a>
+                : <div>{content}</div>}</li>;
+        })}
+    </ul>;
 }
 
-function PreviewFrame({ href, name }: { href: string; name: string }) {
+function PreviewFrame({ href }: { href: string }) {
     const [failed, setFailed] = useState(false);
     return <div className="run-review-frame">{href && !failed
-        ? <img src={href} alt={name} loading="lazy" decoding="async" onError={() => setFailed(true)} />
-        : <span>{name ? "原图无法预览" : "—"}</span>}</div>;
+        ? <img src={href} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
+        : <span>{href ? "原图无法预览" : "未记录原件"}</span>}</div>;
 }
 
 function InputAsset({ kind, href, label }: { kind: "image" | "video" | "audio"; href: string; label: string }) {
