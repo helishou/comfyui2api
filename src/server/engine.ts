@@ -10,6 +10,7 @@ import { createEnginePersistence } from "../storage/persistence.js";
 import { createEngineSettingStore } from "../storage/settings-store.js";
 import { createEngineTaskStore } from "../storage/task-store.js";
 import { openEngineDatabase, type EngineDatabase } from "../storage/database.js";
+import { createLongVideoRecovery } from "../workflows/long-video-recovery.js";
 import { WorkflowExecutor } from "../workflows/executor.js";
 import { WorkflowStore } from "../workflows/store.js";
 import { RunningHubBackend } from "../runtime/runninghub.js";
@@ -46,9 +47,14 @@ export function createEngine(options: EngineBuildOptions = {}) {
     try { workflowLogRecovery.onStartup(); }
     catch (error) { console.warn("[workflows:recover] 启动日志修复失败", error); }
 
+    const longVideos = createLongVideoRecovery(tasks, media, task => {
+        bus.publish({ type: task.status === "succeeded" ? "task.completed" : "task.failed", entityId: task.id, payload: task });
+        finishRecoveredLog(task);
+    });
     function finishRecoveredLog(task: RuntimeTask) {
         if (task.kind !== "workflow") return;
         if (task.status !== "succeeded" && task.status !== "failed" && task.status !== "cancelled") return;
+        longVideos.childTerminal(task);
         try { workflowLogRecovery.forTask(task.id); }
         catch (error) { console.warn("[workflows:recover] 运行日志更新失败", error); }
     }
@@ -73,6 +79,12 @@ export function createEngine(options: EngineBuildOptions = {}) {
         bus.publish({ type: "task.updated", entityId: id, payload: cancelled });
         return cancelled;
     }
+
+    // Snapshot only active coordinators at startup; do not race fresh HTTP runs.
+    const interruptedLongVideos = db.prepare(`SELECT id FROM tasks WHERE kind = 'workflow'
+        AND status IN ('queued','running') AND json_valid(input_json) AND json_valid(params_json)
+        AND json_type(input_json, '$.longVideo') = 'object' AND json_type(params_json, '$.longVideo') = 'object'`).all();
+    for (const row of interruptedLongVideos) void longVideos.reconcile(String(row.id));
 
     return {
         dirs, db, tasks, media, settings, persistence, workflows, bridge, executor, runningHub, bus, tela,
@@ -111,6 +123,7 @@ export function createEngine(options: EngineBuildOptions = {}) {
             return cancelled;
         },
         close() {
+            longVideos.close();
             tela?.close();
             try { db.close(); } catch { /* 已关闭 */ }
         },

@@ -2,12 +2,14 @@ import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { MediaStore, RuntimeTask, TaskStore } from "../contracts.js";
 
+import { normalizeTelaKnots, TELA_SAMPLERS, type TelaFrame } from "./tela-options.js";
+
 export const TELA_H3_MODEL = "tela-h3";
 export const TELA_TASK_KIND = "tela:video";
 const MAX_MEDIA = 32 * 1024 * 1024;
 const DATA = /^data:(image\/(?:png|jpeg|webp)|video\/(?:mp4|webm|quicktime)|audio\/(?:wav|x-wav|mpeg|flac|ogg));base64,([a-z\d+/]+={0,2})$/i;
 
-export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ field: string; sourceField?: string; mimeType: string; data: Buffer }>) {
+export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ field: string; sourceField?: string; mimeType: string; data: Buffer }>, frameSlots: TelaFrame[] = []) {
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
     if (!prompt) throw new Error("Tela H3 需要提示词");
     const width = body.width, height = body.height;
@@ -30,6 +32,16 @@ export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ fiel
     number("frames", 5, 1024);
     number("seed", -1, 0xffffffff);
     number("steps", 1, 100);
+    if (body.sampler !== undefined) {
+        if (!TELA_SAMPLERS.some(name => name === body.sampler)) throw new Error("不支持的 Tela 采样器");
+        out.sampler = body.sampler;
+    }
+    if (body.knots !== undefined) {
+        if (body.steps !== undefined) throw new Error("steps 和 knots 只能指定一项");
+        const knots = normalizeTelaKnots(body.knots);
+        if (!knots) throw new Error("knots 必须是从 1 严格递减到 0 的 Sigma 序列（最多 100 步）");
+        out.knots = knots;
+    }
     if (out.seconds !== undefined && out.frames !== undefined) throw new Error("seconds 和 frames 只能指定一项");
     if (out.seconds === undefined && out.frames === undefined) out.seconds = 6;
     if (body.audio !== undefined) {
@@ -68,6 +80,16 @@ export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ fiel
         if (files.length > 1 || (files.length && body[key] !== undefined)) throw new Error(`${key} 只能指定一张图片`);
         if (files.length) out[target] = localBytes(files[0].mimeType, files[0].data, "image");
         else if (body[key] !== undefined) out[target] = inline(body[key], "image");
+    }
+    if (frameSlots.length) {
+        const named = out["first-frame"] !== undefined || out["last-frame"] !== undefined;
+        if (!named && Array.isArray(out.refs) && out.refs.length === frameSlots.length) {
+            // Native FL2VA/I2VA accepts ordered images: first, then last. Consume once.
+            for (const [i,slot] of frameSlots.entries()) out[slot.replace("_","-")] = out.refs[i].data;
+            delete out.refs;
+        }
+        const missing = frameSlots.filter(slot => out[slot.replace("_","-")] === undefined);
+        if (missing.length) throw new Error("此 Tela 预设缺少首尾帧输入：" + missing.join("、") + "；请使用具名图片，或按顺序传入正好 " + frameSlots.length + " 张图片。");
     }
     return out;
 }

@@ -261,3 +261,53 @@ test("UI-mode bypass is applied before extracting LoRA",()=>{
     ],links:[[1,1,0,2,0],[2,2,0,3,0],[3,3,0,5,0],[4,4,0,5,1],[5,5,0,6,0]]};
     assert.deepEqual(convert(g).preset.loras,[]);
 });
+
+test("FL2VA converted model: rejects missing pins, multipart dry-run and fake upstream preserve both endpoints, sampler, sigma ladder and LoRA", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tela-fl2va-"));
+    const calls: Array<Record<string, unknown>> = [];
+    const stub = http.createServer(async (req,res) => {
+        res.setHeader("content-type", "application/json");
+        if (req.url === "/v1/models") return res.end(JSON.stringify({data:[{id:sourceCheckpoint,capabilities:{video:true}}]}));
+        if (req.method === "POST" && req.url === "/v1/videos") {
+            const pieces: Buffer[] = []; for await (const piece of req) pieces.push(piece);
+            calls.push(JSON.parse(Buffer.concat(pieces).toString())); return res.end('{"id":"fake","status":"queued"}');
+        }
+        return res.end('{"status":"in_progress"}');
+    });
+    const engine = createEngine({dirs:{dataDir:dir,mediaDir:path.join(dir,"media"),workflowsDir:path.join(dir,"flows")},tela:{url:await open(stub)}});
+    const server = createEngineServer(engine,{token:"owner"}), base=await open(server), headers={authorization:"Bearer owner"};
+    const post = (route:string,value:unknown) => fetch(base+route,{method:"POST",headers:{...headers,"content-type":"application/json"},body:JSON.stringify(value)});
+    try {
+        const flow=await engine.workflows.upload("keyframes.json",{
+            n:{class_type:"NanFengH3MultiReferenceGeneratorV15",inputs:{
+                "模型":sourceCheckpoint,"首尾帧":true,"采样器":"er_sde","采样步数":8,"V81一采使用手动Sigma":true,"H3完整Sigma序列":"1,.7,.2,0",
+                "启用LoRA":true,"LoRA1启用":true,LoRA1:"turbo.safetensors",LoRA1强度:0.75}},
+            o:{class_type:"SaveVideo",inputs:{video:["n",0]}}
+        });
+        const route="/api/workflows/"+encodeURIComponent(flow.name)+"/tela-conversion";
+        const preview=await (await fetch(base+route,{headers})).json();
+        const saved=await post(route,{revision:preview.revision});assert.equal(saved.status,201);
+        const {preset}=await saved.json(), model=preset.id;
+        const detail=await (await fetch(base+"/v1/models/"+model,{headers})).json();
+        assert.deepEqual(detail.required_frame_inputs,["first_frame","last_frame"]);
+        assert.equal((await post("/v1/videos",{model,prompt:"x",dry_run:false})).status,400);
+        const parts = (dry:boolean) => {
+            const f = new FormData();
+            f.set("model",model);f.set("prompt","x");f.set("dry_run",String(dry));
+            for(const [key,data] of [["last_frame","last"],["images","ref"],["first_frame","first"]])
+                f.append(key,new Blob([data],{type:"image/png"}),key+".png");
+            return f;
+        };
+        const check=await fetch(base+"/v1/videos",{method:"POST",headers,body:parts(true)});
+        assert.equal(check.status,200);
+        const {values}=await check.json();assert.deepEqual([values.first_frame,values.last_frame,values.references],[true,true,1]);
+        assert.equal(values.knots,"1,0.7,0.2,0");assert.equal(values.steps,undefined);assert.equal(calls.length,0);
+        assert.equal((await fetch(base+"/v1/videos",{method:"POST",headers,body:parts(false)})).status,200);
+        for(let i=0; !calls.length && i<100; i++) await sleep(15);
+        const uri=(data:string)=>"data:image/png;base64,"+Buffer.from(data).toString("base64");
+        assert.equal(calls.length,1);const [body]=calls;
+        assert.equal(body["first-frame"],uri("first"));assert.equal(body["last-frame"],uri("last"));
+        assert.deepEqual(body.refs,[{data:uri("ref")}]);assert.equal(body.sampler,"er_sde");assert.equal(body.knots,"1,0.7,0.2,0");
+        assert.deepEqual(body.options,["lora=none","lora=turbo.safetensors:0.75:branch"]);
+    } finally {engine.close();await Promise.all([close(server),close(stub)]);fs.rmSync(dir,{recursive:true,force:true});}
+});

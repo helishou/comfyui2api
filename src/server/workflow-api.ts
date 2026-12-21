@@ -114,7 +114,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         if (method === "GET") {
             // 实时预览：先看 bridge 内存帧（一次采样过程中每步都更新），再看工作流注册表里的落盘帧。
             const preview = engine.bridge.getLivePreview(id) || readWorkflowLivePreview(id) || null;
-            return { status: 200, body: { ...taskSummary(task), ...(preview ? { preview } : {}), events: engine.tasks.events(id) } };
+            return { status: 200, body: { ...taskSummary(task), ...(preview ? { preview } : {}), ...(task.result?.longVideoRecovery ? { longVideoRecovery: task.result.longVideoRecovery } : {}), events: engine.tasks.events(id) } };
         }
     }
 
@@ -348,7 +348,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
                     config: normalizeWorkflowConfig(detail.config),
                     imageInputCounts: media.imageCounts,
                     imageInputFieldIds: media.images,
-                    telaConvertible: isH3VideoWorkflow(workflow, detail.config.outputNodes),
+                    telaConvertible: isH3VideoWorkflow(workflow, detail.config.outputNodes, detail.config.fields),
                 },
             };
         }

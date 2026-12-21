@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { api, ApiError, type TelaConversion, type TelaPreset, type TelaPresetDefaults } from "../../api";
 
 const LABELS: Record<keyof TelaPresetDefaults, string> = {
-    size: "尺寸", seconds: "时长（秒）", frames: "帧数", seed: "种子", steps: "步数", audio: "音频模式",
+    size: "尺寸", seconds: "时长（秒）", frames: "帧数", seed: "种子", steps: "步数", audio: "音频模式", sampler: "采样器", knots: "Sigma 序列",
 };
 
 export function TelaConversionButton({ name, dirty }: { name: string; dirty: boolean }) {
@@ -78,6 +78,7 @@ export function TelaConversionButton({ name, dirty }: { name: string; dirty: boo
                 {!preview.enabled ? <Alert type="warning" showIcon message="尚未配置 Tela 服务，可以保存原模型名；配置后请回来绑定模型。" /> : null}
                 {preview.catalogError ? <Alert type="error" showIcon message={preview.catalogError}
                     action={<Button size="small" onClick={load}>重试</Button>} /> : null}
+                {preview.preset.frameSlots?.length ? <Typography.Text>生成时须重新上传：{preview.preset.frameSlots.map(k => k === "first_frame" ? "首帧" : "尾帧").join("、")}。预设只保存槽位，不保存图片。</Typography.Text> : null}
                 <Typography.Text>迁移 LoRA（按应用顺序）：{preview.preset.loras?.map(lora => `${lora.file} × ${lora.strength}`).join(" → ") || "无（会清除 Tela 默认 LoRA）"}</Typography.Text>
                 <Typography.Text>原模型：{preview.preset.sourceCheckpoints?.join("、") || "未识别"}</Typography.Text>
                 {preview.enabled ? <Select

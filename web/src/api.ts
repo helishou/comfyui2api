@@ -108,6 +108,7 @@ export type ExposedModelDetail = {
     fields?: Array<{ id: string; name?: string; type?: string; node?: string; input?: string; default?: unknown; isPrompt?: boolean; role?: string }>;
     parameter_spec?: ModelFieldSpec[];
     standard_params?: { supported: string[]; missing: string[]; roles: StandardRoleRow[] };
+    required_frame_inputs?: Array<"first_frame" | "last_frame">;
     media_inputs?: { images: string[]; videos: string[]; audios: string[] };
     image_input?: { counts?: unknown[]; field_ids?: string[] };
     run_target?: string;
@@ -251,8 +252,8 @@ export type WorkflowDetail = {
     telaConvertible?: boolean;
     source?: WorkflowSourceLink;
 };
-export type TelaPresetDefaults = Partial<Record<"size" | "seconds" | "frames" | "seed" | "steps" | "audio", string | number>>;
-export type TelaPreset = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults; sourceCheckpoints?: string[]; loras?: Array<{ file: string; strength: number }>; checkpoint?: string; createdAt: string; updatedAt: string };
+export type TelaPresetDefaults = Partial<Record<"size" | "seconds" | "frames" | "seed" | "steps" | "audio" | "sampler" | "knots", string | number>>;
+export type TelaPreset = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults; frameSlots?: Array<"first_frame" | "last_frame">; sourceCheckpoints?: string[]; loras?: Array<{ file: string; strength: number }>; checkpoint?: string; createdAt: string; updatedAt: string };
 export type TelaConversion = { preset: Omit<TelaPreset, "createdAt" | "updatedAt">; current?: TelaPreset; enabled: boolean; warnings: string[]; revision: string; checkpoints: string[]; catalogError?: string };
 export type FlatNode = { id: string; classType: string; title?: string; outputLike: boolean; inputs: Array<{ name: string; type: "text" | "number" | "boolean" | "link"; value?: string | number | boolean }> };
 /** 节点图上可直接改的标量 widget 输入（与后端 listGraphNodeValues 同形）。 */

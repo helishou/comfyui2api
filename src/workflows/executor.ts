@@ -1,10 +1,6 @@
 import { readTaskState } from "../runtime/task-state.js";
 import { comfyWorkflowSwitch } from "../comfyui/workflow-switch.js";
-import { createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
-import fsp from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import type { RunningHubBackend } from "../runtime/runninghub.js";
 import { resolveComfyTimeoutMs } from "../comfyui/execution-clock.js";
 import type { WorkflowConfig, WorkflowField, RuntimeTask, EnginePersistence } from "../contracts.js";
@@ -28,13 +24,15 @@ import {
 } from "./latent-continuation.js";
 import { applyV15VideoReference, applyVideoReferenceFallback, type VideoReferenceFallbackSummary } from "./video-fallback.js";
 import {
-    applySegmentWindow, concatSegmentFiles, isRemakeConditioningGraph, planRemakeSegments, probeSourceFrames,
+    applySegmentWindow, isRemakeConditioningGraph, planRemakeSegments, probeSourceFrames,
     type LongVideoPlan,
 } from "./long-video.js";
 import {
     clearWorkflowLivePreview, decodeKjPreviewMessage, detectFramePreviewNodeId, detectNodePreviewNodeId, previewImageRefFromOutput,
     publishWorkflowLivePreview,
 } from "./live-preview.js";
+
+import { assembleLongVideo, longVideoChildId, persistableComfyEndpoint, segmentReceipt, type SegmentReceipt } from "./long-video-recovery.js";
 
 type RunParams = Record<string, unknown>;
 type FieldValues = Record<string, unknown>;
@@ -1612,15 +1610,16 @@ export class WorkflowExecutor {
         plan: LongVideoPlan;
     }): Promise<void> {
         const { parent, workflowJson, config, fieldValues, clientId, comfyUrl, name, plan } = options;
-        const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "long-video-run-"));
-        const files: string[] = [];
-        const segmentMedia: Array<Record<string, unknown>> = [];
-        const finished: Array<Record<string, unknown>> = [];
+        const receipts: SegmentReceipt[] = [];
+        const stillActive = () => {
+            const state = readTaskState(this.tasks, parent.id);
+            return state?.status === "queued" || state?.status === "running";
+        };
         try {
             for (const segment of plan.segments) {
                 const current = readTaskState(this.tasks, parent.id);
                 if (!current || current.status === "cancelled") throw new Error("长片分段任务已取消");
-                const childId = `${parent.id}-seg${segment.index + 1}`;
+                const childId = longVideoChildId(parent.id, segment.index);
                 this.tasks.update(parent.id, {
                     status: "running",
                     progress: Math.min(0.95, 0.05 + 0.9 * (segment.index / plan.segments.length)),
@@ -1628,43 +1627,19 @@ export class WorkflowExecutor {
                 const windowed = applySegmentWindow(workflowJson, segment);
                 // 子任务 id 固定为 <父任务>-segN：取消时还会核对 parentTaskId，避免仅凭前缀误伤同名任务。
                 const result = await this.run(windowed.workflow, config, fieldValues, clientId, comfyUrl, name, childId, undefined, undefined, parent.id);
-                const video = result.media.find((item) => String(item.mimeType || "").startsWith("video/"));
-                if (!video?.storageKey) throw new Error(`第 ${segment.index + 1} 段没有返回视频`);
-                const file = path.join(dir, `seg-${String(segment.index + 1).padStart(3, "0")}.mp4`);
-                await fsp.writeFile(file, await this.media.read(video.storageKey));
-                files.push(file);
-                segmentMedia.push({ segment: segment.index + 1, start: segment.start, frames: segment.frames, ...video });
-                finished.push({ index: segment.index + 1, start: segment.start, frames: segment.frames, taskId: result.taskId });
+                const receipt = segmentReceipt(childId, segment, result);
+                receipts.push(receipt);
+                this.tasks.addEvent(parent.id, "long_video_segment_ready", receipt);
             }
-            if (!files.length) throw new Error("长片分段没有产出任何视频");
-            const combined = path.join(dir, `long-video-${parent.id}.mp4`);
-            if (files.length > 1) await concatSegmentFiles(files, combined);
-            else await fsp.copyFile(files[0], combined);
-            const stored = await this.media.storeStream(createReadStream(combined), {
-                name: `long-video-${parent.id}.mp4`, mimeType: "video/mp4", category: "output",
-            });
-            const latest = readTaskState(this.tasks, parent.id);
-            if (!latest || latest.status === "cancelled") return;
-            this.tasks.update(parent.id, {
-                status: "succeeded",
-                progress: 1,
-                result: {
-                    media: [{ url: this.media.url(stored), storageKey: stored.storageKey, mimeType: stored.mimeType, filename: `long-video-${parent.id}.mp4` }, ...segmentMedia],
-                    segments: finished,
-                    longVideo: {
-                        totalFrames: plan.totalFrames, segments: plan.segments.length,
-                        droppedFrames: plan.droppedFrames, keptSourceAudio: true,
-                    },
-                },
-            });
+            const result = await assembleLongVideo(parent.id, plan, receipts, this.media, stillActive);
+            if (!result || !stillActive()) return;
+            this.tasks.update(parent.id, { status: "succeeded", progress: 1, result });
             this.tasks.addEvent(parent.id, "result", { longVideo: { segments: plan.segments.length } });
         } catch (error) {
             const latest = readTaskState(this.tasks, parent.id);
             if (latest && latest.status !== "cancelled") {
                 this.tasks.update(parent.id, { status: "failed", error: error instanceof Error ? error.message : String(error), ...comfyFailurePatch(error, () => this.tasks.get(parent.id)?.result) });
             }
-        } finally {
-            await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
         }
     }
 
@@ -1715,7 +1690,10 @@ export class WorkflowExecutor {
             // Only fresh, non-cloud submissions reach this point. Pin one URL for
             // warmup, media uploads, all video segments and the actual prompt.
             const comfyUrl = typeof target === "function" ? await target() : target;
-            const longVideo = await this.planLongVideoRun(workflowJson, config, fieldValues);
+            // Source files can be UI graphs. Plan and window the executable graph,
+            // not the editor's top-level nodes/links container.
+            const graph = Array.isArray(workflowJson.nodes) ? convertComfyWorkflowToApi(workflowJson) : workflowJson;
+            const longVideo = await this.planLongVideoRun(graph, config, fieldValues);
             if (longVideo) {
                 const taskId = clientTaskId || crypto.randomUUID();
                 const parent = this.tasks.create(taskId, "workflow",
@@ -1723,10 +1701,10 @@ export class WorkflowExecutor {
                     { model: name ?? "", longVideo: longVideo.plan, ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) },
                 );
                 this.tasks.update(parent.id, { model: name ?? undefined, executor: "comfyui" });
-                void this.runLongVideo({ parent, workflowJson, config, fieldValues, clientId, comfyUrl, name, plan: longVideo.plan });
+                void this.runLongVideo({ parent, workflowJson: graph, config, fieldValues, clientId, comfyUrl, name, plan: longVideo.plan });
                 return { taskId: parent.id };
             }
-            const ctx = await this.prepareRun(workflowJson, config, fieldValues, clientId, comfyUrl, name, clientTaskId, projectId, nodeId, parentTaskId, requestSignature);
+            const ctx = await this.prepareRun(graph, config, fieldValues, clientId, comfyUrl, name, clientTaskId, projectId, nodeId, parentTaskId, requestSignature);
             // executeAndFinalize owns terminal state and logs; a detached caller must not rerun it.
             void this.executeAndFinalize(ctx).catch(() => {});
             return { taskId: ctx.task.id };
@@ -1875,7 +1853,8 @@ export class WorkflowExecutor {
                         requestError: error => workflowRequestError("提交 ComfyUI 工作流", `${comfyUrl}/prompt`, error),
                     });
                     const promptId = body.prompt_id;
-                    this.tasks.addEvent(task.id, "submitted", { promptId, outputNodes });
+                    const endpoint = persistableComfyEndpoint(comfyUrl);
+                    this.tasks.addEvent(task.id, "submitted", { promptId, outputNodes, ...(endpoint ? { comfyUrl: endpoint } : {}) });
                     return promptId;
                 },
             });

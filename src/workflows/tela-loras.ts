@@ -1,8 +1,6 @@
 import type { WorkflowField } from "../contracts.js";
-import { applyWorkflowFieldDefaults, buildParams } from "./executor.js";
+import { inspectTelaGraph, type TelaGraph as Graph } from "./tela-graph.js";
 
-type Node = { class_type?: string; inputs?: Record<string, unknown> };
-type Graph = Record<string, Node>;
 export type TelaLora = { file: string; strength: number };
 const bare = /^[^\\\/:\x00-\x1f\x7f=]+\.safetensors$/iu;
 const loaders = new Set(["LoraLoader", "LoraLoaderModelOnly"]);
@@ -12,13 +10,7 @@ const modelWrappers = new Set(["BasicGuider", "CFGGuider", "DualCFGGuider", "Bas
     "NanFengH3KJPreviewBridgeV15", "NanFengH3ReleaseBeforeSamplingV15", "MiniMaxH3MemoryEfficientSageAttentionPatch",
     "MiniMaxH3SigmaShift", "ModelAttentionBackend", "BlockSparseAttention"]);
 const samplers = new Set(["SamplerCustomAdvanced", "SamplerCustom", "KSampler", "KSamplerAdvanced", "SelfLiftH3Sampler"]);
-const literals = /^(?:Primitive(?:Int|Float|String|StringMultiline|Boolean)|INTConstant|FloatConstant|easy int|easy float|easy boolean)$/;
 const fail = (id: string, reason: string): never => { throw new Error("无法迁移 LoRA（节点 " + id + "）：" + reason); };
-function link(graph: Graph, value: unknown): [string, number] | undefined {
-    if (!Array.isArray(value) || value.length !== 2 || !Number.isInteger(value[1]) || !Object.hasOwn(graph, String(value[0]))) return;
-    return [String(value[0]), value[1]];
-}
-
 export function isTelaLoraFile(file: unknown): file is string {
     return typeof file === "string" && file.length <= 250 && file.trim() === file && !file.includes("..") && bare.test(file);
 }
@@ -46,58 +38,8 @@ export function readTelaLoraStack(raw: unknown): TelaLora[] | undefined {
     return result;
 }
 
-export function extractTelaLoras(graph: Graph, roots: string[], nativeTypes: Set<string>, fields: WorkflowField[]) {
-    const overrides = buildParams(fields, applyWorkflowFieldDefaults(fields, {}), graph);
-    const multi = new Map<string, Record<string, unknown>>();
-    for (const field of fields) {
-        if (!field.node.includes(",") || field.default === undefined) continue;
-        for (const id of field.node.split(",")) multi.set(id, { ...multi.get(id), [field.input]: field.default });
-    }
-    const input = (id: string, name: string): unknown => {
-        if (fields.some(f => f.derive && f.input === name && f.node.split(",").includes(id))) return undefined;
-        const values = overrides[id] as Record<string, unknown> | undefined;
-        return Object.hasOwn(multi.get(id) ?? {}, name) ? multi.get(id)![name]
-            : Object.hasOwn(values ?? {}, name) ? values![name] : graph[id]?.inputs?.[name];
-    };
-    const scalar = (value: unknown) => {
-        if (!Array.isArray(value)) return value;
-        const at = link(graph, value);
-        if (at?.[1] === 0 && literals.test(graph[at[0]].class_type ?? "")) {
-            const result = input(at[0], "value");
-            if (!Array.isArray(result)) return result;
-        }
-    };
-    const switchKey = (id: string): string | null | undefined => {
-        const type = graph[id].class_type;
-        if (type === "easy anythingIndexSwitch") {
-            const x = scalar(input(id, "index"));
-            return typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= 9 ? "value" + x : null;
-        }
-        if (type === "ComfySwitchNode") {
-            const x = scalar(input(id, "switch"));
-            return typeof x === "boolean" ? x ? "on_true" : "on_false" : null;
-        }
-    };
-    const branches = (id: string) => {
-        const key = switchKey(id);
-        if (typeof key === "string") return [input(id, key)];
-        return Object.keys(graph[id].inputs ?? {}).map(name => input(id, name));
-    };
-    const collect = (values: unknown[]) => {
-        const used = new Map<string, Set<number>>();
-        const pending = [...values];
-        while (pending.length) {
-            const hit = link(graph, pending.pop());
-            if (!hit) continue;
-            const [id, port] = hit;
-            const ports = used.get(id) ?? new Set<number>();
-            if (ports.has(port)) continue;
-            ports.add(port); used.set(id, ports);
-            pending.push(...branches(id));
-        }
-        return used;
-    };
-    const active = collect(roots.map(id => [id, 0]));
+export function extractTelaLoras(graph: Graph, roots: string[], nativeTypes: Set<string>, fields: WorkflowField[], inspected = inspectTelaGraph(graph, roots, fields)) {
+    const { input, scalar, switchKey, branches, collect, active, link } = inspected;
     const candidate = (id: string) => {
         const node = graph[id];
         return loaders.has(node.class_type ?? "") || /lora|lycoris|lokr/i.test(node.class_type ?? "")
@@ -134,7 +76,7 @@ export function extractTelaLoras(graph: Graph, roots: string[], nativeTypes: Set
     }
 
     function modelStack(start: unknown, chain = new Set<string>()): TelaLora[] {
-        const ref = link(graph, start);
+        const ref = link(start);
         if (!ref) return [];
         const [id, port] = ref;
         if (chain.has(id)) return fail(id, "模型连线循环。");
@@ -144,7 +86,7 @@ export function extractTelaLoras(graph: Graph, roots: string[], nativeTypes: Set
         let result: TelaLora[] = [];
         if (loaders.has(type) && port === 0) {
             const parent = input(id, "model");
-            if (!link(graph, parent)) fail(id, "LoRA 加载器没有可识别的模型输入。");
+            if (!link(parent)) fail(id, "LoRA 加载器没有可识别的模型输入。");
             result = next(parent);
             included.add(id);
             const item = make(id, scalar(input(id, "lora_name")), scalar(input(id, "strength_model")));

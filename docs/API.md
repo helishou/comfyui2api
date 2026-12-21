@@ -293,6 +293,8 @@ POST /v1/images/generations
 
 - `POST /v1/videos`：请求示例 `{"model":"tela-h3","prompt":"镜头缓慢推近一只猫","size":"1280x704","seconds":6}`。也支持同时传 `width` 和 `height`，两边均须为 32 的倍数；可用 `frames` 代替 `seconds`，帧率为 24。模型会将时长对齐到支持的帧数。支持 `seed`、`steps`、`negative_prompt` 和 `audio`（`generate` / `forced` / `none`）。
 - 参考：`images`、`videos`、`audios` 可传有序 data URI 数组，或用 multipart 上传；`first_frame`、`last_frame` 为单独的首尾帧，不占普通参考图的序号。素材合计不超过 32 MiB。不接受 URL 或上游文件路径。
+- 转换后的 FL2VA / I2VA 预设会公布 `required_frame_inputs`：指定首尾帧或仅首帧。推荐直接按 `first_frame`、`last_frame` 上传；也接受不混用具名帧、张数恰好匹配的有序 `images`（先首后尾）。缺帧返回 400，未提交生成。素材文件不进入预设。旧版预设请从原工作流重新转换。
+- 只有已识别活动输出链上的同名采样器和单阶段完整手动 Sigma 序列会迁移。请求可用 `sampler`、`knots` 覆盖；`knots` 与 `steps` 二选一。ComfyUI 调度器名称、自定义或多阶段采样器不会冒充等价配置，转换预览会说明差异。来源：[Tela H3 选项](https://github.com/sfumato-ai/tela/blob/fccaaa5341ef57205527d1e80ca2568691437f28/native/src/models/h3/options.cpp)、[公共采样器与 HTTP 策略](https://github.com/sfumato-ai/tela/blob/fccaaa5341ef57205527d1e80ca2568691437f28/native/src/engine/options.cpp)。
 - 用 `dry_run=true` 本地检查请求，不联网也不入队。直接调用 Tela 不使用 ComfyUI 工作流，不支持 `/v1/videos/pinned`。
 - 从 `GET /v1/videos/{id}` 查询进度或错误，从 `GET /v1/videos/{id}/content` 下载本地归档的 MP4。重启时根据原 Tela 回执继续查询，不自动重发生成请求。Tela 仅支持删除排队任务；无法确认取消时，任务保留原状态。
 

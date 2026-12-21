@@ -55,6 +55,8 @@ const MEDIA_PARAM_LABEL: Record<string, { label: string; type: "number" | "text"
     quality: { label: "quality", type: "text" },
     style: { label: "style", type: "text" },
     audio: { label: "音频模式", type: "text" },
+    sampler: { label: "采样器", type: "text" },
+    knots: { label: "Sigma 序列", type: "text" },
 };
 
 const SIZE_OPTIONS = ["", "1024x1024", "1536x1024", "1024x1536", "1792x1024", "1024x1792", "1280x720", "720x1280", "1920x1080", "1080x1920"];
@@ -99,6 +101,7 @@ export function PlaygroundPage() {
     const [detailLoading, setDetailLoading] = useState(false);
     const [prompt, setPrompt] = useState("");
     const [systemPrompt, setSystemPrompt] = useState("");
+    const [pins, setPins] = useState<Partial<Record<"first_frame" | "last_frame", File>>>({});
     const [refs, setRefs] = useState<RefFile[]>([]);
     const [std, setStd] = useState<Record<string, ParamValue>>({});
     const [fieldValues, setFieldValues] = useState<Record<string, ParamValue>>({});
@@ -175,6 +178,7 @@ export function PlaygroundPage() {
         setFieldValues({});
         setLoraRows([]);
         setRefs([]);
+        setPins({});
         setDetail(null);
         if (!activeModel || cap === "text") return;
         setDetailLoading(true);
@@ -424,7 +428,8 @@ export function PlaygroundPage() {
 
     const buildInit = (body: Record<string, unknown>): RequestInit => {
         const mediaRefs = refs.filter((ref) => !(cap === "text" && ref.isImage));
-        if (!mediaRefs.length) {
+        const frameFiles = tela ? Object.entries(pins) : [];
+        if (!mediaRefs.length && !frameFiles.length) {
             return { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) };
         }
         // multipart：文本部分只能是字符串；params/overrides/fields 引擎会尝试 JSON.parse
@@ -434,6 +439,7 @@ export function PlaygroundPage() {
             if (key === "params" || key === "overrides" || key === "fields") { form.append(key, JSON.stringify(value)); continue; }
             form.append(key, typeof value === "object" ? JSON.stringify(value) : String(value));
         }
+        for (const [slot, file] of frameFiles) form.append(slot, file);
         for (const ref of mediaRefs) form.append(ref.kind, ref.file);
         return { method: "POST", headers: authHeaders(), body: form };
     };
@@ -781,6 +787,20 @@ export function PlaygroundPage() {
                         </Space>
                     </div>
 
+                    {tela && <div className="field">
+                        <div className="field__label">关键帧<span className="field__hint">首尾帧独立于下方参考素材</span></div>
+                        <Space wrap>{(["first_frame", "last_frame"] as const).map(key => <label key={activeModel + key}>
+                            {key === "first_frame" ? "首帧" : "尾帧"}{detail?.required_frame_inputs?.includes(key) ? "（必填）" : "（可选）"}
+                            <input type="file" accept="image/png,image/jpeg,image/webp" onChange={event => {
+                                const file = event.target.files?.[0];
+                                if (file) setPins(prev => ({...prev, [key]: file}));
+                                event.target.value = "";
+                            }} />
+                            {pins[key] && <span>{pins[key]?.name} <Button size="small" onClick={event => {
+                                event.preventDefault(); setPins(prev => { const next = {...prev}; delete next[key]; return next; });
+                            }}>移除</Button></span>}
+                        </label>)}</Space>
+                    </div>}
                     {/* 参考素材：缩略图 chips + 点击/拖拽/粘贴上传 */}
                     <div className="field">
                         <div className="field__label">

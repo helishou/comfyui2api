@@ -1,3 +1,4 @@
+import { isLongVideoParent, pinnedChildReceipt } from "../workflows/long-video-recovery.js";
 import { effectiveSubmitAttempts, effectiveSubmitRetryMs } from "./offline-recovery.js";
 import { effectiveProgressStallMs, resolveProgressStallMs } from "./progress-watchdog.js";
 import { resolveComfyTimeoutMs } from "./execution-clock.js";
@@ -163,7 +164,7 @@ function isActiveTask(task: RuntimeTask | null): task is RuntimeTask & { status:
 
 // 同一任务可能有多段提交或人工回捞。只用最后一条有效回执，审计参数也按该 promptId 取。
 function recoveryTarget(events: RuntimeTaskEvent[], fallbackUrl: string) {
-    const url = String(events.find((event) => event.type === "h3_queued")?.payload.comfyUrl || fallbackUrl);
+    const queuedUrl = events.find((event) => event.type === "h3_queued")?.payload.comfyUrl;
     const latest = events.findLast(({ type, payload }) => type === "submitted" && typeof payload.promptId === "string" && payload.promptId);
     const promptId = latest?.payload.promptId as string | undefined;
     const audit = promptId && events.findLast(({ type, payload }) =>
@@ -172,7 +173,7 @@ function recoveryTarget(events: RuntimeTaskEvent[], fallbackUrl: string) {
     const selection = promptId && events.findLast(({ type, payload }) =>
         type === "submitted" && payload.promptId === promptId && Array.isArray(payload.outputNodes));
     const outputNodes = selection ? (selection.payload.outputNodes as unknown[]).map(String) : undefined;
-    return { url, promptId, actualSubmission, outputNodes };
+    return { url: String(latest?.payload.comfyUrl || queuedUrl || fallbackUrl), promptId, actualSubmission, outputNodes };
 }
 
 /** 总后台侧 ComfyUI Bridge：任务持久化统一走总后台 SQLite。 */
@@ -411,6 +412,7 @@ export class ComfyUiBackend {
         const task = this.deps.tasks.get(id);
         if (!task) throw Object.assign(new Error(`任务不存在：${id}`), { code: "TASK_NOT_FOUND" });
         if (task.status !== "failed" && task.status !== "cancelled") return { status: "noop" };
+        if (isLongVideoParent(task)) throw Object.assign(new Error("长片父任务没有独立的 ComfyUI 提交，请核对分段回执。"), { code: "NOT_RECLAIMABLE" });
         const events = this.deps.tasks.events(id);
         const { url: comfyUrl } = recoveryTarget(events, this.comfyExecutions.get(id)?.url || this.url);
         let promptId: string | undefined;
@@ -479,7 +481,11 @@ export class ComfyUiBackend {
         for (const id of candidates) {
             const task = tasks.get(id);
             if (this.owns(id) || !isActiveTask(task) || task.kind.startsWith("runninghub:") || task.kind === "tela:video") continue;
+            // Composite parents have no provider prompt of their own. Older
+            // segment receipts without an endpoint cannot be probed on a guessed server.
+            if (isLongVideoParent(task)) continue;
             const events = tasks.events(id);
+            if (typeof task.params.parentTaskId === "string" && isLongVideoParent(tasks.get(task.params.parentTaskId)) && !pinnedChildReceipt(events)) continue;
             const { url, promptId } = recoveryTarget(events, this.url);
             if (!promptId) {
                 // 已获云端回执或提交状态不明，不能拿本地 promptId 缺失证明“从未提交”。
