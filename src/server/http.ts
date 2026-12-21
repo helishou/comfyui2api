@@ -1125,8 +1125,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 const target = engine.tela.serviceUrl();
                 releases.push(localEngines.beginUse("tela", target));
                 if (onDemand) await localEngines.ensureReady("tela", target, canStart);
-                // 外部已启动的 Tela 没有经过引擎的启动让卡点，提交任务前补一次（幂等）。
-                await localEngines.yieldStrata();
+                // 外部已启动的 Tela 没有经过引擎的启动调用点，提交任务前补一次（幂等）。
+                await localEngines.fireCustomBefore();
                 const task = engine.tela.run(input, model, preset?.checkpoint);
                 return send(res, 200, { id: task.id, object: "video", status: "queued", model,
                     seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });

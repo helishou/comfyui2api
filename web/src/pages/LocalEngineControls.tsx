@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Card, Input, InputNumber, Select, Space, Switch, Tag, Typography } from "antd";
 
-import { api, getToken, strataHandoffDefaults, type LocalEngineName, type LocalEngineProfile, type LocalEngineStatus } from "../api";
+import { api, getToken, customCallsDefaults, type LocalEngineName, type LocalEngineProfile, type LocalEngineStatus } from "../api";
 import { localEngineAccessIssue, type AccessIssue } from "../lib/local-engine-access";
 
 const labels = { comfyui: "ComfyUI", tela: "Tela" } as const;
@@ -20,7 +20,7 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
     const [draft, setDraft] = useState<LocalEngineProfile | null>(null);
     const [busy, setBusy] = useState<"save" | "start" | null>(null);
     const profile = draft ?? row.profile;
-    const strata = profile.strata ?? strataHandoffDefaults;
+    const calls = profile.calls ?? customCallsDefaults;
     function edit(update: Partial<LocalEngineProfile>) {
         setDraft({ ...profile, ...update });
     }
@@ -29,7 +29,7 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
         setBusy("save");
         try {
             await api.saveLocalEngineSettings(row.driver, row.driver === "comfyui" ? { device: profile.device, vram: profile.vram ?? "auto" }
-                : { device: profile.device, idleUnload: profile.idleUnload ?? null, strata });
+                : { device: profile.device, idleUnload: profile.idleUnload ?? null, calls });
             await refresh();
             setDraft(null);
             message.success("已保存，启动参数下次启动生效");
@@ -46,10 +46,8 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
     const { text, color } = phases[row.phase];
     return (
         <Card size="small" title={<Space>{labels[row.driver]}<Tag color={color}>{text}</Tag>
-            {row.strataHandoff && row.strataHandoff.state !== "idle" && <Tag color={row.strataHandoff.state === "unloaded" ? "warning" : "processing"}>
-                {row.strataHandoff.state === "unloaded"
-                    ? `Strata 已让卡${row.strataHandoff.restoreModel ? `（${row.strataHandoff.restoreModel}）` : ""}`
-                    : "Strata 恢复中"}</Tag>}
+            {row.callsHandoff && row.callsHandoff.state !== "idle" && <Tag color={row.callsHandoff.state === "active" ? "warning" : "processing"}>
+                {row.callsHandoff.state === "active" ? "自定义调用：等待任务终态" : "自定义调用：after 触发中"}</Tag>}
         </Space>}
             extra={<Button type="primary" onClick={() => void start()} loading={busy === "start"}
                 disabled={!row.configured || ["online", "starting", "stopping", "unreachable"].includes(row.phase) || Boolean(draft || busy)}>启动 {labels[row.driver]}</Button>}>
@@ -73,20 +71,27 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
                     </Space>
                 )}
                 {row.driver === "tela" && <>
-                    <Space size={6} title="启动或提交 Tela 任务前卸载本地 Strata 模型，为视频引擎让出内存；任务结束且空闲内存足够后自动恢复。期间本地聊天不可用，可切换云端模型。">
-                        <Switch checked={strata.enabled} disabled={Boolean(busy)} onChange={(enabled) => edit({ strata: { ...strata, enabled } })} />
-                        <Typography.Text>Strata 让卡</Typography.Text>
-                    </Space>
-                    <Space size={4} title="空闲内存达到该值才恢复 Strata，需覆盖 Strata 载入峰值与看门狗余量">
-                        <label htmlFor="strata-min-ram">恢复空闲内存</label>
-                        <InputNumber id="strata-min-ram" min={1} max={512} precision={0} value={strata.minFreeRamGb}
-                            disabled={Boolean(busy)} onChange={(minFreeRamGb) => edit({ strata: { ...strata, minFreeRamGb: minFreeRamGb ?? strataHandoffDefaults.minFreeRamGb } })} />
-                        <Typography.Text type="secondary">GB</Typography.Text>
+                    <Space size={6} title="在引擎生命周期点触发你配置的 HTTP 调用：before 在启动/提交任务前；一批任务跑完后先停掉受管的 tela 与 comfyui（释放内存），再触发 after。引擎不做资源判断，载不载由对端当场决定（如 strata /router/load 内存闸门）；失败只记日志，需要时由托盘手动恢复。">
+                        <Switch checked={calls.enabled} disabled={Boolean(busy)} onChange={(enabled) => edit({ calls: { ...calls, enabled } })} />
+                        <Typography.Text>自定义调用</Typography.Text>
                     </Space>
                     <Space size={4}>
-                        <label htmlFor="strata-router">Router 地址</label>
-                        <Input id="strata-router" value={strata.routerUrl} style={{ width: 180 }} disabled={Boolean(busy)}
-                            onChange={(event) => edit({ strata: { ...strata, routerUrl: event.target.value } })} />
+                        <label htmlFor="calls-before">before</label>
+                        <Select aria-label="before 方法" size="small" style={{ width: 74 }} value={calls.before?.method ?? "POST"}
+                            disabled={Boolean(busy)} onChange={(method) => edit({ calls: { ...calls, before: { method, url: calls.before?.url ?? "" } } })}
+                            options={[{ value: "POST", label: "POST" }, { value: "GET", label: "GET" }]} />
+                        <Input id="calls-before" style={{ width: 250 }} placeholder="如 http://127.0.0.1:8080/router/unload"
+                            value={calls.before?.url ?? ""} disabled={Boolean(busy)}
+                            onChange={(event) => edit({ calls: { ...calls, before: { method: calls.before?.method ?? "POST", url: event.target.value } } })} />
+                    </Space>
+                    <Space size={4}>
+                        <label htmlFor="calls-after">after</label>
+                        <Select aria-label="after 方法" size="small" style={{ width: 74 }} value={calls.after?.method ?? "POST"}
+                            disabled={Boolean(busy)} onChange={(method) => edit({ calls: { ...calls, after: { method, url: calls.after?.url ?? "" } } })}
+                            options={[{ value: "POST", label: "POST" }, { value: "GET", label: "GET" }]} />
+                        <Input id="calls-after" style={{ width: 250 }} placeholder="如 http://127.0.0.1:8080/router/load"
+                            value={calls.after?.url ?? ""} disabled={Boolean(busy)}
+                            onChange={(event) => edit({ calls: { ...calls, after: { method: calls.after?.method ?? "POST", url: event.target.value } } })} />
                     </Space>
                 </>}
                 <Button onClick={() => void save()} loading={busy === "save"} disabled={!draft || Boolean(busy)}>保存设置</Button>

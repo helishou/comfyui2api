@@ -7,11 +7,12 @@ import path from "node:path";
 
 import type { Engine } from "./engine.js";
 import type { ApiResult } from "./workflow-api.js";
-import { createStrataHandoff, defaultStrataHandoff, type StrataHandoffSettings } from "./strata-handoff.js";
+import { createCustomCalls, defaultCustomCalls, type CallSpec, type CustomCalls } from "./custom-calls.js";
+import { TELA_TASK_KIND } from "../runtime/tela-h3.js";
 type JsonResult = Extract<ApiResult, { body: unknown }>; 
 
 type Driver = "comfyui" | "tela";
-type Profile = { device: number | null; vram: "auto" | "low" | "high" | "none"; idleUnload: number | null; strata?: StrataHandoffSettings };
+type Profile = { device: number | null; vram: "auto" | "low" | "high" | "none"; idleUnload: number | null; calls?: CustomCalls };
 type Phase = "disabled" | "offline" | "starting" | "online" | "stopping" | "unreachable" | "failed";
 type Destination = { base: string; port: number };
 type State = { port?: number; base?: string; instanceId?: string; child?: ChildProcess; pending?: Promise<void>;
@@ -26,33 +27,46 @@ export class LaunchError extends Error {
 }
 const errorResult = (status: number, message: string, code?: string): JsonResult => ({ status, body: { error: { message, ...(code ? { code } : {}) } } });
 
-function parseStrata(input: unknown): StrataHandoffSettings {
+function parseCallSpec(input: unknown, which: string): CallSpec {
+    const source = input as Record<string, unknown>;
+    if (typeof source !== "object" || Array.isArray(source)) throw new LaunchError(400, `${which} 调用必须是对象`);
+    if (Object.keys(source).some((key) => !["method", "url", "timeoutMs"].includes(key))) throw new LaunchError(400, `${which} 调用包含不支持的参数`);
+    const { method = "POST", url, timeoutMs } = source;
+    if (!["GET", "POST"].includes(method as string)) throw new LaunchError(400, `${which} 调用方法只支持 GET 或 POST`);
+    if (typeof url !== "string") throw new LaunchError(400, `${which} 调用缺少地址`);
+    let parsed: URL;
+    try { parsed = new URL(url); } catch { throw new LaunchError(400, `${which} 调用地址无效`); }
+    if (parsed.protocol !== "http:" || parsed.username || parsed.password || parsed.hash
+        || !["127.0.0.1", "localhost"].includes(parsed.hostname)) {
+        throw new LaunchError(400, `${which} 调用地址必须是同机回环 HTTP 地址（可带查询参数）`);
+    }
+    if (timeoutMs !== undefined && !(typeof timeoutMs === "number" && Number.isInteger(timeoutMs) && timeoutMs >= 100 && timeoutMs <= 600_000)) {
+        throw new LaunchError(400, `${which} 调用超时无效（100-600000 毫秒）`);
+    }
+    return { method: method as CallSpec["method"], url, ...(timeoutMs === undefined ? {} : { timeoutMs }) };
+}
+
+function parseCalls(input: unknown): CustomCalls {
     const source = (input === undefined || input === null ? {} : input) as Record<string, unknown>;
-    if (typeof source !== "object" || Array.isArray(source)) throw new LaunchError(400, "Strata 让卡设置必须是对象");
-    if (Object.keys(source).some((key) => !["enabled", "routerUrl", "minFreeRamGb"].includes(key))) throw new LaunchError(400, "包含不支持的 Strata 让卡参数");
-    const { enabled = defaultStrataHandoff.enabled, routerUrl = defaultStrataHandoff.routerUrl, minFreeRamGb = defaultStrataHandoff.minFreeRamGb } = source;
-    if (typeof enabled !== "boolean" || typeof routerUrl !== "string") throw new LaunchError(400, "Strata 让卡开关或 router 地址无效");
-    let url: URL;
-    try { url = new URL(routerUrl); } catch { throw new LaunchError(400, "Strata router 地址无效"); }
-    if (url.protocol !== "http:" || url.username || url.password || url.search || url.hash
-        || !["127.0.0.1", "localhost"].includes(url.hostname) || (url.pathname !== "/" && url.pathname !== "")) {
-        throw new LaunchError(400, "Strata router 地址必须是同机回环 HTTP 根地址");
-    }
-    if (!(typeof minFreeRamGb === "number" && Number.isInteger(minFreeRamGb) && minFreeRamGb >= 1 && minFreeRamGb <= 512)) {
-        throw new LaunchError(400, "Strata 恢复所需空闲内存无效（1-512 的整数 GB）");
-    }
-    return { enabled, routerUrl: `http://${url.hostname}:${url.port || "80"}`, minFreeRamGb };
+    if (typeof source !== "object" || Array.isArray(source)) throw new LaunchError(400, "自定义调用设置必须是对象");
+    if (Object.keys(source).some((key) => !["enabled", "before", "after"].includes(key))) throw new LaunchError(400, "自定义调用设置包含不支持的参数");
+    const { enabled = defaultCustomCalls.enabled, before, after } = source;
+    if (typeof enabled !== "boolean") throw new LaunchError(400, "自定义调用开关无效");
+    const parsedBefore = before === undefined ? undefined : parseCallSpec(before, "before");
+    const parsedAfter = after === undefined ? undefined : parseCallSpec(after, "after");
+    if (enabled && !parsedBefore && !parsedAfter) throw new LaunchError(400, "启用自定义调用时必须至少配置 before 或 after");
+    return { enabled, ...(parsedBefore ? { before: parsedBefore } : {}), ...(parsedAfter ? { after: parsedAfter } : {}) };
 }
 
 function parseProfile(driver: Driver, input: Record<string, unknown>): Profile {
     const { device = null, vram = "auto", idleUnload = null } = input;
-    const allowed = driver === "comfyui" ? ["device", "vram"] : ["device", "idleUnload", "strata"];
+    const allowed = driver === "comfyui" ? ["device", "vram"] : ["device", "idleUnload", "calls"];
     if (Object.keys(input).some((key) => !allowed.includes(key))) throw new LaunchError(400, "包含不支持的启动参数");
     const integer = (x: unknown, max: number) => x === null || (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= max);
     if (!integer(device, 255) || !integer(idleUnload, 86_400) || !["auto", "low", "high", "none"].includes(vram as string)) {
         throw new LaunchError(400, "GPU 编号、显存模式或空闲卸载秒数无效");
     }
-    return { device, vram, idleUnload, ...(driver === "tela" && input.strata !== undefined ? { strata: parseStrata(input.strata) } : {}) } as Profile;
+    return { device, vram, idleUnload, ...(driver === "tela" && input.calls !== undefined ? { calls: parseCalls(input.calls) } : {}) } as Profile;
 }
 
 function targetOf(raw: string | undefined, driver: Driver) {
@@ -162,7 +176,7 @@ export function localEngineApi(engine: Engine, env = process.env) {
     // ComfyUI considers itself ready only when the actual system-stats endpoint responds.
     const profileOf = (driver: Driver): Profile => {
         const stored = { ...defaults, ...(engine.settings.get(`local-engines.${driver}`) as Partial<Profile> ?? {}) };
-        return driver === "tela" ? { ...stored, strata: { ...defaultStrataHandoff, ...(stored.strata ?? {}) } } : stored;
+        return driver === "tela" ? { ...stored, calls: { ...defaultCustomCalls, ...(stored.calls ?? {}) } } : stored;
     };
     async function config(driver: Driver, destination = target(driver)) {
         if (!destination) return { destination, reason: driver === "tela"
@@ -209,11 +223,44 @@ export function localEngineApi(engine: Engine, env = process.env) {
         catch { return "unknown"; }
     };
 
-    // Strata 让卡：Tela 与本地 Strata 模型并存会把 RAM 推过看门狗阈值。任务表读不到时按忙处理，绝不贸然恢复。
-    const handoff = createStrataHandoff({
-        settings: () => profileOf("tela").strata ?? defaultStrataHandoff,
-        hasWork: () => { try { return hasWork("tela"); } catch { return true; } },
+    // 自定义协调调用：引擎只在生命周期点发调用，资源判断由对端当场做（如 strata /router/load 的内存闸门）。引擎不做 RAM 轮询。
+    const calls = createCustomCalls({
+        settings: () => profileOf("tela").calls,
         log: (line) => console.log(line),
+    });
+    // 任务终态且两个引擎都没有排队/执行中的任务（一批跑完）时：
+    // 先停掉受管的 tela 与 comfyui 等进程退出（释放内存），再发 after 让对端重载。
+    // 外部实例停不了就跳过，由对端闸门决定；任何失败只记日志，不抛错。
+    const noteCalls = (line: string) => console.log(`[custom-calls] ${line}`);
+    async function stopManagedForCalls(driver: Driver) {
+        const slot = slots[driver];
+        const child = slot.child;
+        if (!child || !slot.instanceId) { noteCalls(`${driver} 非本服务管理，未停止`); return; }
+        const exited = new Promise<void>((resolve) => { child.once("exit", () => resolve()); });
+        try {
+            await stop(driver, slot.instanceId);
+        } catch (error) {
+            noteCalls(`${driver} 停止被拒：${error instanceof Error ? error.message : String(error)}`);
+            return;
+        }
+        // 事件驱动等退出（有界），不轮询内存。
+        await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 20_000))]);
+    }
+    async function afterCallsSettled() {
+        const cfg = profileOf("tela").calls;
+        if (!cfg?.enabled) return;
+        try {
+            if (hasWork("tela") || hasWork("comfyui")) return; // 一批没跑完：不停引擎、不恢复。
+        } catch { return; }
+        await Promise.all([stopManagedForCalls("tela"), stopManagedForCalls("comfyui")]);
+        await calls.fireAfter();
+    }
+    const unsubscribeCalls = engine.bus.subscribe((event) => {
+        if (event.type !== "task.updated" && event.type !== "task.completed" && event.type !== "task.failed") return;
+        const task = event.payload as { kind?: string; executor?: string; status?: string } | null;
+        if (!task || (task.kind !== TELA_TASK_KIND && task.executor !== "tela")) return;
+        if (!["succeeded", "failed", "cancelled"].includes(String(task.status))) return;
+        void afterCallsSettled();
     });
 
     async function status(driver: Driver) {
@@ -252,8 +299,8 @@ export function localEngineApi(engine: Engine, env = process.env) {
         return { driver, phase, configured: !reason, reason: launchReason, notice, error: phase === "failed" ? slot.error : undefined,
             managed, instanceId: managed ? slot.instanceId : undefined, canStop: managed && !blocked,
             stopReason: slowExit ? "进程还未退出，未强制结束；请检查引擎或原启动器。" : blocked ? unavailableStop(blocked) : undefined,
-            url: probeBase, profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram } : { device: profile.device, idleUnload: profile.idleUnload, strata: profile.strata },
-            strataHandoff: driver === "tela" ? { state: handoff.state, restoreModel: handoff.model } : undefined };
+            url: probeBase, profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram } : { device: profile.device, idleUnload: profile.idleUnload, calls: profile.calls },
+            callsHandoff: driver === "tela" ? { state: calls.state } : undefined };
     }
     function checkTarget(driver: Driver, expected: Destination) {
         if (target(driver)?.base !== expected.base) throw new LaunchError(409, "引擎地址已变更，本次未提交，请重试", "local_engine_target_changed");
@@ -290,8 +337,8 @@ export function localEngineApi(engine: Engine, env = process.env) {
                 checkTarget(driver, destination);
                 if (slot.cancelled) return;
                 signal?.throwIfAborted();
-                // 先给 Strata 让卡再拉起 Tela：权重载入会把 RAM 推过看门狗阈值。
-                if (driver === "tela") await handoff.yieldStrata();
+                // 启动 Tela 前先触发自定义调用的 before（如给 strata 让卡）：权重载入会把 RAM 推过看门狗阈值。
+                if (driver === "tela") await calls.fireBefore();
                 const child = spawn(command.executable, command.args, { cwd: command.cwd, env: command.env, shell: false,
                     detached: true, windowsHide: true, stdio: ["ignore", log.fd, log.fd] });
                 slot.child = child;
@@ -455,5 +502,5 @@ export function localEngineApi(engine: Engine, env = process.env) {
             throw error;
         }
     }
-    return Object.assign(handle, { ensureReady, beginUse, yieldStrata: () => handoff.yieldStrata(), disposeStrataHandoff: () => handoff.dispose() });
+    return Object.assign(handle, { ensureReady, beginUse, fireCustomBefore: () => calls.fireBefore(), disposeCustomCalls: () => { unsubscribeCalls(); } });
 }

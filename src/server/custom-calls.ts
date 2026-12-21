@@ -1,110 +1,100 @@
-import os from "node:os";
-
 /**
- * 自定义协调调用：引擎在生命周期节点触发用户配置的 HTTP 调用（仅限同机回环地址）。
- * before 在启动引擎/提交任务前触发；after 在引擎任务结束、冷却期已过且空闲内存达到
- * 阈值后触发（阈值需覆盖对端载入峰值与看门狗余量）。before 未成功不触发 after；
- * 引擎不解释调用内容，也不知道对端是什么服务；任何失败只记日志，绝不阻断引擎。
+ * 自定义协调调用：引擎在生命周期点触发用户配置的 HTTP 调用（仅限同机回环地址）。
+ * before 在启动引擎/提交任务前触发；after 在任务到达终态时触发。
+ * 引擎不做任何资源判断——没有 RAM 轮询、没有阈值、没有冷却期：
+ * 载不载由对端（如 strata router 的 /router/load 内存闸门）当场决定，
+ * 失败只记日志，等用户手动恢复（如托盘「聊天模式」）。
+ * 引擎不解释调用内容，也不知道对端是什么服务。
  */
 
-export type CallSpec = { method: "GET" | "POST"; url: string; headers?: Record<string, string>; body?: string; timeoutMs?: number };
-export type CustomCalls = { enabled: boolean; freeRamGb: number; before?: CallSpec; after?: CallSpec };
+export type CallSpec = { method: "GET" | "POST"; url: string; timeoutMs?: number };
+export type CustomCalls = { enabled: boolean; before?: CallSpec; after?: CallSpec };
 export type CallsState = "idle" | "active" | "calling-after";
 
-export const defaultCustomCalls: CustomCalls = { enabled: false, freeRamGb: 40 };
+export const defaultCustomCalls: CustomCalls = { enabled: false };
 
 const beforeTimeoutMs = 10_000;
+// 载入类调用同步阻塞至载入完成（strata 模型载入 30-60s+），after 的超时给足。
 const afterTimeoutMs = 300_000;
-const cooldownMs = 120_000;
-const pollMs = 30_000;
+// 失败退避：避免每次启动/任务都去锤一个死端点。
 const failureBackoffMs = 60_000;
 
 type Options = {
     settings: () => CustomCalls | undefined;
-    hasWork: () => boolean;
-    /** 注入点：测试替换 fetch / 时钟 / 空闲内存读取。 */
+    /** 注入点：测试替换 fetch / 时钟。 */
     fetchImpl?: typeof fetch;
-    freemem?: () => number;
     now?: () => number;
     log?: (line: string) => void;
 };
 
 export function createCustomCalls(options: Options) {
     const fetchImpl = options.fetchImpl ?? fetch;
-    const freemem = options.freemem ?? (() => os.freemem());
     const now = options.now ?? Date.now;
     const note = options.log ? (line: string) => options.log!(`[custom-calls] ${line}`) : () => {};
 
     let state: CallsState = "idle";
-    let firedAt = 0;
     let failedUntil = 0;
-    let timer: ReturnType<typeof setInterval> | undefined;
 
-    async function fire(spec: CallSpec, which: "before" | "after", fallbackTimeout: number): Promise<boolean> {
+    async function fire(spec: CallSpec, which: "before" | "after", fallbackTimeout: number): Promise<{ ok: boolean; detail: string }> {
         try {
-            const headers: Record<string, string> = { ...(spec.headers ?? {}) };
-            if (spec.body !== undefined && !Object.keys(headers).some((key) => key.toLowerCase() === "content-type")) {
-                headers["content-type"] = "application/json";
-            }
             const response = await fetchImpl(spec.url, {
-                method: spec.method, headers,
-                ...(spec.body === undefined ? {} : { body: spec.body }),
+                method: spec.method,
                 signal: AbortSignal.timeout(spec.timeoutMs ?? fallbackTimeout), redirect: "error",
             });
-            const ok = response.ok;
-            await response.body?.cancel().catch(() => {});
-            if (!ok) note(`${which} 调用被拒（HTTP ${response.status}）：${spec.url}`);
-            return ok;
+            let detail = `HTTP ${response.status}`;
+            try {
+                const text = (await response.text()).slice(0, 200);
+                if (text) {
+                    try {
+                        const parsed = JSON.parse(text) as { detail?: unknown; error?: { message?: unknown } };
+                        const message = parsed.detail ?? parsed.error?.message;
+                        if (typeof message === "string" && message) detail = message;
+                    } catch { detail = text; }
+                }
+            } catch { /* 响应体读不出就用状态码 */ }
+            if (!response.ok) note(`${which} 调用被拒：${detail}`);
+            return { ok: response.ok, detail };
         } catch (error) {
-            note(`${which} 调用异常：${String(error)}`);
-            return false;
+            const detail = String(error);
+            note(`${which} 调用异常：${detail}`);
+            return { ok: false, detail };
         }
     }
 
-    function schedulePoll() {
-        if (timer) return;
-        timer = setInterval(() => { void tick(); }, pollMs);
-        timer.unref?.();
-    }
-
-    async function tick() {
-        if (state !== "active") return;
-        try {
-            const cfg = options.settings();
-            if (!cfg?.after) return;
-            if (options.hasWork()) return;
-            if (now() - firedAt < cooldownMs) return;
-            if (freemem() / 2 ** 30 < cfg.freeRamGb) return;
-            state = "calling-after";
-            const ok = await fire(cfg.after, "after", afterTimeoutMs);
-            // after 调用途中新任务到达会重新触发 before 并把状态切回 active；
-            // 迟到的结果不得清掉这一轮协调。after 失败即结束本轮，等下次 before 重新开启。
-            if (state === "calling-after") { state = ok ? "idle" : "idle"; if (timer) { clearInterval(timer); timer = undefined; } }
-        } catch (error) { note(`恢复检查失败：${String(error)}`); }
-    }
-
-    /** 启动/提交任务前触发 before（幂等：本轮已成功则不重复）。失败进入退避，绝不抛错。 */
+    /** 启动/提交任务前触发 before（幂等：本轮已成功不重发）。失败进入退避。绝不抛错。 */
     async function fireBefore(): Promise<void> {
         const cfg = options.settings();
         if (!cfg?.enabled || !cfg.before) return;
         if (state === "active") return;
         if (state === "calling-after") {
-            // after 载入途中又来任务：重新触发 before（对端自行决定如何打断），回到本轮协调。
-            const ok = await fire(cfg.before, "before", beforeTimeoutMs);
-            if (ok) { state = "active"; firedAt = now(); }
+            // after 载入途中又来任务：重发 before（对端自决如何打断），回到本轮协调。
+            const { ok } = await fire(cfg.before, "before", beforeTimeoutMs);
+            if (ok) state = "active";
             return;
         }
         if (now() < failedUntil) return;
-        const ok = await fire(cfg.before, "before", beforeTimeoutMs);
+        const { ok } = await fire(cfg.before, "before", beforeTimeoutMs);
         if (!ok) { failedUntil = now() + failureBackoffMs; return; }
-        state = "active"; firedAt = now();
-        note(`before 已触发（${cfg.before.url}），等待任务结束与内存窗口`);
-        schedulePoll();
+        state = "active";
+        note(`before 已触发（${cfg.before.url}），等待任务终态触发 after`);
+    }
+
+    /** 任务终态时触发 after。配对保证：只有本轮 before 成功才触发（不恢复没卸掉的东西）。 */
+    async function fireAfter(): Promise<void> {
+        const cfg = options.settings();
+        if (state !== "active" || !cfg?.after) return;
+        state = "calling-after";
+        const { ok, detail } = await fire(cfg.after, "after", afterTimeoutMs);
+        // after 调用途中 before 被重发时状态已被抢回；迟到的结果不覆盖。
+        if (state !== "calling-after") return;
+        state = "idle";
+        if (ok) note(`after 已触发（${cfg.after.url}），本轮协调结束`);
+        else note(`after 未成功（${detail}）——对端判定暂不载入时由用户手动恢复（如托盘聊天模式）`);
     }
 
     return {
         fireBefore,
+        fireAfter,
         get state() { return state; },
-        dispose() { if (timer) { clearInterval(timer); timer = undefined; } },
     };
 }

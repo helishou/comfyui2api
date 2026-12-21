@@ -57,9 +57,10 @@ export function mediaUrl(url: string): string {
 }
 
 export type LocalEngineName = "comfyui" | "tela";
-export type StrataHandoffProfile = { enabled: boolean; routerUrl: string; minFreeRamGb: number };
-export const strataHandoffDefaults: StrataHandoffProfile = { enabled: false, routerUrl: "http://127.0.0.1:8080", minFreeRamGb: 40 };
-export type LocalEngineProfile = { device: number | null; vram?: "auto" | "low" | "high" | "none"; idleUnload?: number | null; strata?: StrataHandoffProfile };
+export type CustomCallSpec = { method: "GET" | "POST"; url: string };
+export type CustomCallsProfile = { enabled: boolean; before?: CustomCallSpec; after?: CustomCallSpec };
+export const customCallsDefaults: CustomCallsProfile = { enabled: false };
+export type LocalEngineProfile = { device: number | null; vram?: "auto" | "low" | "high" | "none"; idleUnload?: number | null; calls?: CustomCallsProfile };
 export type LocalEngineStatus = {
     driver: LocalEngineName;
     phase: "disabled" | "offline" | "starting" | "online" | "stopping" | "unreachable" | "failed";
@@ -73,7 +74,7 @@ export type LocalEngineStatus = {
     error?: string;
     notice?: string;
     profile: LocalEngineProfile;
-    strataHandoff?: { state: "idle" | "unloaded" | "restoring"; restoreModel: string | null };
+    callsHandoff?: { state: "idle" | "active" | "calling-after" };
 };
 
 export type ExposedModel = { id: string; title?: string; capability?: string; driver?: string; channel?: string };
