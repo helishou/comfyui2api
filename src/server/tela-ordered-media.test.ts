@@ -69,6 +69,21 @@ test("Tela media: public video route retains native JSON roles, ordered multipar
         const response = await post(x); assert.equal(response.status,400,await response.text());
     }
     assert.equal(wire.length,1);
+    // Even with a valid top-level prompt, the gateway must not drop native multi-shot input.
+    for (const dry_run of [true, false]) {
+        const response = await post({shots: [{prompt: "second shot"}], dry_run});
+        assert.equal(response.status, 400, await response.clone().text());
+        assert.match(await response.text(), /shots/);
+    }
+    const shotsForm = new FormData();
+    shotsForm.set("model", "tela-h3");
+    shotsForm.set("prompt", "do not silently send only this");
+    shotsForm.set("shots", JSON.stringify([{prompt: "second shot"}]));
+    const shotResponse = await fetch(base + "/v1/videos", {method:"POST", body:shotsForm});
+    assert.equal(shotResponse.status, 400);
+    assert.match(await shotResponse.text(), /shots/);
+    assert.equal(wire.length, 1);
+    assert.equal(engine.tasks.list().length, 1);
     const form = new FormData();
     form.set("model","tela-h3"); form.set("prompt","mixed"); form.set("frames","73");
     const addFile = (name: string, mime:string,n:number) => form.append(name,new Blob([Uint8Array.of(n)],{type:mime}),"ref");

@@ -12,6 +12,9 @@ import { TELA_DATA as DATA, telaMediaInput, type TelaPart } from "./tela-media.j
 export const TELA_H3_MODEL = "tela-h3";
 export const TELA_TASK_KIND = "tela:video";
 export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ field: string; sourceField?: string; mimeType: string; data: Buffer }>, frameSlots: TelaFrame[] = [], parts?: TelaPart[]) {
+    if (body.shots !== undefined && body.shots !== null) {
+        throw new Error("comfyui2api 暂不支持 Tela 原生多镜头参数 shots；本次未提交生成");
+    }
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
     if (!prompt) throw new Error("Tela H3 需要提示词");
     const width = body.width, height = body.height;
