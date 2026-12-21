@@ -170,7 +170,7 @@ export class TelaH3 {
             && typeof row.id === "string" && row.id.trim() ? [row.id] : []))].sort();
     }
 
-    run(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string) {
+    run(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string) {
         const chosenCheckpoint = checkpoint ?? this.options.model;
         const submitted = { ...input, ...(chosenCheckpoint ? { model: chosenCheckpoint } : {}) };
         // Store the effective bridge request, without inline media or provider credentials.
@@ -189,10 +189,12 @@ export class TelaH3 {
             first_frame: Boolean(input["first-frame"]), last_frame: Boolean(input["last-frame"]),
         });
         const { prompt: safePrompt, ...params } = settings;
-        const task = this.tasks.create(TELA_TASK_KIND, {
+        const taskInput = {
             ...(typeof safePrompt === "string" ? { prompt: safePrompt } : {}),
             submittedReferences: snapshotTelaInputs(submitted, this.media),
-        }, params);
+        };
+        const task = clientTaskId ? this.tasks.create(clientTaskId, TELA_TASK_KIND, taskInput, params)
+            : this.tasks.create(TELA_TASK_KIND, taskInput, params);
         this.update(task.id, { model, executor: "tela" });
         this.start(task.id, submitted);
         return task;

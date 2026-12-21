@@ -10,7 +10,7 @@ import { engineDirs } from "../dirs.js";
  * 引擎在宿主里由宿主数据库实现四个接口（TaskStore/MediaStore/SettingStore/EnginePersistence），
  * 独立服务没有宿主，所以自己建库：媒体目录与工作流目录与画布完全无关，默认 `~/.comfyui2api`。
  */
-export const ENGINE_SCHEMA_VERSION = 1;
+export const ENGINE_SCHEMA_VERSION = 2;
 
 export type EngineDatabase = DatabaseSync & { file: string };
 
@@ -73,6 +73,13 @@ function migrate(db: DatabaseSync) {
             task_ids TEXT NOT NULL,
             completed INTEGER,
             plan_json TEXT
+        );
+        CREATE TABLE IF NOT EXISTS video_submissions (
+            request_id TEXT PRIMARY KEY,
+            model TEXT NOT NULL,
+            workflow_revision TEXT,
+            task_id TEXT NOT NULL UNIQUE,
+            not_submitted INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS task_tombstones (
             task_id TEXT PRIMARY KEY,

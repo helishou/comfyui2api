@@ -78,7 +78,18 @@ async function setup(t: import("node:test").TestContext, startupMs = 7000, enabl
 test("production Comfy and Tela requests single-flight startup, wait for readiness and dispatch once per original", async t => {
     const {engine,read,call,ready}=await setup(t);
     const image={model:"pipe.json",prompt:"image"}, video={model:"tela-h3",prompt:"video"};
-    for(const route of ["/health","/v1/models","/v1/models/pipe.json","/api/local-engines"]) assert.equal((await call(route)).status,200);
+    for(const route of ["/health","/v1/models","/v1/models/pipe.json"]) assert.equal((await call(route)).status,200);
+    const status = await call("/api/local-engines");
+    assert.equal(status.status,200);
+    assert.equal((await call("/api/local-engines",undefined,false)).status,401);
+    const rows = (await status.json()).data;
+    for (const driver of ["comfyui", "tela"]) {
+        const row = rows.find((v: { driver: string }) => v.driver === driver);
+        assert.equal(row.phase, "offline");
+        assert.equal(row.configured, true);
+        assert.equal(row.onDemand, true);
+        assert.equal(row.generationEnabled, true);
+    }
     for(const [route,params] of [["/v1/images/generations",image],["/v1/videos",video],["/v1/audio/speech",image]] as const) {
         assert.equal((await call(route,{...params,dry_run:"true"})).status,200);
         assert.equal((await call(route+"?token=test",params,false)).status,403);
@@ -135,6 +146,11 @@ test("exact endpoint, remote/cloud exclusion, port ownership and missing launch 
         async()=>{ throw Error("local launch reached"); }),/RunningHub|cloud/);
     const wrong=http.createServer((_req,res)=>res.end("{}")); t.after(()=>close(wrong));
     const occupied=await listen(wrong);engine.bridge.setUrl(occupied);
+    const status = (await (await call("/api/local-engines")).json()).data.find((v: { driver: string }) => v.driver === "comfyui");
+    assert.equal(status.phase, "offline");
+    assert.equal(status.configured, true);
+    assert.equal(status.onDemand, false, "wrong service on the configured port makes cold dispatch unavailable");
+    assert.deepEqual(await read("comfyui.pids"), []);
     const conflict=await call("/v1/videos",{model:"pipe.json",prompt:"test"});assert.equal(conflict.status,409);
     assert.match((await conflict.json()).error.message,/端口已被占用/);
     engine.bridge.setUrl(comfy);
@@ -147,6 +163,11 @@ test("exact endpoint, remote/cloud exclusion, port ownership and missing launch 
 
 test("service opt-in off: real submission retains the ordinary downstream failure without spawning",async t=>{
     const {engine,read,call}=await setup(t,500,false);
+    const row = (await (await call("/api/local-engines")).json()).data.find((v: { driver: string }) => v.driver === "tela");
+    assert.equal(row.phase, "offline");
+    assert.equal(row.configured, true);
+    assert.equal(row.onDemand, false);
+    assert.deepEqual(await read("tela.pids"), []);
     assert.equal((await call("/v1/videos",{model:"tela-h3",prompt:"no auto start"})).status,200);
     await until(async()=>engine.tasks.list()[0]?.status==="failed");assert.deepEqual(await read("tela.pids"),[]);
 });

@@ -1,3 +1,4 @@
+import { videoSubmissions } from "./video-submissions.js";
 import { imageBatches, imageRequestFingerprint, imageIdempotencyKey, explicitImageIdentity, ImageKeyConflict, imagePlans, imagePlanDigest, singleFlight, LegacyImageBatchUnknown, type ImageBatch } from "./image-batches.js";
 export { imageRequestFingerprint, imageIdempotencyKey } from "./image-batches.js";
 import { videoFailureCode } from "../comfyui/required-node.js";
@@ -721,6 +722,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
     const onDemand = process.env.COMFYUI2API_LAUNCH_ON_DEMAND === "1";
     const batches = imageBatches(engine.db);
     const plans = imagePlans(engine.db);
+    const submissions = videoSubmissions(engine.db);
     const joinImages = singleFlight<{ tasks: RuntimeTask[]; model: string; fields: Record<string, unknown> }>();
     const syncTimeoutMs = options.syncTimeoutMs ?? Number(process.env.COMFYUI2API_SYNC_TIMEOUT_MS ?? 600_000);
     // 幂等窗口：同参数的请求在这个时间内重投，接回原任务；超出就当新请求重跑。
@@ -804,19 +806,19 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         const auth = String(req.headers.authorization ?? "");
         const bearer = !!options.token && /^bearer /i.test(auth) && auth.slice(7).trim() === options.token;
         const localAccess = !options.token && options.allowLocalEngineControl === true && directLocalRequest(req, server);
+        const consoleRequest = req.headers["x-comfyui2api-local-engine"] === "1";
+        const nativeRequest = req.headers.origin === undefined && req.headers["sec-fetch-site"] === undefined;
+        const canStart = bearer || (localAccess && (consoleRequest || nativeRequest));
         if (path === "/api/local-engines" || path.startsWith("/api/local-engines/")) {
             if (options.token && !bearer) throw new HttpError(401, "启动入口需要控制台令牌");
             if (!options.token && !localAccess) throw new HttpError(403, "请从本机回环地址直连控制台，或由部署者配置控制台令牌", { code: "local_engine_server_token_missing" });
             if (!bearer && method !== "GET" && req.headers["x-comfyui2api-local-engine"] !== "1") {
                 throw new HttpError(403, "请从本机控制台操作引擎", { code: "local_engine_control_header_required" });
             }
-            const result = await localEngines(method, path, readJsonBody);
+            const result = await localEngines(method, path, readJsonBody, { onDemand: onDemand && canStart, generationEnabled: !isMocked(engine) });
             res.setHeader("Cache-Control", "no-store");
             return send(res, result.status, result.body);
         }
-        const consoleRequest = req.headers["x-comfyui2api-local-engine"] === "1";
-        const nativeRequest = req.headers.origin === undefined && req.headers["sec-fetch-site"] === undefined;
-        const canStart = bearer || (localAccess && (consoleRequest || nativeRequest));
         const prepareComfy = async () => {
             const target = engine.bridge.getUrl();
             releases.push(localEngines.beginUse("comfyui", target));
@@ -1097,111 +1099,152 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             });
         }
 
+        const videoSubmission = /^\/v1\/video-submissions\/([a-f0-9-]{36})$/.exec(path);
+        if (videoSubmission && method === "GET") {
+            res.setHeader("cache-control", "no-store");
+            const receipt = submissions.lookup(videoSubmission[1]);
+            if (!receipt) throw new HttpError(404, "没有可核实的视频请求回执", { code: "video_submission_not_found" });
+            return send(res, 200, receipt);
+        }
+
         if ((path === "/v1/videos" || path === "/v1/videos/pinned") && method === "POST") {
             const { json, uploads } = await parseRequest(req);
             const pinned = path === "/v1/videos/pinned";
             const model = typeof json.model === "string" ? json.model : "";
-            const preset = isTelaPresetId(model) ? listTelaPresets(engine.settings).find(row => row.id === model) : undefined;
-            if (preset || model === TELA_H3_MODEL && engine.tela) {
-                if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
-                if (pinned) throw new HttpError(409, "Tela H3 不使用 ComfyUI 工作流版本", { code: "workflow_revision_unavailable" });
-                if (preset && preset.loras === undefined) throw new HttpError(409,
-                    "此 Tela 预设没有已验证的 LoRA 栈，请从原工作流重新转换后再生成", { code: "tela_lora_reconversion_required" });
-                let input: ReturnType<typeof telaH3Input>;
-                try { input = telaH3Input(withTelaPresetDefaults(json, preset?.defaults), uploads, preset?.frameSlots); }
-                catch (error) { throw new HttpError(400, error instanceof Error ? error.message : String(error)); }
-                if (preset && !preset.checkpoint) throw new HttpError(409,
-                    "此 Tela 工作流未绑定视频模型，请从原工作流重新转换并选择模型", { code: "tela_checkpoint_required" });
-                if (preset?.loras) input.options = telaLoraOptions(preset.loras);
-                const { refs, videos, audios } = input;
-                if (json.dry_run === true || json.dry_run === "true") {
-                    return send(res, 200, { object: "params_preview", model, workflow: null, values: {
-                        size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, checkpoint: preset?.checkpoint, ...(preset?.loras ? { loras: preset.loras } : {}),
-                        references: Array.isArray(refs) ? refs.length : 0, videos: Array.isArray(videos) ? videos.length : 0,
-                        audios: Array.isArray(audios) ? audios.length : 0, first_frame: !!input["first-frame"], last_frame: !!input["last-frame"],
-                    } });
+            const dryRun = json.dry_run === true || json.dry_run === "true";
+            const requestId = req.headers["x-canvas-video-request-id"];
+            if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-f0-9-]{36}$/.test(requestId))) {
+                throw new HttpError(400, "无效的视频请求 ID", { code: "invalid_video_request_id" });
+            }
+            const expectedRevision = pinned && typeof json.expected_workflow_revision === "string" ? json.expected_workflow_revision : null;
+            const reservation = !dryRun && requestId ? submissions.reserve(requestId, model, expectedRevision) : undefined;
+            if (reservation && !reservation.fresh) {
+                const prior = submissions.lookup(reservation.row.request_id);
+                if (prior?.outcome === "accepted" && prior.model === model && prior.workflow_revision === expectedRevision) {
+                    return send(res, 202, { id: prior.task_id, object: "video", model,
+                        ...(expectedRevision ? { workflow_revision: expectedRevision } : {}) });
                 }
-                if (isMocked(engine)) throw new HttpError(409, "调试模式不提交真实 Tela 任务", { code: "mock_mode_enabled" });
-                const target = engine.tela.serviceUrl();
-                releases.push(localEngines.beginUse("tela", target));
-                if (onDemand) await localEngines.ensureReady("tela", target, canStart);
-                // 外部已启动的 Tela 没有经过引擎的启动调用点，提交任务前补一次（幂等）。
-                await localEngines.fireCustomBefore();
-                const task = engine.tela.run(input, model, preset?.checkpoint);
-                return send(res, 200, { id: task.id, object: "video", status: "queued", model,
-                    seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });
+                throw new HttpError(409, "该视频请求 ID 已登记，请查询原提交回执", { code: "video_request_already_registered" });
             }
-            if (pinned && (typeof json.expected_workflow_revision !== "string" || !/^v1:[a-f0-9]{64}$/.test(json.expected_workflow_revision))) {
-                throw new HttpError(400, "缺少有效的 expected_workflow_revision", { code: "invalid_workflow_revision" });
-            }
-            const count = uploads.length + jsonReferenceCount(json);
-            const prompt = String(json.prompt ?? "");
-            const resolved = pinned ? await resolveWorkflow(engine, json.model, count, prompt, true)
-                : await resolveWorkflowForRequest(engine, json.model, count, prompt);
-            // Validate exactly the objects passed to the executor below, before any
-            // provider I/O. A race after this point cannot swap the named graph.
-            const mock = isMocked(engine);
-            const revision = pinned ? videoWorkflowRevision(resolved, mock) : null;
-            if (pinned && (!revision || json.styleRecipeId || (json.params as Record<string, unknown> | undefined)?.styleRecipeId)) {
-                throw new HttpError(409, "当前工作流的外部配置无法固定", { code: "workflow_revision_unavailable" });
-            }
-            if (pinned && revision !== json.expected_workflow_revision) {
-                throw new HttpError(409, "工作流版本已变化，未提交", { code: "workflow_revision_changed" });
-            }
-            const detail = resolved.detail;
-            const clientId = `comfyui2api-${crypto.randomUUID()}`;
-            const mapped = fieldValuesForDetailed(detail.config, json, uploads);
-            const defaults = mergeModelParams(resolved.params, mapped.values);
-            const prefetch = pinned ? { values: defaults, report: null } : await applyLlmPrefetch(engine, detail, defaults, json);
-            if (json.dry_run === true || json.dry_run === "true") {
-                // 视频/音频模型也要能看到选路结果：否则「到底路由到文戏还是武戏」只能靠真跑一次才知道。
-                const values: Record<string, unknown> = { ...prefetch.values };
-                if (resolved.omni) values.__route = { requestedModel: String(json.model ?? ""), omni: resolved.omni };
-                return send(res, 200, {
-                    object: "params_preview", model: detail.name, workflow: detail.name, values,
-                    ...(revision ? { workflow_revision: revision } : {}),
-                    ...paramReportFields(mapped.report, mapped.values), ...llmReportOf(prefetch.report),
-                });
-            }
-            // 调试模式：造一个已完成的任务，GET /v1/videos/{id} 与 /content 都能正常读到假产物
-            if (mock) {
-                await mockDelay(engine);
-                const file = await mockMediaFile(engine, "video", `${detail.name}|${typeof json.prompt === "string" ? json.prompt : ""}`);
-                const mockTask = engine.tasks.create("video", { prompt: typeof json.prompt === "string" ? json.prompt : null, mock: true }, mergeModelParams(resolved.params, mapped.values));
-                engine.tasks.update(mockTask.id, {
-                    status: "succeeded",
-                    progress: 1,
-                    result: { media: [{ url: absoluteMediaUrl(baseUrlOf(req), engine.media.url(file)), storageKey: file.storageKey, mimeType: file.mimeType, filename: `mock-video${file.mimeType === "video/mp4" ? ".mp4" : ".png"}` }], mock: true },
-                });
-                recordMock(engine, { kind: "video", path, model: detail.name, taskId: mockTask.id, bytes: file.bytes, prompt: typeof json.prompt === "string" ? json.prompt : null });
+            let invokingExecutor = false;
+            try {
+                const preset = isTelaPresetId(model) ? listTelaPresets(engine.settings).find(row => row.id === model) : undefined;
+                if (preset || model === TELA_H3_MODEL && engine.tela) {
+                    if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
+                    if (pinned) throw new HttpError(409, "Tela H3 不使用 ComfyUI 工作流版本", { code: "workflow_revision_unavailable" });
+                    if (preset && preset.loras === undefined) throw new HttpError(409,
+                        "此 Tela 预设没有已验证的 LoRA 栈，请从原工作流重新转换后再生成", { code: "tela_lora_reconversion_required" });
+                    let input: ReturnType<typeof telaH3Input>;
+                    try { input = telaH3Input(withTelaPresetDefaults(json, preset?.defaults), uploads, preset?.frameSlots); }
+                    catch (error) { throw new HttpError(400, error instanceof Error ? error.message : String(error)); }
+                    if (preset && !preset.checkpoint) throw new HttpError(409,
+                        "此 Tela 工作流未绑定视频模型，请从原工作流重新转换并选择模型", { code: "tela_checkpoint_required" });
+                    if (preset?.loras) input.options = telaLoraOptions(preset.loras);
+                    const { refs, videos, audios } = input;
+                    if (json.dry_run === true || json.dry_run === "true") {
+                        return send(res, 200, { object: "params_preview", model, workflow: null, values: {
+                            size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, checkpoint: preset?.checkpoint, ...(preset?.loras ? { loras: preset.loras } : {}),
+                            references: Array.isArray(refs) ? refs.length : 0, videos: Array.isArray(videos) ? videos.length : 0,
+                            audios: Array.isArray(audios) ? audios.length : 0, first_frame: !!input["first-frame"], last_frame: !!input["last-frame"],
+                        } });
+                    }
+                    if (isMocked(engine)) throw new HttpError(409, "调试模式不提交真实 Tela 任务", { code: "mock_mode_enabled" });
+                    const target = engine.tela.serviceUrl();
+                    releases.push(localEngines.beginUse("tela", target));
+                    if (onDemand) await localEngines.ensureReady("tela", target, canStart);
+                    // 外部已启动的 Tela 没有经过引擎的启动调用点，提交任务前补一次（幂等）。
+                    await localEngines.fireCustomBefore();
+                    invokingExecutor = true;
+                    const task = engine.tela.run(input, model, preset?.checkpoint, reservation?.row.task_id);
+                    return send(res, 200, { id: task.id, object: "video", status: "queued", model,
+                        seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });
+                }
+                if (pinned && (typeof json.expected_workflow_revision !== "string" || !/^v1:[a-f0-9]{64}$/.test(json.expected_workflow_revision))) {
+                    throw new HttpError(400, "缺少有效的 expected_workflow_revision", { code: "invalid_workflow_revision" });
+                }
+                const count = uploads.length + jsonReferenceCount(json);
+                const prompt = String(json.prompt ?? "");
+                const resolved = pinned ? await resolveWorkflow(engine, json.model, count, prompt, true)
+                    : await resolveWorkflowForRequest(engine, json.model, count, prompt);
+                // Validate exactly the objects passed to the executor below, before any
+                // provider I/O. A race after this point cannot swap the named graph.
+                const mock = isMocked(engine);
+                const revision = pinned ? videoWorkflowRevision(resolved, mock) : null;
+                if (pinned && (!revision || json.styleRecipeId || (json.params as Record<string, unknown> | undefined)?.styleRecipeId)) {
+                    throw new HttpError(409, "当前工作流的外部配置无法固定", { code: "workflow_revision_unavailable" });
+                }
+                if (pinned && revision !== json.expected_workflow_revision) {
+                    throw new HttpError(409, "工作流版本已变化，未提交", { code: "workflow_revision_changed" });
+                }
+                const detail = resolved.detail;
+                const clientId = `comfyui2api-${crypto.randomUUID()}`;
+                const mapped = fieldValuesForDetailed(detail.config, json, uploads);
+                const defaults = mergeModelParams(resolved.params, mapped.values);
+                const prefetch = pinned ? { values: defaults, report: null } : await applyLlmPrefetch(engine, detail, defaults, json);
+                if (json.dry_run === true || json.dry_run === "true") {
+                    // 视频/音频模型也要能看到选路结果：否则「到底路由到文戏还是武戏」只能靠真跑一次才知道。
+                    const values: Record<string, unknown> = { ...prefetch.values };
+                    if (resolved.omni) values.__route = { requestedModel: String(json.model ?? ""), omni: resolved.omni };
+                    return send(res, 200, {
+                        object: "params_preview", model: detail.name, workflow: detail.name, values,
+                        ...(revision ? { workflow_revision: revision } : {}),
+                        ...paramReportFields(mapped.report, mapped.values), ...llmReportOf(prefetch.report),
+                    });
+                }
+                // 调试模式：造一个已完成的任务，GET /v1/videos/{id} 与 /content 都能正常读到假产物
+                if (mock) {
+                    await mockDelay(engine);
+                    const file = await mockMediaFile(engine, "video", `${detail.name}|${typeof json.prompt === "string" ? json.prompt : ""}`);
+                    const mockInput = { prompt: typeof json.prompt === "string" ? json.prompt : null, mock: true };
+                    const mockParams = mergeModelParams(resolved.params, mapped.values);
+                    invokingExecutor = true;
+                    const mockTask = reservation ? engine.tasks.create(reservation.row.task_id, "video", mockInput, mockParams)
+                        : engine.tasks.create("video", mockInput, mockParams);
+                    engine.tasks.update(mockTask.id, {
+                        status: "succeeded",
+                        progress: 1,
+                        result: { media: [{ url: absoluteMediaUrl(baseUrlOf(req), engine.media.url(file)), storageKey: file.storageKey, mimeType: file.mimeType, filename: `mock-video${file.mimeType === "video/mp4" ? ".mp4" : ".png"}` }], mock: true },
+                    });
+                    recordMock(engine, { kind: "video", path, model: detail.name, taskId: mockTask.id, bytes: file.bytes, prompt: typeof json.prompt === "string" ? json.prompt : null });
+                    return send(res, 202, {
+                        id: mockTask.id, object: "video", status: "queued", model: detail.name,
+                        seconds: typeof json.seconds === "string" || typeof json.seconds === "number" ? String(json.seconds) : null,
+                        size: typeof json.size === "string" ? json.size : null,
+                        created_at: Math.floor(Date.now() / 1000),
+                        mock: true,
+                        ...(revision ? { workflow_revision: revision } : {}),
+                        ...paramReportFields(mapped.report, mapped.values),
+                    });
+                }
+                // 真跑也要带路由信息：dry_run 分支注入了 __route，真跑却直接传 prefetch.values，
+                // 实测视频日志的 model 与 params.omni 全空——日志页看不到选路依据，统计看板也统计不到。
+                if (resolved.omni) {
+                    (prefetch.values as Record<string, unknown>).__route = {
+                        requestedModel: String(json.model ?? ""),
+                        omni: resolved.omni,
+                    };
+                }
+                invokingExecutor = true;
+                const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
+                    prefetch.values, clientId, prepareComfy, detail.name, reservation?.row.task_id);
                 return send(res, 202, {
-                    id: mockTask.id, object: "video", status: "queued", model: detail.name,
+                    id: taskId, object: "video", status: "queued", model: detail.name,
+                    ...(revision ? { workflow_revision: revision } : {}),
+                    ...llmReportOf(prefetch.report),
                     seconds: typeof json.seconds === "string" || typeof json.seconds === "number" ? String(json.seconds) : null,
                     size: typeof json.size === "string" ? json.size : null,
                     created_at: Math.floor(Date.now() / 1000),
-                    mock: true,
                     ...paramReportFields(mapped.report, mapped.values),
                 });
+            } catch (error) {
+                // Only this reservation's pre-execution failure can prove that
+                // generation did not start. A missing task after entering an
+                // executor never makes a reservation safe to replay.
+                if (reservation && (!invokingExecutor || (error instanceof LaunchError && error.code === "local_engine_start_failed"))) {
+                    submissions.rejectBeforeExecution(reservation.row.request_id);
+                }
+                throw error;
             }
-            // 真跑也要带路由信息：dry_run 分支注入了 __route，真跑却直接传 prefetch.values，
-            // 实测视频日志的 model 与 params.omni 全空——日志页看不到选路依据，统计看板也统计不到。
-            if (resolved.omni) {
-                (prefetch.values as Record<string, unknown>).__route = {
-                    requestedModel: String(json.model ?? ""),
-                    omni: resolved.omni,
-                };
-            }
-            const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
-                prefetch.values, clientId, prepareComfy, detail.name);
-            return send(res, 202, {
-                id: taskId, object: "video", status: "queued", model: detail.name,
-                ...(revision ? { workflow_revision: revision } : {}),
-                ...llmReportOf(prefetch.report),
-                seconds: typeof json.seconds === "string" || typeof json.seconds === "number" ? String(json.seconds) : null,
-                size: typeof json.size === "string" ? json.size : null,
-                created_at: Math.floor(Date.now() / 1000),
-                ...paramReportFields(mapped.report, mapped.values),
-            });
         }
 
         // 视频实时预览：返回当前帧的原始字节，客户端可直接 <img>/<video src>，不必解析轮询里的 base64。

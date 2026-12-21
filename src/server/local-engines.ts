@@ -129,6 +129,10 @@ async function occupied(port: number, host = "127.0.0.1"): Promise<boolean> {
     });
 }
 
+function launchPortOccupied(destination: Destination) {
+    return occupied(destination.port).then(inUse => inUse || (new URL(destination.base).hostname === "localhost" && occupied(destination.port, "::1")));
+}
+
 function configuredCommand(driver: Driver, profile: Profile, port: number, env: NodeJS.ProcessEnv) {
     const prefix = `COMFYUI2API_LAUNCH_${driver.toUpperCase()}`;
     const executable = env[prefix + "_EXE"]?.trim();
@@ -273,7 +277,7 @@ export function localEngineApi(engine: Engine, env = process.env) {
         void afterCallsSettled();
     });
 
-    async function status(driver: Driver) {
+    async function status(driver: Driver, canStartOnDemand?: boolean) {
         const slot = slots[driver];
         const { destination, reason } = await config(driver);
         // An absent adapter permits discovery of Tela's default listener. An explicit
@@ -306,7 +310,13 @@ export function localEngineApi(engine: Engine, env = process.env) {
         const launchReason = discovering && actual
             ? "默认端口已检测到外部 Tela。若要提交生成任务，请为服务端设置 COMFYUI2API_TELA_URL；当前进程由原启动器管理。"
             : reason;
-        return { driver, phase, configured: !reason, reason: launchReason, notice, error: phase === "failed" ? slot.error : undefined,
+        const other = slots[driver === "tela" ? "comfyui" : "tela"];
+        const onDemand = canStartOnDemand === true && !reason && !!destination && !slot.stopLock && !slot.stopping
+            && (phase === "starting" || (phase === "offline" && !slot.pending && !slot.child
+                && !((other.pending || other.child) && other.port === destination.port) && !(await launchPortOccupied(destination))))
+            && target(driver)?.base === destination.base;
+        return { driver, phase, configured: !reason, ...(canStartOnDemand === undefined ? {} : { onDemand }),
+            reason: launchReason, notice, error: phase === "failed" ? slot.error : undefined,
             managed, instanceId: managed ? slot.instanceId : undefined, canStop: managed && !blocked,
             stopReason: slowExit ? "进程还未退出，未强制结束；请检查引擎或原启动器。" : blocked ? unavailableStop(blocked) : undefined,
             url: probeBase, profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram } : { device: profile.device, idleUnload: profile.idleUnload, calls: profile.calls },
@@ -340,7 +350,7 @@ export function localEngineApi(engine: Engine, env = process.env) {
             if (!command) throw new LaunchError(409, reason ?? "引擎未配置", "local_engine_not_configured");
             if (await probe(destination.base, driver, { signal })) return;
             // The launcher binds v4; localhost clients may prefer ::1. Neither may have a foreign listener.
-            if (await occupied(destination.port) || (new URL(destination.base).hostname === "localhost" && await occupied(destination.port, "::1"))) throw new LaunchError(409, "端口已被占用，未重复启动");
+            if (await launchPortOccupied(destination)) throw new LaunchError(409, "端口已被占用，未重复启动");
             const logDir = path.join(engine.dirs.dataDir, "engine-logs");
             await fs.mkdir(logDir, { recursive: true });
             const log = await fs.open(path.join(logDir, `${driver}.log`), "a", 0o600);
@@ -496,10 +506,14 @@ export function localEngineApi(engine: Engine, env = process.env) {
         if (slots[driver].base === destination.base && slots[driver].child) slots[driver].seenOnline = true;
     }
 
-    async function handle(method: string, pathname: string, body: () => Promise<Record<string, unknown>>): Promise<JsonResult> {
+    async function handle(method: string, pathname: string, body: () => Promise<Record<string, unknown>>,
+        capabilities?: { onDemand: boolean; generationEnabled: boolean }): Promise<JsonResult> {
         try {
             if (method === "GET" && pathname === "/api/local-engines") {
-                return { status: 200, body: { data: await Promise.all((["comfyui", "tela"] as const).map(status)) } };
+                // Read-only evidence: an idle worker is only startable when the actual dispatch
+                // setting allows it and the configured local destination passes launch preflight.
+                const rows = await Promise.all((["comfyui", "tela"] as const).map(driver => status(driver, capabilities?.onDemand)));
+                return { status: 200, body: { data: rows.map(row => ({ ...row, generationEnabled: capabilities?.generationEnabled })) } };
             }
             const match = /^\/api\/local-engines\/(comfyui|tela)\/(settings|start|stop)$/.exec(pathname);
             if (!match) return errorResult(404, "启动入口不存在");
