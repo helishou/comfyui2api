@@ -438,6 +438,7 @@ export type TaskDetail = TaskSummary & {
     preview?: { dataUrl: string; step?: number; total?: number; promptId?: string };
 };
 export type RunDetail = RunSummary & {
+    taskParameters?: Record<string, unknown>;
     task: TaskDetail | null;
     logs: GenerationLog[]; outputs: RunOutput[];
 };

@@ -33,3 +33,7 @@
 
 .run-manual-link { display: grid; gap: 4px; margin-top: 8px; color: var(--text-secondary); font-size: 12px }
 .run-manual-link input { min-width: 0; padding: 4px 6px; }
+
+.run-task-params { display: grid; gap: 12px; min-width: 0; }
+.run-task-params .run-facts { margin: 0; gap: 7px 14px; }
+.run-param-pair { display: contents; }

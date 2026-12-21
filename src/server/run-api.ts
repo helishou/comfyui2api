@@ -1,3 +1,5 @@
+import { parseRecord, safeSettings } from "../runtime/generation-settings.js";
+import { TELA_TASK_KIND } from "../runtime/tela-h3.js";
 import { historicalInputRefs } from "../workflows/input-references.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import type { Engine } from "./engine.js";
@@ -47,6 +49,11 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
     if (!run) return error(404,"运行记录不存在");
     const task = run.taskId ? engine.tasks.getSummary(run.taskId) : undefined;
     const preview = run.taskId && (engine.bridge.getLivePreview(run.taskId) || readWorkflowLivePreview(run.taskId));
+    // Tela persists its actual submission settings on the task, independently of generation logs.
+    const settings = task?.kind === TELA_TASK_KIND
+        ? engine.db.prepare("SELECT params_json FROM tasks WHERE id=? AND length(params_json) <= 131072").get(task.id)
+        : undefined;
+    const taskParameters = settings ? safeSettings(parseRecord(String(settings.params_json))) : null;
     const fields = new Map<string,WorkflowField[]>();
     // Project two scalar properties only when a legacy snapshot has a candidate. Do not
     // load the full graph/task inputs or expose the captured Comfy filename to the browser.
@@ -59,7 +66,7 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
         return typeof row?.file === "string" && /^workflow_[\w.-]+_[0-9]{10,}\.[\w.-]+$/i.test(row.file);
     });
     return { status: 200, body: {
-        ...run, task: task ? { ...taskSummary(task), events: engine.tasks.events(task.id), ...(preview ? { preview } : {}),
+        ...run, ...(taskParameters ? { taskParameters } : {}), task: task ? { ...taskSummary(task), events: engine.tasks.events(task.id), ...(preview ? { preview } : {}),
             ...(task.result?.longVideoRecovery ? { longVideoRecovery: task.result.longVideoRecovery } : {}) } : null,
         logs: run.logs.map(log => {
             const wf = log.workflow || "";

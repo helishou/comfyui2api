@@ -82,10 +82,10 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
         assert.equal((await post("/v1/videos/pinned", payload)).status, 409);
         assert.equal(submitted.length, 0);
 
-        const first = await (await post("/v1/videos", {...payload, cfg: "2.5", prompt_neg: " blur ", negative_prompt: "blur"})).json() as {id: string};
+        const first = await (await post("/v1/videos", {...payload, cfg: "2.5", seed: 0, steps: 8, sampler: "euler", audio: "none", prompt_neg: " blur ", negative_prompt: "blur"})).json() as {id: string};
         await eventually(() => engine.tasks.events(first.id).some(e => e.type === "submitted"));
         assert.deepEqual(submitted[0], {prompt: "A", size: "1280x704", seconds: 6, refs: [{data: image}],
-            videos: [{data: video}], audios: [audio], "first-frame": image, cfg: 2.5, "prompt-neg": "blur", model: "checkpoint.safetensors"});
+            videos: [{data: video}], audios: [audio], "first-frame": image, cfg: 2.5, seed: 0, steps: 8, sampler: "euler", audio: "none", "prompt-neg": "blur", model: "checkpoint.safetensors"});
         assert.equal(engine.tasks.get(first.id)?.kind, TELA_TASK_KIND);
         assert.equal((await (await post("/v1/tasks/" + first.id + "/cancel", {})).json() as {status: string}).status, "running");
         assert.equal(deleted, 0);
@@ -102,9 +102,28 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
         const finished = await (await get("/v1/videos/" + first.id)).json() as {status: string; seconds: string};
         assert.equal(finished.status, "completed");
         assert.equal(finished.seconds, "6");
+        const detail = await (await get("/api/runs/" + encodeURIComponent("task:" + first.id))).json() as any;
+        assert.deepEqual(detail.logs, []);
+        assert.equal(detail.prompt, submitted[0].prompt);
+        assert.deepEqual(detail.taskParameters, {
+            negative_prompt: "blur", size: submitted[0].size, width: 1280, height: 704, seconds: "6",
+            fps: 24, cfg: submitted[0].cfg, checkpoint: submitted[0].model,
+            seed: 0, steps: 8, sampler: "euler", audio_mode: "none",
+            reference_count: 1, video_reference_count: 1, audio_reference_count: 1,
+            first_frame: true, last_frame: false,
+        });
+        assert.doesNotMatch(JSON.stringify(detail.taskParameters), /base64|from-config/);
         const result = await get("/v1/videos/" + first.id + "/content");
         assert.equal(result.headers.get("content-type"), "video/mp4");
         assert.deepEqual(Buffer.from(await result.arrayBuffer()), sample);
+
+        const legacy = engine.tasks.create(TELA_TASK_KIND, {}, { size: "864x480", seconds: "8", token: "hidden", refs: [image] });
+        engine.tasks.update(legacy.id, { model: "tela-h3", executor: "tela", status: "succeeded" });
+        const legacyDetail = await (await get("/api/runs/" + encodeURIComponent("task:" + legacy.id))).json() as any;
+        assert.deepEqual(legacyDetail.taskParameters, { size: "864x480", seconds: "8" });
+        assert.equal(legacyDetail.prompt, null);
+        const list = await (await get("/api/runs")).json() as any;
+        assert.equal(list.data.some((row: any) => Object.hasOwn(row, "taskParameters")), false);
 
         state = "queued";
         const form = new FormData();

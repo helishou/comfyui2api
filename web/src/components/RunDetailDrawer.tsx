@@ -17,6 +17,30 @@ import "./run-detail.css";
 
 const pending = (detail: RunDetail) => ["queued", "running", "awaiting_confirmation"].includes(detail.status);
 
+const parameterLabels: Record<string, string> = {
+    checkpoint: "视频模型", size: "分辨率", width: "宽度", height: "高度", seconds: "时长（秒）",
+    frames: "帧数", fps: "帧率", seed: "种子", steps: "步数", cfg: "CFG", sampler: "采样器",
+    knots: "Sigma 序列", audio_mode: "声音模式", loras: "LoRA", reference_count: "参考图数量",
+    video_reference_count: "参考视频数量", audio_reference_count: "参考音频数量", first_frame: "首帧", last_frame: "尾帧",
+};
+
+function TaskParameters({ detail }: { detail: RunDetail }) {
+    const { prompt: _prompt, negative_prompt: negative, ...values } = detail.taskParameters ?? {};
+    const rows = Object.entries(values);
+    return <section aria-label="任务参数" className="run-task-params">
+        {rows.length > 0 && <dl className="run-facts">{rows.map(([key, value]) =>
+            <div key={key} className="run-param-pair"><dt>{parameterLabels[key] ?? key}</dt>
+                <dd>{typeof value === "boolean" ? (value ? "已使用" : "未使用")
+                    : Array.isArray(value) ? (value.length ? value.join("、") : "无") : String(value)}</dd>
+            </div>)}</dl>}
+        {detail.prompt && <PromptBlock text={detail.prompt} label="任务提示词" />}
+        {typeof negative === "string" && <PromptBlock text={negative} label="负面提示词" />}
+        {!rows.length && !detail.prompt && !negative && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="此任务没有保存生成参数" />}
+        {detail.task?.kind === "tela:video" && !Object.hasOwn(values, "fps") && (rows.length > 0 || detail.prompt) &&
+            <p className="run-asset-note">此历史任务只显示当时保存的参数，未记录的值无法恢复。</p>}
+    </section>;
+}
+
 export function RunDetailDrawer({ id, close, auto, revision }: { id: string | null; close: () => void; auto: boolean; revision: number }) {
     const [reload, setReload] = useState(0);
     const fetchDetail = useCallback((signal: AbortSignal) => api.runDetail(id!, signal), [id]);
@@ -36,7 +60,9 @@ function RunDetailBody({ detail }: { detail: RunDetail }) {
     const [manualLink, setManualLink] = useState("");
     const [params, setParams] = useSearchParams();
     const { log, missing } = resolveRunLog(detail.logs, params.get("log"));
-    const [tab, setTab] = useState(() => params.get("log") || !detail.outputs.length || detail.status !== "succeeded" ? "logs" : "outputs");
+    const showTaskParameters = detail.taskParameters !== undefined || (!detail.logs.length && !!detail.prompt);
+    const [tab, setTab] = useState(() => !params.get("log") && showTaskParameters && !detail.logs.length
+        ? "parameters" : params.get("log") || !detail.outputs.length || detail.status !== "succeeded" ? "logs" : "outputs");
     const events = detail.task?.events ?? [];
     const id = detail.taskId || detail.runtimeTaskId;
     const failure = detail.status === "failed";
@@ -82,6 +108,7 @@ function RunDetailBody({ detail }: { detail: RunDetail }) {
         </figure>}
         {detail.task?.longVideoRecovery && <DiagnosticDisclosure title="长视频接续信息" value={detail.task.longVideoRecovery} />}
         <Tabs activeKey={tab} onChange={key => { setTab(key); setManualLink(""); }} className="run-detail-tabs" items={[
+            ...(showTaskParameters ? [{ key: "parameters", label: "生成参数", children: <TaskParameters detail={detail} /> }] : []),
             { key: "logs", destroyOnHidden: true, label: `生成日志（${detail.logs.length}）`, children: <>
                 {missing && <Alert type="warning" showIcon message={log ? "链接指定的日志已不存在，以下显示最近一条。" : "链接指定的日志已不存在。"} />}
                 {detail.logs.length > 1 && <label className="run-log-picker">查看日志<Select aria-label="选择生成日志" value={log?.id} onChange={changeLog}

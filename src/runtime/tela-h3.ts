@@ -2,6 +2,7 @@ import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { MediaStore, RuntimeTask, TaskStore } from "../contracts.js";
 
+import { safeSettings } from "./generation-settings.js";
 import { normalizeTelaKnots, TELA_SAMPLERS, type TelaFrame } from "./tela-options.js";
 
 export const TELA_H3_MODEL = "tela-h3";
@@ -132,10 +133,27 @@ export class TelaH3 {
     }
 
     run(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string) {
-        const { size, seconds } = input;
-        const task = this.tasks.create(TELA_TASK_KIND, {}, { size, seconds: seconds === undefined ? undefined : String(seconds) });
+        const chosenCheckpoint = checkpoint ?? this.options.model;
+        const submitted = { ...input, ...(chosenCheckpoint ? { model: chosenCheckpoint } : {}) };
+        // Store the effective bridge request, without inline media or provider credentials.
+        const { size, seconds, prompt, frames, seed, steps, cfg, sampler, knots, audio, options, refs, videos, audios } = input;
+        const settings = safeSettings({
+            prompt, negative_prompt: input["prompt-neg"], size,
+            ...(typeof size === "string" && /^\d+x\d+$/.test(size) ? {
+                width: Number(size.split("x")[0]), height: Number(size.split("x")[1]),
+            } : {}),
+            seconds: seconds === undefined ? undefined : String(seconds),
+            frames, fps: 24, seed, steps, cfg, sampler, knots, audio_mode: audio, checkpoint: chosenCheckpoint,
+            loras: Array.isArray(options) ? options.filter(value => typeof value === "string" && value.startsWith("lora=")) : undefined,
+            reference_count: Array.isArray(refs) ? refs.length : 0,
+            video_reference_count: Array.isArray(videos) ? videos.length : 0,
+            audio_reference_count: Array.isArray(audios) ? audios.length : 0,
+            first_frame: Boolean(input["first-frame"]), last_frame: Boolean(input["last-frame"]),
+        });
+        const { prompt: safePrompt, ...params } = settings;
+        const task = this.tasks.create(TELA_TASK_KIND, typeof safePrompt === "string" ? { prompt: safePrompt } : {}, params);
         this.update(task.id, { model, executor: "tela" });
-        this.start(task.id, { ...input, ...((checkpoint ?? this.options.model) ? { model: checkpoint ?? this.options.model } : {}) });
+        this.start(task.id, submitted);
         return task;
     }
 
