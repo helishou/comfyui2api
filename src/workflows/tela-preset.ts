@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { SettingStore, WorkflowField } from "../contracts.js";
 import { telaH3Input } from "../runtime/tela-h3.js";
 import { estimateH3Dimensions } from "../vendor/h3/runtime-params.js";
+import { extractTelaLoras, readTelaLoraStack, type TelaLora } from "./tela-loras.js";
 import type { WorkflowDetail } from "./store.js";
 
 const SETTINGS_KEY = "tela.presets.v1";
@@ -12,7 +13,7 @@ export const isTelaPresetId = (id: string) => /^tela-h3-preset-[a-f0-9]{24}$/.te
 
 type Param = "size" | "seconds" | "frames" | "seed" | "steps" | "audio";
 export type TelaPresetDefaults = Partial<Record<Param, string | number>>;
-type Snapshot = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults; sourceCheckpoints?: string[]; checkpoint?: string };
+type Snapshot = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults; sourceCheckpoints?: string[]; checkpoint?: string; loras?: TelaLora[] };
 export type TelaPreset = Snapshot & { createdAt: string; updatedAt: string };
 type GraphNode = { class_type?: string; inputs?: Record<string, unknown> };
 type Graph = Record<string, GraphNode>;
@@ -40,13 +41,21 @@ function ancestors(graph: Graph, roots: string[]) {
 }
 
 /** Detect an H3 video output by executable graph structure, not by workflow file name. */
-function videoChain(graph: Graph, declared?: string[]) {
+function videoRoots(graph: Graph, declared?: string[]) {
     const roots = (declared?.length ? declared.map(String) : Object.keys(graph))
         .filter(id => videoOutput.test(graph[id]?.class_type ?? ""));
     // A selected native output is also valid; save/output nodes are not required around it.
     const direct = (declared?.length ? declared.map(String) : Object.keys(graph))
         .filter(id => nativeTypes.has(graph[id]?.class_type ?? ""));
-    return ancestors(graph, [...roots, ...direct]);
+    if (declared?.length) return [...roots, ...direct];
+    // CreateVideo only packages frames; when a terminal output exists, an unrelated
+    // or unselected CreateVideo branch must not be mistaken for a second render.
+    const outputs = roots.filter(id => graph[id].class_type !== "CreateVideo");
+    return outputs.length ? outputs : roots.length ? roots : direct;
+}
+
+function videoChain(graph: Graph, declared?: string[]) {
+    return ancestors(graph, videoRoots(graph, declared));
 }
 
 export function isH3VideoWorkflow(graph: Record<string, unknown>, declared?: string[]) {
@@ -77,7 +86,7 @@ export function matchTelaCheckpoint(sources: string[], candidates: string[]) {
     return matches.length === 1 ? matches[0] : undefined;
 }
 
-const NEVER_COPIED = "提示词、参考图/视频/音频、首尾帧、LoRA、文本编码器与 VAE、采样器、二采、超分及其他 ComfyUI 节点设置不迁移；需要时在 Tela 请求中重选参考素材。";
+const NEVER_COPIED = "提示词、参考图/视频/音频、首尾帧、文本编码器与 VAE、采样器、二采、超分及其他 ComfyUI 节点设置不迁移；需要时在 Tela 请求中重选参考素材。";
 
 export function previewTelaPreset(detail: WorkflowDetail, workflow: Record<string, unknown>, current?: TelaPreset) {
     const graph = workflow as Graph;
@@ -146,7 +155,8 @@ export function previewTelaPreset(detail: WorkflowDetail, workflow: Record<strin
     const fps = role("fps") ?? fromType("CreateVideo", "fps") ?? fromType("VHS_VideoCombine", "frame_rate");
     if (fps !== undefined && Number(fps) !== 24) warnings.push("Tela 固定使用 24 fps；原帧率未迁移。");
     if (fromH3("启用锁音频") === true || fromH3("开启音频驱动模式") === true) warnings.push("锁音频/音频驱动不迁移；如需音频条件，请在生成请求中提供。");
-    warnings.push(NEVER_COPIED);
+    const loras = extractTelaLoras(graph, videoRoots(graph, detail.config.outputNodes), nativeTypes, detail.config.fields);
+    warnings.push(...loras.warnings, NEVER_COPIED);
     const checkpointValues = [...active].flatMap(id => {
         const node = graph[id];
         const type = node?.class_type ?? "";
@@ -161,7 +171,7 @@ export function previewTelaPreset(detail: WorkflowDetail, workflow: Record<strin
         const name = weightName(value);
         return name ? [name] : [];
     }))].sort();
-    const preset: Snapshot = { ...(sourceCheckpoints.length ? { sourceCheckpoints } : {}), id: telaPresetId(detail.name), title: `${detail.config.title || detail.name} · Tela`, sourceWorkflow: detail.name, defaults };
+    const preset: Snapshot = { ...(sourceCheckpoints.length ? { sourceCheckpoints } : {}), id: telaPresetId(detail.name), title: `${detail.config.title || detail.name} · Tela`, sourceWorkflow: detail.name, defaults, loras: loras.stack };
     return { preset, warnings, current, revision: hash(JSON.stringify([preset, warnings, current ?? null])) };
 }
 
@@ -189,7 +199,8 @@ export function listTelaPresets(settings: SettingStore): TelaPreset[] {
             const normalized = validDefault(key, row.defaults[key]);
             if (normalized !== undefined && (key !== "frames" || defaults.seconds === undefined)) defaults[key] = normalized;
         }
-        return [{ id: row.id, title: row.title, sourceWorkflow: row.sourceWorkflow, defaults,
+        const loras = readTelaLoraStack(row.loras);
+        return [{ id: row.id, title: row.title, sourceWorkflow: row.sourceWorkflow, defaults, ...(loras === undefined ? {} : { loras }),
             ...(Array.isArray(row.sourceCheckpoints) ? { sourceCheckpoints: [...new Set<string>(row.sourceCheckpoints.map(weightName).filter(Boolean))] } : {}),
             ...(typeof row.checkpoint === "string" && row.checkpoint ? { checkpoint: row.checkpoint } : {}),
             createdAt: row.createdAt, updatedAt: row.updatedAt }];
@@ -198,7 +209,7 @@ export function listTelaPresets(settings: SettingStore): TelaPreset[] {
 
 export function saveTelaPreset(settings: SettingStore, snapshot: Snapshot, rows: TelaPreset[]) {
     const existing = rows.find(row => row.id === snapshot.id);
-    if (existing && hash(JSON.stringify([existing.defaults, existing.title, existing.sourceCheckpoints, existing.checkpoint])) === hash(JSON.stringify([snapshot.defaults, snapshot.title, snapshot.sourceCheckpoints, snapshot.checkpoint]))) return existing;
+    if (existing && hash(JSON.stringify([existing.defaults, existing.title, existing.sourceCheckpoints, existing.checkpoint, existing.loras])) === hash(JSON.stringify([snapshot.defaults, snapshot.title, snapshot.sourceCheckpoints, snapshot.checkpoint, snapshot.loras]))) return existing;
     const now = new Date().toISOString();
     const saved = { ...snapshot, createdAt: existing?.createdAt ?? now, updatedAt: now };
     settings.set(SETTINGS_KEY, [...rows.filter(row => row.id !== snapshot.id), saved]);

@@ -15,6 +15,7 @@ import { effectiveStatsMaxScan } from "./log-stats.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
 import { TELA_H3_MODEL, telaH3Input } from "../runtime/tela-h3.js";
+import { telaLoraOptions } from "../workflows/tela-loras.js";
 import { isTelaPresetId, listTelaPresets, withTelaPresetDefaults, type TelaPreset } from "../workflows/tela-preset.js";
 import { absoluteMediaUrl, fieldValuesFor, fieldValuesForDetailed, standardAliasMap, type ParamReport, type UploadedMedia } from "./openai-mapping.js";
 import { roleCoverage } from "../workflows/standard-fields.js";
@@ -140,7 +141,7 @@ function telaModelDetail(preset?: TelaPreset) {
             supported: telaRoles.map(([role]) => role), missing: [],
             roles: telaRoles.map(([role, label]) => ({ role, label, openai_param: role, bound: true })),
         },
-        ...(preset ? { source_workflow: preset.sourceWorkflow, defaults: preset.defaults, checkpoint: preset.checkpoint, source_checkpoints: preset.sourceCheckpoints } : {}),
+        ...(preset ? { source_workflow: preset.sourceWorkflow, defaults: preset.defaults, checkpoint: preset.checkpoint, source_checkpoints: preset.sourceCheckpoints, loras: preset.loras, requires_reconversion: preset.loras === undefined } : {}),
     };
 }
 
@@ -1078,15 +1079,18 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (preset || model === TELA_H3_MODEL && engine.tela) {
                 if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
                 if (pinned) throw new HttpError(409, "Tela H3 不使用 ComfyUI 工作流版本", { code: "workflow_revision_unavailable" });
+                if (preset && preset.loras === undefined) throw new HttpError(409,
+                    "此 Tela 预设没有已验证的 LoRA 栈，请从原工作流重新转换后再生成", { code: "tela_lora_reconversion_required" });
                 let input: ReturnType<typeof telaH3Input>;
                 try { input = telaH3Input(withTelaPresetDefaults(json, preset?.defaults), uploads); }
                 catch (error) { throw new HttpError(400, error instanceof Error ? error.message : String(error)); }
                 if (preset && !preset.checkpoint) throw new HttpError(409,
                     "此 Tela 工作流未绑定视频模型，请从原工作流重新转换并选择模型", { code: "tela_checkpoint_required" });
+                if (preset?.loras) input.options = telaLoraOptions(preset.loras);
                 const { refs, videos, audios } = input;
                 if (json.dry_run === true || json.dry_run === "true") {
                     return send(res, 200, { object: "params_preview", model, workflow: null, values: {
-                        size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, audio: input.audio, checkpoint: preset?.checkpoint,
+                        size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, audio: input.audio, checkpoint: preset?.checkpoint, ...(preset?.loras ? { loras: preset.loras } : {}),
                         references: Array.isArray(refs) ? refs.length : 0, videos: Array.isArray(videos) ? videos.length : 0,
                         audios: Array.isArray(audios) ? audios.length : 0, first_frame: !!input["first-frame"], last_frame: !!input["last-frame"],
                     } });

@@ -78,6 +78,7 @@ export function TelaConversionButton({ name, dirty }: { name: string; dirty: boo
                 {!preview.enabled ? <Alert type="warning" showIcon message="尚未配置 Tela 服务，可以保存原模型名；配置后请回来绑定模型。" /> : null}
                 {preview.catalogError ? <Alert type="error" showIcon message={preview.catalogError}
                     action={<Button size="small" onClick={load}>重试</Button>} /> : null}
+                <Typography.Text>迁移 LoRA（按应用顺序）：{preview.preset.loras?.map(lora => `${lora.file} × ${lora.strength}`).join(" → ") || "无（会清除 Tela 默认 LoRA）"}</Typography.Text>
                 <Typography.Text>原模型：{preview.preset.sourceCheckpoints?.join("、") || "未识别"}</Typography.Text>
                 {preview.enabled ? <Select
                     aria-label="Tela 视频模型"

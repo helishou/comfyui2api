@@ -248,7 +248,7 @@ export type WorkflowDetail = {
     source?: WorkflowSourceLink;
 };
 export type TelaPresetDefaults = Partial<Record<"size" | "seconds" | "frames" | "seed" | "steps" | "audio", string | number>>;
-export type TelaPreset = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults; sourceCheckpoints?: string[]; checkpoint?: string; createdAt: string; updatedAt: string };
+export type TelaPreset = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults; sourceCheckpoints?: string[]; loras?: Array<{ file: string; strength: number }>; checkpoint?: string; createdAt: string; updatedAt: string };
 export type TelaConversion = { preset: Omit<TelaPreset, "createdAt" | "updatedAt">; current?: TelaPreset; enabled: boolean; warnings: string[]; revision: string; checkpoints: string[]; catalogError?: string };
 export type FlatNode = { id: string; classType: string; title?: string; outputLike: boolean; inputs: Array<{ name: string; type: "text" | "number" | "boolean" | "link"; value?: string | number | boolean }> };
 /** 节点图上可直接改的标量 widget 输入（与后端 listGraphNodeValues 同形）。 */

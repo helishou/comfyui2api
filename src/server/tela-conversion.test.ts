@@ -31,10 +31,12 @@ const graph = {
     "5": { class_type: "LoadImage", inputs: { image: "/tmp/private-reference.png" } },
     "6": { class_type: "RandomNoise", inputs: { noise_seed: 27 } },
     "7": { class_type: "BasicScheduler", inputs: { steps: 23 } },
-    "8": { class_type: "SamplerCustomAdvanced", inputs: { latent_image: ["1", 1], noise: ["6", 0], sigmas: ["7", 0], model: ["11", 0] } },
+    "8": { class_type: "SamplerCustomAdvanced", inputs: { latent_image: ["1", 1], noise: ["6", 0], sigmas: ["7", 0], guider: ["15", 0] } },
     "9": { class_type: "CreateVideo", inputs: { images: ["8", 0], fps: 30 } },
     "10": { class_type: "SaveVideo", inputs: { video: ["9", 0] } },
-    "11": { class_type: "LoraLoaderModelOnly", inputs: { lora_name: "private-lora.safetensors", model: ["13", 0] } },
+    "11": { class_type: "LoraLoaderModelOnly", inputs: { lora_name: "Minimax/character.safetensors", strength_model: 0.6, model: ["13", 0] } },
+    "14": { class_type: "LoraLoaderModelOnly", inputs: { lora_name: "turbo.safetensors", strength_model: 0.85, model: ["11", 0] } },
+    "15": { class_type: "BasicGuider", inputs: { model: ["14", 0] } },
     "13": { class_type: "UNETLoader", inputs: { unet_name: "secret-folder/" + sourceCheckpoint } },
     "12": { class_type: "BasicScheduler", inputs: { steps: 74 } }, // disconnected and ignored
 };
@@ -60,6 +62,7 @@ test("native UI workflow presets use supported defaults and exclude custom data"
 test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela without changing source", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tela-conversion-"));
     const submitted: Record<string, unknown>[] = [];
+    let oldTela = false;
     const stub = http.createServer(async (req, res) => {
         res.setHeader("content-type", "application/json");
         if (req.url === "/v1/models") return res.end(JSON.stringify({ data: [
@@ -72,6 +75,7 @@ test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela 
             const body: Buffer[] = [];
             for await (const chunk of req) body.push(chunk);
             submitted.push(JSON.parse(Buffer.concat(body).toString()));
+            if (oldTela) return res.writeHead(400).end(JSON.stringify({error:{message:"option 'lora' is not allowed over HTTP",param:"options"}}));
             return res.writeHead(202).end('{"id":"stub-1","status":"queued"}');
         }
         return res.end('{"status":"in_progress"}');
@@ -104,7 +108,10 @@ test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela 
         assert.match(preview.warnings.join(" "), /24 fps/);
         assert.deepEqual(preview.preset.sourceCheckpoints, [sourceCheckpoint]);
         assert.doesNotMatch(JSON.stringify(preview), /secret-folder/);
-        assert.doesNotMatch(JSON.stringify(preview), /PRIVATE_PROMPT|private-reference|private-lora/);
+        assert.doesNotMatch(JSON.stringify(preview), /PRIVATE_PROMPT|private-reference/);
+        assert.deepEqual(preview.preset.loras, [{file:"character.safetensors",strength:0.6},{file:"turbo.safetensors",strength:0.85}]);
+        assert.match(preview.warnings.join(" "), /裸文件名/);
+        assert.ok(!JSON.stringify(preview).includes("Minimax/"));
         assert.deepEqual(await (await request("/api/tela-workflows")).json(), { data: [], enabled: false });
         assert.equal((await request(endpoint, "POST", { revision: "stale" })).status, 409);
         const saved = await request(endpoint, "POST", { revision: preview.revision, defaults: { seed: 79 } });
@@ -123,6 +130,7 @@ test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela 
         base = await open(server);
         const stored = await (await request("/api/tela-workflows")).json();
         assert.equal(stored.data[0].id, preset.id);
+        assert.deepEqual(stored.data[0].loras, preview.preset.loras);
         assert.equal(stored.enabled, true);
         const models = await (await request("/v1/models")).json();
         assert.equal(models.data.find((item: { id: string }) => item.id === preset.id)?.driver, "tela");
@@ -145,12 +153,13 @@ test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela 
         assert.equal(verify.values.size, "960x544");
         assert.equal(verify.values.steps, 23);
         assert.equal(verify.values.checkpoint, sourceCheckpoint);
+        assert.deepEqual(verify.values.loras, preview.preset.loras);
         assert.equal(submitted.length, 0);
         assert.equal((await request("/v1/videos/pinned", "POST", { model: preset.id, prompt: "test" })).status, 409);
 
-        const task = await (await request("/v1/videos", "POST", { model: preset.id, prompt: "test via local stub" })).json();
+        const task = await (await request("/v1/videos", "POST", { model: preset.id, prompt: "test via local stub", options: ["lora=wrong.safetensors:2"], loras: [{file:"wrong.safetensors", strength: 2}] })).json();
         for (let tries = 0; !submitted.length && tries < 150; tries++) await sleep(20);
-        assert.deepEqual(submitted, [{ prompt: "test via local stub", size: "1280x704", seconds: 8, seed: 27, steps: 23, model: sourceCheckpoint }]);
+        assert.deepEqual(submitted, [{ prompt: "test via local stub", size: "1280x704", seconds: 8, seed: 27, steps: 23, model: sourceCheckpoint, options: ["lora=none", "lora=character.safetensors:0.6:branch", "lora=turbo.safetensors:0.85:branch"] }]);
         assert.equal(task.model, preset.id);
         assert.equal(engine.tasks.get(task.id)?.model, preset.id);
 
@@ -169,6 +178,17 @@ test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela 
         const replaced = await (await request(endpoint, "POST", { revision: unmatched.revision, checkpoint: otherCheckpoint })).json();
         assert.equal(replaced.preset.checkpoint, otherCheckpoint);
         assert.equal(submitted.length, 1);
+        oldTela = true;
+        const legacyFailure = await (await request("/v1/videos", "POST", {model:preset.id,prompt:"old Tela"})).json();
+        for (let tries=0; tries<100 && engine.tasks.get(legacyFailure.id)?.status !== "failed"; tries++) await sleep(20);
+        assert.match(engine.tasks.get(legacyFailure.id)?.error ?? "", /PR #419/);
+        assert.equal(submitted.length,2, "No retry without options");
+        const rows = engine.settings.get("tela.presets.v1") as Array<Record<string, unknown>>;
+        engine.settings.set("tela.presets.v1",rows.map(({loras,...row})=>row));
+        const oldPreset=await request("/v1/videos","POST",{model:preset.id,prompt:"old preset"});
+        assert.equal(oldPreset.status,409);
+        assert.equal((await oldPreset.json()).error.code,"tela_lora_reconversion_required");
+        assert.equal(submitted.length,2);
         assert.equal((await request(`/api/tela-workflows/${preset.id}`, "DELETE")).status, 200);
         assert.equal((await request(name)).status, 200);
         assert.equal((await request(`/v1/models/${preset.id}`)).status, 404);
@@ -177,4 +197,67 @@ test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela 
         await Promise.all([close(server), close(stub)]);
         fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+
+function convert(workflow: Record<string, unknown>, fields: import("../contracts.js").WorkflowField[] = []) {
+    return previewTelaPreset({name:"lora.json",workflow,config:{title:"",backend:"",operation:"",description:"",fields}},
+        convertComfyWorkflowToApi(workflow));
+}
+const stack = () => structuredClone(graph) as Record<string,{class_type:string;inputs:Record<string,unknown>}>;
+
+test("output-path LoRA stack preserves graph order; unknown, inactive and zero-weight branches cannot change it", () => {
+    const g=stack();
+    g["16"]={class_type:"MysteryLoRALoader",inputs:{lora_name:"inactive.safetensors"}};
+    g["31"]={class_type:"CreateVideo",inputs:{images:["32",0]}};
+    g["32"]={class_type:"SamplerCustomAdvanced",inputs:{guider:["33",0]}};
+    g["33"]={class_type:"BasicGuider",inputs:{model:["16",0]}};
+    g["17"]={class_type:"PrimitiveInt",inputs:{value:1}};
+    g["18"]={class_type:"easy anythingIndexSwitch",inputs:{index:["17",0],value0:["16",0],value1:["14",0]}};
+    g["19"]={class_type:"LoraLoaderModelOnly",inputs:{model:["18",0],lora_name:"not-installed.safetensors",strength_model:0}};
+    g["15"].inputs.model=["19",0];
+    assert.deepEqual(convert(g).preset.loras,[{file:"character.safetensors",strength:0.6},{file:"turbo.safetensors",strength:0.85}]);
+    g["17"].inputs.value=0;
+    assert.throws(()=>convert(g),/不支持的 LoRA 节点/);
+    g["17"].class_type="DynamicNumberSource";
+    assert.throws(()=>convert(g),/开关无法/);
+    g["17"]={class_type:"PrimitiveInt",inputs:{value:1}};
+    g["14"].inputs.lora_name="Minimax/character.safetensors";
+    assert.throws(()=>convert(g),/重复叠加/);
+    g["14"].inputs.lora_name="another/character.safetensors";
+    assert.throws(()=>convert(g),/同一个文件名/);
+    g["14"].inputs.lora_name="../adapter.safetensors";
+    assert.throws(()=>convert(g),/仅支持裸/);
+    g["14"].inputs.lora_name="turbo.safetensors";
+    g["14"].class_type="LoraLoader";
+    g["14"].inputs.strength_clip=0.5;
+    g["1"].inputs.clip=["14",1];
+    assert.throws(()=>convert(g),/CLIP LoRA/);
+    g["14"].inputs.strength_clip=0;
+    assert.equal(convert(g).preset.loras?.length,2);
+});
+
+test("native H3 slot switches, ordering, disabled and zero weights",()=>{
+    const make=(inputs:Record<string,unknown>)=>({
+        native:{class_type:"NanFengH3MultiReferenceGeneratorV15",inputs},
+        output:{class_type:"SaveVideo",inputs:{video:["native",0]}},
+    });
+    const input={"启用LoRA":true,LoRA1:"Minimax\\第一个.safetensors",LoRA1启用:true,LoRA1强度:0.85,
+        LoRA2:"disabled.safetensors",LoRA2启用:false,LoRA2强度:9,LoRA3:"zero.safetensors",LoRA3启用:true,LoRA3强度:0,
+        LoRA4:"second.safetensors",LoRA4启用:true,LoRA4强度:-0.2};
+    assert.deepEqual(convert(make(input)).preset.loras,[{file:"第一个.safetensors",strength:0.85},{file:"second.safetensors",strength:-0.2}]);
+    assert.deepEqual(convert(make({...input,启用LoRA:false})).preset.loras,[]);
+    assert.throws(()=>convert(make({...input,启用H3潜空间放大二采:true,H3二采LoRA模式:"独立"})),/独立 LoRA/);
+});
+
+test("UI-mode bypass is applied before extracting LoRA",()=>{
+    const g={nodes:[
+        {id:1,type:"UNETLoader",inputs:[]},
+        {id:2,type:"LoraLoaderModelOnly",mode:4,inputs:[{name:"model",link:1}]},
+        {id:3,type:"BasicGuider",inputs:[{name:"model",link:2}]},
+        {id:4,type:"MiniMaxH3ReferenceToVideo",inputs:[]},
+        {id:5,type:"SamplerCustomAdvanced",inputs:[{name:"guider",link:3},{name:"latent_image",link:4}]},
+        {id:6,type:"SaveVideo",inputs:[{name:"video",link:5}]},
+    ],links:[[1,1,0,2,0],[2,2,0,3,0],[3,3,0,5,0],[4,4,0,5,1],[5,5,0,6,0]]};
+    assert.deepEqual(convert(g).preset.loras,[]);
 });

@@ -156,10 +156,14 @@ export class TelaH3 {
         return fetch(url, { ...init, headers, redirect: "error", signal: init.signal ? AbortSignal.any([init.signal, deadline]) : deadline });
     }
 
-    private async state(response: Response, step: string): Promise<RemoteState> {
+    private async state(response: Response, step: string, hasLoraOptions = false): Promise<RemoteState> {
         const body = await response.json().catch(() => null) as RemoteState | null;
         if (!response.ok || !body) {
             const reason = typeof body?.error === "string" ? body.error : body?.error?.message;
+            if (hasLoraOptions && response.status === 400 && typeof reason === "string"
+                && /(?:option [\'"]lora[\'"] is not allowed over HTTP|unknown option [\'"]lora[\'"])/i.test(reason)) {
+                throw new Error("Tela 当前版本不支持 HTTP 逐请求 LoRA，请升级到包含 Tela PR #419 的版本后重新提交；任务未降级为无 LoRA。");
+            }
             throw new Error(`Tela ${step}失败（HTTP ${response.status}）${reason ? `：${reason.slice(0, 600)}` : ""}`);
         }
         return body;
@@ -185,7 +189,7 @@ export class TelaH3 {
                 headers: { "content-type": "application/json" },
                 body: JSON.stringify(input),
             }).catch(() => { throw new Error("Tela 提交结果未知；请先检查 Tela 队列，勿直接重试"); });
-            const job = await this.state(response, "提交");
+            const job = await this.state(response, "提交", Array.isArray(input.options));
             if (typeof job.id !== "string" || !job.id.trim()) throw new Error("Tela 未返回任务 ID；请先检查 Tela 队列");
             remote = job.id;
             this.tasks.addEvent(id, "submitted", { provider: "tela", taskId: remote, origin: this.base });
