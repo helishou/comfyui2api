@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PrefTable } from "../components/PrefTable";
 import { Link, useParams, useSearchParams } from "react-router-dom";
+import { libraryReturnPath } from "../lib/workflow-library-location";
 import {
     App as AntApp,
     Alert,
@@ -1053,8 +1054,8 @@ function WorkflowEditor({ name }: { name: string }) {
             <div className="page-header">
                 <div>
                     <Space size={8} wrap>
-                        <Link to="/library">
-                            <Button size="small" icon={<ArrowLeftOutlined />}>返回库</Button>
+                        <Link className="ant-btn ant-btn-sm" to={libraryReturnPath(search)}>
+                            <ArrowLeftOutlined /> <span>返回工作流库</span>
                         </Link>
                         <Typography.Title level={4} style={{ margin: 0 }}>
                             {detail.config.title || name}

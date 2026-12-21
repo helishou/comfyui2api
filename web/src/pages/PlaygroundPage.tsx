@@ -1,11 +1,12 @@
 import { readFieldOptions } from "../../../src/workflows/field-options";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
     Alert, App as AntApp, Button, Card, Collapse, Divider, Empty, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography,
 } from "antd";
 import { api, getToken, type ExposedModel, type ExposedModelDetail, type ModelFieldSpec, type StyleRecipe } from "../api";
 import { AttemptCard, type Attempt, type Cap } from "../components/AttemptCard";
+import { libraryReturnPath } from "../lib/workflow-library-location";
 import { JsonBlock } from "../lib/prompt-display";
 type ParamValue = string | number | boolean | undefined;
 type RefKind = "images" | "audios" | "videos";
@@ -739,7 +740,10 @@ export function PlaygroundPage() {
                         与客户端同一条接口链路：选模型、写提示词，需要时挂参考素材，Ctrl/⌘+Enter 直接发送。
                     </Typography.Text>
                 </div>
-                <Button size="small" onClick={refresh} loading={loading}>刷新模型</Button>
+                <Space wrap>
+                    {searchParams.has("fromLibrary") && <Link to={libraryReturnPath(searchParams)}>返回工作流库</Link>}
+                    <Button size="small" onClick={refresh} loading={loading}>刷新模型</Button>
+                </Space>
             </div>
 
             <Card size="small" title="请求">

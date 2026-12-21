@@ -3,14 +3,15 @@ import { OperationProgress, type OperationEvent } from "../components/OperationP
 import { PrefTable } from "../components/PrefTable";
 import { Alert, App as AntApp, Button, Checkbox, Descriptions, Dropdown, Empty, Grid, Input, Modal, Pagination, Popconfirm, Segmented, Select, Space, Spin, Tabs, Tag, Tooltip, Typography, Upload } from "antd";
 import { CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, MoreOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import { api, type WorkflowSummary, type EngineModel, type TelaPreset } from "../api";
-import { sortRows, sortStateFrom, sortableColumn, type SortState } from "../lib/table-sort";
+import { sortRows, sortStateFrom, sortableColumn } from "../lib/table-sort";
 import {
     filterWorkflowLibrary, selectedOriginals, sourceCapability, telaPresetAvailability, telaSourceLabel,
     workflowLibraryTotals, type LibraryCapability, type LibraryEngine, type LibraryEntry, type SourceListState,
 } from "../lib/workflow-library";
+import { readLibraryView, withLibraryReturn } from "../lib/workflow-library-location";
 import { WorkflowSyncPanel } from "./SyncPage";
 import { LocalWorkflowPicker } from "./library-sections/LocalWorkflowPicker";
 import { localWorkflowKey, type LocalWorkflowFile } from "../lib/local-workflow-files";
@@ -57,6 +58,8 @@ export function LibraryPage() {
     const screens = Grid.useBreakpoint();
     const compact = !screens.lg;
     const [searchParams, setSearchParams] = useSearchParams();
+    const navigate = useNavigate();
+    const libraryLink = (path: string) => withLibraryReturn(path, searchParams);
     const activeTab = searchParams.get("tab") === "sync" ? "sync" : "workflows";
     const showingWorkflows = activeTab === "workflows";
     const [hasOpenedWorkflows, setHasOpenedWorkflows] = useState(showingWorkflows);
@@ -79,19 +82,17 @@ export function LibraryPage() {
     const [presetDetailId, setPresetDetailId] = useState<string>();
     const [originalDetailName, setOriginalDetailName] = useState<string>();
     const latestLoad = useRef(0);
-    const keyword = searchParams.get("q") ?? "";
-    const [sort, setSort] = useState<SortState>(null);
-    const [cap, setCap] = useState<LibraryCapability>("all");
-    const engine = ENGINES.find(item => item.value === searchParams.get("engine"))?.value ?? "all";
-    const setQueryFilter = (key: "q" | "engine", value: string) => {
+    const { keyword, sort, capability: cap, engine, page } = readLibraryView(searchParams);
+    const setQueryFilter = (key: "q" | "engine" | "cap" | "sort" | "page", value: string) => {
         setSearchParams(current => {
             const next = new URLSearchParams(current);
             if (value) next.set(key, value);
             else next.delete(key);
+            if (key !== "page") next.delete("page");
             return next;
         }, { replace: true });
     };
-    const [page, setPage] = useState(1);
+    const setPage = (value: number) => setQueryFilter("page", value === 1 ? "" : String(value));
     const [selected, setSelected] = useState<string[]>([]);
     const [importOpen, setImportOpen] = useState(false);
     const [uploadName, setUploadName] = useState("");
@@ -190,11 +191,7 @@ export function LibraryPage() {
     const pickedNames = selectedOriginals(filtered, selected);
     const currentPage = Math.min(page, Math.max(1, Math.ceil(filtered.length / PAGE_SIZE)));
 
-    const changeFilters = (update: () => void) => {
-        update();
-        setPage(1);
-        setSelected([]);
-    };
+    useEffect(() => { setSelected([]); }, [keyword, cap, engine]);
 
     // 工作流 → 挂在哪些 omni 模型下、触发词、是否启用。让用户在工作流库一眼看出
     // 这个流会不会被全能模型路由选中，不必翻 DB。
@@ -324,7 +321,7 @@ export function LibraryPage() {
         const source = sourceByName.get(preset.sourceWorkflow);
         const label = telaSourceLabel(source, sourceState);
         return source
-            ? <Link to={workflowUrl(source.name)} title={source.title || source.name}>{label}</Link>
+            ? <Link to={libraryLink(workflowUrl(source.name))} title={source.title || source.name}>{label}</Link>
             : <Typography.Text type="secondary">{label}</Typography.Text>;
     };
 
@@ -334,7 +331,7 @@ export function LibraryPage() {
     const renderIdentity = (row: LibraryEntry) => (
         <div className="workflow-library__identity">
             {row.kind === "source" ? (
-                <Link className="workflow-library__name" to={workflowUrl(row.source.name)} title={row.source.title || row.source.name}>
+                <Link className="workflow-library__name" to={libraryLink(workflowUrl(row.source.name))} title={row.source.title || row.source.name}>
                     {row.source.title || row.source.name}
                 </Link>
             ) : (
@@ -377,7 +374,7 @@ export function LibraryPage() {
             const blocked = availability(row.preset);
             return (
                 <Space size={2}>
-                    {!blocked ? <Button size="small" type="link" href={telaTryUrl(row.preset.id)}>试用</Button>
+                    {!blocked ? <Button size="small" type="link" onClick={() => navigate(libraryLink(telaTryUrl(row.preset.id)))}>试用</Button>
                         : <Button className="workflow-library__status" size="small" type="text" onClick={() => setPresetDetailId(row.preset.id)}>{blocked}</Button>}
                     <Dropdown trigger={["click"]} menu={{
                         items: [
@@ -396,7 +393,7 @@ export function LibraryPage() {
         const { source } = row;
         return (
             <Space size={2}>
-                <Button size="small" type="link" href={workflowUrl(source.name) + "?tab=run"}>运行</Button>
+                <Button size="small" type="link" onClick={() => navigate(libraryLink(workflowUrl(source.name) + "?tab=run"))}>运行</Button>
                 <Dropdown trigger={["click"]} menu={{
                     items: [
                         { key: "info", label: "工作流信息" },
@@ -441,17 +438,17 @@ export function LibraryPage() {
         <div className="engine-page workflow-library">
             <div className="list-toolbar workflow-library__filters">
                 <div className="workflow-library__capabilities">
-                    <Segmented aria-label="工作流类型" value={cap} onChange={value => changeFilters(() => setCap(value))}
+                    <Segmented aria-label="工作流类型" value={cap} onChange={value => setQueryFilter("cap", value === "all" ? "" : value)}
                         options={CAPS.map(item => ({
                             value: item.value,
                             label: <span>{item.label}<span className="seg-count">{capCounts[item.value] ?? 0}</span></span>,
                         }))} />
                 </div>
                 <Select<LibraryEngine> aria-label="执行引擎" className="workflow-library__engine"
-                    options={ENGINES} value={engine} onChange={value => changeFilters(() => setQueryFilter("engine", value === "all" ? "" : value))} />
+                    options={ENGINES} value={engine} onChange={value => setQueryFilter("engine", value === "all" ? "" : value)} />
                 <span className="grow" />
                 <Input.Search aria-label="搜索工作流" allowClear placeholder="搜索标题、文件名或模型 ID"
-                    value={keyword} onChange={event => changeFilters(() => setQueryFilter("q", event.target.value))} />
+                    value={keyword} onChange={event => setQueryFilter("q", event.target.value)} />
                 <span className="list-toolbar__count" aria-live="polite">
                     {sourceState === "ready" || totals.originals ? `${totals.originals} 个原工作流` : "原工作流待核验"}
                     {" · "}
@@ -510,7 +507,11 @@ export function LibraryPage() {
                     rowKey="key"
                     loading={loading && !sortedRows.length}
                     dataSource={sortedRows}
-                    onChange={(_pagination, _filters, sorter) => setSort(sortStateFrom(sorter, null))}
+                    onChange={(_pagination, _filters, sorter, extra) => {
+                        if (extra.action !== "sort") return;
+                        const next = sortStateFrom(sorter, null);
+                        setQueryFilter("sort", next ? `${next.key}:${next.order}` : "");
+                    }}
                     pagination={{ current: currentPage, onChange: setPage, showSizeChanger: false, pageSize: PAGE_SIZE, hideOnSinglePage: true }}
                     rowSelection={engine === "tela" ? undefined : {
                         selectedRowKeys: selected,
@@ -554,7 +555,7 @@ export function LibraryPage() {
                 footer={presetDetail ? (
                     <Space wrap>
                         <Button onClick={() => setPresetDetailId(undefined)}>关闭</Button>
-                        {!availability(presetDetail) ? <Button type="primary" href={telaTryUrl(presetDetail.id)}>试用</Button> : null}
+                        {!availability(presetDetail) ? <Button type="primary" onClick={() => navigate(libraryLink(telaTryUrl(presetDetail.id)))}>试用</Button> : null}
                     </Space>
                 ) : null}>
                 {presetDetail ? (
