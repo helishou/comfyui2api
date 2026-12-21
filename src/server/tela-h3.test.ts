@@ -167,3 +167,70 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
         fs.rmSync(dir, {recursive: true, force: true});
     }
 });
+
+
+async function cancelFixture(t: import("node:test").TestContext, options: {
+    queued?: () => Record<string, unknown>; deleted?: () => Promise<[number, unknown]> | [number, unknown];
+    afterDeleteStatus?: () => number;
+}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tela-cancel-receipt-"));
+    let deletes = 0, missingReads = 0;
+    const upstream = http.createServer(async (req, res) => {
+        const json = (code: number, data: unknown) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(data));
+        if (req.url === "/v1/videos" && req.method === "POST") { req.resume(); return json(202, { id: "upstream-1", status: "queued" }); }
+        if (req.url !== "/v1/videos/upstream-1") return json(404, {});
+        if (req.method === "DELETE") { deletes++; const [code, data] = await options.deleted!(); return json(code, data); }
+        const code = deletes ? options.afterDeleteStatus?.() ?? 200 : 200;
+        if (code === 404) missingReads++;
+        return json(code, options.queued?.() ?? { id: "upstream-1", status: "queued" });
+    });
+    const origin = await listen(upstream);
+    const engine = createEngine({ dirs: { dataDir: dir }, tela: { url: origin } });
+    const server = createEngineServer(engine, { token: "fixture" });
+    const url = await listen(server);
+    const post = async (route: string, body = {}) => {
+        const result = await fetch(url + route, { method: "POST", headers: { authorization: "Bearer fixture", "content-type": "application/json" }, body: JSON.stringify(body) });
+        assert.equal(result.status, 200);
+        return result.json();
+    };
+    t.after(async () => {
+        engine.close(); server.closeAllConnections(); upstream.closeAllConnections();
+        await Promise.all([server, upstream].map(s => new Promise<void>(done => s.close(() => done()))));
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const { id } = await post("/v1/videos", { model: "tela-h3", prompt: "offline fixture" });
+    await eventually(() => engine.tasks.events(id).some(e => e.type === "submitted"));
+    return { id, engine, cancel: (alias = "v1") => post("/" + alias + "/tasks/" + id + "/cancel"), deletes: () => deletes, missingReads: () => missingReads };
+}
+
+test("Tela only marks cancellation from a matching affirmative deletion receipt", async t => {
+    let response: [number, unknown] = [200, { deleted: false }];
+    let identity = "another-job";
+    const api = await cancelFixture(t, { queued: () => ({ id: identity, status: "queued" }), deleted: () => response });
+    assert.equal((await api.cancel()).status, "running");
+    assert.equal(api.deletes(), 0, "mismatched identity must not issue DELETE");
+    identity = "upstream-1";
+    for (const body of [{ deleted: false }, {}, { deleted: true, id: "wrong" }, { deleted: true, object: "video" }]) {
+        response = [200, body]; assert.equal((await api.cancel()).status, "running");
+    }
+    response = [204, undefined]; assert.equal((await api.cancel()).status, "running");
+    response = [409, {}]; assert.equal((await api.cancel()).status, "running");
+    response = [200, { id: identity, object: "video.deleted", deleted: true }];
+    assert.equal((await api.cancel()).status, "cancelled");
+    assert.equal(api.deletes(), 7);
+});
+
+test("concurrent cancel aliases share one DELETE; observer 404 waits for the pending receipt", async t => {
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    const api = await cancelFixture(t, { deleted: async () => { await gate; return [200, { id: "upstream-1", object: "video.deleted", deleted: true }]; },
+        afterDeleteStatus: () => 404 });
+    const requests = Array.from({ length: 8 }, (_, i) => api.cancel(i % 2 ? "v1" : "api"));
+    // Simulate native Tela erasing the job before the client receives the DELETE response body.
+    try { await eventually(() => api.missingReads() > 0); }
+    finally { resume(); }
+    const done = await Promise.all(requests);
+    assert.equal(api.deletes(), 1);
+    assert.ok(done.every(row => row.status === "cancelled"));
+    assert.equal(api.engine.tasks.get(api.id)?.status, "cancelled");
+});

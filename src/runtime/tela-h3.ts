@@ -119,6 +119,8 @@ function temporaryReadStatus(status: number) {
 
 export class TelaH3 {
     private readonly active = new Map<string, AbortController>();
+    private readonly cancelling = new Map<string, Promise<RuntimeTask>>();
+    private readonly shutdown = new AbortController();
     private readonly base: string;
     constructor(private readonly options: TelaOptions, private readonly tasks: TaskStore, private readonly media: MediaStore,
         private readonly publish: (task: RuntimeTask) => void, private readonly pollMs = 1000) {
@@ -199,30 +201,48 @@ export class TelaH3 {
         }
     }
 
-    async cancel(task: RuntimeTask) {
-        if (!["queued", "running"].includes(task.status)) return task;
+    cancel(task: RuntimeTask): Promise<RuntimeTask> {
+        if (!["queued", "running"].includes(task.status) || this.shutdown.signal.aborted) return Promise.resolve(task);
+        const underway = this.cancelling.get(task.id);
+        if (underway) return underway;
+        const attempt = this.cancelOnce(task).finally(() => { this.cancelling.delete(task.id); });
+        this.cancelling.set(task.id, attempt);
+        return attempt;
+    }
+
+    private async cancelOnce(task: RuntimeTask) {
+        const signal = this.shutdown.signal;
+        const current = () => signal.aborted ? task : this.tasks.get(task.id) ?? task;
         let remote: string | undefined;
         try {
             const receipt = this.receipt(task.id);
-            if (receipt?.outputReady) return this.tasks.get(task.id) ?? task;
+            if (receipt?.outputReady) return current();
             remote = receipt?.taskId;
-        } catch { return task; }
-        // POST may already have been accepted. Do not report cancelled or allow an unsafe retry before we have a receipt.
-        if (!remote) return this.tasks.get(task.id) ?? task;
+        } catch { return current(); }
+        // An unacknowledged POST could already be running. Never invent a cancellation.
+        if (!remote) return current();
         const endpoint = this.endpoint(remote);
-        const state = await this.request(endpoint).then(res => this.state(res, "查询")).catch(() => null);
-        if (state?.status !== "queued") return this.tasks.get(task.id) ?? task;
-        const response = await this.request(endpoint, { method: "DELETE" }).catch(() => null);
-        if (!response?.ok) return this.tasks.get(task.id) ?? task;
-        const now = this.tasks.get(task.id) ?? task;
-        if (!["queued", "running"].includes(now.status)) return now;
+        const state = await this.request(endpoint, { signal }).then(res => this.state(res, "查询")).catch(() => null);
+        if (signal.aborted || state?.status !== "queued" || (state.id !== undefined && state.id !== remote)) return current();
+        if (!["queued", "running"].includes(current().status)) return current();
+        const response = await this.request(endpoint, { method: "DELETE", signal }).catch(() => null);
+        if (!response?.ok) { await response?.body?.cancel().catch(() => {}); return current(); }
+        const ack = await response.json().catch(() => null);
+        const now = current();
+        // Native Tela returns { id, object: "video.deleted", deleted: true }.
+        // Older compatible adapters may omit metadata, but must affirm deletion on this exact URL.
+        if (signal.aborted || !["queued", "running"].includes(now.status) || ack?.deleted !== true
+            || (ack.id !== undefined && ack.id !== remote) || (ack.object !== undefined && ack.object !== "video.deleted")) return now;
         const cancelled = this.tasks.cancel(task.id);
         this.active.get(task.id)?.abort();
         this.publish(cancelled);
         return cancelled;
     }
 
-    close() { for (const controller of this.active.values()) controller.abort(); }
+    close() {
+        this.shutdown.abort();
+        for (const controller of this.active.values()) controller.abort();
+    }
 
     private endpoint(id: string) { return `${this.base}/${encodeURIComponent(id)}`; }
 
@@ -289,6 +309,15 @@ export class TelaH3 {
             let job: RemoteState | null;
             try {
                 const response = await this.request(endpoint, { signal });
+                const deleting = response.status === 404 ? this.cancelling.get(id) : undefined;
+                if (deleting) {
+                    // A successful DELETE can erase the job before its receipt reaches us.
+                    // Let the explicit acknowledgement win; if it was inconclusive, read again.
+                    await response.body?.cancel();
+                    await deleting;
+                    if (signal.aborted) return;
+                    continue;
+                }
                 if (temporaryReadStatus(response.status)) {
                     await response.body?.cancel();
                     job = null;
