@@ -126,15 +126,26 @@ test("production Comfy and Tela requests single-flight startup, wait for readine
 });
 
 test("timeout never creates or submits a generation, reuses the pending child when retried",async t=>{
-    const {engine,read,call,ready}=await setup(t,500);
+    const {engine,read,call,ready,tela}=await setup(t,1000);
+    // Separate OS spawn/listen timing from the timed request: the first test covers the
+    // cold launcher. Here the exact worker is listening but deliberately not ready.
+    const launch=await call("/api/local-engines/tela/start",{});
+    assert.equal(launch.status,200,await launch.text());
+    const workerReady=async()=>fetch(tela+"/health",{signal:AbortSignal.timeout(1000)})
+        .then(async response=>response.ok?(await response.json()).ready:undefined).catch(()=>undefined);
+    await until(async()=>await workerReady()===false);
+    const initialPids=await read("tela.pids");
+    assert.equal(initialPids.length,1);
     const payload={model:"tela-h3",prompt:"after timeout"};
     const timed=await call("/v1/videos",payload); assert.equal(timed.status,504);assert.equal((await timed.json()).error.code,"local_engine_start_timeout");
     assert.equal(engine.tasks.list().length,0); assert.deepEqual(await read("tela.posts"),[]);
-    await ready("tela"); await delay(250); // Expired requests are not queued for replay.
-    assert.deepEqual(await read("tela.posts"),[]);
-    assert.equal((await call("/v1/videos",payload)).status,200);
+    await ready("tela");
+    await until(async()=>await workerReady()===true);
+    assert.deepEqual(await read("tela.posts"),[]); // Readiness does not replay the expired request.
+    const retried=await call("/v1/videos",payload);
+    assert.equal(retried.status,200,await retried.text());
     await until(async()=>engine.tasks.list().length===1&&engine.tasks.list()[0].status==="succeeded");
-    assert.equal((await read("tela.posts")).length,1);assert.equal((await read("tela.pids")).length,1);
+    assert.equal((await read("tela.posts")).length,1);assert.deepEqual(await read("tela.pids"),initialPids);
 });
 
 test("exact endpoint, remote/cloud exclusion, port ownership and missing launch configuration",async t=>{
