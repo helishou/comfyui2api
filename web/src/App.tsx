@@ -13,6 +13,7 @@ import {
     DatabaseOutlined,
     ExperimentOutlined,
     MenuFoldOutlined,
+    PictureOutlined,
     MenuUnfoldOutlined,
     MessageOutlined,
     ReloadOutlined,
@@ -29,7 +30,8 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { WorkflowPage } from "./pages/WorkflowPage";
 import { TaskHubPage } from "./pages/TaskHubPage";
-import { findTaskView, TASK_VIEWS } from "./lib/task-views";
+import OutputGalleryPage from "./pages/OutputGalleryPage";
+import { findTaskView, isOutputGalleryPath, OUTPUT_GALLERY_PATH, TASK_VIEWS } from "./lib/task-views";
 import { RunningHubPage } from "./pages/RunningHubPage";
 import { DebugPage } from "./pages/DebugPage";
 import { PlaygroundPage } from "./pages/PlaygroundPage";
@@ -46,6 +48,7 @@ const NAV = [
     { key: "library", path: "/library", icon: <DatabaseOutlined />, label: "工作流库", group: "工作台" },
     { key: "try", path: "/try", icon: <ExperimentOutlined />, label: "试用", group: "工作台" },
     { key: "tasks", path: "/tasks", icon: <ThunderboltOutlined />, label: "任务", group: "工作台" },
+    { key: "output-gallery", path: OUTPUT_GALLERY_PATH, icon: <PictureOutlined />, label: "输出图库", group: "工作台" },
     { key: "stats", path: "/stats", icon: <BarChartOutlined />, label: "统计", group: "工作台" },
     { key: "models", path: "/models", icon: <ClusterOutlined />, label: "模型", group: "模型与资源" },
     { key: "omni", path: "/omni", icon: <AppstoreOutlined />, label: "全能模型", group: "模型与资源" },
@@ -112,7 +115,9 @@ export function App() {
         localStorage.setItem("comfyui2api.ui.sidebarCollapsed", collapsed ? "1" : "0");
     }, [collapsed]);
 
-    const active = findTaskView(location.pathname)
+    const active = isOutputGalleryPath(location.pathname)
+        ? "output-gallery"
+        : findTaskView(location.pathname)
         ? "tasks"
         : location.pathname.startsWith("/w/")
         ? "library"
@@ -235,6 +240,7 @@ export function App() {
                         {TASK_VIEWS.map(({ path }) => (
                             <Route key={path} path={path} element={<TaskHubPage activePath={path} key={nonce} />} />
                         ))}
+                        <Route path={OUTPUT_GALLERY_PATH} element={<OutputGalleryPage key={nonce} />} />
                         <Route path="/runninghub" element={<RunningHubPage key={nonce} />} />
                         <Route path="/instances" element={<InstancesPage key={nonce} />} />
                         <Route path="/sync" element={<SyncPage key={nonce} />} />

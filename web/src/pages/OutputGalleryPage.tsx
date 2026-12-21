@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Empty, Modal, Segmented, Spin, Tag, Typography } from "antd";
+import { Alert, Button, Empty, Modal, Segmented, Select, Space, Spin, Switch, Tag, Typography } from "antd";
 import { DownloadOutlined, PictureOutlined, PlayCircleOutlined, ReloadOutlined } from "@ant-design/icons";
 import { api, mediaUrl, type GalleryOutput } from "../api";
 
@@ -11,6 +11,59 @@ const filters: Array<{ label: string; value: Filter }> = [
 const displayDate = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 function sizeText(size: number) {
     return size >= 1024 * 1024 ? `${(size / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1024))} KB`;
+}
+
+function VideoPreview({ item }: { item: GalleryOutput }) {
+    const video = useRef<HTMLVideoElement>(null);
+    const [rate, setRate] = useState(1);
+    const [loop, setLoop] = useState(false);
+    const [ready, setReady] = useState(false);
+    const [error, setError] = useState("");
+
+    function saveFrame() {
+        const player = video.current;
+        if (!player || player.seeking || player.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+        setError("");
+        const canvas = document.createElement("canvas");
+        canvas.width = player.videoWidth;
+        canvas.height = player.videoHeight;
+        const context = canvas.getContext("2d");
+        if (!context || !canvas.width || !canvas.height) {
+            setError("无法读取当前帧");
+            return;
+        }
+        const timestamp = Math.round(player.currentTime * 1000);
+        try {
+            context.drawImage(player, 0, 0);
+            canvas.toBlob(blob => {
+                if (!blob) { setError("无法导出当前帧"); return; }
+                const url = URL.createObjectURL(blob);
+                const download = document.createElement("a");
+                download.href = url;
+                download.download = `${item.name.replace(/\.[^.]+$/, "")}-${timestamp}ms.png`;
+                download.click();
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+            }, "image/png");
+        } catch {
+            setError("浏览器无法截取这段视频，可先下载原件");
+        }
+    }
+
+    return <>
+        <video ref={video} className="output-gallery-detail" src={mediaUrl(item.url)}
+            poster={item.poster && mediaUrl(item.poster)} controls playsInline preload="metadata" loop={loop}
+            onLoadedData={() => setReady(true)} onSeeking={() => setReady(false)} onSeeked={() => setReady(true)}
+            onError={() => { setReady(false); setError("当前浏览器无法预览这段视频，可尝试下载原件"); }} />
+        <Space wrap style={{ marginTop: 12 }}>
+            <Typography.Text>播放速度</Typography.Text>
+            <Select aria-label="播放速度" value={rate} options={[0.25, 0.5, 1, 1.5, 2].map(value => ({ value, label: `${value}×` }))}
+                onChange={value => { if (video.current) video.current.playbackRate = value; setRate(value); }} />
+            <Typography.Text>循环播放</Typography.Text>
+            <Switch aria-label="循环播放" checked={loop} onChange={setLoop} />
+            <Button icon={<DownloadOutlined />} disabled={!ready} onClick={saveFrame}>截取当前帧</Button>
+        </Space>
+        {error && <Alert style={{ marginTop: 12 }} type="warning" showIcon message={error} />}
+    </>;
 }
 
 function GalleryCard({ item, open }: { item: GalleryOutput; open: () => void }) {
@@ -82,11 +135,11 @@ export default function OutputGalleryPage() {
         {busy && items.length === 0 && <div className="output-gallery-loading"><Spin tip="正在读取产物"><div style={{ height: 68 }} /></Spin></div>}
         {!busy && !error && items.length === 0 && <Empty description="暂无已归档的图片或视频" />}
         {next && <div className="output-gallery-more"><Button loading={busy} onClick={() => void load(kind, next)}>加载更多</Button></div>}
-        <Modal title={active?.name} open={active !== null} onCancel={() => setActive(null)} width={920}
+        <Modal title={active?.name} open={active !== null} onCancel={() => setActive(null)} destroyOnHidden width={920}
             footer={active ? <Button icon={<DownloadOutlined />} href={mediaUrl(active.url)} download={active.name}>下载原件</Button> : null}>
             {previewError && <Alert type="warning" showIcon message="当前浏览器无法预览这份产物，可尝试下载原件" />}
             {active && (active.kind === "video"
-                ? <video className="output-gallery-detail" src={mediaUrl(active.url)} controls playsInline preload="metadata" onError={() => setPreviewError(true)} />
+                ? <VideoPreview key={active.id} item={active} />
                 : <img className="output-gallery-detail" src={mediaUrl(active.url)} alt={active.name} onError={() => setPreviewError(true)} />)}
         </Modal>
         <Typography.Text type="secondary">浏览 comfyui2api 已归档的产物。电脑上未归档的 ComfyUI 文件不会列在这里。</Typography.Text>
