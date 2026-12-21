@@ -183,6 +183,7 @@ test("workflowCapability：从工作流输出节点判出图片/视频/音频", 
     const videoGraph = { "9": { class_type: "VHS_VideoCombine", inputs: {} } };
     const audioGraph = { "7": { class_type: "SaveAudio", inputs: {} } };
     assert.equal(workflowCapability(imageGraph), "image");
+    assert.equal(workflowCapability({ ...imageGraph, detached: { class_type: "VHS_LoadVideo", inputs: {} } }), "image");
     assert.equal(workflowCapability(videoGraph), "video");
     assert.equal(workflowCapability(audioGraph), "audio");
 });

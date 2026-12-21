@@ -20,7 +20,8 @@ import {
 } from "antd";
 import { CopyOutlined, DeleteOutlined, EditOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 
-import { api, mediaUrl, type EngineModel, type RunSummary, type InputScenario, type ModelCapability } from "../api";
+import { api, mediaUrl, type EngineModel, type RunSummary, type InputScenario, type ModelCapability, type WorkflowSummary } from "../api";
+import { initialSceneRoutes, scenarioChoices, shortWorkflowName as shortName, UNSUPPORTED_ROUTE, workflowLabel } from "../lib/scene-routing";
 import { findModelCover } from "../lib/model-cover";
 import { sortRows, sortStateFrom, sortableColumn, type SortState } from "../lib/table-sort";
 
@@ -52,11 +53,6 @@ const SCENARIO_META: Record<InputScenario, { short: string; label: string }> = {
     multi: { short: "多", label: "多图" },
 };
 
-/** 展示用短名：去掉 custom/ 前缀和 .json 后缀，完整名放 tooltip。 */
-function shortName(name: string): string {
-    return name.replace(/^custom\//, "").replace(/\.json$/i, "");
-}
-
 /** 排序取值：能力按列里显示的中文文案（含 driver 推断的兜底），暴露按布尔转数字。 */
 function modelSortValue(row: EngineModel, key: string): unknown {
     switch (key) {
@@ -76,7 +72,7 @@ function modelSortValue(row: EngineModel, key: string): unknown {
 export function ModelsPage() {
     const { message } = AntApp.useApp();
     const [rows, setRows] = useState<EngineModel[]>([]);
-    const [workflows, setWorkflows] = useState<Array<{ name: string; title?: string }>>([]);
+    const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
     const [loading, setLoading] = useState(false);
     const [cap, setCap] = useState<"all" | ModelCapability>("all");
     const [keyword, setKeyword] = useState("");
@@ -89,10 +85,10 @@ export function ModelsPage() {
 
     const load = useCallback(() => {
         setLoading(true);
-        Promise.all([api.models(), api.workflows(), api.runs({ limit: 200 }).catch(() => ({ data: [] as RunSummary[] }))])
+        Promise.all([api.models(), api.workflows({ imageInputCounts: true }), api.runs({ limit: 200 }).catch(() => ({ data: [] as RunSummary[] }))])
             .then(([models, library, history]) => {
                 setRows(models.data);
-                setWorkflows(library.data.map((item) => ({ name: item.name, title: item.title })));
+                setWorkflows(library.data);
                 setLogs(history.data);
             })
             .catch((error: Error) => message.error(error.message))
@@ -102,17 +98,8 @@ export function ModelsPage() {
     useEffect(load, [load]);
 
     const workflowOptions = useMemo(
-        () =>
-            workflows.map((item) => ({
-                value: item.name,
-                label: item.title && item.title !== item.name ? `${item.title} · ${shortName(item.name)}` : shortName(item.name),
-            })),
+        () => workflows.map(item => ({ value: item.name, label: workflowLabel(item) })),
         [workflows],
-    );
-
-    const routingOptions = useMemo(
-        () => [{ value: "__unsupported__", label: "不支持（留空）" }, ...workflowOptions],
-        [workflowOptions],
     );
 
     const patch = (id: string, change: Parameters<typeof api.saveModel>[1]) =>
@@ -130,7 +117,7 @@ export function ModelsPage() {
                 api.createModel({
                     name: values.name,
                     workflows: values.workflows,
-                    routing: { text: values.workflows[0], single: values.workflows[0], multi: values.workflows[0] },
+                    routing: initialSceneRoutes(values.workflows.flatMap(name => workflows.find(item => item.name === name) ?? [])),
                     exposed: values.exposed !== false,
                     description: values.description,
                 }),
@@ -501,7 +488,7 @@ export function ModelsPage() {
             </Modal>
 
             <Drawer
-                width={620}
+                width="min(620px, 100vw)"
                 open={Boolean(opened)}
                 onClose={() => setOpened(null)}
                 title={
@@ -565,23 +552,41 @@ export function ModelsPage() {
                         <section className="panel">
                             <div className="panel-title">场景路由</div>
                             <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 10 }}>
-                                参考图 0 张走「纯文本」，1 张走「单图」，2 张及以上走「多图」；留空表示不支持该场景。
+                                按模型输出和参考图张数筛选：纯文本 0 张，单图 1 张，多图 2 张及以上。
                             </Typography.Paragraph>
-                            {SCENARIOS.map((scenario) => (
-                                <div className="kv" key={scenario}>
-                                    <span className="kv-label">{SCENARIO_META[scenario].label}</span>
-                                    <Select
-                                        style={{ flex: 1 }}
-                                        value={opened.routing_resolved?.[scenario] ?? undefined}
-                                        onChange={(workflow) => patch(opened.id, { routing: { ...opened.routing, [scenario]: workflow } })}
-                                        options={routingOptions}
-                                        showSearch
-                                        optionFilterProp="label"
-                                        allowClear
-                                        placeholder="不支持"
-                                    />
-                                </div>
-                            ))}
+                            {SCENARIOS.map((scenario) => {
+                                const current = opened.routing_resolved?.[scenario];
+                                const choices = scenarioChoices(workflows, scenario, opened.capability_resolved ?? opened.capability, current);
+                                const hints = [
+                                    choices.legacy && `原配置已保留：${choices.legacy}。可替换或清除。`,
+                                    !choices.compatible && (choices.unknownOutputs ? "没有已确认输出匹配的工作流。" : "没有匹配的工作流。"),
+                                    choices.unknownInputs > 0 && `${choices.unknownInputs} 个工作流的参考图能力未知，未列入候选。`,
+                                    scenario === "single" && current === UNSUPPORTED_ROUTE && opened.routing.multi && opened.routing.multi !== UNSUPPORTED_ROUTE
+                                        && "未单独设置时，引擎会尝试已配置的多图路由。",
+                                ].filter(Boolean).join(" ");
+                                return (
+                                    <div className="kv" key={scenario}>
+                                        <span className="kv-label">{SCENARIO_META[scenario].label}</span>
+                                        <div style={{ flex: 1, minWidth: 0 }}>
+                                            <Select
+                                                aria-label={`${SCENARIO_META[scenario].label}工作流`}
+                                                aria-describedby={hints ? `scene-hint-${scenario}` : undefined}
+                                                style={{ width: "100%" }}
+                                                value={current && current !== UNSUPPORTED_ROUTE ? current : undefined}
+                                                onChange={(workflow) => patch(opened.id, { routing: { ...opened.routing, [scenario]: workflow || UNSUPPORTED_ROUTE } })}
+                                                options={choices.options}
+                                                showSearch
+                                                optionFilterProp="label"
+                                                allowClear
+                                                placeholder="未设置"
+                                            />
+                                            {hints && <div id={`scene-hint-${scenario}`} style={{ marginTop: 3 }}>
+                                                <Typography.Text type={choices.legacy ? "warning" : "secondary"} style={{ fontSize: 12 }}>{hints}</Typography.Text>
+                                            </div>}
+                                        </div>
+                                    </div>
+                                );
+                            })}
                         </section>
 
                         <section className="panel">

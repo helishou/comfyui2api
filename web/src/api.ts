@@ -152,7 +152,7 @@ export type DebugLogEntry = {
     note?: string | null;
 };
 
-export type WorkflowSummary = { name: string; title?: string; fieldCount?: number; capability?: ModelCapability; config: WorkflowConfig | null };
+export type WorkflowSummary = { name: string; title?: string; fieldCount?: number; capability?: ModelCapability; imageInputCounts?: number[]; config: WorkflowConfig | null };
 export type WorkflowLlmConfig = {
     enabled: boolean;
     model?: string;
@@ -467,7 +467,9 @@ export const api = {
         }),
     health: () =>
         call<{ ok: boolean; service?: string; comfyui: string; data_dir: string; media_dir?: string; started_at?: string; dist_mtime?: string | null; stale?: boolean; stats_max_scan_logs?: number }>("/health"),
-    workflows: () => call<{ data: WorkflowSummary[] }>("/api/workflows"),
+    workflows: (options?: { imageInputCounts?: boolean }) => call<{ data: WorkflowSummary[] }>(
+        options?.imageInputCounts ? "/api/workflows?imageInputCounts=1" : "/api/workflows",
+    ),
     workflow: (name: string) => call<WorkflowDetail>(`/api/workflows/${encodeURIComponent(name)}`),
     telaWorkflows: () => call<{ data: TelaPreset[]; enabled: boolean }>("/api/tela-workflows"),
     telaConversion: (name: string) => call<TelaConversion>(`/api/workflows/${encodeURIComponent(name)}/tela-conversion`),

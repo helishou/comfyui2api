@@ -164,14 +164,23 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
 
     if (path === "/api/workflows" && method === "GET") {
         const list = await engine.workflows.list();
+        const includeImageCounts = url.searchParams.get("imageInputCounts") === "1";
         const data = await Promise.all(list.map(async (item) => {
             const config = engine.workflows.getConfig(item.name);
             let capability: ModelCapability | undefined;
+            let imageInputCounts: number[] | undefined;
             try {
                 const detail = await engine.workflows.get(item.name);
-                capability = workflowCapability(detail.workflow as Record<string, unknown>, (config?.outputNodes ?? []).map(String));
+                const raw = detail.workflow;
+                const graph = Array.isArray(raw.nodes) ? convertComfyWorkflowToApi(raw) : raw;
+                capability = workflowCapability(graph, detail.config.outputNodes);
+                // Other library consumers do not need missing-image simulations. One bulk
+                // request for the editor, using the same execution contract as workflow detail.
+                if (includeImageCounts && Object.values(graph).some(node => node && typeof node === "object" && "class_type" in node)) {
+                    imageInputCounts = workflowMediaInputs(graph, detail.config.fields ?? [], detail.config.outputNodes).imageCounts;
+                }
             } catch { /* 读不到图就先不标能力，别让列表整页挂掉 */ }
-            return { ...item, config, capability };
+            return { ...item, config, capability, ...(imageInputCounts !== undefined ? { imageInputCounts } : {}) };
         }));
         return { status: 200, body: { object: "list", data } };
     }

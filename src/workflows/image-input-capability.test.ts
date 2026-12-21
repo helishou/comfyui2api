@@ -61,3 +61,17 @@ test('Goohai Qwen optional references preserve text, single and multi-image exec
  assert.deepEqual(workflowImageInputs(wf, fields.map(f => ({ ...f, required: f.node === 'primary' })), ['out']).counts, [4, 5, 6]);
  assert.throws(() => removeEmptyMediaNodes({ primary: { class_type: 'LoadImageGoohai', inputs: {} } }, [field('primary', 'primary', true)], {}), /缺少必选媒体/);
 });
+
+test('without declared outputs both native and VHS video sinks exclude disconnected reference loaders and inactive branches', () => {
+ const refs = ['active','off','loose'].map(id => field(id, id));
+ for (const sink of ['SaveVideo', 'VHS_VideoCombine']) {
+  const workflow = {
+   active: graph.a, off: graph.b, loose: graph.a,
+   sw: {class_type:'easy anythingIndexSwitch',inputs:{index:0,value0:['active',0],value1:['off',0]}},
+   out: {class_type:sink, inputs:{images:['sw',0]}},
+  };
+  assert.deepEqual(workflowImageInputs(workflow, refs), { fields: [refs[0]], counts: [1] });
+  const noRefs = { ...workflow, latent:{class_type:'EmptyLatentImage',inputs:{}}, out:{class_type:sink, inputs:{images:['latent',0]}} };
+  assert.deepEqual(workflowImageInputs(noRefs, refs), { fields: [], counts: [0] });
+ }
+});

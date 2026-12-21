@@ -1,20 +1,23 @@
+import { isWorkflowMediaOutput } from "./media-output.js";
 import type { WorkflowField } from "../contracts.js";
-import { injectParams, removeEmptyMediaNodes, selectedSwitchBranch, validatePromptGraph } from './executor.js';
+import { injectParams, removeEmptyMediaNodes, selectedIndexSwitchBranch, selectedSwitchBranch, validatePromptGraph } from './executor.js';
 import { convertComfyWorkflowToApi } from './comfyui-workflow-conversion.js';
 
 /** Derive capacity using the same compiled graph and missing-media rules as execution. */
 export function workflowImageInputs(source: Record<string, unknown>, fields: WorkflowField[], outputNodes?: string[]) {
  const workflow = Array.isArray(source.nodes) ? convertComfyWorkflowToApi(source) : source;
  const claimed = new Set<string>();
- const outputs = outputNodes?.length ? outputNodes : Object.keys(workflow).filter(id => ['SaveImage','PreviewImage'].includes((workflow[id] as any)?.class_type));
+ const outputs = outputNodes?.length ? outputNodes : Object.keys(workflow).filter(id => isWorkflowMediaOutput(workflow[id]));
  const reachable = new Set<string>();
  const visit = (id: string) => {
   if (reachable.has(id)) return;
   reachable.add(id);
   const node = workflow[id] as {class_type?:string;inputs?:Record<string,unknown>} | undefined;
   const branch = node?.class_type === 'ComfySwitchNode' ? selectedSwitchBranch(workflow, node) : null;
+  const indexBranch = node?.class_type === 'easy anythingIndexSwitch' ? selectedIndexSwitchBranch(workflow, node) : null;
   for (const [name,value] of Object.entries(node?.inputs || {})) {
    if (branch && (name === 'on_true' || name === 'on_false') && name !== branch) continue;
+   if (indexBranch && /^value\d+$/.test(name) && name !== indexBranch) continue;
    if (Array.isArray(value) && typeof value[0] === 'string') visit(value[0]);
   }
  };

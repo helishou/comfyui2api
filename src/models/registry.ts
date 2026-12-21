@@ -1,3 +1,4 @@
+import { isWorkflowMediaOutput } from "../workflows/media-output.js";
 import type { SettingStore } from "../contracts.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
@@ -391,6 +392,10 @@ function outputNodesOf(graph: Record<string, unknown>, declared: string[] = []) 
         .map(([id, node]) => ({ id, classType: String(node?.class_type ?? "") }))
         .filter((node) => node.classType);
     if (wanted.size && picked.length) return picked;
+    // Prefer actual output sinks to terminal but disconnected loaders, e.g. a
+    // VHS_LoadVideo leaf next to a SaveImage must not turn an image model into video.
+    const media = picked.filter(node => isWorkflowMediaOutput(api[node.id]));
+    if (media.length) return media;
     const hasDownstream = new Set<string>();
     for (const node of Object.values(api)) {
         for (const value of Object.values(node?.inputs ?? {})) {
@@ -427,7 +432,9 @@ export async function buildModelViews(engine: Engine): Promise<ModelView[]> {
     const views: ModelView[] = [];
 
     for (const model of models) {
-        const primary = model.routing?.text ?? model.workflows[0];
+        // Disabling the text scene must not erase the model's inferred output
+        // capability (and drop the other scenes' output filter in the editor).
+        const primary = model.routing?.text && model.routing.text !== ROUTE_UNSUPPORTED ? model.routing.text : model.workflows[0];
         let capability: ModelCapability = model.capability ?? "workflow";
         let inputs: ModelView["inputs"] = { images: 0, videos: 0, audios: 0, image_field_ids: [] };
         let duration: ModelView["duration"] = null;

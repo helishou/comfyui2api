@@ -1,3 +1,4 @@
+import { isWorkflowMediaOutput } from "./media-output.js";
 import { retainRunInput, type LoggedInput, type InputKind } from "./input-references.js";
 import { readTaskState } from "../runtime/task-state.js";
 import { comfyWorkflowSwitch } from "../comfyui/workflow-switch.js";
@@ -753,13 +754,7 @@ function routeSizeImage(workflow: Record<string, unknown>, presentLoadImages: Se
  */
 export function validatePromptGraph(prepared: Record<string, unknown>, full?: Record<string, unknown>): void {
     // 1) 兜底：没有任何媒体输出节点
-    const hasOutput = Object.values(prepared).some(
-        (n) =>
-            !!n &&
-            typeof n === "object" &&
-            /^(?:Save|Preview)(?:Image|Video|Audio)/.test((n as WfNode)!.class_type || "")
-                || (n as WfNode)!.class_type === "VHS_VideoCombine",
-    );
+    const hasOutput = Object.values(prepared).some(isWorkflowMediaOutput);
     if (!hasOutput) {
         throw new Error(
             "工作流裁剪后没有任何媒体输出节点，无法提交 ComfyUI。" +
@@ -798,12 +793,9 @@ export function validatePromptGraph(prepared: Record<string, unknown>, full?: Re
     //    悬空引用（键已经没了），但提交给 ComfyUI 会回原始 400
     //    "Required input is missing: images"。这里对照裁剪前的图提前拦下并给出可操作提示。
     if (full) {
-        const isOutput = (n: unknown) => !!n && typeof n === "object" &&
-            /^(?:Save|Preview)(?:Image|Video|Audio)/.test((n as WfNode)?.class_type || "") ||
-            (n as WfNode)?.class_type === "VHS_VideoCombine";
         const missing: string[] = [];
         for (const [id, node] of Object.entries(full)) {
-            if (!isOutput(node)) continue;
+            if (!isWorkflowMediaOutput(node)) continue;
             const after = prepared[id] as WfNode | undefined;
             if (!after) continue;
             const beforeKeys = Object.keys((node as WfNode)?.inputs || {});
