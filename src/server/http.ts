@@ -1,3 +1,5 @@
+import { imageBatches, imageRequestFingerprint, imageIdempotencyKey, explicitImageIdentity, ImageKeyConflict, imagePlans, imagePlanDigest, singleFlight, LegacyImageBatchUnknown, type ImageBatch } from "./image-batches.js";
+export { imageRequestFingerprint, imageIdempotencyKey } from "./image-batches.js";
 import { videoFailureCode } from "../comfyui/required-node.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -677,6 +679,10 @@ async function runAndWait(
     const clientId = `comfyui2api-${crypto.randomUUID()}`;
     // clientTaskId 由幂等键给出时，执行器会先查同 id 的任务：已存在就接回它，不再新建。
     const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config, values, clientId, undefined, detail.name, clientTaskId);
+    return waitForImageOrAudioTask(engine, taskId, timeoutMs);
+}
+
+async function waitForImageOrAudioTask(engine: Engine, taskId: string, timeoutMs: number) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         const task = engine.tasks.getSummary(taskId);
@@ -689,35 +695,11 @@ async function runAndWait(
     throw new HttpError(504, "等待执行结果超时；任务仍在运行，可用 task_id 轮询", { task_id: taskId });
 }
 
-/** 稳定序列化：键排序、跳过 __ 前缀的内部字段（含时间戳，不能进指纹）。 */
-function stableKeyOf(value: unknown): string {
-    if (Array.isArray(value)) return `[${value.map(stableKeyOf).join(",")}]`;
-    if (value && typeof value === "object") {
-        const entries = Object.entries(value as Record<string, unknown>)
-            .filter(([key]) => !key.startsWith("__"))
-            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-        return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableKeyOf(item)}`).join(",")}}`;
-    }
-    return JSON.stringify(value ?? null);
-}
-
-export function imageRequestFingerprint(workflow: string, values: Record<string, unknown>, repeat: number): string {
-    return `${workflow}|${repeat}|${stableKeyOf(values)}`;
-}
-
-/**
- * 图片提交的幂等键：同工作流、同参数、同张数算出同一个键，并直接拿它当任务 id。
- *
- * 为什么用任务 id 而不是另存一列：任务表本来就落库，id 又是主键，拿它做键等于
- * 「幂等键落库」这件事零成本——引擎重启后同一次请求的重投仍然能查到原任务，
- * 接回去等结果，或者直接回放已成功的产物，不会再多跑一张。
- */
-export function imageIdempotencyKey(fingerprint: string): string {
-    return `img-${crypto.createHash("sha1").update(fingerprint).digest("hex").slice(0, 32)}`;
-}
-
 export function createEngineServer(engine: Engine, options: EngineServerOptions = {}) {
     const localEngines = localEngineApi(engine);
+    const batches = imageBatches(engine.db);
+    const plans = imagePlans(engine.db);
+    const joinImages = singleFlight<{ tasks: RuntimeTask[]; model: string; fields: Record<string, unknown> }>();
     const syncTimeoutMs = options.syncTimeoutMs ?? Number(process.env.COMFYUI2API_SYNC_TIMEOUT_MS ?? 600_000);
     // 幂等窗口：同参数的请求在这个时间内重投，接回原任务；超出就当新请求重跑。
     // 不能无限期复用——同参数隔久了再要一张是新的意图，不该拿到旧图。
@@ -925,22 +907,31 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
         if ((path === "/v1/images/generations" || path === "/v1/images/edits") && method === "POST") {
             const { json, uploads } = await parseRequest(req);
-
-            const resolved = await resolveWorkflowForRequest(engine, json.model, uploads.length + jsonReferenceCount(json), String(json.prompt ?? ""));
-            const detail = resolved.detail;
-            const mapped = fieldValuesForDetailed(detail.config, json, uploads);
-            const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
-            const values = prefetch.values;
-            // 全能模型的路由信息随任务带走：__ 前缀不会被注入 ComfyUI 节点。
-            // 执行器把它写进生成日志的 model / params.omni，否则日志只剩索引后的工作流名。
-            if (resolved.omni) {
-                values.__route = {
-                    requestedModel: String(json.model ?? ""),
-                    omni: resolved.omni,
-                };
+            const key = req.headers["idempotency-key"];
+            if (key !== undefined && (typeof key !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(key))) {
+                throw new HttpError(400, "Idempotency-Key 需要 1 至 128 位字母、数字或 _ . : -", { code: "invalid_idempotency_key" });
             }
+            const explicit = key ? explicitImageIdentity(key, path, json, uploads) : undefined;
+
+            const prepare = async () => {
+                const resolved = await resolveWorkflowForRequest(engine, json.model, uploads.length + jsonReferenceCount(json), String(json.prompt ?? ""));
+                const detail = resolved.detail;
+                const mapped = fieldValuesForDetailed(detail.config, json, uploads);
+                const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
+                const values = prefetch.values;
+                // 全能模型的路由信息随任务带走：__ 前缀不会被注入 ComfyUI 节点。
+                // 执行器把它写进生成日志的 model / params.omni，否则日志只剩索引后的工作流名。
+                if (resolved.omni) {
+                    values.__route = {
+                        requestedModel: String(json.model ?? ""),
+                        omni: resolved.omni,
+                    };
+                }
+                return { detail, mapped, prefetch, values, fields: { ...paramReportFields(mapped.report, mapped.values), ...llmReportOf(prefetch.report) } };
+            };
             // dry_run：只回映射结果不跑图。调自定义参数时先这么验，别拿显卡试错。
             if (json.dry_run === true) {
+                const { detail, mapped, prefetch, values } = await prepare();
                 return send(res, 200, {
                     object: "params_preview",
                     model: detail.name,
@@ -952,6 +943,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             }
             // 调试模式：不提交 ComfyUI，直接回可用的假图（开关在控制台「调试」页 / PUT /api/debug）
             if (isMocked(engine)) {
+                const { detail, mapped } = await prepare();
                 await mockDelay(engine);
                 const imageSize = mockImageSize(json as Record<string, unknown>);
                 const wanted = Math.max(1, Math.min(4, Math.floor(Number(json.n ?? 1)) || 1));
@@ -989,33 +981,52 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (Number.isFinite(requested) && requested > 4) {
                 throw new HttpError(400, `n 最多 4（这个引擎按次跑图，请求 ${requested} 张会跑 ${requested} 次）`, { code: "n_too_large" });
             }
-            const fingerprint = imageRequestFingerprint(detail.name, values, repeat);
-            const idempotencyKey = imageIdempotencyKey(fingerprint);
-            // 同键任务的状态决定这一次怎么走：
-            //   没有任务 / 还在跑 / 已成功且仍在幂等窗口内 → 用同一个键接回去，重投不再新建任务；
-            //   已失败或已取消 → 换随机 id 正常重跑，别让一次失败把键永久占住；
-            //   成功但已过窗口 → 当作新的意图，换随机 id 重跑。
-            const prior = engine.tasks.getSummary(idempotencyKey);
-            const priorAgeMs = prior ? Date.now() - Date.parse(prior.createdAt) : Number.POSITIVE_INFINITY;
-            const reuseKey = !prior
-                || (prior.kind === "workflow"
-                    && prior.status !== "failed"
-                    && prior.status !== "cancelled"
-                    && (prior.status !== "succeeded" || priorAgeMs <= imageIdempotencyWindowMs));
-            const clientTaskId = reuseKey ? idempotencyKey : undefined;
-            const runBatch = async (): Promise<RuntimeTask[]> => {
-                const first = await runAndWait(engine, detail, values, syncTimeoutMs, clientTaskId);
-                const batch = [first];
-                let produced = mediaOf(first, baseUrlOf(req)).length;
-                for (let round = 1; round < repeat && produced < repeat; round += 1) {
-                    // 第二张起换随机 id：一次请求要多张，不该共用同一个幂等键
-                    const extra = await runAndWait(engine, detail, values, syncTimeoutMs);
-                    batch.push(extra);
-                    produced += mediaOf(extra, baseUrlOf(req)).length;
+            let prepared = explicit ? undefined : await prepare();
+            const identity = explicit ?? { key: imageIdempotencyKey(imageRequestFingerprint(prepared!.detail.name, prepared!.values, repeat)), signature: "" };
+            let batch: ImageBatch;
+            try { batch = batches.claim(identity.key, identity.signature, repeat, imageIdempotencyWindowMs); }
+            catch (error) {
+                if (error instanceof LegacyImageBatchUnknown) throw new HttpError(409, error.message, { code: "legacy_image_batch_unknown", task_id: identity.key });
+                if (error instanceof ImageKeyConflict) throw new HttpError(409, error.message, { code: "idempotency_conflict" });
+                throw error;
+            }
+
+            const run = async () => {
+                let plan = explicit ? plans.get(batch.key) : undefined;
+                if (explicit && !plan) {
+                    prepared = await prepare();
+                    plan = plans.bind(batch.key, { name: prepared.detail.name, revision: imagePlanDigest([prepared.detail.workflow, prepared.detail.config]),
+                        inputsDigest: imagePlanDigest(prepared.values) });
                 }
-                return batch;
+                let execution: Pick<Awaited<ReturnType<typeof prepare>>, "detail" | "values"> | undefined = prepared;
+                const nextRound = async (id: string) => {
+                    if (engine.tasks.getState(id)) return waitForImageOrAudioTask(engine, id, syncTimeoutMs);
+                    if (batch.completed || engine.tasks.getTombstone?.(id))
+                        throw new HttpError(410, "原批次的任务记录已不可用，不能安全重发", { code: "image_receipt_unavailable", task_id: id });
+                    if (!execution) {
+                        // After restart, an incomplete explicit batch may advance only if the retry's
+                        // own fields reproduce the pinned inputs, without a second billed LLM call.
+                        const detail = await engine.workflows.get(plan!.name).catch(() => null);
+                        if (!detail) throw new HttpError(409, "原图片批次的工作流暂不可用，不能继续提交", { code: "image_plan_changed", task_id: batch.ids[0] });
+                        const values = fieldValuesForDetailed(detail.config, json, uploads).values;
+                        if (imagePlanDigest([detail.workflow, detail.config]) !== plan!.revision || imagePlanDigest(values) !== plan!.inputsDigest)
+                            throw new HttpError(409, "无法从本次请求还原原批次的工作流参数，请先核对已完成的轮次", { code: "image_plan_changed", task_id: batch.ids[0] });
+                        execution = { detail, values };
+                    }
+                    return runAndWait(engine, execution.detail, execution.values, syncTimeoutMs, id);
+                };
+                const tasks: RuntimeTask[] = [];
+                let produced = 0;
+                for (const id of batch.ids) {
+                    const task = await nextRound(id);
+                    tasks.push(task);
+                    produced += mediaOf(task, "").length;
+                    if (produced >= repeat) break;
+                }
+                batches.complete(batch, tasks[0].createdAt);
+                return { tasks, model: plan?.name ?? prepared!.detail.name, fields: prepared?.fields ?? { idempotent_replay: true } };
             };
-            const tasks = await runBatch();
+            const { tasks, model: imageModel, fields: imageFields } = explicit ? await joinImages(batch.key, run) : await run();
             const media: ReturnType<typeof mediaOf> = tasks.flatMap((task) => mediaOf(task, baseUrlOf(req)));
             // OpenAI 的 n 是"要几张"：引擎一次执行产出多少就给多少（多出来的截断，不重复跑图）。
             const wanted = Number(json.n ?? media.length);
@@ -1040,14 +1051,13 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const imageSeed = typeof resultSeed === "number" && Number.isFinite(resultSeed)
                 ? resultSeed
                 : (Number.isFinite(rawSeed) && rawSeed >= 0 ? Math.floor(rawSeed) : undefined);
-            console.log(`[gateway] image model=${detail.name} task=${primary.id} n=${picked.length} seed=${imageSeed ?? "-"}`);
+            console.log(`[gateway] image model=${imageModel} task=${primary.id} n=${picked.length} seed=${imageSeed ?? "-"}`);
             return send(res, 200, {
                 created: Math.floor(Date.now() / 1000),
                 data,
                 task_id: primary.id,
                 ...(imageSeed !== undefined ? { seed: imageSeed } : {}),
-                ...paramReportFields(mapped.report, mapped.values),
-                ...llmReportOf(prefetch.report),
+                ...imageFields,
             });
         }
 

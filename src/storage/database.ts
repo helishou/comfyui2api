@@ -65,6 +65,13 @@ function migrate(db: DatabaseSync) {
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS task_events_task ON task_events (task_id, id);
+        CREATE TABLE IF NOT EXISTS image_request_batches (
+            request_key TEXT PRIMARY KEY,
+            signature TEXT NOT NULL,
+            task_ids TEXT NOT NULL,
+            completed INTEGER,
+            plan_json TEXT
+        );
         CREATE TABLE IF NOT EXISTS task_tombstones (
             task_id TEXT PRIMARY KEY,
             terminal_status TEXT NOT NULL,

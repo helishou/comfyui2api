@@ -178,3 +178,124 @@ test("图片指纹与幂等键：忽略内部字段与键顺序，参数不同�
     assert.match(key, /^img-[0-9a-f]{32}$/);
     assert.notEqual(key, imageIdempotencyKey(imageRequestFingerprint("w.json", { p: "狗", seed: 42 }, 1)));
 });
+
+test("multi-round image identities survive concurrent retransmits, a restart, and a changed workflow", async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "comfyui2api-image-batch-"));
+    const comfy = await startSlowComfy(30);
+    const original = globalThis.WebSocket;
+    (globalThis as { WebSocket?: unknown }).WebSocket = undefined;
+    const dirs = { dataDir: root, mediaDir: path.join(root, "media") };
+    let engine = createEngine({ dirs, comfyUrl: comfy.url });
+    let server = createEngineServer(engine, { syncTimeoutMs: 15_000 });
+    let base = await listen(server);
+    t.after(async () => {
+        await new Promise<void>(r => server.close(() => r()));
+        engine.close(); await comfy.close();
+        globalThis.WebSocket = original;
+        fs.rmSync(root, { recursive: true, force: true });
+    });
+    writePipeWorkflow(root);
+    const request = { model: "pipe.json", prompt: "原请求", n: 3 };
+    const call = (key?: string, overrides = {}) => fetch(base + "/v1/images/generations", { method: "POST",
+        headers: { "content-type": "application/json", ...(key ? { "idempotency-key": key } : {}) },
+        body: JSON.stringify({ ...request, ...overrides }) });
+    const read = async (r: Response) => { const body = await r.text(); assert.equal(r.status, 200, body);
+        return JSON.parse(body) as { task_id: string; data: {url: string}[] }; };
+    const [a,b] = await Promise.all([call().then(read), call().then(read)]);
+    assert.equal(a.task_id, b.task_id);
+    assert.deepEqual(a.data, b.data);
+    assert.equal(a.data.length, 3);
+    assert.equal(new Set(a.data.map(x => x.url)).size, 3);
+    assert.equal(comfy.prompts.length, 3, "one prompt per missing image, not per HTTP caller");
+    const [x,y] = await Promise.all([call("op-A").then(read), call("op-A").then(read)]);
+    assert.deepEqual(x.data, y.data); assert.notEqual(x.task_id, a.task_id);
+    assert.equal(comfy.prompts.length, 6);
+    const z = await read(await call("op-B"));
+    assert.notEqual(z.task_id, x.task_id); assert.equal(comfy.prompts.length, 9);
+    assert.equal((await call("op-A", { prompt: "不同的内容" })).status, 409);
+    assert.equal((await call("a".repeat(129))).status, 400);
+    await new Promise<void>(r => server.close(() => r())); engine.close();
+    engine = createEngine({ dirs, comfyUrl: comfy.url });
+    server = createEngineServer(engine, { syncTimeoutMs: 15_000 });
+    base = await listen(server);
+    const paths = (rows: {url:string}[]) => rows.map(({url}) => new URL(url).pathname);
+    const legacy = await read(await call());
+    assert.deepEqual(paths(legacy.data), paths(a.data)); assert.equal(legacy.task_id, a.task_id);
+    // No more model routing, prompt compilation or dispatch just to retrieve finished outputs.
+    fs.unlinkSync(path.join(root, "workflows", "pipe.json"));
+    const after = await read(await call("op-A"));
+    assert.deepEqual(paths(after.data), paths(x.data)); assert.equal(after.task_id, x.task_id);
+    assert.equal(comfy.prompts.length, 9);
+    assert.equal(engine.tasks.list().length, 9);
+});
+
+test("legacy expired or failed rounds get one durable replacement; explicit failures are sticky", async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "comfyui2api-image-attempt-"));
+    const { imageBatches } = await import("./image-batches.js");
+    const engine = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") } });
+    t.after(() => { engine.close(); fs.rmSync(root, { recursive:true, force:true }); });
+    const {claim, complete} = imageBatches(engine.db);
+    const initial = claim("img-legacy", "", 3, 60_000);
+    for (const id of initial.ids.slice(0,2)) engine.tasks.create(id, "workflow", {}, {});
+    engine.tasks.update(initial.ids[0], {status:"succeeded"}); engine.tasks.update(initial.ids[1], {status:"failed"});
+    const next = claim("img-legacy", "", 3, 60_000);
+    assert.equal(next.ids[0], initial.ids[0]); assert.notEqual(next.ids[1], initial.ids[1]); assert.equal(next.ids[2], initial.ids[2]);
+    assert.deepEqual(claim("img-legacy", "", 3, 60_000), next);
+    complete(next, "2001-01-01T00:00:00Z");
+    const expired = claim("img-legacy", "", 3, 60_000); assert.notEqual(expired.ids[0], initial.ids[0]);
+    assert.deepEqual(claim("img-legacy", "", 3, 60_000), expired);
+    engine.tasks.create(expired.ids[0], "workflow", {}, {}); engine.tasks.update(expired.ids[0], {status:"cancelled"});
+    const retry = claim("img-legacy", "", 3, 60_000); assert.notEqual(retry.ids[0], expired.ids[0]);
+    assert.deepEqual(claim("img-legacy", "", 3, 60_000), retry);
+    const keyed = claim("img-op-id", "digest", 3, 60_000);
+    engine.tasks.create(keyed.ids[0], "workflow", {}, {}); engine.tasks.update(keyed.ids[0], {status:"failed"});
+    assert.deepEqual(claim("img-op-id", "digest", 3, 60_000), keyed);
+});
+
+test("HTTP retries fill only a missing round after restart; missing completed receipts or unlinked historical rounds never dispatch", async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "comfyui2api-image-resume-"));
+    const comfy = await startSlowComfy(15);
+    const original = globalThis.WebSocket;
+    (globalThis as { WebSocket?: unknown }).WebSocket = undefined;
+    const dirs = { dataDir: root, mediaDir: path.join(root, "media") };
+    let engine = createEngine({ dirs, comfyUrl: comfy.url });
+    let server = createEngineServer(engine);
+    let base = await listen(server);
+    t.after(async () => {
+        await new Promise<void>(r => server.close(() => r())); engine.close(); await comfy.close();
+        globalThis.WebSocket = original; fs.rmSync(root, { recursive: true, force: true });
+    });
+    writePipeWorkflow(root);
+    const request = { model: "pipe.json", prompt: "private fixture prompt", n: 2 };
+    const call = (key?: string) => fetch(base + "/v1/images/generations", {method:"POST", body: JSON.stringify(request),
+        headers: { "content-type":"application/json", ...(key ? {"idempotency-key":key} : {}) } });
+    // Persist the exact state of an interrupted two-round request: the first receipt exists,
+    // its successor was never started, and the request body was not journaled.
+    const {explicitImageIdentity, imageBatches, imagePlans, imagePlanDigest} = await import("./image-batches.js");
+    const {fieldValuesForDetailed} = await import("./openai-mapping.js");
+    const key = "restart-secret-key";
+    const ident = explicitImageIdentity(key, "/v1/images/generations", request, []);
+    const batch = imageBatches(engine.db).claim(ident.key, ident.signature, 2, 600_000);
+    const detail = await engine.workflows.get("pipe.json");
+    const {values} = fieldValuesForDetailed(detail.config, request, []);
+    imagePlans(engine.db).bind(batch.key, {name:detail.name,revision:imagePlanDigest([detail.workflow,detail.config]),inputsDigest:imagePlanDigest(values)});
+    engine.tasks.create(batch.ids[0], "workflow", {}, {});
+    engine.tasks.update(batch.ids[0], {status:"succeeded",result:{media:[{url:"/media/prior",storageKey:"prior",mimeType:"image/png"}]}});
+    const record = JSON.stringify(engine.db.prepare("SELECT * FROM image_request_batches").get());
+    assert(!record.includes(key)); assert(!record.includes(request.prompt)); assert(record.length < 1100);
+    await new Promise<void>(r=>server.close(()=>r())); engine.close();
+    engine = createEngine({dirs,comfyUrl:comfy.url}); server = createEngineServer(engine); base = await listen(server);
+    const r = await call(key); const body = await r.json(); assert.equal(r.status,200,JSON.stringify(body));
+    assert.equal(body.task_id,batch.ids[0]); assert.equal(new URL(body.data[0].url).pathname,"/media/prior");
+    assert.equal(comfy.prompts.length,1);
+    engine.db.prepare("DELETE FROM tasks WHERE id = ?").run(batch.ids[1]);
+    const unavailable = await call(key); assert.equal(unavailable.status,410);
+    assert.equal(comfy.prompts.length,1);
+
+    const legacy = imageIdempotencyKey(imageRequestFingerprint(detail.name,values,2));
+    engine.tasks.create(legacy,"workflow",{},{});
+    engine.tasks.update(legacy,{status:"succeeded",result:{media:[{url:"/media/old"}]}});
+    const unknown = await call();
+    assert.equal(unknown.status,409); assert.equal((await unknown.json()).error.code,"legacy_image_batch_unknown");
+    assert.equal(comfy.prompts.length,1);
+});
