@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { Alert, App as AntApp, Button, Card, Checkbox, Space, Table, Tag, Typography } from "antd";
 import { ReloadOutlined, SyncOutlined } from "@ant-design/icons";
+import { Link } from "react-router-dom";
 
 import { api, type SyncCheckRow } from "../api";
 
@@ -13,7 +14,7 @@ const STATE_META: Record<SyncCheckRow["state"], { color: string; label: string }
 };
 
 /** 一键对比全部工作流与 ComfyUI 原流的差异，勾选后批量同步；可忽略某流以后默认不对比。 */
-export function SyncPage() {
+export function WorkflowSyncPanel() {
     const { message } = AntApp.useApp();
     const [rows, setRows] = useState<SyncCheckRow[]>([]);
     const [counts, setCounts] = useState<Record<string, number>>({});
@@ -77,7 +78,7 @@ export function SyncPage() {
                 />
             ),
         },
-        { title: "工作流", dataIndex: "title", key: "title", render: (v: string, row: SyncCheckRow) => <span>{v || row.name}</span> },
+        { title: "工作流", dataIndex: "title", key: "title", render: (v: string, row: SyncCheckRow) => <Link to={`/w/${encodeURIComponent(row.name)}`}>{v || row.name}</Link> },
         {
             title: "状态", dataIndex: "state", key: "state",
             render: (s: SyncCheckRow["state"], row: SyncCheckRow) => (
@@ -101,38 +102,36 @@ export function SyncPage() {
     ];
 
     return (
-        <div style={{ padding: 16 }}>
-            <Card
-                title="ComfyUI 同步对比"
-                extra={<Space>
-                    <Button icon={<ReloadOutlined />} loading={checking} onClick={check}>一键对比全部</Button>
-                    <Button type="primary" icon={<SyncOutlined />} loading={syncing} disabled={!selected.length} onClick={applySync}>
-                        同步选中（{selected.length}）
-                    </Button>
-                </Space>}
-            >
-                <Alert
-                    type="info" showIcon style={{ marginBottom: 12 }}
-                    message="对比每个工作流与 ComfyUI 原图的哈希差异，判断是否需要同步。勾选「已改动」的流可批量同步；「忽略此流」后该流以后默认不参与对比。"
-                />
-                {Object.keys(counts).length ? (
-                    <Space wrap style={{ marginBottom: 12 }}>
-                        {Object.entries(STATE_META).map(([key, meta]) => (
-                            <Tag key={key} color={meta.color}>{meta.label}：{counts[key] ?? 0}</Tag>
-                        ))}
-                    </Space>
-                ) : null}
-                <Table
-                    rowKey="name" size="small" dataSource={rows} columns={columns as never}
-                    pagination={false} scroll={{ y: 500 }}
-                    locale={{ emptyText: rows.length ? "无" : "点「一键对比全部」开始检测" }}
-                />
-                {changeable.length ? (
-                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                        共 {changeable.length} 个流检测到 ComfyUI 原图已改动。
-                    </Typography.Text>
-                ) : null}
-            </Card>
-        </div>
+        <Card
+            title="ComfyUI 同步对比"
+            extra={<Space>
+                <Button icon={<ReloadOutlined />} loading={checking} onClick={check}>一键对比全部</Button>
+                <Button type="primary" icon={<SyncOutlined />} loading={syncing} disabled={!selected.length} onClick={applySync}>
+                    同步选中（{selected.length}）
+                </Button>
+            </Space>}
+        >
+            <Alert
+                type="info" showIcon style={{ marginBottom: 12 }}
+                message="对比每个工作流与 ComfyUI 原图的哈希差异，判断是否需要同步。勾选「已改动」的流可批量同步；「忽略此流」后该流以后默认不参与对比。"
+            />
+            {Object.keys(counts).length ? (
+                <Space wrap style={{ marginBottom: 12 }}>
+                    {Object.entries(STATE_META).map(([key, meta]) => (
+                        <Tag key={key} color={meta.color}>{meta.label}：{counts[key] ?? 0}</Tag>
+                    ))}
+                </Space>
+            ) : null}
+            <Table
+                rowKey="name" size="small" dataSource={rows} columns={columns as never}
+                pagination={false} scroll={{ y: 500 }}
+                locale={{ emptyText: rows.length ? "无" : "点「一键对比全部」开始检测" }}
+            />
+            {changeable.length ? (
+                <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                    共 {changeable.length} 个流检测到 ComfyUI 原图已改动。
+                </Typography.Text>
+            ) : null}
+        </Card>
     );
 }

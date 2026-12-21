@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { App as AntApp, Button, Input, Layout, Menu, Popover, Space, Switch, Typography } from "antd";
-import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import {
     ApiOutlined,
     AppstoreOutlined,
@@ -19,7 +19,6 @@ import {
     ReloadOutlined,
     SearchOutlined,
     SettingOutlined,
-    SyncOutlined,
     ThunderboltOutlined,
 } from "@ant-design/icons";
 
@@ -40,7 +39,6 @@ import { InstancesPage } from "./pages/InstancesPage";
 import { StatsPage } from "./pages/StatsPage";
 import { ModelsPage } from "./pages/ModelsPage";
 import { OmniPage } from "./pages/OmniPage";
-import { SyncPage } from "./pages/SyncPage";
 import { SettingsPage } from "./pages/SettingsPage";
 
 const NAV = [
@@ -55,7 +53,6 @@ const NAV = [
     { key: "text", path: "/text", icon: <MessageOutlined />, label: "文字模型", group: "模型与资源" },
     { key: "runninghub", path: "/runninghub", icon: <CloudServerOutlined />, label: "RunningHub", group: "模型与资源" },
     { key: "instances", path: "/instances", icon: <ApiOutlined />, label: "实例", group: "系统" },
-    { key: "sync", path: "/sync", icon: <SyncOutlined />, label: "同步对比", group: "系统" },
     { key: "debug", path: "/debug", icon: <BugOutlined />, label: "调试", group: "系统" },
     { key: "settings", path: "/settings", icon: <ControlOutlined />, label: "杂项设置", group: "系统" },
 ];
@@ -63,6 +60,7 @@ const NAV = [
 // Keep each destination discoverable in global search without duplicating the sidebar.
 const PALETTE_ROUTES = [
     ...NAV.map(({ key, path, label }) => ({ key, path, label })),
+    { key: "sync", path: "/library?tab=sync", label: "同步对比" },
     ...TASK_VIEWS.filter(({ path }) => path !== "/tasks").map(({ path, label }) => ({ key: path, path, label })),
 ];
 
@@ -243,7 +241,7 @@ export function App() {
                         <Route path={OUTPUT_GALLERY_PATH} element={<OutputGalleryPage key={nonce} />} />
                         <Route path="/runninghub" element={<RunningHubPage key={nonce} />} />
                         <Route path="/instances" element={<InstancesPage key={nonce} />} />
-                        <Route path="/sync" element={<SyncPage key={nonce} />} />
+                        <Route path="/sync" element={<Navigate to="/library?tab=sync" replace />} />
                         <Route path="/stats" element={<StatsPage key={nonce} />} />
                         <Route path="/text" element={<TextModelsPage key={nonce} />} />
                         <Route path="/debug" element={<DebugPage key={nonce} />} />

@@ -3,10 +3,11 @@ import { OperationProgress, type OperationEvent } from "../components/OperationP
 import { PrefTable } from "../components/PrefTable";
 import { App as AntApp, Button, Card, Checkbox, Dropdown, Input, Modal, Popconfirm, Segmented, Space, Table, Tabs, Tag, Tooltip, Typography, Upload } from "antd";
 import { CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, MoreOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { api, type WorkflowSummary, type ModelCapability, type EngineModel, type TelaPreset } from "../api";
 import { sortRows, sortStateFrom, sortableColumn, type SortState } from "../lib/table-sort";
+import { WorkflowSyncPanel } from "./SyncPage";
 
 type LocalFile = { instance: string; relativePath: string; name: string; bytes: number; modifiedAt: number; ui: boolean };
 
@@ -37,6 +38,20 @@ function librarySortValue(row: WorkflowSummary, key: string): unknown {
 
 export function LibraryPage() {
     const { message } = AntApp.useApp();
+    const [searchParams, setSearchParams] = useSearchParams();
+    const activeTab = searchParams.get("tab") === "sync" ? "sync" : "workflows";
+    const showingWorkflows = activeTab === "workflows";
+    const [hasOpenedWorkflows, setHasOpenedWorkflows] = useState(showingWorkflows);
+
+    const selectTab = (key: string) => {
+        setSearchParams((current) => {
+            const next = new URLSearchParams(current);
+            if (key === "sync") next.set("tab", "sync");
+            else next.delete("tab");
+            return next;
+        });
+    };
+
     const [rows, setRows] = useState<WorkflowSummary[]>([]);
     const [models, setModels] = useState<EngineModel[]>([]);
     const [tela, setTela] = useState<{ data: TelaPreset[]; enabled: boolean }>({ data: [], enabled: false });
@@ -89,9 +104,10 @@ export function LibraryPage() {
     };
 
     useEffect(() => {
-        document.body.classList.toggle("has-bulk-bar", selected.length > 0);
+        if (!showingWorkflows || !selected.length) return;
+        document.body.classList.add("has-bulk-bar");
         return () => document.body.classList.remove("has-bulk-bar");
-    }, [selected.length]);
+    }, [showingWorkflows, selected.length]);
 
     const load = useCallback(() => {
         setLoading(true);
@@ -106,7 +122,13 @@ export function LibraryPage() {
             .finally(() => setLoading(false));
     }, [message]);
 
-    useEffect(load, [load]);
+    useEffect(() => {
+        if (showingWorkflows) setHasOpenedWorkflows(true);
+    }, [showingWorkflows]);
+
+    useEffect(() => {
+        if (hasOpenedWorkflows) load();
+    }, [hasOpenedWorkflows, load]);
 
     const filtered = useMemo(() => {
         const text = keyword.trim().toLowerCase();
@@ -225,25 +247,8 @@ export function LibraryPage() {
         });
     };
 
-    return (
+    const workflows = (
         <div className="engine-page">
-            <div className="page-header">
-                <div>
-                    <Typography.Title level={4} style={{ margin: 0 }}>
-                        工作流库
-                    </Typography.Title>
-                    <Typography.Text type="secondary">已归档的 ComfyUI 工作流，按能力分类，导入后即可直接生成。</Typography.Text>
-                </div>
-                <Space>
-                    <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
-                        刷新
-                    </Button>
-                    <Button type="primary" icon={<ImportOutlined />} onClick={() => { setImportOpen(true); loadLocal(); }}>
-                        导入
-                    </Button>
-                </Space>
-            </div>
-
             {tela.data.length ? (
                 <Card title="Tela 工作流" size="small" extra={!tela.enabled ? <Tag color="orange">未配置 Tela 服务</Tag> : null}>
                     <Space direction="vertical" style={{ width: "100%" }}>
@@ -417,7 +422,7 @@ export function LibraryPage() {
                 ]}
             />
 
-            <Modal open={importOpen} onCancel={() => setImportOpen(false)} footer={null} width={760} title="导入工作流">
+            <Modal open={showingWorkflows && importOpen} onCancel={() => setImportOpen(false)} footer={null} width={760} title="导入工作流">
                 <Tabs
                     items={[
                         {
@@ -508,7 +513,7 @@ export function LibraryPage() {
             </Modal>
             {operation ? (
                 <OperationProgress
-                    open={operation.open}
+                    open={showingWorkflows && operation.open}
                     title={operation.title}
                     subtitle={operation.subtitle}
                     status={operation.status}
@@ -518,6 +523,39 @@ export function LibraryPage() {
                     onClose={() => setOperation(null)}
                 />
             ) : null}
+        </div>
+    );
+
+    return (
+        <div className="engine-page">
+            <div className="page-header">
+                <div>
+                    <Typography.Title level={4} style={{ margin: 0 }}>
+                        工作流库
+                    </Typography.Title>
+                    <Typography.Text type="secondary">管理归档工作流和 ComfyUI 来源同步。</Typography.Text>
+                </div>
+                {showingWorkflows ? (
+                    <Space>
+                        <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
+                            刷新
+                        </Button>
+                        <Button type="primary" icon={<ImportOutlined />} onClick={() => { setImportOpen(true); loadLocal(); }}>
+                            导入
+                        </Button>
+                    </Space>
+                ) : null}
+            </div>
+
+            <Tabs
+                aria-label="工作流库视图"
+                activeKey={activeTab}
+                onChange={selectTab}
+                items={[
+                    { key: "workflows", label: "工作流", children: workflows },
+                    { key: "sync", label: "同步对比", children: <WorkflowSyncPanel /> },
+                ]}
+            />
         </div>
     );
 }
