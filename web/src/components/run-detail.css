@@ -116,37 +116,19 @@
 @media (max-width: 359px) {
     .run-detail .ant-tabs-tab+.ant-tabs-tab { margin-inline-start: 12px }
 }
-.run-image-review { min-width: 0 }
-.run-review-frame { display: grid; place-items: center; min-width: 0; background: var(--panel-2); color: var(--text-secondary) }
-.run-review-frame img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain }
-.run-image-caption { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; padding-block: 8px; color: var(--text-secondary); font-size: 12px }
-.run-image-caption a { flex: none; color: var(--accent) }
-.run-image-strip { display: flex; gap: 7px; overflow-x: auto; padding: 3px 3px 6px }
-.run-image-strip button { position: relative; flex: 0 0 62px; height: 48px; padding: 0; border-radius: 6px; border: 1px solid var(--border); overflow: hidden; background: var(--panel-2); cursor: pointer }
-.run-image-strip button .run-review-frame { height: 100% }
-.run-image-strip button[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) }
-.run-image-strip button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
-.run-image-strip button small { position: absolute; right: 2px; bottom: 2px; color: white; background: #171922e8; padding: 0 4px; border-radius: 3px; font-size: 10px }
 .run-content { display: grid; gap: 14px; min-width: 0 }
-/* The rail may scroll independently without increasing the drawer's intrinsic width. */
 .run-input-layout, .run-input-media { grid-template-columns: minmax(0, 1fr) }
 @media (min-width: 660px) {
     .run-input-layout[data-with-media="true"]:has(.run-specs) { grid-template-columns: minmax(0, 1fr) minmax(155px, 26%) }
 }
-.run-image-strip { min-width: 0; max-width: 100% }
-
-.run-review-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px }
-.run-image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 126px), 1fr)); gap: 9px }
-.run-image-grid button { appearance: none; min-width: 0; padding: 0; text-align: start; background: none; color: var(--text); border: 0; cursor: pointer }
-.run-image-grid button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
-.run-image-grid button .run-review-frame { aspect-ratio: 4 / 3; overflow: hidden; border-radius: 7px }
-.run-image-grid button > span { display: flex; gap: 6px; padding: 5px 1px; color: var(--text-secondary); font-size: 12px; line-height: 1.35 }
-.run-image-grid button b { color: var(--text); font-variant-numeric: tabular-nums }
-.run-review-pane { min-width: 0 }
-.run-review-pane > .run-review-frame { height: clamp(148px, 25vw, 290px); border-radius: 8px; overflow: hidden }
-.run-compare-panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
-.run-compare-panes .run-image-caption { flex-wrap: wrap; gap: 4px 10px }
-.run-pane-target { margin-bottom: 6px }
-.run-image-strip button:disabled { cursor: default }
+.run-image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 126px), 1fr)); gap: 9px; margin: 0; padding: 0; list-style: none }
+.run-image-grid li { min-width: 0 }
+.run-image-grid a { display: block; border-radius: 7px; color: inherit; text-decoration: none }
+.run-image-grid a:is(:hover, :focus-visible) .run-image-caption { color: var(--accent) }
+.run-image-grid a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.run-review-frame { display: grid; place-items: center; min-width: 0; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 7px; background: var(--panel-2); color: var(--text-secondary); font-size: 12px }
+.run-review-frame img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain }
+.run-image-caption { display: flex; gap: 6px; padding: 5px 1px; color: var(--text-secondary); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere }
+.run-image-caption b { color: var(--text); font-variant-numeric: tabular-nums }
 .run-specs .run-section-head { margin-bottom: 0 }
 .run-manual-link textarea { min-width: 0; padding: 6px; font: inherit; resize: vertical }
