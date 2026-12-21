@@ -194,7 +194,9 @@ export function createEngineMediaStore(db: EngineDatabase): MediaStore {
         delete(storageKey: string) {
             const file = this.meta(storageKey);
             if (!file) return 0;
-            try { fs.unlinkSync(file.filePath); } catch { /* 文件已不在：仍删记录 */ }
+            try { fs.unlinkSync(file.filePath); } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+            }
             db.prepare("DELETE FROM media_files WHERE storage_key = ?").run(storageKey);
             return 1;
         },

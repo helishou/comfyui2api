@@ -415,6 +415,14 @@ export type GenerationLog = {
     standard?: Record<string, string>;
 };
 
+export type GalleryOutputParameters = {
+    source: "generation_log" | "task" | "unavailable";
+    taskId?: string;
+    workflow?: string;
+    model?: string;
+    parameters: Record<string, unknown>;
+};
+
 export type GalleryOutput = {
     id: string; kind: "image" | "video"; url: string; poster?: string;
     name: string; bytes: number; createdAt: string; durationMs: number | null;
@@ -423,6 +431,12 @@ export type GalleryOutput = {
 export const api = {
     outputGallery: (kind: "all" | GalleryOutput["kind"], after?: string | null, signal?: AbortSignal) =>
         call<{ data: GalleryOutput[]; next: string | null }>(`/api/output-gallery?${new URLSearchParams({ kind, ...(after ? { after } : {}) })}`, { signal }),
+    outputGalleryParameters: (id: string, signal?: AbortSignal) =>
+        call<GalleryOutputParameters>(`/api/output-gallery/${encodeURIComponent(id)}/parameters`, { signal }),
+    deleteGalleryOutput: (id: string) =>
+        call<{ deleted: true; id: string }>(`/api/output-gallery/${encodeURIComponent(id)}`, {
+            method: "DELETE", body: JSON.stringify({ confirmId: id, permanent: true }),
+        }),
     health: () =>
         call<{ ok: boolean; service?: string; comfyui: string; data_dir: string; media_dir?: string; started_at?: string; dist_mtime?: string | null; stale?: boolean; stats_max_scan_logs?: number }>("/health"),
     workflows: () => call<{ data: WorkflowSummary[] }>("/api/workflows"),

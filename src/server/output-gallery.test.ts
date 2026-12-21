@@ -41,3 +41,84 @@ test("output gallery pages archived images and videos without including inputs, 
         await fs.rm(dir, { recursive: true, force: true });
     }
 });
+
+test("gallery parameters resolve exact output references and omit credentials; deletion requires confirmation", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "c2-gallery-actions-"));
+    const engine = createEngine({ dirs: { dataDir: dir }, databaseFile: ":memory:" });
+    const bytes = Buffer.from("test-only fixture");
+    const video = engine.media.store(bytes, { storageKey: "output:clip", mimeType: "video/mp4", name: "same.mp4" });
+    const image = engine.media.store(bytes, { storageKey: "output:still", mimeType: "image/png", name: "still.png" });
+    const orphan = engine.media.store(bytes, { storageKey: "output:clip-extra", mimeType: "video/mp4", name: "same.mp4" });
+    const input = engine.media.store(bytes, { storageKey: "input:source", category: "input", mimeType: "image/png" });
+    const audio = engine.media.store(bytes, { storageKey: "output:sound", mimeType: "audio/wav" });
+    const workflow = engine.tasks.create("fixture-workflow", "workflow", { prompt: "actual task input" }, { steps: 18, api_key: "fixture-api-credential" });
+    engine.tasks.update(workflow.id, { status: "succeeded", result: { media: [{ storageKey: video.storageKey }] } });
+    const direct = engine.tasks.create("fixture-direct", "direct-image", { prompt: "direct image prompt" }, { size: "1024x1024", quality: "high" });
+    engine.tasks.update(direct.id, { status: "succeeded", result: { media: { storageKey: image.storageKey } } });
+    const log = engine.persistence.createGenerationLog({
+        projectId: "", references: [], inputCounts: {}, startedAt: new Date().toISOString(), durationMs: 1,
+        runtimeTaskId: workflow.id, platform: "workflow", status: "success", workflow: "example.json", model: "example",
+        outputs: [{ storageKey: video.storageKey }],
+        prompt: "recorded poster prompt https://example.test/private?token=fixture-url-secret",
+        params: {
+            generationSettings: { seed: 71, workflowParameters: { "运动强度": 0.6, "API key": "fixture-label-secret" } },
+            fields: { f_223_a1b2: "fixture-opaque-secret", api_token: "fixture-field-secret", denoise: 0.75 },
+        },
+    });
+    engine.db.prepare("UPDATE generation_logs SET outputs_json = ? WHERE id = ?").run(JSON.stringify([null, "old junk", ...log.outputs]), log.id);
+    engine.db.prepare("UPDATE tasks SET outputs_json = ? WHERE id = ?").run("{malformed", direct.id);
+    const server = createEngineServer(engine, { token: "fixture" });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const base = "http://127.0.0.1:" + (server.address() as { port: number }).port;
+    const urlFor = (id: string) => base + "/api/output-gallery/" + encodeURIComponent(id);
+    const headers = { authorization: "Bearer fixture", "content-type": "application/json" };
+    const getParameters = (id: string) => fetch(urlFor(id) + "/parameters", { headers });
+    const remove = (id: string, confirmId: string, permanent = true) => fetch(urlFor(id), {
+        method: "DELETE", headers, body: JSON.stringify({ confirmId, permanent }),
+    });
+    try {
+        assert.equal((await fetch(urlFor(video.storageKey) + "/parameters")).status, 401);
+        const info = await (await getParameters(video.storageKey)).json();
+        assert.equal(info.source, "generation_log");
+        assert.equal(info.taskId, workflow.id);
+        assert.equal(info.workflow, "example.json");
+        assert.deepEqual(info.parameters, {
+            prompt: "recorded poster prompt [已隐藏]", steps: 18, seed: 71, workflowParameters: { denoise: 0.75, "运动强度": 0.6 },
+        });
+        assert(!JSON.stringify(info).includes("secret"));
+        assert(!JSON.stringify(info).includes("credential"));
+        const onlyTask = await (await getParameters(image.storageKey)).json();
+        assert.equal(onlyTask.source, "task");
+        assert.deepEqual(onlyTask.parameters, { prompt: "direct image prompt", size: "1024x1024", quality: "high" });
+        assert.deepEqual(await (await getParameters(orphan.storageKey)).json(), { source: "unavailable", parameters: {} });
+        assert.equal((await getParameters(input.storageKey)).status, 400);
+        assert.equal((await getParameters(audio.storageKey)).status, 404);
+        assert.equal((await remove(video.storageKey, orphan.storageKey)).status, 400);
+        assert.equal((await remove(video.storageKey, video.storageKey, false)).status, 400);
+        assert.equal((await remove(input.storageKey, input.storageKey)).status, 400);
+        assert.equal((await remove(audio.storageKey, audio.storageKey)).status, 404);
+        assert.equal((await fs.readFile(video.filePath)).toString(), bytes.toString());
+        assert.equal((await fetch(urlFor(video.storageKey), { method: "DELETE" })).status, 401);
+
+        // Cache an inert thumbnail in the fixture; make sure deletion also makes an old poster URL unusable.
+        const cache = path.join(dir, "cache", "posters");
+        await fs.mkdir(cache, { recursive: true });
+        await fs.writeFile(path.join(cache, "output_clip.png"), bytes);
+        const poster = base + "/media/" + encodeURIComponent(video.storageKey) + "/poster";
+        assert.equal((await fetch(poster, { headers })).status, 200);
+        const deleted = await remove(video.storageKey, video.storageKey);
+        assert.equal(deleted.status, 200);
+        assert.deepEqual(await deleted.json(), { deleted: true, id: video.storageKey });
+        assert.equal(engine.media.meta(video.storageKey), null);
+        await assert.rejects(fs.stat(video.filePath), { code: "ENOENT" });
+        assert.equal((await fetch(poster, { headers })).status, 404);
+        assert.equal((await getParameters(video.storageKey)).status, 404);
+        assert.equal(engine.tasks.get(workflow.id)?.status, "succeeded");
+        assert(engine.media.meta(orphan.storageKey));
+        assert(engine.media.meta(input.storageKey));
+    } finally {
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        engine.close();
+        await fs.rm(dir, { recursive: true, force: true });
+    }
+});

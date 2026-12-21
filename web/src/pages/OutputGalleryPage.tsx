@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Empty, Modal, Segmented, Select, Space, Spin, Switch, Tag, Typography } from "antd";
-import { DownloadOutlined, PictureOutlined, PlayCircleOutlined, ReloadOutlined } from "@ant-design/icons";
-import { api, mediaUrl, type GalleryOutput } from "../api";
+import { Alert, App as AntApp, Button, Card, Descriptions, Empty, Modal, Segmented, Select, Space, Spin, Switch, Tag, Typography } from "antd";
+import { DeleteOutlined, DownloadOutlined, InfoCircleOutlined, PictureOutlined, PlayCircleOutlined, ReloadOutlined } from "@ant-design/icons";
+import { api, mediaUrl, type GalleryOutput, type GalleryOutputParameters } from "../api";
 
 type Filter = "all" | GalleryOutput["kind"];
 const filters: Array<{ label: string; value: Filter }> = [
@@ -88,7 +88,52 @@ function GalleryCard({ item, open }: { item: GalleryOutput; open: () => void }) 
     </button>;
 }
 
+const parameterLabels: Record<string, string> = {
+    prompt: "提示词", negativePrompt: "负面提示词", negative_prompt: "负面提示词",
+    seed: "种子", steps: "步数", size: "尺寸", resolution: "分辨率", quality: "质量",
+    seconds: "时长（秒）", durationMs: "时长（毫秒）", fps: "帧率", model: "模型",
+    sampler: "采样器", scheduler: "调度器", count: "生成数量", workflowParameters: "工作流参数",
+};
+
+function OutputParameters({ id }: { id: string }) {
+    const [details, setDetails] = useState<GalleryOutputParameters | null>(null);
+    const [error, setError] = useState("");
+
+    useEffect(() => {
+        const controller = new AbortController();
+        void api.outputGalleryParameters(id, controller.signal)
+            .then(value => { if (!controller.signal.aborted) setDetails(value); })
+            .catch((cause: unknown) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause)); });
+        return () => controller.abort();
+    }, [id]);
+
+    return <Card id="output-gallery-parameters" role="region" aria-label="生成参数" title="生成参数" size="small" style={{ marginTop: 12 }}>
+        {error ? <Alert type="error" showIcon message="参数读取失败" description={error} />
+            : !details ? <Spin tip="读取生成参数"><div style={{ minHeight: 48 }} /></Spin>
+                : details.source === "unavailable" ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="找不到与这份产物关联的生成记录" />
+                    : <>
+                        <Descriptions size="small" column={1} items={[
+                            { key: "source", label: "记录来源", children: details.source === "generation_log" ? "生成日志" : "运行任务" },
+                            ...(details.taskId ? [{ key: "task", label: "任务 ID", children: details.taskId }] : []),
+                            ...(details.workflow ? [{ key: "workflow", label: "工作流", children: details.workflow }] : []),
+                            ...(details.model ? [{ key: "model", label: "模型", children: details.model }] : []),
+                            ...Object.entries(details.parameters).map(([key, value]) => ({
+                                key: `param:${key}`,
+                                label: Object.hasOwn(parameterLabels, key) ? parameterLabels[key] : key,
+                                children: <span style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                                    {typeof value === "string" ? value : JSON.stringify(value, null, 2)}
+                                </span>,
+                            })),
+                        ]} />
+                        {Object.keys(details.parameters).length === 0
+                            ? <Typography.Text type="secondary">这份生成记录没有可显示的参数。</Typography.Text>
+                            : <Typography.Text type="secondary">仅显示已记录的生成参数，凭据和素材链接已隐藏。</Typography.Text>}
+                    </>}
+    </Card>;
+}
+
 export default function OutputGalleryPage() {
+    const { message } = AntApp.useApp();
     const [kind, setKind] = useState<Filter>("all");
     const [items, setItems] = useState<GalleryOutput[]>([]);
     const [next, setNext] = useState<string | null>(null);
@@ -96,6 +141,11 @@ export default function OutputGalleryPage() {
     const [error, setError] = useState("");
     const [active, setActive] = useState<GalleryOutput | null>(null);
     const [previewError, setPreviewError] = useState(false);
+    const [parametersOpen, setParametersOpen] = useState(false);
+    const [deleteTarget, setDeleteTarget] = useState<GalleryOutput | null>(null);
+    const [deleteError, setDeleteError] = useState("");
+    const [deleting, setDeleting] = useState(false);
+    const deleteInFlight = useRef(false);
     const request = useRef<AbortController | null>(null);
 
     async function load(filter: Filter, after?: string | null) {
@@ -123,6 +173,28 @@ export default function OutputGalleryPage() {
         return () => request.current?.abort();
     }, [kind]);
 
+    async function deleteOutput() {
+        if (!deleteTarget || deleteInFlight.current) return;
+        const target = deleteTarget;
+        deleteInFlight.current = true;
+        setDeleting(true);
+        setDeleteError("");
+        try {
+            await api.deleteGalleryOutput(target.id);
+            request.current?.abort();
+            setBusy(false);
+            setItems(previous => previous.filter(item => item.id !== target.id));
+            setActive(previous => previous?.id === target.id ? null : previous);
+            setDeleteTarget(null);
+            message.success("已删除归档产物");
+        } catch (cause) {
+            setDeleteError(cause instanceof Error ? cause.message : String(cause));
+        } finally {
+            deleteInFlight.current = false;
+            setDeleting(false);
+        }
+    }
+
     return <section className="output-gallery" aria-label="输出图库">
         <div className="output-gallery-toolbar">
             <Segmented options={filters} value={kind} onChange={value => { setItems([]); setNext(null); setBusy(true); setKind(value); }} />
@@ -130,17 +202,30 @@ export default function OutputGalleryPage() {
         </div>
         {error && <Alert type="error" showIcon message={error} />}
         {items.length > 0 && <div className="output-gallery-grid">
-            {items.map(item => <GalleryCard key={item.id} item={item} open={() => { setPreviewError(false); setActive(item); }} />)}
+            {items.map(item => <GalleryCard key={item.id} item={item} open={() => { setPreviewError(false); setParametersOpen(false); setActive(item); }} />)}
         </div>}
         {busy && items.length === 0 && <div className="output-gallery-loading"><Spin tip="正在读取产物"><div style={{ height: 68 }} /></Spin></div>}
         {!busy && !error && items.length === 0 && <Empty description="暂无已归档的图片或视频" />}
         {next && <div className="output-gallery-more"><Button loading={busy} onClick={() => void load(kind, next)}>加载更多</Button></div>}
         <Modal title={active?.name} open={active !== null} onCancel={() => setActive(null)} destroyOnHidden width={920}
-            footer={active ? <Button icon={<DownloadOutlined />} href={mediaUrl(active.url)} download={active.name}>下载原件</Button> : null}>
+            footer={active ? <Space wrap>
+                <Button icon={<InfoCircleOutlined />} aria-expanded={parametersOpen} aria-controls={parametersOpen ? "output-gallery-parameters" : undefined}
+                    onClick={() => setParametersOpen(value => !value)}>查看生成参数</Button>
+                <Button icon={<DownloadOutlined />} href={mediaUrl(active.url)} download={active.name}>下载原件</Button>
+                <Button danger icon={<DeleteOutlined />} onClick={() => { setDeleteError(""); setDeleteTarget(active); }}>删除</Button>
+            </Space> : null}>
             {previewError && <Alert type="warning" showIcon message="当前浏览器无法预览这份产物，可尝试下载原件" />}
             {active && (active.kind === "video"
                 ? <VideoPreview key={active.id} item={active} />
                 : <img className="output-gallery-detail" src={mediaUrl(active.url)} alt={active.name} onError={() => setPreviewError(true)} />)}
+            {active && parametersOpen && <OutputParameters key={active.id} id={active.id} />}
+        </Modal>
+        <Modal title={deleteTarget ? `永久删除「${deleteTarget.name}」？` : "永久删除产物"} open={deleteTarget !== null}
+            onOk={() => void deleteOutput()} onCancel={() => { if (!deleteInFlight.current) setDeleteTarget(null); }}
+            okText="永久删除" cancelText="取消" okButtonProps={{ danger: true }} cancelButtonProps={{ autoFocus: true, disabled: deleting }} confirmLoading={deleting}
+            closable={!deleting} mask={{ closable: false }} keyboard={!deleting} focusTriggerAfterClose>
+            <p>这会移除图库中的归档文件，无法恢复。指向这份归档的链接将失效，任务记录和其他产物会保留。</p>
+            {deleteError && <Alert type="error" showIcon message="删除失败" description={deleteError} />}
         </Modal>
         <Typography.Text type="secondary">浏览 comfyui2api 已归档的产物。电脑上未归档的 ComfyUI 文件不会列在这里。</Typography.Text>
     </section>;

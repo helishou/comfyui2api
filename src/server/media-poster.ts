@@ -31,10 +31,21 @@ async function runFfmpeg(args: string[]): Promise<void> {
     });
 }
 
+function posterPath(engine: Engine, storageKey: string) {
+    return path.join(engine.dirs.dataDir, "cache", "posters", `${storageKey.replace(/[^a-zA-Z0-9._-]+/g, "_")}.png`);
+}
+
+export function forgetVideoPoster(engine: Engine, storageKey: string): void {
+    const pending = cache.get(storageKey);
+    cache.delete(storageKey);
+    // Let an in-flight ffmpeg writer finish before dropping its cached thumbnail.
+    void Promise.resolve(pending).catch(() => null).then(() => fs.rm(posterPath(engine, storageKey), { force: true })).catch(() => {});
+}
+
 async function renderPoster(engine: Engine, storageKey: string): Promise<Buffer | null> {
     const meta = engine.media.meta(storageKey);
     if (!meta || !String(meta.mimeType ?? "").startsWith("video/")) return null;
-    const cachedFile = path.join(engine.dirs.dataDir, "cache", "posters", `${storageKey.replace(/[^a-zA-Z0-9._-]+/g, "_")}.png`);
+    const cachedFile = posterPath(engine, storageKey);
     try {
         return await fs.readFile(cachedFile);
     } catch {
@@ -73,6 +84,7 @@ async function renderPoster(engine: Engine, storageKey: string): Promise<Buffer 
 
 /** 取视频首帧 PNG；非视频或抽帧失败返回 null（前端退回到 <video> / 编号）。 */
 export function videoPoster(engine: Engine, storageKey: string): Promise<Buffer | null> {
+    if (!engine.media.meta(storageKey)?.mimeType.startsWith("video/")) return Promise.resolve(null);
     const hit = cache.get(storageKey);
     if (hit) return hit;
     const pending = renderPoster(engine, storageKey);
