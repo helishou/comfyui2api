@@ -1662,7 +1662,7 @@ export class WorkflowExecutor {
         config: WorkflowConfig,
         fieldValues: FieldValues,
         clientId: string,
-        comfyUrl?: string,
+        target?: string | (() => Promise<string>),
         name?: string,
         clientTaskId?: string,
         projectId?: string,
@@ -1692,6 +1692,9 @@ export class WorkflowExecutor {
                 const started = await this.runOnRunningHub(config, fieldValues, clientTaskId, false) as { taskId: string };
                 return { taskId: started.taskId };
             }
+            // Only fresh, non-cloud submissions reach this point. Pin one URL for
+            // warmup, media uploads, all video segments and the actual prompt.
+            const comfyUrl = typeof target === "function" ? await target() : target;
             const longVideo = await this.planLongVideoRun(workflowJson, config, fieldValues);
             if (longVideo) {
                 const taskId = clientTaskId || crypto.randomUUID();

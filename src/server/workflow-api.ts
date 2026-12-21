@@ -71,7 +71,7 @@ export function taskSummary(task: ReturnType<Engine["tasks"]["get"]> & object) {
 }
 
 /** 返回 null 表示这个路径不归本模块管，交给 /v1 与静态页。 */
-export async function handleWorkflowApi(engine: Engine, method: string, path: string, url: URL, body: () => Promise<Record<string, unknown>>): Promise<ApiResult | null> {
+export async function handleWorkflowApi(engine: Engine, method: string, path: string, url: URL, body: () => Promise<Record<string, unknown>>, prepareComfy?: () => Promise<string>): Promise<ApiResult | null> {
     if (path === "/api/tela-workflows" && method === "GET") {
         return { status: 200, body: { data: listTelaPresets(engine.settings), enabled: Boolean(engine.tela) } };
     }
@@ -568,8 +568,9 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         if (suffix?.[1] === "run" && method === "POST") {
             const payload = await body();
             const detail = await engine.workflows.get(name);
+            if (payload.dry_run === true || payload.dry_run === "true") return { status: 400, body: { error: { message: "此运行接口不支持 dry_run，请使用 /v1 的参数预览" } } };
             const fields = (payload.fields && typeof payload.fields === "object" ? payload.fields : {}) as Record<string, unknown>;
-            const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config, fields, `console-${Date.now()}`, undefined, name,
+            const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config, fields, `console-${Date.now()}`, prepareComfy, name,
                 typeof payload.clientTaskId === "string" ? payload.clientTaskId : undefined);
             // 任务表记下工作流名：任务列表与"按工作流"历史都要靠它分组。
             engine.tasks.update(taskId, { model: name });

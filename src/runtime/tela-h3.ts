@@ -87,7 +87,8 @@ export class TelaH3 {
         this.base = url.href.replace(/\/+$/, "").replace(/\/v1$/, "") + "/v1/videos";
     }
 
-    serviceUrl() { return this.options.url; }
+    // Probes and generation must always refer to the same immutable dispatch endpoint.
+    serviceUrl() { return this.base.slice(0, -"/v1/videos".length); }
 
     async videoCheckpoints(): Promise<string[]> {
         const response = await this.request(this.base.replace(/\/videos$/, "/models"), { signal: AbortSignal.timeout(4000) });

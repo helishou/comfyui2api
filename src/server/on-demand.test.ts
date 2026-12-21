@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import test from "node:test";
+import { createEngine } from "./engine.js";
+import { createEngineServer } from "./http.js";
+import { localEngineApi } from "./local-engines.js";
+
+async function listen(server: http.Server) {
+    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+    return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+}
+const close = (s: http.Server) => new Promise<void>(done => s.close(() => done()));
+async function address() { const s = http.createServer(); const url = await listen(s); await close(s); return url; }
+async function until<T>(check: () => Promise<T>) {
+    for (let i = 0; i < 200; i++) { const ok = await check(); if (ok) return ok; await delay(25); }
+    throw Error("fixture condition timed out");
+}
+
+// Spawn the ordinary trusted launcher command, substituting node and a local-only
+// fixture for the GPU software. The gate lets the test prove there was no early POST.
+const fixture = `
+const fs = require("node:fs"), http = require("node:http");
+const tela = require("node:path").basename(process.argv[1]) === "serve", name = tela ? "tela" : "comfyui";
+const args = process.argv.slice(2), opt = key => args[args.indexOf(key)+1];
+const port = Number(tela ? opt("--listen").split(":").at(-1) : opt("--port"));
+fs.appendFileSync(name+".pids", process.pid+"\\n");
+let serial = 0;
+const srv=http.createServer((req,res) => {
+ const ready=fs.existsSync(name+".ready"), json=(x,status=200)=>{res.writeHead(status,{"content-type":"application/json"});res.end(JSON.stringify(x));};
+ if(req.url==="/health" && tela) return json({ok:true,ready});
+ if(req.url==="/system_stats" && !tela) return ready ? json({system:{},devices:[]}) : json({},503);
+ if(req.method==="POST" && req.url===(tela?"/v1/videos":"/prompt")){
+   const parts=[];req.on("data",p=>parts.push(p));req.on("end",()=>{ fs.appendFileSync(name+".posts",JSON.stringify({ready,body:JSON.parse(Buffer.concat(parts))})+"\\n"); json(tela?{id:"v"+(++serial)}:{prompt_id:"p"+(++serial)}); }); return;
+ }
+ if(tela && /^\\/v1\\/videos\\/v\\d+$/.test(req.url)) return json({status:"completed"});
+ if(tela && req.url.endsWith("/content")) {res.writeHead(200,{"content-type":"video/mp4"});return res.end("fake");}
+ if(req.url.startsWith("/history/")) return json({[req.url.slice(9)]:{outputs:{"1":{images:[{filename:"a.png",type:"output",subfolder:""}]}},status:{status_str:"success",completed:true}}});
+ if(req.url.startsWith("/view")) {res.writeHead(200,{"content-type":"image/png"});return res.end(Buffer.from("89504e470d0a1a0a","hex"));}
+ return json({});
+});
+srv.listen(port,"127.0.0.1");setTimeout(()=>process.exit(0),30000).unref();
+`;
+
+async function setup(t: import("node:test").TestContext, startupMs = 7000, enabled = true) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "on-demand-"));
+    const comfy = await address(), tela = await address();
+    const telaExe = path.join(root, process.platform === "win32" ? "tela.exe" : "tela");
+    if (process.platform === "win32") await fs.copyFile(process.execPath, telaExe);
+    else await fs.symlink(process.execPath, telaExe);
+    for (const file of ["main.py","serve"]) await fs.writeFile(path.join(root, file), fixture);
+    const env = { COMFYUI2API_LAUNCH_ON_DEMAND: enabled ? "1" : "0", COMFYUI2API_LAUNCH_TIMEOUT_MS: String(startupMs),
+        COMFYUI2API_LAUNCH_COMFYUI_EXE: process.execPath, COMFYUI2API_LAUNCH_COMFYUI_ROOT: root, COMFYUI2API_LAUNCH_TELA_EXE: telaExe };
+    const before = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+    Object.assign(process.env, env);
+    const engine = createEngine({ dirs: {dataDir:root}, comfyUrl:comfy, tela:{url:tela+"/v1"} });
+    const server = createEngineServer(engine,{token:"test",syncTimeoutMs:10_000}); const base=await listen(server);
+    const oldSocket = globalThis.WebSocket;
+    Object.assign(globalThis,{WebSocket:undefined});
+    const read = async (f:string) => (await fs.readFile(path.join(root,f),"utf8").catch(()=>"")).trim().split("\n").filter(Boolean);
+    t.after(async () => {
+        for(const name of ["comfyui","tela"]) for(const pid of await read(name+".pids")) { try {process.kill(Number(pid));} catch {} }
+        await close(server); engine.close(); Object.assign(globalThis,{WebSocket:oldSocket});
+        for(const [k,v] of Object.entries(before)) {if(v===undefined) delete process.env[k]; else process.env[k]=v;}
+        await fs.rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:50});
+    });
+    await fs.mkdir(path.join(root,"workflows"),{recursive:true});
+    await fs.writeFile(path.join(root,"workflows","pipe.json"),JSON.stringify({"1":{class_type:"SaveImage",inputs:{filename_prefix:"out"}}}));
+    const call = (route:string, body?:unknown, header=true, extra:Record<string,string>={}) => fetch(base+route,{
+        method:body===undefined?"GET":"POST",headers:{"content-type":"application/json",...(header?{authorization:"Bearer test"}:{}),...extra},
+        ...(body!==undefined?{body:JSON.stringify(body)}:{})});
+    return {engine,root,comfy,tela,read,call,ready:(driver:string)=>fs.writeFile(path.join(root,driver+".ready"),"")};
+}
+
+test("production Comfy and Tela requests single-flight startup, wait for readiness and dispatch once per original", async t => {
+    const {engine,read,call,ready}=await setup(t);
+    const image={model:"pipe.json",prompt:"image"}, video={model:"tela-h3",prompt:"video"};
+    for(const route of ["/health","/v1/models","/v1/models/pipe.json","/api/local-engines"]) assert.equal((await call(route)).status,200);
+    for(const [route,params] of [["/v1/images/generations",image],["/v1/videos",video],["/v1/audio/speech",image]] as const) {
+        assert.equal((await call(route,{...params,dry_run:"true"})).status,200);
+        assert.equal((await call(route+"?token=test",params,false)).status,403);
+        assert.equal((await call(route,params,false)).status,401);
+    }
+    assert.equal((await call("/api/workflows/pipe.json/run",{dry_run:true})).status,400);
+    assert.equal((await call("/v1/videos",{model:"missing",prompt:"x"})).status,404);
+    for(const driver of ["comfyui","tela"]) assert.deepEqual(await read(driver+".pids"),[]);
+    const imgs=[call("/v1/images/generations",image,true,{"idempotency-key":"image-a"}),call("/v1/images/generations",image,true,{"idempotency-key":"image-a"}),
+        call("/v1/images/generations",{...image,prompt:"second"},true,{"idempotency-key":"image-b"})];
+    await until(async()=>(await read("comfyui.pids")).length===1);
+    assert.deepEqual(await read("tela.pids"),[]);
+    const vids=[call("/v1/videos",video),call("/v1/videos",{...video,prompt:"second video"})];
+    await until(async()=>(await read("tela.pids")).length===1);
+    for(const driver of ["comfyui","tela"]) assert.deepEqual(await read(driver+".posts"),[]);
+    assert.equal(engine.tasks.list().length,0);
+    await Promise.all([ready("comfyui"),ready("tela")]);
+    for(const r of await Promise.all([...imgs,...vids])) assert.equal(r.status,200,await r.text());
+    await until(async()=>engine.tasks.list().length===4&&engine.tasks.list().every(x=>x.status==="succeeded"));
+    for(const driver of ["comfyui","tela"]){const posts=(await read(driver+".posts")).map(x=>JSON.parse(x));
+        assert.equal(posts.length,2); assert(posts.every(p=>p.ready)); assert.equal((await read(driver+".pids")).length,1);}
+    // An already-running engine needs no launcher and no second spawn.
+    delete process.env.COMFYUI2API_LAUNCH_TELA_EXE;
+    const another=await call("/v1/videos",{...video,prompt:"already ready"});
+    assert.equal(another.status,200,await another.text());
+    await until(async()=>engine.tasks.list().every(x=>x.status==="succeeded"));
+    assert.equal((await read("tela.posts")).length,3);
+    assert.equal((await read("tela.pids")).length,1);
+    assert.deepEqual((await read("tela.posts")).map(p=>JSON.parse(p).body.prompt).sort(),["already ready","second video","video"]);
+});
+
+test("timeout never creates or submits a generation, reuses the pending child when retried",async t=>{
+    const {engine,read,call,ready}=await setup(t,500);
+    const payload={model:"tela-h3",prompt:"after timeout"};
+    const timed=await call("/v1/videos",payload); assert.equal(timed.status,504);assert.equal((await timed.json()).error.code,"local_engine_start_timeout");
+    assert.equal(engine.tasks.list().length,0); assert.deepEqual(await read("tela.posts"),[]);
+    await ready("tela"); await delay(250); // Expired requests are not queued for replay.
+    assert.deepEqual(await read("tela.posts"),[]);
+    assert.equal((await call("/v1/videos",payload)).status,200);
+    await until(async()=>engine.tasks.list().length===1&&engine.tasks.list()[0].status==="succeeded");
+    assert.equal((await read("tela.posts")).length,1);assert.equal((await read("tela.pids")).length,1);
+});
+
+test("exact endpoint, remote/cloud exclusion, port ownership and missing launch configuration",async t=>{
+    const {engine,read,call,comfy,tela}=await setup(t);
+    const controller=localEngineApi(engine,{});
+    // An explicitly remote route is never contacted by the local launcher.
+    await controller.ensureReady("comfyui","https://remote.invalid",true);
+    await assert.rejects(controller.ensureReady("comfyui",tela,true),/地址已变更/);
+    delete process.env.COMFYUI2API_LAUNCH_TELA_EXE;
+    const missing=await call("/v1/videos",{model:"tela-h3",prompt:"test"});assert.equal(missing.status,409);
+    assert.equal((await missing.json()).error.code,"local_engine_not_configured");
+    await assert.rejects(engine.executor.runBackground({}, {fields:[],runTarget:"cloud"} as never, {}, "cloud-test",
+        async()=>{ throw Error("local launch reached"); }),/RunningHub|cloud/);
+    const wrong=http.createServer((_req,res)=>res.end("{}")); t.after(()=>close(wrong));
+    const occupied=await listen(wrong);engine.bridge.setUrl(occupied);
+    const conflict=await call("/v1/videos",{model:"pipe.json",prompt:"test"});assert.equal(conflict.status,409);
+    assert.match((await conflict.json()).error.message,/端口已被占用/);
+    engine.bridge.setUrl(comfy);
+    const running=call("/v1/videos",{model:"pipe.json",prompt:"old target"});
+    await until(async()=>(await read("comfyui.pids")).length===1);
+    engine.bridge.setUrl(occupied);
+    const stale=await running;assert.equal(stale.status,409);assert.equal((await stale.json()).error.code,"local_engine_target_changed");
+    assert.equal(engine.tasks.list().length,0);assert.deepEqual(await read("comfyui.posts"),[]);assert.deepEqual(await read("tela.pids"),[]);
+});
+
+test("service opt-in off: real submission retains the ordinary downstream failure without spawning",async t=>{
+    const {engine,read,call}=await setup(t,500,false);
+    assert.equal((await call("/v1/videos",{model:"tela-h3",prompt:"no auto start"})).status,200);
+    await until(async()=>engine.tasks.list()[0]?.status==="failed");assert.deepEqual(await read("tela.pids"),[]);
+});
+
+
+test("an externally started Tela reports loading before ready; do not require or invoke a launcher",async t=>{
+    const {engine,read}=await setup(t);
+    let ready=false, probes=0;
+    const external=http.createServer((req,res)=>{
+        assert.equal(req.url,"/health"); probes++;
+        res.end(JSON.stringify({ok:true,ready}));
+    });
+    const base=await listen(external); t.after(()=>close(external));
+    const options={url:base+"/v1"};
+    const {TelaH3}=await import("../runtime/tela-h3.js");
+    engine.tela=new TelaH3(options,engine.tasks,engine.media,()=>{});
+    options.url="http://127.0.0.1:1"; // Caller mutates the original options after construction.
+    const manager=localEngineApi(engine,{COMFYUI2API_LAUNCH_TIMEOUT_MS:"4000"});
+    const wait=manager.ensureReady("tela",engine.tela.serviceUrl(),true);
+    await until(async()=>probes>0); ready=true; await wait;
+    assert.deepEqual(await read("tela.pids"),[]);assert.ok(probes>=2);
+});

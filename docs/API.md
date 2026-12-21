@@ -335,3 +335,12 @@ POST /v1/images/generations
 控制台的侧栏「输出图库」展示通过 comfyui2api 已归档的图片和视频，包括 ComfyUI 与 Tela 的产物。可按类型筛选、预览和下载；桌面端将指针移到视频卡片上可静音预播。图库不扫描其他程序的输出目录，也不展示参考图等输入素材。
 
 `GET /api/output-gallery?kind=all&limit=24` 按归档时间倒序返回 `{data,next}`。类型支持 `all`、`image`、`video`，每页最多 50 个产物；把返回的 `next` 原样作为下一页的 `after` 参数。
+
+
+### 真实生成请求按需启动本机引擎
+
+先按上面的“本机引擎”说明配置服务端 Bearer 令牌、可信可执行文件（ComfyUI 还需根目录），在启动 comfyui2api 的同一进程设置 `COMFYUI2API_LAUNCH_ON_DEMAND=1` 并重启。默认关闭；只配置手动启动入口不会开启按需启动。
+
+图片（生成/编辑）、视频（包括 pinned）、语音及控制台工作流“运行”在选定本机 ComfyUI 后，先检查该地址的 `/system_stats`。Tela 视频/预设只检查自己的 `/health`；`ready:false` 会等待，不重启。已在线的服务直接复用，其他回环进程占用端口会报错。只有有效的 `Authorization: Bearer` 请求头能触发启动，查询参数令牌不能启动本机进程。使用“实例”页已保存的启动设置，不接收请求里的路径、命令或启动参数。两种引擎互不代启；RunningHub、远程引擎、已接受任务的查询/重连、模型列表、健康检查和 `/v1` 的参数试跑不会启动本机进程。
+
+等待发生在创建本次生成任务并发送给上游**之前**，并发请求共享同一次预热，保留各自的生成任务。代理和客户端的 HTTP 超时应涵盖预热时间。默认等待 120 秒；可设 `COMFYUI2API_LAUNCH_TIMEOUT_MS` 为 100–600000 的整数毫秒。超时返回 HTTP 504（`local_engine_start_timeout`），本次生成尚未提交；仍在启动的子进程不会被杀掉，后续请求不会重复启动。查看数据目录 `engine-logs/comfyui.log` 或 `engine-logs/tela.log` 后重试。启动失败不会在后台重放原请求；正常提交后的重试/恢复仍遵循各接口原有的幂等契约。

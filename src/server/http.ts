@@ -20,7 +20,7 @@ import { absoluteMediaUrl, fieldValuesFor, fieldValuesForDetailed, standardAlias
 import { roleCoverage } from "../workflows/standard-fields.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
-import { localEngineApi } from "./local-engines.js";
+import { localEngineApi, LaunchError } from "./local-engines.js";
 import { handleControlApi } from "./control-api.js";
 import { videoPoster } from "./media-poster.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
@@ -674,11 +674,12 @@ async function runAndWait(
     detail: WorkflowDetail,
     values: Record<string, unknown>,
     timeoutMs: number,
+    prepareComfy?: () => Promise<string>,
     clientTaskId?: string,
 ) {
     const clientId = `comfyui2api-${crypto.randomUUID()}`;
     // clientTaskId 由幂等键给出时，执行器会先查同 id 的任务：已存在就接回它，不再新建。
-    const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config, values, clientId, undefined, detail.name, clientTaskId);
+    const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config, values, clientId, prepareComfy, detail.name, clientTaskId);
     return waitForImageOrAudioTask(engine, taskId, timeoutMs);
 }
 
@@ -697,6 +698,7 @@ async function waitForImageOrAudioTask(engine: Engine, taskId: string, timeoutMs
 
 export function createEngineServer(engine: Engine, options: EngineServerOptions = {}) {
     const localEngines = localEngineApi(engine);
+    const onDemand = process.env.COMFYUI2API_LAUNCH_ON_DEMAND === "1";
     const batches = imageBatches(engine.db);
     const plans = imagePlans(engine.db);
     const joinImages = singleFlight<{ tasks: RuntimeTask[]; model: string; fields: Record<string, unknown> }>();
@@ -787,7 +789,14 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const result = await localEngines(method, path, readJsonBody);
             return send(res, result.status, result.body);
         }
-        const apiResult = await handleControlApi(engine, method, path, url, readJsonBody);
+        const auth = String(req.headers.authorization ?? "");
+        const bearer = !!options.token && /^bearer /i.test(auth) && auth.slice(7).trim() === options.token;
+        const prepareComfy = onDemand ? async () => {
+            const target = engine.bridge.getUrl();
+            await localEngines.ensureReady("comfyui", target, bearer);
+            return target;
+        } : undefined;
+        const apiResult = await handleControlApi(engine, method, path, url, readJsonBody, prepareComfy);
         if (apiResult) {
             if ("body" in apiResult) return send(res, apiResult.status, apiResult.body);
             res.writeHead(apiResult.status, {
@@ -930,7 +939,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 return { detail, mapped, prefetch, values, fields: { ...paramReportFields(mapped.report, mapped.values), ...llmReportOf(prefetch.report) } };
             };
             // dry_run：只回映射结果不跑图。调自定义参数时先这么验，别拿显卡试错。
-            if (json.dry_run === true) {
+            if (json.dry_run === true || json.dry_run === "true") {
                 const { detail, mapped, prefetch, values } = await prepare();
                 return send(res, 200, {
                     object: "params_preview",
@@ -1013,7 +1022,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                             throw new HttpError(409, "无法从本次请求还原原批次的工作流参数，请先核对已完成的轮次", { code: "image_plan_changed", task_id: batch.ids[0] });
                         execution = { detail, values };
                     }
-                    return runAndWait(engine, execution.detail, execution.values, syncTimeoutMs, id);
+                    return runAndWait(engine, execution.detail, execution.values, syncTimeoutMs, prepareComfy, id);
                 };
                 const tasks: RuntimeTask[] = [];
                 let produced = 0;
@@ -1083,6 +1092,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     } });
                 }
                 if (isMocked(engine)) throw new HttpError(409, "调试模式不提交真实 Tela 任务", { code: "mock_mode_enabled" });
+                if (onDemand) await localEngines.ensureReady("tela", engine.tela.serviceUrl(), bearer);
                 const task = engine.tela.run(input, model, preset?.checkpoint);
                 return send(res, 200, { id: task.id, object: "video", status: "queued", model,
                     seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });
@@ -1109,7 +1119,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
             const defaults = mergeModelParams(resolved.params, mapped.values);
             const prefetch = pinned ? { values: defaults, report: null } : await applyLlmPrefetch(engine, detail, defaults, json);
-            if (json.dry_run === true) {
+            if (json.dry_run === true || json.dry_run === "true") {
                 // 视频/音频模型也要能看到选路结果：否则「到底路由到文戏还是武戏」只能靠真跑一次才知道。
                 const values: Record<string, unknown> = { ...prefetch.values };
                 if (resolved.omni) values.__route = { requestedModel: String(json.model ?? ""), omni: resolved.omni };
@@ -1148,7 +1158,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 };
             }
             const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
-                prefetch.values, clientId, undefined, detail.name);
+                prefetch.values, clientId, prepareComfy, detail.name);
             return send(res, 202, {
                 id: taskId, object: "video", status: "queued", model: detail.name,
                 ...(revision ? { workflow_revision: revision } : {}),
@@ -1351,7 +1361,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const detail = resolved.detail;
             const mapped = fieldValuesForDetailed(detail.config, json, uploads);
             const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
-            if (json.dry_run === true) {
+            if (json.dry_run === true || json.dry_run === "true") {
                 // 视频/音频模型也要能看到选路结果：否则「到底路由到文戏还是武戏」只能靠真跑一次才知道。
                 const values: Record<string, unknown> = { ...prefetch.values };
                 if (resolved.omni) values.__route = { requestedModel: String(json.model ?? ""), omni: resolved.omni };
@@ -1383,7 +1393,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     omni: resolved.omni,
                 };
             }
-            const task = await runAndWait(engine, detail, prefetch.values, syncTimeoutMs);
+            const task = await runAndWait(engine, detail, prefetch.values, syncTimeoutMs, prepareComfy);
             const first = mediaOf(task, baseUrlOf(req))[0];
             if (!first?.url) throw new HttpError(502, "执行完成但没有音频产物");
             const storageKey = String(first.storage_key ?? "");
@@ -1480,7 +1490,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
     const server = http.createServer((req, res) => {
         route(req, res).catch((error) => {
-            const status = error instanceof HttpError ? error.status : 500;
+            const status = error instanceof HttpError || error instanceof LaunchError ? error.status : 500;
             // 传输层原因（ECONNRESET / ECONNREFUSED / 头超时）藏在 error.cause 里，
             // 只回 error.message 会得到一句无从下手的「fetch failed」。
             const cause = (error as { cause?: { code?: unknown; message?: unknown } }).cause;
@@ -1490,7 +1500,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     message: error instanceof Error ? error.message : String(error),
                     type: error instanceof HttpError ? "invalid_request_error" : "server_error",
                     ...(causeText ? { cause: causeText } : {}),
-                    ...(error instanceof HttpError ? error.extra : {}),
+                    ...(error instanceof HttpError ? error.extra : error instanceof LaunchError ? { code: error.code } : {}),
                 },
             };
             if (!res.headersSent) send(res, status, payload);

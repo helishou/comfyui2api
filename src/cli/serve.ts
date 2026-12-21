@@ -13,6 +13,7 @@ const USAGE = `用法：
   --data-dir <path>     数据目录（默认 ~/.comfyui2api，环境变量 COMFYUI2API_DATA_DIR）
   --media-dir <path>    媒体目录（默认 <data-dir>/runtime-media）
   --token <value>       Bearer 鉴权令牌（环境变量 COMFYUI2API_TOKEN）
+  COMFYUI2API_LAUNCH_ON_DEMAND=1   真实生成请求按需启动已配置本机引擎（默认关闭）
   COMFYUI2API_TELA_URL   可选 Tela 服务地址（启用 tela-h3 模型）
   --sync-timeout <sec>  同步接口等待上限（默认 600）`;
 
