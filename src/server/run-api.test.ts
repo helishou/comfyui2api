@@ -129,3 +129,40 @@ test("legacy DB backfills once; mixed media shapes, invalid JSON and changing li
     db.close(); db=openEngineDatabase(file); assert.equal(listRuns(db,{},10,0).total,2);
     db.prepare("DELETE FROM generation_logs WHERE id='s'").run(); assert.equal(listRuns(db,{},10,0).total,1);
 });
+
+test("legacy logs read live/tombstone state and share run summary without rewriting snapshots", async t => {
+    const {engine:e,log,json,call}=await boot(t);
+    e.tasks.create("same-run","workflow",{},{});
+    e.tasks.update("same-run",{status:"running"});
+    const first=log({runtimeTaskId:"same-run",workflow:"shared",status:"success"});
+    log({runtimeTaskId:"same-run",workflow:"shared",status:"running"});
+    const archived=log({runtimeTaskId:"gone",workflow:"shared",status:"running"});
+    e.db.prepare("INSERT INTO task_tombstones VALUES (?,?,?)").run("gone","failed","2025-02-01");
+    assert.equal((await json("/api/logs?status=success")).total,0);
+    assert.equal((await json("/api/logs?status=running&limit=1")).total,2);
+    assert.equal((await json("/api/logs?status=failed")).data[0].id,archived.id);
+    const clear=(ids:string[])=>call("/api/logs",{method:"DELETE",body:JSON.stringify({ids})});
+    assert.equal((await clear([first.id,archived.id])).status,409);
+    assert.equal((await json("/api/logs")).total,3);
+    e.tasks.update("same-run",{status:"succeeded"});
+    assert.equal((await json("/api/logs?status=success")).total,2);
+    assert.equal((await json("/api/runs?status=succeeded")).total,1);
+    const row=(await json("/api/logs/summary")).data[0];
+    assert.equal(row.total,2); assert.equal(row.succeeded,1); assert.equal(row.failed,1);
+    const before=await json("/api/runs/task:same-run");
+    assert.equal(before.logs.find((item:any)=>item.id!==first.id).status,"running");
+    const removed=await clear([first.id]);
+    assert.equal(removed.status,200); assert.deepEqual(await removed.json(),{removed:1});
+    const after=await json("/api/runs/task:same-run");
+    assert.equal(after.logCount,1); assert.equal(after.status,"succeeded");
+});
+
+test("legacy snapshot status agrees with the newest snapshot if the runtime task and tombstone are absent", async t => {
+    const {engine:e,log,json}=await boot(t);
+    const earlier=log({runtimeTaskId:"orphaned",status:"running"});
+    e.db.prepare("UPDATE generation_logs SET created_at='2000-01-01' WHERE id=?").run(earlier.id);
+    log({runtimeTaskId:"orphaned",status:"success"});
+    assert.equal((await json("/api/runs/task:orphaned")).status,"succeeded");
+    assert.equal((await json("/api/logs?status=running")).total,0);
+    assert.equal((await json("/api/logs?status=success&sort=status")).total,2);
+});

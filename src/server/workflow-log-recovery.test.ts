@@ -62,8 +62,16 @@ test("restart reconciles existing workflow logs from terminal receipts without n
                 assert.equal(row.params.example, 42);
             }
             assert.equal(rows.get(historical.id).finishedAt, undefined);
-            assert.equal(rows.get(canvas.id).status, "running");
-            for (const source of [active, noTask, otherProvider]) assert.equal(rows.get(source.id).status, "running");
+            // Old HTTP clients now see the execution state, but restart repair
+            // still must not rewrite snapshots from another platform or provider.
+            for (const source of [canvas, otherProvider]) {
+                assert.equal(rows.get(source.id).status, "success");
+                assert.equal(rows.get(source.id).finishedAt, undefined);
+                const original = engine.persistence.listGenerationLogs().find(row => row.id === source.id);
+                assert.equal(original?.status, "running");
+                assert.equal(original?.finishedAt, undefined);
+            }
+            for (const source of [active, noTask]) assert.equal(rows.get(source.id).status, "running");
             assert.equal(rows.get(failed.id).status, "failed");
             assert.equal(rows.get(failed.id).error, "original provider error");
             assert.equal(rows.get(cancelled.id).status, "cancelled");

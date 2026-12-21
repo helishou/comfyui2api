@@ -1,4 +1,5 @@
 import { handleRunApi } from "./run-api.js";
+import { deleteRunSnapshots, listRunSnapshots, summarizeRunSnapshots } from "../storage/runs.js";
 import { handleOutputGallery } from "./output-gallery.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -487,12 +488,10 @@ async function handleLogs(engine: Engine, method: string, path: string, url: URL
             q: get("q"),
             sort,
             order: orderRaw === "asc" ? ("asc" as const) : orderRaw === "desc" ? ("desc" as const) : undefined,
-            limit: Number.isFinite(limit) ? limit : 50,
-            offset: Number.isFinite(offset) ? offset : 0,
+            limit: Number.isSafeInteger(limit) ? Math.max(1, Math.min(1000, limit)) : 50,
+            offset: Number.isSafeInteger(offset) ? Math.max(0, offset) : 0,
         };
-        const data = engine.persistence.listGenerationLogs(filter);
-        // total 让前端能做真正的分页，而不是只拉 100 条。
-        const total = engine.persistence.countGenerationLogs({ ...filter, limit: undefined, offset: undefined });
+        const {data, total} = listRunSnapshots(engine.db, filter, filter.limit, filter.offset);
         // 每条日志附带按标准角色归一化后的关键参数（尺寸/时长/步数/种子…），
         // 复用统计层的能力：历史日志的 params.fields 只有字段 id→值，也能现算出来。
         // 按 workflow 缓存字段解析，避免逐条重复 JSON.parse。
@@ -509,33 +508,17 @@ async function handleLogs(engine: Engine, method: string, path: string, url: URL
         return { status: 200, body: { object: "list", data: enriched, total, limit: filter.limit, offset: filter.offset } };
     }
     if (path === "/api/logs/summary" && method === "GET") {
-        // 运行历史按工作流聚合：一次生成留一条日志，和工作流页的"历史"同源。
-        const limit = Number(url.searchParams.get("limit") ?? 500);
-        const logs = engine.persistence.listGenerationLogs({ limit: Number.isFinite(limit) ? limit : 500 });
-        const groups = new Map<string, { workflow: string; total: number; succeeded: number; failed: number; running: number; lastAt: string; lastStatus: string }>();
-        const platforms = new Set<string>();
-        for (const log of logs) {
-            if (log.platform) platforms.add(log.platform);
-            const workflow = log.workflow || log.model || "(未命名)";
-            const group = groups.get(workflow) ?? { workflow, total: 0, succeeded: 0, failed: 0, running: 0, lastAt: log.createdAt, lastStatus: log.status };
-            group.total += 1;
-            if (log.status === "success") group.succeeded += 1;
-            else if (log.status === "failed") group.failed += 1;
-            else if (log.status === "running" || log.status === "queued") group.running += 1;
-            if (log.createdAt > group.lastAt) {
-                group.lastAt = log.createdAt;
-                group.lastStatus = log.status;
-            }
-            groups.set(workflow, group);
-        }
-        return { status: 200, body: { data: [...groups.values()].sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1)), platforms: [...platforms].sort() } };
+        return { status: 200, body: summarizeRunSnapshots(engine.db) };
     }
 
     if (path === "/api/logs" && method === "DELETE") {
         const payload = await body();
         const ids = Array.isArray(payload.ids) ? payload.ids.map(String) : payload.id ? [String(payload.id)] : [];
         if (!ids.length) return err(400, "缺少要删除的日志 id");
-        return { status: 200, body: { removed: engine.persistence.deleteGenerationLogs(ids) } };
+        if (ids.length > 1000) return err(400, "每次最多删除 1000 条历史日志");
+        const removed = deleteRunSnapshots(engine.db, ids);
+        if (removed === "active") return err(409, "仍在运行或待确认的记录不可清理，本次未删除任何日志");
+        return { status: 200, body: { removed } };
     }
     if (path === "/api/logs/input-image" && method === "GET") {
         // 输入参考图的轻量复用：日志只存了上传时落盘的文件名，这里按文件名去

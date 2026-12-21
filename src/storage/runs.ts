@@ -1,6 +1,7 @@
 import type { EngineDatabase } from "./database.js";
 import { parseJson } from "./database.js";
 import { toLog, type LogRow } from "./persistence.js";
+import type { GenerationLogFilter, GenerationLog } from "../contracts.js";
 
 export type RunFilter = { status?: string; model?: string; platform?: string; q?: string; from?: string; to?: string; sort?: string; order?: string };
 export type RunRow = {
@@ -12,6 +13,10 @@ export type RunRow = {
 
 const active = (status: string) => status === "queued" || status === "running";
 const terminal = (status: string) => ["succeeded", "cancelled", "failed"].includes(status);
+const statusFrom = (snapshot: string) => `coalesce(t.status, CASE WHEN tomb.terminal_status IN ('succeeded','failed','cancelled') THEN tomb.terminal_status END,
+    CASE ${snapshot} WHEN 'success' THEN 'succeeded' ELSE ${snapshot} END)`;
+const runStatus = statusFrom('l.status');
+const oldStatus = (value: string): GenerationLog["status"] => (value === "succeeded" ? "success" : value) as GenerationLog["status"];
 
 // Runtime state always wins, even when a workflow crashes before updating its log. Only the latest
 // exact-ID snapshot supplies display metadata. Other snapshots remain reachable from the same run.
@@ -24,7 +29,7 @@ function runs(keyClause = "") {
         SELECT o.run_id AS id, t.id AS taskId,
             CASE WHEN substr(o.run_id,1,5)='task:' THEN substr(o.run_id,6) END AS runtimeTaskId,
             l.id AS logId, o.log_count AS logCount, t.kind,
-            coalesce(t.status, CASE WHEN tomb.terminal_status IN ('succeeded','failed','cancelled') THEN tomb.terminal_status END, CASE l.status WHEN 'success' THEN 'succeeded' ELSE l.status END) AS status,
+            ${runStatus} AS status,
             t.progress, coalesce(nullif(l.model,''),nullif(t.model,''),h.model_hint) AS model,
             coalesce(nullif(l.workflow,''),h.workflow_hint) AS workflow,
             coalesce(nullif(l.platform,''),nullif(t.executor,''),t.kind) AS platform,
@@ -189,4 +194,59 @@ export function deleteRunLogs(db: EngineDatabase, ids: string[]): number | "acti
         db.exec("COMMIT");
         return removed;
     } catch (e) { db.exec("ROLLBACK"); throw e; }
+}
+
+// The legacy endpoint keeps snapshot IDs and payloads for existing clients. The
+// execution status comes from the same task/tombstone precedence as /api/runs.
+const snapshotJoin = `FROM generation_logs l JOIN run_sources x ON x.source='log' AND x.owner=l.id
+    LEFT JOIN tasks t ON x.run_id='task:' || t.id AND t.id=substr(x.run_id,6)
+    LEFT JOIN task_tombstones tomb ON t.id IS NULL AND substr(x.run_id,1,5)='task:' AND tomb.task_id=substr(x.run_id,6)
+    LEFT JOIN generation_logs last ON t.id IS NULL AND tomb.task_id IS NULL AND last.id=(
+        SELECT i.owner FROM run_sources i WHERE i.run_id=x.run_id AND i.source='log'
+        ORDER BY i.created_at DESC,i.owner DESC LIMIT 1)`;
+const snapshotStatus = statusFrom("coalesce(last.status,l.status)");
+export function listRunSnapshots(db: EngineDatabase, filter: GenerationLogFilter, limit: number, offset: number) {
+    const clauses: string[] = [], args: string[] = [];
+    const add = (sql: string, ...params: string[]) => { clauses.push(sql); args.push(...params); };
+    if (filter.status === ("active" as string)) add(`(${snapshotStatus}) IN ('running','queued')`);
+    else if (filter.status) add(`(${snapshotStatus}) = ?`, filter.status === "success" ? "succeeded" : filter.status);
+    if (filter.platform) add("l.platform = ?", filter.platform);
+    if (filter.model) add("l.model = ?", filter.model);
+    if (filter.from) add("l.created_at >= ?", filter.from);
+    if (filter.to) add("l.created_at <= ?", filter.to);
+    if (filter.q) {
+        const like = '%' + filter.q + '%';
+        add("(l.prompt LIKE ? OR l.workflow LIKE ? OR l.model LIKE ? OR l.error LIKE ?)", like, like, like, like);
+    }
+    const where = clauses.length ? "WHERE " + clauses.join(" AND ") : "";
+    const sortable = new Map<string,string>([["createdAt","l.created_at"],["durationMs","nullif(l.duration_ms,0)"],
+        ["status","effective_status"],["model","nullif(l.model,'')"],["platform","nullif(l.platform,'')"],["workflow","nullif(l.workflow,'')"]]);
+    const column = sortable.get(filter.sort ?? "") ?? "l.created_at";
+    const order = filter.sort && filter.order === "asc" ? "ASC" : "DESC";
+    const total = Number(db.prepare(`SELECT count(*) AS total ${snapshotJoin} ${where}`).get(...args)?.total ?? 0);
+    const rows = db.prepare(`SELECT l.*, ${snapshotStatus} AS effective_status ${snapshotJoin} ${where}
+        ORDER BY (${column} IS NULL), ${column} ${order}, l.created_at DESC, l.id ASC LIMIT ? OFFSET ?`)
+        .all(...args,limit,offset) as (LogRow & {effective_status: string})[];
+    return { data: rows.map(row => toLog({...row,status:oldStatus(row.effective_status)})), total };
+}
+
+export function deleteRunSnapshots(db: EngineDatabase, ids: string[]): number | "active" {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+        const keys = JSON.stringify([...new Set(ids)]);
+        const states = db.prepare(`SELECT ${snapshotStatus} AS status ${snapshotJoin}
+            WHERE l.id IN (SELECT value FROM json_each(?))`).all(keys);
+        if (states.some(row => !terminal(String(row.status)))) {
+            db.exec("ROLLBACK");
+            return "active";
+        }
+        const result = db.prepare("DELETE FROM generation_logs WHERE id IN (SELECT value FROM json_each(?))").run(keys);
+        db.exec("COMMIT");
+        return Number(result.changes);
+    } catch (e) { db.exec("ROLLBACK"); throw e; }
+}
+
+export function summarizeRunSnapshots(db: EngineDatabase) {
+    const result = summarizeRuns(db, {});
+    return { ...result, data: result.data.map(row => ({...row, lastStatus: oldStatus(String(row.lastStatus))})) };
 }
