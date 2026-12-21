@@ -234,3 +234,87 @@ test("concurrent cancel aliases share one DELETE; observer 404 waits for the pen
     assert.ok(done.every(row => row.status === "cancelled"));
     assert.equal(api.engine.tasks.get(api.id)?.status, "cancelled");
 });
+
+test("Tela previews are opt-in, use the original task receipt and end with the task", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tela-preview-"));
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7koAAAAASUVORK5CYII=", "base64");
+    let state = "queued", frame = "missing";
+    const posts: unknown[] = [], previews: string[] = [];
+    const upstream = http.createServer(async (req, res) => {
+        const json = (body: unknown) => res.writeHead(200, {"content-type": "application/json"}).end(JSON.stringify(body));
+        if (req.method === "POST") {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            posts.push(JSON.parse(Buffer.concat(chunks).toString()));
+            return json({id: "video-" + posts.length});
+        }
+        if (req.url?.endsWith("/preview")) {
+            previews.push(req.url);
+            if (frame === "missing") return res.writeHead(404).end();
+            assert.equal(req.headers.authorization, "Bearer server-key");
+            return res.writeHead(200, {"content-type": "image/png", "x-tela-preview-step": "4",
+                "x-tela-preview-steps": "12", "x-tela-preview-seq": "3",
+                ...(frame === "large" ? {"content-length": String(9 * 1024 * 1024)} : {})})
+                .end(frame === "valid" ? png : Buffer.from("not PNG"));
+        }
+        if (req.url?.endsWith("/content")) return res.writeHead(200, {"content-type": "video/mp4"}).end(sample);
+        return json({status: state});
+    });
+    const upstreamUrl = await listen(upstream);
+    const engine = createEngine({dirs: {dataDir: dir, mediaDir: path.join(dir, "media")}, tela: {url: upstreamUrl, key: "server-key"}});
+    const server = createEngineServer(engine, {token: "client"});
+    const base = await listen(server);
+    const get = (route: string) => fetch(base + route, {headers: {authorization: "Bearer client"}});
+    const post = (fields: Record<string, unknown>) => fetch(base + "/v1/videos", {method: "POST",
+        headers: {authorization: "Bearer client", "content-type": "application/json"},
+        body: JSON.stringify({model: "tela-h3", prompt: "Preview", ...fields})});
+    try {
+        const dry = await (await post({preview: true, dry_run: true})).json() as any;
+        assert.equal(dry.values.preview, true);
+        const multipart = new FormData();
+        for (const [key, value] of Object.entries({model: "tela-h3", prompt: "Preview", preview: "on", dry_run: "true"})) multipart.set(key, value);
+        const trial = await fetch(base + "/v1/videos", {method: "POST", headers: {authorization: "Bearer client"}, body: multipart});
+        assert.equal(trial.status, 200);
+        assert.equal((await trial.json() as any).values.preview, true);
+        assert.equal((await post({preview: "nonsense"})).status, 400);
+        assert.equal(posts.length, 0);
+        const {id} = await (await post({preview: true})).json() as any;
+        await eventually(() => engine.tasks.events(id).some(e => e.type === "submitted"));
+        const {id: other} = await (await post({preview: false})).json() as any;
+        await eventually(() => engine.tasks.events(other).some(e => e.type === "submitted"));
+        assert.deepEqual(posts.map(p => (p as any).preview), [true, false]);
+        const detail = await (await get("/v1/videos/" + id)).json() as any;
+        assert.equal(detail.preview_url, base + "/v1/videos/" + id + "/preview");
+        assert.equal(detail.preview.source, "tela");
+        assert.equal(JSON.stringify(detail).includes("base64"), false);
+        const preview = () => get("/v1/videos/" + id + "/preview?upstream_id=video-2");
+        const pending = await preview();
+        assert.equal(pending.status, 404);
+        assert.equal(pending.headers.get("cache-control"), "no-store");
+        assert.equal((await get("/v1/videos/" + other + "/preview")).status, 404);
+        state = "in_progress"; frame = "valid";
+        const ready = await preview();
+        assert.equal(ready.status, 200);
+        assert.equal(ready.headers.get("cache-control"), "no-store");
+        assert.equal(ready.headers.get("x-tela-preview-step"), "4");
+        assert.equal(ready.headers.get("x-tela-preview-seq"), "3");
+        assert.deepEqual(Buffer.from(await ready.arrayBuffer()), png);
+        for (const invalid of ["bad", "large"]) {
+            frame = invalid;
+            assert.equal((await preview()).status, 502);
+        }
+        state = "completed";
+        await eventually(() => engine.tasks.get(id)?.status === "succeeded");
+        const before = previews.length;
+        assert.equal((await preview()).status, 404);
+        assert.equal(previews.length, before);
+        assert.ok(previews.every(p => p === "/v1/videos/video-1/preview"));
+        assert.equal(posts.length, 2);
+        assert.deepEqual(Buffer.from(await (await get("/v1/videos/" + id + "/content")).arrayBuffer()), sample);
+    } finally {
+        engine.close();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        await new Promise<void>(resolve => upstream.close(() => resolve()));
+        fs.rmSync(dir, {recursive: true, force: true});
+    }
+});

@@ -15,7 +15,7 @@ import { retentionOf } from "../storage/retention.js";
 import { effectiveStatsMaxScan } from "./log-stats.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
-import { TELA_H3_MODEL, telaH3Input } from "../runtime/tela-h3.js";
+import { TELA_H3_MODEL, TELA_TASK_KIND, telaH3Input, telaPreviewEnabled } from "../runtime/tela-h3.js";
 import { telaLoraOptions } from "../workflows/tela-loras.js";
 import { isTelaPresetId, listTelaPresets, withTelaPresetDefaults, type TelaPreset } from "../workflows/tela-preset.js";
 import { absoluteMediaUrl, fieldValuesFor, fieldValuesForDetailed, standardAliasMap, type ParamReport, type UploadedMedia } from "./openai-mapping.js";
@@ -512,10 +512,12 @@ function decodePreviewFrame(frame: PreviewFrameLike): { bytes: Buffer; mime: str
 }
 
 /** 轮询只给元数据与 URL，不给 base64（几 MB 的帧会把 1s 轮询撑爆）。 */
-function previewRefOf(engine: Engine, taskId: string, baseUrl: string) {
-    const frame = livePreviewOf(engine, taskId);
+function previewRefOf(engine: Engine, task: RuntimeTask, baseUrl: string) {
+    const url = `${baseUrl.replace(/\/$/, "")}/v1/videos/${encodeURIComponent(task.id)}/preview`;
+    if (task.kind === TELA_TASK_KIND) return engine.tela && telaPreviewEnabled(task)
+        ? { preview_url: url, preview: { mime: "image/png", source: "tela", url } } : null;
+    const frame = livePreviewOf(engine, task.id);
     if (!frame) return null;
-    const url = `${baseUrl.replace(/\/$/, "")}/v1/videos/${encodeURIComponent(taskId)}/preview`;
     return {
         preview_url: url,
         preview: {
@@ -1158,7 +1160,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     const { refs, videos, audios } = input;
                     if (json.dry_run === true || json.dry_run === "true") {
                         return send(res, 200, { object: "params_preview", model, workflow: null, values: {
-                            size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, checkpoint: engine.tela.effectiveCheckpoint(preset?.checkpoint), ...(preset?.loras ? { loras: preset.loras } : {}),
+                            size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, preview: input.preview, checkpoint: engine.tela.effectiveCheckpoint(preset?.checkpoint), ...(preset?.loras ? { loras: preset.loras } : {}),
                             references: Array.isArray(refs) ? refs.length : 0, videos: Array.isArray(videos) ? videos.length : 0,
                             audios: Array.isArray(audios) ? audios.length : 0, first_frame: !!input["first-frame"], last_frame: !!input["last-frame"],
                         } });
@@ -1265,17 +1267,29 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         // 视频实时预览：返回当前帧的原始字节，客户端可直接 <img>/<video src>，不必解析轮询里的 base64。
         const videoPreviewMatch = /^\/v1\/videos\/([^/]+)\/preview$/.exec(path);
         if (videoPreviewMatch && method === "GET") {
+            // A queued job may become previewable at the next poll; never cache a temporary 404.
+            res.setHeader("cache-control", "no-store");
             const id = decodeURIComponent(videoPreviewMatch[1]);
-            if (!engine.tasks.getState(id)) throw new HttpError(404, "任务不存在", { code: "video_not_found" });
-            const frame = livePreviewOf(engine, id);
-            if (!frame) throw new HttpError(404, "当前没有可用的预览帧", { code: "preview_not_ready" });
-            const decoded = decodePreviewFrame(frame);
-            if (!decoded) throw new HttpError(502, "预览帧格式非法", { code: "preview_invalid" });
+            const task = engine.tasks.getSummary(id, true);
+            if (!task) throw new HttpError(404, "任务不存在", { code: "video_not_found" });
+            let decoded: { bytes: Buffer; mime: string; headers?: Record<string, string> } | null;
+            if (task.kind === TELA_TASK_KIND) {
+                decoded = await engine.tela?.livePreview(task).catch(() => {
+                    throw new HttpError(502, "Tela 预览暂不可读取", { code: "preview_unavailable" });
+                }) ?? null;
+            } else {
+                const frame = livePreviewOf(engine, id);
+                decoded = frame ? decodePreviewFrame(frame) : null;
+                if (frame && !decoded) throw new HttpError(502, "预览帧格式非法", { code: "preview_invalid" });
+            }
+            if (!decoded) throw new HttpError(404, "当前没有可用的预览帧", { code: "preview_not_ready" });
             const origin = String(req.headers.origin ?? "");
             res.writeHead(200, {
                 "content-type": decoded.mime,
                 "content-length": String(decoded.bytes.length),
                 "cache-control": "no-store",
+                ...decoded.headers,
+                ...(decoded.headers ? { "access-control-expose-headers": "X-Tela-Preview-Step, X-Tela-Preview-Steps, X-Tela-Preview-Seq" } : {}),
                 ...(origin ? { "access-control-allow-origin": origin, "access-control-allow-credentials": "true", vary: "Origin" } : {}),
             });
             return res.end(decoded.bytes);
@@ -1318,7 +1332,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 completed_at: task.status === "succeeded" ? Math.floor(new Date(task.updatedAt ?? task.createdAt).getTime() / 1000) : null,
                 urls: media.map((item) => item.url),
                 media,
-                ...(previewRefOf(engine, task.id, baseUrlOf(req)) ?? {}),
+                ...(previewRefOf(engine, task, baseUrlOf(req)) ?? {}),
                 ...(task.status === "succeeded" && posterUrlOf(media, baseUrlOf(req)) ? { poster_url: posterUrlOf(media, baseUrlOf(req)) } : {}),
             });
         }

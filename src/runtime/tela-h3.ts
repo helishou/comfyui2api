@@ -11,6 +11,10 @@ import { TELA_DATA as DATA, telaMediaInput, type TelaPart } from "./tela-media.j
 
 export const TELA_H3_MODEL = "tela-h3";
 export const TELA_TASK_KIND = "tela:video";
+export function telaPreviewEnabled(task: RuntimeTask) {
+    return task.kind === TELA_TASK_KIND && task.params.preview === true
+        && (task.status === "queued" || task.status === "running");
+}
 export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ field: string; sourceField?: string; mimeType: string; data: Buffer }>, frameSlots: TelaFrame[] = [], parts?: TelaPart[]) {
     if (body.shots !== undefined && body.shots !== null) {
         throw new Error("comfyui2api 暂不支持 Tela 原生多镜头参数 shots；本次未提交生成");
@@ -26,6 +30,12 @@ export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ fiel
     if (size.split("x").some(value => Number(value) % 32 !== 0)) throw new Error("Tela H3 宽高必须是 32 的倍数");
     if (body.fps !== undefined && Number(body.fps) !== 24) throw new Error("Tela H3 仅支持 24 fps");
     const out: Record<string, unknown> = { prompt, size };
+    if (body.preview !== undefined && body.preview !== null) {
+        const value = body.preview;
+        if (value === true || value === "true" || value === "on") out.preview = true;
+        else if (value === false || value === "false" || value === "off") out.preview = false;
+        else throw new Error("preview 必须是布尔值（或 on/off）");
+    }
     const number = (k: string, min: number, max: number, int = true) => {
         const val = body[k];
         if (val === undefined) return;
@@ -167,6 +177,7 @@ export class TelaH3 {
             first_frame: Boolean(input["first-frame"]), last_frame: Boolean(input["last-frame"]),
         });
         const { prompt: safePrompt, ...params } = settings;
+        if (typeof input.preview === "boolean") params.preview = input.preview;
         const taskInput = {
             ...(typeof safePrompt === "string" ? { prompt: safePrompt } : {}),
             submittedReferences: snapshotTelaInputs(submitted, this.media),
@@ -189,6 +200,52 @@ export class TelaH3 {
         const outputReady = events.some(x => x.id > submitted.id && x.type === "tela.output_ready"
             && x.payload.taskId === taskId && x.payload.origin === origin);
         return { taskId, outputReady };
+    }
+
+    async livePreview(task: RuntimeTask) {
+        if (!telaPreviewEnabled(task) || this.shutdown.signal.aborted) return null;
+        // Only the receipt saved by our submission may select the provider and job.
+        const receipt = this.receipt(task.id);
+        if (!receipt || receipt.outputReady) return null;
+        const response = await this.request(this.endpoint(receipt.taskId) + "/preview", {
+            signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(4000)]),
+        });
+        const maxBytes = 8 * 1024 * 1024;
+        if (response.status === 404) {
+            await response.body?.cancel().catch(() => {});
+            return null;
+        }
+        if (response.status !== 200 || response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "image/png"
+            || Number(response.headers.get("content-length")) > maxBytes || !response.body) {
+            await response.body?.cancel().catch(() => {});
+            throw new Error("Tela 预览响应格式无效");
+        }
+        const reader = response.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        try {
+            for (;;) {
+                const chunk = await reader.read();
+                if (chunk.done) break;
+                size += chunk.value.byteLength;
+                if (size > maxBytes) throw new Error("Tela 预览帧超出大小限制");
+                chunks.push(chunk.value);
+            }
+        } finally {
+            await reader.cancel().catch(() => {});
+            reader.releaseLock();
+        }
+        const bytes = Buffer.concat(chunks, size);
+        if (size < 24 || !bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))
+            || bytes.toString("ascii", 12, 16) !== "IHDR") throw new Error("Tela 预览不是有效的 PNG");
+        const current = this.tasks.getState?.(task.id) ?? this.tasks.get(task.id);
+        if (!current || (current.status !== "queued" && current.status !== "running")) return null;
+        const headers: Record<string, string> = {};
+        for (const key of ["x-tela-preview-step", "x-tela-preview-steps", "x-tela-preview-seq"]) {
+            const value = response.headers.get(key);
+            if (value && /^\d{1,12}$/.test(value)) headers[key] = value;
+        }
+        return { bytes, mime: "image/png", headers };
     }
 
     recover() {

@@ -3,7 +3,7 @@ import { record, safeSettings } from "./generation-settings.js";
 // Whitelist wire names, not their dashboard aliases. Never include data URIs, files, URLs,
 // headers or base64 payloads, even when reading old/imported SQLite snapshots.
 const keys = ["prompt", "prompt-neg", "size", "seconds", "frames", "seed", "steps", "cfg", "sampler",
-    "knots", "audio", "model", "options"] as const;
+    "knots", "audio", "model", "options", "preview"] as const;
 export function telaRequestParameters(value: unknown): Record<string, unknown> {
     const row = record(value);
     return safeSettings(Object.fromEntries(keys.filter(k => Object.hasOwn(row, k)).map(k => [k, row[k]])), true);
