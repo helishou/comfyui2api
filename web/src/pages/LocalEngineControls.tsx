@@ -51,50 +51,54 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
         </Space>}
             extra={<Button type="primary" onClick={() => void start()} loading={busy === "start"}
                 disabled={!row.configured || ["online", "starting", "stopping", "unreachable"].includes(row.phase) || Boolean(draft || busy)}>启动 {labels[row.driver]}</Button>}>
-            <Space wrap size={12}>
-                <Space size={4}>
-                    <label htmlFor={row.driver + "-gpu"}>GPU 编号</label>
-                    <InputNumber id={row.driver + "-gpu"} precision={0} min={0} max={255} value={profile.device}
-                        placeholder="默认" disabled={Boolean(busy)} onChange={(device) => edit({ device })} />
-                </Space>
-                {row.driver === "comfyui" ? (
+            <Space direction="vertical" size={10} style={{ width: "100%" }}>
+                <Space wrap size={12}>
                     <Space size={4}>
-                        <Typography.Text>显存模式</Typography.Text>
-                        <Select aria-label="显存模式" value={profile.vram ?? "auto"} disabled={Boolean(busy)} onChange={(vram) => edit({ vram })}
-                            options={[{ value: "auto", label: "自动" }, { value: "low", label: "低显存" }, { value: "high", label: "高显存" }, { value: "none", label: "极低显存" }]} />
+                        <label htmlFor={row.driver + "-gpu"}>GPU 编号</label>
+                        <InputNumber id={row.driver + "-gpu"} precision={0} min={0} max={255} value={profile.device}
+                            placeholder="默认" disabled={Boolean(busy)} onChange={(device) => edit({ device })} />
                     </Space>
-                ) : (
-                    <Space size={4}>
-                        <label htmlFor="tela-idle">空闲卸载秒数</label>
-                        <InputNumber id="tela-idle" min={0} max={86400} precision={0} placeholder="默认" value={profile.idleUnload ?? null}
-                            disabled={Boolean(busy)} onChange={(idleUnload) => edit({ idleUnload })} title="留空使用 Tela 默认值，0 表示不卸载" />
+                    {row.driver === "comfyui" ? (
+                        <Space size={4}>
+                            <Typography.Text>显存模式</Typography.Text>
+                            <Select aria-label="显存模式" value={profile.vram ?? "auto"} disabled={Boolean(busy)} onChange={(vram) => edit({ vram })}
+                                options={[{ value: "auto", label: "自动" }, { value: "low", label: "低显存" }, { value: "high", label: "高显存" }, { value: "none", label: "极低显存" }]} />
+                        </Space>
+                    ) : (
+                        <Space size={4}>
+                            <label htmlFor="tela-idle">空闲卸载秒数</label>
+                            <InputNumber id="tela-idle" min={0} max={86400} precision={0} placeholder="默认" value={profile.idleUnload ?? null}
+                                disabled={Boolean(busy)} onChange={(idleUnload) => edit({ idleUnload })} title="留空使用 Tela 默认值，0 表示不卸载" />
+                        </Space>
+                    )}
+                    <Button onClick={() => void save()} loading={busy === "save"} disabled={!draft || Boolean(busy)}>保存设置</Button>
+                </Space>
+                {row.driver === "tela" && (
+                    <Space wrap size={12}>
+                        <Space size={6} title="在引擎生命周期点触发你配置的 HTTP 调用：before 在启动/提交任务前；一批任务跑完后先停掉受管的 tela 与 comfyui（释放内存），再触发 after。引擎不做资源判断，载不载由对端当场决定（如 strata /router/load 内存闸门）；失败只记日志，需要时由托盘手动恢复。">
+                            <Switch checked={calls.enabled} disabled={Boolean(busy)} onChange={(enabled) => edit({ calls: { ...calls, enabled } })} />
+                            <Typography.Text>自定义调用</Typography.Text>
+                        </Space>
+                        <Space size={4}>
+                            <label htmlFor="calls-before">before</label>
+                            <Select aria-label="before 方法" size="small" style={{ width: 74 }} value={calls.before?.method ?? "POST"}
+                                disabled={Boolean(busy)} onChange={(method) => edit({ calls: { ...calls, before: { method, url: calls.before?.url ?? "" } } })}
+                                options={[{ value: "POST", label: "POST" }, { value: "GET", label: "GET" }]} />
+                            <Input id="calls-before" style={{ width: 250 }} placeholder="如 http://127.0.0.1:8080/router/unload"
+                                value={calls.before?.url ?? ""} disabled={Boolean(busy)}
+                                onChange={(event) => edit({ calls: { ...calls, before: { method: calls.before?.method ?? "POST", url: event.target.value } } })} />
+                        </Space>
+                        <Space size={4}>
+                            <label htmlFor="calls-after">after</label>
+                            <Select aria-label="after 方法" size="small" style={{ width: 74 }} value={calls.after?.method ?? "POST"}
+                                disabled={Boolean(busy)} onChange={(method) => edit({ calls: { ...calls, after: { method, url: calls.after?.url ?? "" } } })}
+                                options={[{ value: "POST", label: "POST" }, { value: "GET", label: "GET" }]} />
+                            <Input id="calls-after" style={{ width: 250 }} placeholder="如 http://127.0.0.1:8080/router/load"
+                                value={calls.after?.url ?? ""} disabled={Boolean(busy)}
+                                onChange={(event) => edit({ calls: { ...calls, after: { method: calls.after?.method ?? "POST", url: event.target.value } } })} />
+                        </Space>
                     </Space>
                 )}
-                {row.driver === "tela" && <>
-                    <Space size={6} title="在引擎生命周期点触发你配置的 HTTP 调用：before 在启动/提交任务前；一批任务跑完后先停掉受管的 tela 与 comfyui（释放内存），再触发 after。引擎不做资源判断，载不载由对端当场决定（如 strata /router/load 内存闸门）；失败只记日志，需要时由托盘手动恢复。">
-                        <Switch checked={calls.enabled} disabled={Boolean(busy)} onChange={(enabled) => edit({ calls: { ...calls, enabled } })} />
-                        <Typography.Text>自定义调用</Typography.Text>
-                    </Space>
-                    <Space size={4}>
-                        <label htmlFor="calls-before">before</label>
-                        <Select aria-label="before 方法" size="small" style={{ width: 74 }} value={calls.before?.method ?? "POST"}
-                            disabled={Boolean(busy)} onChange={(method) => edit({ calls: { ...calls, before: { method, url: calls.before?.url ?? "" } } })}
-                            options={[{ value: "POST", label: "POST" }, { value: "GET", label: "GET" }]} />
-                        <Input id="calls-before" style={{ width: 250 }} placeholder="如 http://127.0.0.1:8080/router/unload"
-                            value={calls.before?.url ?? ""} disabled={Boolean(busy)}
-                            onChange={(event) => edit({ calls: { ...calls, before: { method: calls.before?.method ?? "POST", url: event.target.value } } })} />
-                    </Space>
-                    <Space size={4}>
-                        <label htmlFor="calls-after">after</label>
-                        <Select aria-label="after 方法" size="small" style={{ width: 74 }} value={calls.after?.method ?? "POST"}
-                            disabled={Boolean(busy)} onChange={(method) => edit({ calls: { ...calls, after: { method, url: calls.after?.url ?? "" } } })}
-                            options={[{ value: "POST", label: "POST" }, { value: "GET", label: "GET" }]} />
-                        <Input id="calls-after" style={{ width: 250 }} placeholder="如 http://127.0.0.1:8080/router/load"
-                            value={calls.after?.url ?? ""} disabled={Boolean(busy)}
-                            onChange={(event) => edit({ calls: { ...calls, after: { method: calls.after?.method ?? "POST", url: event.target.value } } })} />
-                    </Space>
-                </>}
-                <Button onClick={() => void save()} loading={busy === "save"} disabled={!draft || Boolean(busy)}>保存设置</Button>
             </Space>
             {(row.reason || row.error || row.notice) && <Alert showIcon style={{ marginTop: 10 }} type={row.error ? "error" : "info"} message={row.error || row.reason || row.notice} />}
             {row.url && <Typography.Text type="secondary" style={{ display: "block", marginTop: 8 }}>{row.url}</Typography.Text>}

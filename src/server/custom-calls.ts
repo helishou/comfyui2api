@@ -16,7 +16,8 @@ export const defaultCustomCalls: CustomCalls = { enabled: false };
 const beforeTimeoutMs = 10_000;
 // 载入类调用同步阻塞至载入完成（strata 模型载入 30-60s+），after 的超时给足。
 const afterTimeoutMs = 300_000;
-// 失败退避：避免每次启动/任务都去锤一个死端点。
+// 退避只给端点不可用类失败（传输错误/超时/5xx）：避免每次启动/任务都去锤一个死端点。
+// 4xx 明确拒绝不进退避（条件会变，见 fireBefore）。
 const failureBackoffMs = 60_000;
 
 type Options = {
@@ -35,7 +36,7 @@ export function createCustomCalls(options: Options) {
     let state: CallsState = "idle";
     let failedUntil = 0;
 
-    async function fire(spec: CallSpec, which: "before" | "after", fallbackTimeout: number): Promise<{ ok: boolean; detail: string }> {
+    async function fire(spec: CallSpec, which: "before" | "after", fallbackTimeout: number): Promise<{ ok: boolean; detail: string; status?: number; transport?: boolean }> {
         try {
             const response = await fetchImpl(spec.url, {
                 method: spec.method,
@@ -53,11 +54,11 @@ export function createCustomCalls(options: Options) {
                 }
             } catch { /* 响应体读不出就用状态码 */ }
             if (!response.ok) note(`${which} 调用被拒：${detail}`);
-            return { ok: response.ok, detail };
+            return { ok: response.ok, detail, status: response.status };
         } catch (error) {
             const detail = String(error);
             note(`${which} 调用异常：${detail}`);
-            return { ok: false, detail };
+            return { ok: false, detail, transport: true };
         }
     }
 
@@ -73,8 +74,14 @@ export function createCustomCalls(options: Options) {
             return;
         }
         if (now() < failedUntil) return;
-        const { ok } = await fire(cfg.before, "before", beforeTimeoutMs);
-        if (!ok) { failedUntil = now() + failureBackoffMs; return; }
+        const result = await fire(cfg.before, "before", beforeTimeoutMs);
+        if (!result.ok) {
+            // 退避只给端点不可用（传输错误/超时/5xx）。4xx 是对端的明确拒绝（如 strata 409
+            // 「没有载入的模型」）：条件可能已变（比如模型刚被托盘载上），不退避、只记日志，
+            // 下轮任务照常重试——否则 before 被跳过，tela 任务会和已载模型抢卡。
+            if (result.transport || (result.status ?? 0) >= 500) failedUntil = now() + failureBackoffMs;
+            return;
+        }
         state = "active";
         note(`before 已触发（${cfg.before.url}），等待任务终态触发 after`);
     }

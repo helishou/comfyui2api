@@ -57,6 +57,9 @@ setTimeout(() => process.exit(0), 10000).unref();`;
     const comfy = http.createServer((_req, res) => { res.statusCode = 404; res.end(); });
     const tela = http.createServer((_req, res) => { res.statusCode = 404; res.end(); });
     const comfyUrl = await listen(comfy), telaUrl = await listen(tela);
+    const hits: string[] = [];
+    const router = http.createServer((req, res) => { hits.push(String(req.url)); res.end("{}"); });
+    const routerUrl = await listen(router);
     const overrides = {
         COMFYUI2API_LAUNCH_COMFYUI_EXE: process.execPath,
         COMFYUI2API_LAUNCH_COMFYUI_ROOT: root,
@@ -82,11 +85,13 @@ setTimeout(() => process.exit(0), 10000).unref();`;
         assert.equal((await api("/comfyui/start", "POST", { command: "ignored" })).status, 400);
         assert.equal((await api("/tela/settings", "PUT", { device: 1, idleUnload: 30, args: ["no"] })).status, 400);
         assert.equal((await api("/comfyui/settings", "PUT", { device: 1, vram: "low" })).status, 200);
-        assert.equal((await api("/tela/settings", "PUT", { device: 2, idleUnload: 30 })).status, 200);
+        assert.equal((await api("/tela/settings", "PUT", { device: 2, idleUnload: 30, calls: { enabled: true,
+            before: { method: "POST", url: routerUrl + "/before" }, after: { method: "POST", url: routerUrl + "/after" } } })).status, 200);
         assert.equal((await api("/tela/start", "POST")).status, 409); // Port belongs to another service.
         const failed = (await (await api("")).json()).data.find((v: { driver: string }) => v.driver === "tela");
         assert.equal(failed.phase, "failed");
         assert.match(failed.error, /端口已被占用/);
+        assert.deepEqual(hits, []);
         await Promise.all([close(comfy), close(tela)]);
         for (const key of ["tela", "comfyui"]) {
             const responses = await Promise.all([api(`/${key}/start`, "POST"), api(`/${key}/start`, "POST")]);
@@ -99,6 +104,7 @@ setTimeout(() => process.exit(0), 10000).unref();`;
             await wait(50);
         }
         assert.deepEqual(phases, ["online", "online"]);
+        assert.deepEqual(hits, ["/before"]);
         const args1 = (await (await fetch(comfyUrl)).json()).args;
         const args2 = (await (await fetch(telaUrl)).json()).args;
         assert.deepEqual(args1.slice(-3), ["--cuda-device", "1", "--lowvram"]);
@@ -108,6 +114,7 @@ setTimeout(() => process.exit(0), 10000).unref();`;
     } finally {
         if (comfy.listening) await close(comfy);
         if (tela.listening) await close(tela);
+        await close(router);
         await close(server);
         engine.close();
         for (const name of ["tela", "comfy"]) {
@@ -118,6 +125,54 @@ setTimeout(() => process.exit(0), 10000).unref();`;
         await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
 });
+
+for (const concurrent of [false, true]) {
+    test(`Tela exits before readiness: restore once ${concurrent ? "after concurrent tasks finish" : "without a task event"}`, async () => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), "tela-handoff-"));
+        const exe = path.join(root, "fixture.exe");
+        if (process.platform === "win32") await fs.copyFile(process.execPath, exe);
+        else await fs.symlink(process.execPath, exe);
+        await fs.writeFile(path.join(root, "serve"), 'console.error("checkpoint not found"); process.exit(1);');
+        const port = http.createServer();
+        const url = await listen(port);
+        await close(port);
+        const hits: string[] = [];
+        const router = http.createServer((req, res) => { hits.push(String(req.url)); res.end("{}"); });
+        const base = await listen(router);
+        const engine = createEngine({ dirs: { dataDir: root }, comfyUrl: base, tela: { url } });
+        const api = localEngineApi(engine, { COMFYUI2API_LAUNCH_TELA_EXE: exe });
+        try {
+            engine.settings.set("local-engines.tela", { calls: { enabled: true,
+                before: { method: "POST", url: base + "/before" }, after: { method: "POST", url: base + "/after" } } });
+            const tela = concurrent && engine.tasks.create("tela:video", {}, {});
+            const comfy = concurrent && engine.tasks.create("workflow", {}, {});
+            if (comfy) engine.tasks.update(comfy.id, { status: "running" });
+            const release = api.beginUse("tela", url);
+            await assert.rejects(api.ensureReady("tela", url, true), /引擎已退出（1）/);
+            assert.deepEqual(hits, ["/before"]);
+            release();
+            if (tela && comfy) {
+                await wait(30);
+                assert.ok(!hits.includes("/after"));
+                const failed = engine.tasks.update(tela.id, { status: "failed" });
+                engine.bus.publish({ type: "task.updated", entityId: tela.id, payload: failed });
+                await wait(30);
+                assert.ok(!hits.includes("/after"));
+                engine.cancelTask(comfy.id);
+            }
+            for (let i = 0; i < 50 && !hits.includes("/after"); i++) await wait(20);
+            assert.deepEqual(hits, ["/before", "/after"]);
+            const result = await api("GET", "/api/local-engines", async () => ({}));
+            const rows = (result.body as { data: Array<{ driver: string; callsHandoff?: { state: string } }> }).data;
+            assert.equal(rows.find(r => r.driver === "tela")?.callsHandoff?.state, "idle");
+        } finally {
+            api.disposeCustomCalls();
+            engine.close();
+            await close(router);
+            await fs.rm(root, { recursive: true, force: true });
+        }
+    });
+}
 
 // No global environment changes: these diagnostics also work for embedded Engine users.
 test("status reports the exact missing launch prerequisite before start and leaves independent healthy engines online", async () => {

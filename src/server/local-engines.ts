@@ -255,11 +255,21 @@ export function localEngineApi(engine: Engine, env = process.env) {
         await Promise.all([stopManagedForCalls("tela"), stopManagedForCalls("comfyui")]);
         await calls.fireAfter();
     }
+    // 启动失败时尚未建任务，不会有终态事件。等请求释放占用及并发任务结束，
+    // 只归还本轮让出的资源，不因启动失败去停止其他受管进程。
+    let failedLaunch = false;
+    function restoreFailedLaunch() {
+        if (!failedLaunch || slots.tela.pending || slots.comfyui.pending) return;
+        if (slots.tela.child || stopProblem("tela") || stopProblem("comfyui")) return;
+        failedLaunch = false;
+        if (profileOf("tela").calls?.enabled) void calls.fireAfter();
+    }
     const unsubscribeCalls = engine.bus.subscribe((event) => {
         if (event.type !== "task.updated" && event.type !== "task.completed" && event.type !== "task.failed") return;
         const task = event.payload as { kind?: string; executor?: string; status?: string } | null;
-        if (!task || (task.kind !== TELA_TASK_KIND && task.executor !== "tela")) return;
-        if (!["succeeded", "failed", "cancelled"].includes(String(task.status))) return;
+        if (!task || !["succeeded", "failed", "cancelled"].includes(String(task.status))) return;
+        if (failedLaunch) return restoreFailedLaunch();
+        if (task.kind !== TELA_TASK_KIND && task.executor !== "tela") return;
         void afterCallsSettled();
     });
 
@@ -324,6 +334,7 @@ export function localEngineApi(engine: Engine, env = process.env) {
         slot.cancelled = false;
         slot.seenOnline = false;
         slot.error = undefined;
+        let coordinated = false;
         const launching = Promise.resolve().then(async () => {
             const { command, reason } = await config(driver, destination);
             if (!command) throw new LaunchError(409, reason ?? "引擎未配置", "local_engine_not_configured");
@@ -338,15 +349,26 @@ export function localEngineApi(engine: Engine, env = process.env) {
                 if (slot.cancelled) return;
                 signal?.throwIfAborted();
                 // 启动 Tela 前先触发自定义调用的 before（如给 strata 让卡）：权重载入会把 RAM 推过看门狗阈值。
-                if (driver === "tela") await calls.fireBefore();
+                if (driver === "tela") {
+                    await calls.fireBefore();
+                    coordinated = calls.state === "active";
+                    if (slot.cancelled) return;
+                    signal?.throwIfAborted();
+                    checkTarget(driver, destination);
+                }
                 const child = spawn(command.executable, command.args, { cwd: command.cwd, env: command.env, shell: false,
                     detached: true, windowsHide: true, stdio: ["ignore", log.fd, log.fd] });
                 slot.child = child;
+                if (driver === "tela") failedLaunch = false;
                 slot.startedAt = Date.now();
                 const ended = (message: string) => {
                     if (slot.child !== child) return;
                     slot.child = undefined; slot.startedAt = undefined;
                     slot.error = slot.stopping ? undefined : message; slot.stopping = false;
+                    if (coordinated && !slot.seenOnline && slot.error) {
+                        failedLaunch = true;
+                        restoreFailedLaunch();
+                    }
                 };
                 child.once("exit", (code, signal) => ended(`引擎已退出（${code ?? signal}）；请查看 engine-logs/${driver}.log`));
                 child.on("error", () => { if (slot.startedAt && child.pid === undefined) ended(`无法启动引擎；请查看 engine-logs/${driver}.log`); });
@@ -363,6 +385,8 @@ export function localEngineApi(engine: Engine, env = process.env) {
         }).finally(() => {
             slot.pending = undefined;
             if (!slot.child) slot.stopping = false;
+            if (coordinated && !slot.child && !slot.seenOnline) failedLaunch = true;
+            restoreFailedLaunch();
         });
         slot.pending = launching;
         return launching;
@@ -374,7 +398,7 @@ export function localEngineApi(engine: Engine, env = process.env) {
         const slot = slots[driver];
         if (slot.stopping || slot.stopLock) throw new LaunchError(409, unavailableStop(slot.stopping ? "stopping" : "checking"), "local_engine_stopping");
         slot.uses++;
-        return () => { slot.uses--; };
+        return () => { slot.uses--; restoreFailedLaunch(); };
     }
 
     async function stop(driver: Driver, expected: string) {
@@ -469,6 +493,7 @@ export function localEngineApi(engine: Engine, env = process.env) {
         }
         await flight;
         checkTarget(driver, destination);
+        if (slots[driver].base === destination.base && slots[driver].child) slots[driver].seenOnline = true;
     }
 
     async function handle(method: string, pathname: string, body: () => Promise<Record<string, unknown>>): Promise<JsonResult> {

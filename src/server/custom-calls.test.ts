@@ -65,6 +65,33 @@ test("before 未成功则 after 永不触发；失败进入退避", async () => 
     assert.equal(handoff.state, "idle");
 });
 
+test("before 遇 4xx 明确拒绝（strata 409 无模型可卸）：不配对 after、不进退避、下轮立即重试", async () => {
+    const stub = mockCalls({ beforeStatus: 409 });
+    let time = 0;
+    const handoff = createCustomCalls({ settings: () => settings(), fetchImpl: stub.fetchImpl, now: () => time, log: (line) => stub.logs.push(line) });
+    await handoff.fireBefore();
+    assert.equal(handoff.state, "idle", "409 不算卸掉东西，不进 active");
+    await handoff.fireAfter();
+    assert.deepEqual(stub.calls, ["POST before"], "没卸载时 after 不得强行 load");
+    await handoff.fireBefore();
+    assert.equal(stub.calls.length, 2, "4xx 不进退避：下轮任务立即重试（条件可能已变）");
+    assert.equal(handoff.state, "idle");
+});
+
+test("before 传输失败（死端点）：进退避不锤，期满重试", async () => {
+    let hits = 0;
+    const failingFetch = (async () => { hits += 1; throw new Error("ECONNREFUSED"); }) as unknown as typeof fetch;
+    let time = 0;
+    const handoff = createCustomCalls({ settings: () => settings(), fetchImpl: failingFetch, now: () => time });
+    await handoff.fireBefore();
+    assert.equal(handoff.state, "idle");
+    await handoff.fireBefore();
+    assert.equal(hits, 1, "退避期内不重发");
+    time = 70_000;
+    await handoff.fireBefore();
+    assert.equal(hits, 2, "退避期满允许再试");
+});
+
 test("after 被拒（strata 侧判定暂不载入）：原因入日志、本轮结束、等手动恢复", async () => {
     const stub = mockCalls({ afterStatus: 503, afterDetail: "free RAM 25.1 GiB < 30 GiB needed to load" });
     const handoff = createCustomCalls({ settings: () => settings(), fetchImpl: stub.fetchImpl, log: (line) => stub.logs.push(line) });
