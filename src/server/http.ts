@@ -24,6 +24,7 @@ import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { localEngineApi, LaunchError } from "./local-engines.js";
 import { handleControlApi } from "./control-api.js";
 import { videoPoster } from "./media-poster.js";
+import { serveArchivedMedia } from "./media-response.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import { isMocked, mockDelay, mockImageSize, mockMediaFile, recordMock } from "./debug-mode.js";
 import { applyReasoningEffort, channelById, DEFAULT_TEXT_MODEL_ID, forwardChat, resolveTextModel, textModelsExposed } from "./text-channels.js";
@@ -1462,7 +1463,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             res.writeHead(204);
             return res.end();
         }
-        if (mediaMatch && method === "GET") {
+        if (mediaMatch && (method === "GET" || method === "HEAD")) {
             const raw = decodeURIComponent(mediaMatch[1]);
             // /media/<key>/poster：视频产物首帧 PNG（控制台日志页的产物预览用）。
             if (raw.endsWith("/poster")) {
@@ -1476,20 +1477,11 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     "cache-control": "private, max-age=31536000, immutable",
                     ...(origin ? { "access-control-allow-origin": origin, "access-control-allow-credentials": "true", vary: "Origin" } : {}),
                 });
-                return res.end(poster);
+                return res.end(method === "HEAD" ? undefined : poster);
             }
-            const storageKey = raw;
-            const file = engine.media.meta(storageKey);
-            if (!file) throw new HttpError(404, "媒体不存在");
-            const bytes = await engine.media.read(storageKey);
-            const origin = String(req.headers.origin ?? "");
-            res.writeHead(200, {
-                "content-type": file.mimeType,
-                "content-length": String(bytes.length),
-                "cache-control": "private, max-age=31536000, immutable",
-                ...(origin ? { "access-control-allow-origin": origin, "access-control-allow-credentials": "true", vary: "Origin" } : {}),
-            });
-            return res.end(bytes);
+            const file = engine.media.meta(raw);
+            if (!file || !await serveArchivedMedia(req, res, file)) throw new HttpError(404, "媒体不存在");
+            return;
         }
 
         throw new HttpError(404, `没有这个接口：${method} ${path}`);

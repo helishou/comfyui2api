@@ -52,19 +52,24 @@ async function renderPoster(engine: Engine, storageKey: string): Promise<Buffer 
         /* 没缓存就现抽 */
     }
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "comfyui2api-poster-"));
-    const input = path.join(dir, "input");
     const output = path.join(dir, "poster.png");
     try {
-        await fs.writeFile(input, await engine.media.read(storageKey));
+        // ffmpeg can seek within the registered local archive directly.
+        // Copying its full contents into a Buffer for each cold thumbnail can exhaust memory.
         await runFfmpeg([
             "-hide_banner",
             "-loglevel",
             "error",
             "-y",
+            // The archive is a single local video, never a playlist or network source.
+            "-protocol_whitelist", "file",
+            "-format_whitelist", "mov,matroska,avi,asf,flv,mpeg,mpegts,mpegvideo,ogg,h264,hevc,av1,ivf,m4v",
+            // MOV external data references are disabled by default. Do not pass
+            // its private option here: non-MOV demuxers would reject valid WebM.
             "-ss",
             "0.4",
             "-i",
-            input,
+            meta.filePath,
             "-frames:v",
             "1",
             "-vf",
