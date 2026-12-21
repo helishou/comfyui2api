@@ -104,6 +104,18 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
         assert.equal(finished.seconds, "6");
         const detail = await (await get("/api/runs/" + encodeURIComponent("task:" + first.id))).json() as any;
         assert.deepEqual(detail.logs, []);
+        const refs = detail.submittedReferences as Array<{fieldId: string; type: string; storageKey: string}>;
+        assert.deepEqual(refs.map(ref => [ref.fieldId, ref.type]), [
+            ["refs:1", "image"], ["videos:1", "video"], ["audios:1", "audio"], ["first-frame", "image"],
+        ]);
+        assert.equal(refs[0].storageKey, refs[3].storageKey, "identical media share an archive but keep their roles");
+        for (const [i, mime] of ["image/png", "video/mp4", "audio/wav", "image/png"].entries()) {
+            const response = await get("/media/" + encodeURIComponent(refs[i].storageKey));
+            assert.equal(response.status, 200);
+            assert.match(response.headers.get("content-type") ?? "", new RegExp("^" + mime));
+            assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from([0]));
+        }
+        assert.doesNotMatch(JSON.stringify(refs), /base64|from-config|filePath/);
         assert.equal(detail.prompt, submitted[0].prompt);
         assert.deepEqual(detail.taskParameters, {
             negative_prompt: "blur", size: submitted[0].size, width: 1280, height: 704, seconds: "6",
@@ -122,6 +134,7 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
         const legacyDetail = await (await get("/api/runs/" + encodeURIComponent("task:" + legacy.id))).json() as any;
         assert.deepEqual(legacyDetail.taskParameters, { size: "864x480", seconds: "8" });
         assert.equal(legacyDetail.prompt, null);
+        assert.equal(legacyDetail.submittedReferences, undefined);
         const list = await (await get("/api/runs")).json() as any;
         assert.equal(list.data.some((row: any) => Object.hasOwn(row, "taskParameters")), false);
 

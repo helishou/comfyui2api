@@ -2,6 +2,7 @@ import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { MediaStore, RuntimeTask, TaskStore } from "../contracts.js";
 
+import { retainRunInput, type LoggedInput } from "../workflows/input-references.js";
 import { safeSettings } from "./generation-settings.js";
 import { normalizeTelaKnots, TELA_SAMPLERS, type TelaFrame } from "./tela-options.js";
 
@@ -105,6 +106,43 @@ export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ fiel
     return out;
 }
 
+/** Snapshot the final bridge inputs, including anchors consumed from ordered refs. */
+function snapshotTelaInputs(input: Record<string, unknown>, media: MediaStore): LoggedInput[] {
+    const result: LoggedInput[] = [];
+    const add = (raw: unknown, fieldId: string, type: LoggedInput["type"], name: string) => {
+        const match = typeof raw === "string" ? DATA.exec(raw) : null;
+        if (!match || typeof raw !== "string") return;
+        let storageKey: string | undefined;
+        try { storageKey = retainRunInput(media, raw, Buffer.from(match[2], "base64"), match[1], type); }
+        catch { /* A preview archive failure must not break the provider submission. */ }
+        result.push({ fieldId, type, name, ...(storageKey ? { storageKey } : {}) });
+    };
+    for (const [key, type, name] of [["refs", "image", "参考图"], ["videos", "video", "参考视频"], ["audios", "audio", "参考音频"]] as const) {
+        const entries = input[key];
+        if (!Array.isArray(entries)) continue;
+        entries.forEach((entry, index) => add(typeof entry === "string" ? entry : entry?.data, `${key}:${index + 1}`, type, `${name} ${index + 1}`));
+    }
+    add(input["first-frame"], "first-frame", "image", "首帧");
+    add(input["last-frame"], "last-frame", "image", "尾帧");
+    return result;
+}
+
+/** Read only this task's archived reference descriptors. Never expose inline payloads or file paths. */
+export function readTelaInputSnapshot(value: unknown, media: MediaStore): LoggedInput[] | undefined {
+    if (!Array.isArray(value)) return;
+    return value.flatMap(ref => {
+        if (!ref || typeof ref.fieldId !== "string") return [];
+        const match = /^(refs|videos|audios):([1-9]\d*)$/.exec(ref.fieldId);
+        const labels = { refs: ["image", "参考图"], videos: ["video", "参考视频"], audios: ["audio", "参考音频"] } as const;
+        const slot = match ? labels[match[1] as keyof typeof labels] : undefined;
+        const type = slot?.[0] ?? "image";
+        const name = slot && match ? `${slot[1]} ${match[2]}` : ref.fieldId === "first-frame" ? "首帧" : ref.fieldId === "last-frame" ? "尾帧" : undefined;
+        if (!name || ref.type !== type) return [];
+        const key = typeof ref.storageKey === "string" && /^input:workflow-[a-f0-9]{64}-[a-z0-9_]+$/.test(ref.storageKey) ? ref.storageKey : undefined;
+        return [{ fieldId: ref.fieldId, type, name, ...(key && media.meta(key)?.mimeType.startsWith(type + "/") ? { storageKey: key } : {}) }];
+    });
+}
+
 export type TelaOptions = { url: string; model?: string; key?: string };
 type RemoteState = { id?: unknown; status?: string; progress?: number; error?: { message?: string } | string };
 
@@ -151,7 +189,10 @@ export class TelaH3 {
             first_frame: Boolean(input["first-frame"]), last_frame: Boolean(input["last-frame"]),
         });
         const { prompt: safePrompt, ...params } = settings;
-        const task = this.tasks.create(TELA_TASK_KIND, typeof safePrompt === "string" ? { prompt: safePrompt } : {}, params);
+        const task = this.tasks.create(TELA_TASK_KIND, {
+            ...(typeof safePrompt === "string" ? { prompt: safePrompt } : {}),
+            submittedReferences: snapshotTelaInputs(submitted, this.media),
+        }, params);
         this.update(task.id, { model, executor: "tela" });
         this.start(task.id, submitted);
         return task;

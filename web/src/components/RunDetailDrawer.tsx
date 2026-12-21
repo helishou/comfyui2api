@@ -12,7 +12,7 @@ import { runDetailPath } from "../lib/task-views";
 import { readTaskDetailTab, type TaskDetailTab } from "../lib/task-history-location";
 import { useRunResource } from "../hooks/use-run-resource";
 import { DiagnosticDisclosure, ExecutionTimeline } from "./RunDiagnostics";
-import { RunLogPanel, RunLogDiagnostics, RunPrompt } from "./RunLogPanel";
+import { RunInputLayout, RunInputSpecs, RunLogPanel, RunLogDiagnostics, RunPrompt } from "./RunLogPanel";
 import { RunOutputs } from "./RunOutputs";
 
 import "./run-detail.css";
@@ -79,6 +79,15 @@ function RunDetailBody({ detail, telaPresets }: { detail: RunDetail; telaPresets
     const [manualLink, setManualLink] = useState("");
     const [params, setParams] = useSearchParams();
     const { log, missing } = resolveRunLog(detail.logs, params.get("log"));
+    const isTela = detail.task?.kind === "tela:video";
+    const telaReferences = detail.submittedReferences ?? [];
+    const telaParams = detail.taskParameters;
+    const legacyUnrecorded = isTela && detail.submittedReferences === undefined
+        && (!telaParams || !["reference_count", "video_reference_count", "audio_reference_count", "first_frame", "last_frame"].every(key => telaParams[key] === 0 || telaParams[key] === false));
+    const telaMetrics = ["size", "seconds", "fps", "frames", "steps", "seed"].flatMap((key): Array<[string, string]> => {
+        const value = telaParams?.[key];
+        return typeof value === "string" || typeof value === "number" ? [[key, String(value)]] : [];
+    });
     const showTaskParameters = detail.taskParameters !== undefined || (!detail.logs.length && !!detail.prompt);
     const [defaultTab] = useState<TaskDetailTab>(() => params.get("log") || !detail.outputs.length || detail.status !== "succeeded" ? "content" : "outputs");
     const tab = readTaskDetailTab(params) ?? defaultTab;
@@ -137,10 +146,18 @@ function RunDetailBody({ detail, telaPresets }: { detail: RunDetail; telaPresets
                 {detail.logs.length > 1 && <label className="run-log-picker">提交记录<Select aria-label="选择生成日志" value={log?.id} onChange={changeLog}
                     options={detail.logs.map((item, i) => ({ value: item.id, label: `${i === 0 ? "最近 · " : ""}${formatLocalTime(item.createdAt)} · ${runStatusLabel(item.status)}` }))} /></label>}
                 {log ? <RunLogPanel key={log.id} opened={log} detail={detail} showOutputs={() => setTab("outputs")} /> :
+                    isTela ? <>
+                        <RunInputLayout references={telaReferences} distinguishAnchors
+                            emptyMessage={legacyUnrecorded ? "这条历史任务未保存输入素材，无法预览。" : undefined}>
+                            {(telaMetrics.length > 0 || detail.outputs.length > 0) &&
+                                <RunInputSpecs metrics={telaMetrics} outputCount={detail.outputs.length} openOutputs={() => setTab("outputs")} />}
+                        </RunInputLayout>
+                        {detail.prompt && <RunPrompt text={detail.prompt} />}
+                    </> :
                     detail.prompt ? <RunPrompt text={detail.prompt} label="任务提示词" /> :
                         !showTaskParameters && <p className="run-asset-note">尚未记录提交内容</p>}
-                {showTaskParameters && (log ? <details className="run-disclosure run-extra-parameters"><summary>任务保存的参数</summary>
-                    <TaskParameters detail={detail} showPrompt={!log.prompt} />
+                {showTaskParameters && (log || isTela ? <details className="run-disclosure run-extra-parameters"><summary>任务保存的参数</summary>
+                    <TaskParameters detail={detail} showPrompt={!(log?.prompt || detail.prompt)} />
                 </details> : <TaskParameters detail={detail} showPrompt={!detail.prompt} />)}
             </div> },
             { key: "outputs", destroyOnHidden: true, label: <RunTab title="产物" count={detail.outputs.length} />, children: detail.outputs.length ?

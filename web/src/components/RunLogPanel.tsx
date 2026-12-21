@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Alert, App, Button, Space, Tag, Typography } from "antd";
 import { DiagnosticDisclosure } from "./RunDiagnostics";
 import { diagnosticJson, diagnosticText } from "../lib/run-diagnostics";
@@ -17,6 +17,57 @@ const STANDARD_LABEL: Record<string, string> = {
     fps: "帧率", frames: "帧数", seconds: "时长", speed: "语速", quality: "质量",
     style: "风格", language: "语言", voice: "音色",
 };
+
+type References = NonNullable<GenerationLog["references"]>;
+
+export function RunInputLayout({ references, distinguishAnchors = false, emptyMessage, children }: {
+    references: References; distinguishAnchors?: boolean; emptyMessage?: string; children?: ReactNode;
+}) {
+    const isAnchor = (ref: References[number]) => distinguishAnchors && (ref.fieldId === "first-frame" || ref.fieldId === "last-frame");
+    const anchors = references.filter(isAnchor);
+    return <div className="run-input-layout" data-with-media={references.length > 0 || !!emptyMessage}>
+        <div className="run-input-media">
+            {(["image", "video", "audio"] as const).map(kind => {
+                const items = references.filter(ref => !isAnchor(ref) && (ref.type === "video" || ref.type === "audio" ? ref.type : "image") === kind);
+                if (!items.length) return null;
+                const label = { video: "输入视频", image: "输入参考图", audio: "输入音频" }[kind];
+                return <section key={kind} aria-label={label} className="run-log-section">
+                    <h3>{label} <span>{items.length}</span></h3>
+                    {kind === "image" ? <RunImageReview items={items} /> : <div className="run-reference-grid">
+                        {items.map((refItem, index) => (
+                            <InputRefPreview key={`${refItem.storageKey || refItem.file || refItem.name || ""}:${index}`} refItem={refItem} index={index} />
+                        ))}
+                    </div>}
+                </section>;
+            })}
+            {anchors.length > 0 && <section aria-label="首尾帧" className="run-log-section">
+                <h3>首尾帧</h3>
+                <div className="run-reference-grid">{anchors.map((refItem, index) =>
+                    <InputRefPreview key={refItem.fieldId} refItem={refItem} index={index} />
+                )}</div>
+            </section>}
+            {emptyMessage && <p className="run-asset-note">{emptyMessage}</p>}
+        </div>
+        {children}
+    </div>;
+}
+
+export function RunInputSpecs({ metrics, copy, outputCount, openOutputs }: {
+    metrics: Array<[string, string]>; copy?: () => void; outputCount: number; openOutputs: () => void;
+}) {
+    return <aside className="run-specs">
+        <div className="run-section-head"><h3>记录参数</h3>
+            {copy && <Button size="small" type="text" icon={<CopyOutlined />} aria-label="复制记录参数" title="复制记录参数" onClick={copy} />}
+        </div>
+        {metrics.length > 0 && <dl className="run-log-summary">
+            {metrics.map(([key, value]) => <div key={key}>
+                <dt>{STANDARD_LABEL[key] ?? key}</dt>
+                <dd>{diagnosticText(value)}{key === "seconds" && /^\d+(?:\.\d+)?$/.test(value) ? " 秒" : ""}</dd>
+            </div>)}
+        </dl>}
+        {outputCount > 0 && <Button type="link" size="small" onClick={openOutputs}>查看任务产物（{outputCount}）</Button>}
+    </aside>;
+}
 
 export function RunLogPanel({ opened, detail, showOutputs }: { opened: GenerationLog; detail: RunDetail; showOutputs: () => void }) {
 
@@ -48,35 +99,10 @@ export function RunLogPanel({ opened, detail, showOutputs }: { opened: Generatio
             </div>}
             {opened.error && opened.error !== detail.error && <Alert type="error" showIcon message="这条日志记录的错误"
                 description={<Typography.Paragraph copyable className="run-error-text">{diagnosticText(opened.error)}</Typography.Paragraph>} />}
-            <div className="run-input-layout" data-with-media={references.length > 0}>
-                <div className="run-input-media">
-                    {(["image", "video", "audio"] as const).map(kind => {
-                        const items = references.filter(ref => (ref.type === "video" || ref.type === "audio" ? ref.type : "image") === kind);
-                        if (!items.length) return null;
-                        const label = { video: "输入视频", image: "输入参考图", audio: "输入音频" }[kind];
-                        return <section key={kind} aria-label={label} className="run-log-section">
-                            <h3>{label} <span>{items.length}</span></h3>
-                            {kind === "image" ? <RunImageReview items={items} /> : <div className="run-reference-grid">
-                                {items.map((refItem, index) => (
-                                    <InputRefPreview key={`${refItem.storageKey || refItem.file || refItem.name || ""}:${index}`} refItem={refItem} index={index} />
-                                ))}
-                            </div>}
-                        </section>;
-                    })}
-                </div>
-                {canCopy && <aside className="run-specs">
-                    <div className="run-section-head"><h3>记录参数</h3>
-                        <Button size="small" type="text" icon={<CopyOutlined />} aria-label="复制记录参数" title="复制记录参数" onClick={copyParams} />
-                    </div>
-                    {metrics.length > 0 && <dl className="run-log-summary">
-                        {metrics.map(([key, value]) => <div key={key}>
-                            <dt>{STANDARD_LABEL[key] ?? key}</dt>
-                            <dd>{diagnosticText(String(value))}{key === "seconds" && /^\d+(?:\.\d+)?$/.test(String(value)) ? " 秒" : ""}</dd>
-                        </div>)}
-                    </dl>}
-                    {detail.outputs.length > 0 && <Button type="link" size="small" onClick={showOutputs}>查看任务产物（{detail.outputs.length}）</Button>}
-                </aside>}
-            </div>
+            <RunInputLayout references={references}>
+                {canCopy && <RunInputSpecs metrics={metrics.map(([key, value]) => [key, String(value)])}
+                    copy={copyParams} outputCount={detail.outputs.length} openOutputs={showOutputs} />}
+            </RunInputLayout>
             {!canCopy && detail.outputs.length > 0 &&
                 <Button className="run-output-shortcut" type="link" size="small" onClick={showOutputs}>查看任务产物（{detail.outputs.length}）</Button>}
             {manualParams && <label className="run-manual-link">请手动复制记录参数

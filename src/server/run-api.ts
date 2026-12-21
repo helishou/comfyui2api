@@ -1,5 +1,5 @@
 import { parseRecord, safeSettings } from "../runtime/generation-settings.js";
-import { TELA_TASK_KIND } from "../runtime/tela-h3.js";
+import { readTelaInputSnapshot, TELA_TASK_KIND } from "../runtime/tela-h3.js";
 import { historicalInputRefs } from "../workflows/input-references.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import type { Engine } from "./engine.js";
@@ -54,6 +54,11 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
         ? engine.db.prepare("SELECT params_json FROM tasks WHERE id=? AND length(params_json) <= 131072").get(task.id)
         : undefined;
     const taskParameters = settings ? safeSettings(parseRecord(String(settings.params_json))) : null;
+    const storedRefs = task?.kind === TELA_TASK_KIND
+        ? engine.db.prepare(`SELECT json_extract(input_json, '$.submittedReferences') AS refs
+            FROM tasks WHERE id=? AND length(input_json) <= 131072 AND json_valid(input_json)`).get(task.id)?.refs
+        : undefined;
+    const snapshot = typeof storedRefs === "string" ? readTelaInputSnapshot(JSON.parse(storedRefs), engine.media) : undefined;
     const fields = new Map<string,WorkflowField[]>();
     // Project two scalar properties only when a legacy snapshot has a candidate. Do not
     // load the full graph/task inputs or expose the captured Comfy filename to the browser.
@@ -66,7 +71,7 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
         return typeof row?.file === "string" && /^workflow_[\w.-]+_[0-9]{10,}\.[\w.-]+$/i.test(row.file);
     });
     return { status: 200, body: {
-        ...run, ...(taskParameters ? { taskParameters } : {}), task: task ? { ...taskSummary(task), events: engine.tasks.events(task.id), ...(preview ? { preview } : {}),
+        ...run, ...(taskParameters ? { taskParameters } : {}), ...(snapshot ? { submittedReferences: snapshot } : {}), task: task ? { ...taskSummary(task), events: engine.tasks.events(task.id), ...(preview ? { preview } : {}),
             ...(task.result?.longVideoRecovery ? { longVideoRecovery: task.result.longVideoRecovery } : {}) } : null,
         logs: run.logs.map(log => {
             const wf = log.workflow || "";

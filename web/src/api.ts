@@ -443,6 +443,7 @@ export type TaskDetail = TaskSummary & {
 };
 export type RunDetail = RunSummary & {
     taskParameters?: Record<string, unknown>;
+    submittedReferences?: GenerationLog["references"];
     task: TaskDetail | null;
     logs: GenerationLog[]; outputs: RunOutput[];
 };

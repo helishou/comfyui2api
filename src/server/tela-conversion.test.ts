@@ -319,7 +319,16 @@ test("FL2VA converted model: rejects missing pins, multipart dry-run and fake up
         assert.equal(check.status,200);
         const {values}=await check.json();assert.deepEqual([values.first_frame,values.last_frame,values.references],[true,true,1]);
         assert.equal(values.knots,"1,0.7,0.2,0");assert.equal(values.steps,undefined);assert.equal(calls.length,0);
-        assert.equal((await fetch(base+"/v1/videos",{method:"POST",headers,body:parts(false)})).status,200);
+        const live = await fetch(base+"/v1/videos",{method:"POST",headers,body:parts(false)});
+        assert.equal(live.status,200);
+        const { id } = await live.json();
+        const run = await (await fetch(base+"/api/runs/"+encodeURIComponent("task:"+id),{headers})).json();
+        assert.deepEqual(run.submittedReferences.map((ref: {fieldId: string}) => ref.fieldId), ["refs:1", "first-frame", "last-frame"]);
+        for (const [i, expected] of ["ref", "first", "last"].entries()) {
+            const ref = await fetch(base+"/media/"+encodeURIComponent(run.submittedReferences[i].storageKey),{headers});
+            assert.equal(ref.status, 200);
+            assert.equal(await ref.text(), expected);
+        }
         for(let i=0; !calls.length && i<100; i++) await sleep(15);
         const uri=(data:string)=>"data:image/png;base64,"+Buffer.from(data).toString("base64");
         assert.equal(calls.length,1);const [body]=calls;
