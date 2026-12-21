@@ -32,6 +32,7 @@ export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ fiel
     number("frames", 5, 1024);
     number("seed", -1, 0xffffffff);
     number("steps", 1, 100);
+    number("cfg", 0, 3.4028234663852886e38, false);
     if (body.sampler !== undefined) {
         if (!TELA_SAMPLERS.some(name => name === body.sampler)) throw new Error("不支持的 Tela 采样器");
         out.sampler = body.sampler;
@@ -48,7 +49,16 @@ export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ fiel
         if (!["generate", "forced", "none"].includes(String(body.audio))) throw new Error("audio 模式无效");
         out.audio = body.audio;
     }
-    if (typeof body.negative_prompt === "string" && body.negative_prompt.trim()) out["prompt-neg"] = body.negative_prompt;
+    const negativeKeys = ["negative_prompt", "prompt_neg", "prompt-neg"] as const;
+    const negatives = negativeKeys.flatMap(key => {
+        const value = body[key];
+        if (value === undefined) return [];
+        if (typeof value !== "string") throw new Error(`${key} 必须是文本`);
+        return [value.trim()];
+    });
+    if (new Set(negatives).size > 1) throw new Error("负面提示词的多个参数值不一致");
+    // Always emit the same key, regardless of which public spelling the caller used.
+    if (negatives[0]) out["prompt-neg"] = negatives[0];
     const list = (x: unknown): unknown[] => x === undefined ? [] : Array.isArray(x) ? x : [x];
     let total = 0;
     function localBytes(mime: string, bytes: Buffer, kind: string) {

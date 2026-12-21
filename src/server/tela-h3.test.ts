@@ -64,19 +64,28 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
         const models = await (await get("/v1/models")).json() as {data: Array<{id: string}>};
         assert.equal(models.data.filter(x => x.id === "tela-h3").length, 1);
         assert.equal((await get("/v1/models/tela-h3?video_workflow_plan=1")).status, 200);
-        const preview = await (await post("/v1/videos", {...payload, dry_run: true})).json() as {values: Record<string, unknown>};
+        const preview = await (await post("/v1/videos", {...payload, dry_run: true, cfg: "2.5", prompt_neg: "private negative"})).json() as {values: Record<string, unknown>};
         assert.equal(preview.values.first_frame, true);
         assert.equal(preview.values.references, 1);
+        assert.equal(preview.values.cfg, 2.5);
+        assert.equal(preview.values.negative_prompt_present, true);
+        assert.equal(JSON.stringify(preview).includes("private negative"), false);
+        for (const cfg of [-1, "no", null, 1e40]) {
+            assert.equal((await post("/v1/videos", {...payload, cfg})).status, 400);
+        }
+        const badNegative = await post("/v1/videos", {...payload, negative_prompt: "one", prompt_neg: "two"});
+        assert.equal(badNegative.status, 400);
+        assert.match(JSON.stringify(await badNegative.json()), /参数值不一致/);
         assert.equal(JSON.stringify(preview).includes("base64"), false);
         assert.equal((await post("/v1/videos", {...payload, width: 1279})).status, 400);
         assert.equal((await post("/v1/videos", {...payload, images: ["https://example.com/ref.png"]})).status, 400);
         assert.equal((await post("/v1/videos/pinned", payload)).status, 409);
         assert.equal(submitted.length, 0);
 
-        const first = await (await post("/v1/videos", payload)).json() as {id: string};
+        const first = await (await post("/v1/videos", {...payload, cfg: "2.5", prompt_neg: " blur ", negative_prompt: "blur"})).json() as {id: string};
         await eventually(() => engine.tasks.events(first.id).some(e => e.type === "submitted"));
         assert.deepEqual(submitted[0], {prompt: "A", size: "1280x704", seconds: 6, refs: [{data: image}],
-            videos: [{data: video}], audios: [audio], "first-frame": image, model: "checkpoint.safetensors"});
+            videos: [{data: video}], audios: [audio], "first-frame": image, cfg: 2.5, "prompt-neg": "blur", model: "checkpoint.safetensors"});
         assert.equal(engine.tasks.get(first.id)?.kind, TELA_TASK_KIND);
         assert.equal((await (await post("/v1/tasks/" + first.id + "/cancel", {})).json() as {status: string}).status, "running");
         assert.equal(deleted, 0);

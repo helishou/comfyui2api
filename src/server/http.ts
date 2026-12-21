@@ -134,7 +134,7 @@ const telaCatalogItem = (preset: TelaPreset) => ({
 });
 const telaRoles = [
     ["prompt", "提示词"], ["negative_prompt", "负面提示词"], ["size", "尺寸"],
-    ["seconds", "时长"], ["frames", "帧数"], ["steps", "步数"], ["seed", "种子"], ["audio", "音频模式"], ["sampler", "采样器"], ["knots", "Sigma 序列"],
+    ["seconds", "时长"], ["frames", "帧数"], ["steps", "步数"], ["cfg", "提示词引导强度"], ["seed", "种子"], ["audio", "音频模式"], ["sampler", "采样器"], ["knots", "Sigma 序列"],
 ] as const;
 function telaModelDetail(preset?: TelaPreset) {
     return {
@@ -1116,7 +1116,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 const { refs, videos, audios } = input;
                 if (json.dry_run === true || json.dry_run === "true") {
                     return send(res, 200, { object: "params_preview", model, workflow: null, values: {
-                        size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, sampler: input.sampler, knots: input.knots, audio: input.audio, checkpoint: preset?.checkpoint, ...(preset?.loras ? { loras: preset.loras } : {}),
+                        size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, checkpoint: preset?.checkpoint, ...(preset?.loras ? { loras: preset.loras } : {}),
                         references: Array.isArray(refs) ? refs.length : 0, videos: Array.isArray(videos) ? videos.length : 0,
                         audios: Array.isArray(audios) ? audios.length : 0, first_frame: !!input["first-frame"], last_frame: !!input["last-frame"],
                     } });

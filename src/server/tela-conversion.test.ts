@@ -36,7 +36,7 @@ const graph = {
     "10": { class_type: "SaveVideo", inputs: { video: ["9", 0] } },
     "11": { class_type: "LoraLoaderModelOnly", inputs: { lora_name: "Minimax/character.safetensors", strength_model: 0.6, model: ["13", 0] } },
     "14": { class_type: "LoraLoaderModelOnly", inputs: { lora_name: "turbo.safetensors", strength_model: 0.85, model: ["11", 0] } },
-    "15": { class_type: "BasicGuider", inputs: { model: ["14", 0] } },
+    "15": { class_type: "CFGGuider", inputs: { model: ["14", 0], cfg: 2.25 } },
     "13": { class_type: "UNETLoader", inputs: { unet_name: "secret-folder/" + sourceCheckpoint } },
     "12": { class_type: "BasicScheduler", inputs: { steps: 74 } }, // disconnected and ignored
 };
@@ -57,6 +57,19 @@ test("native UI workflow presets use supported defaults and exclude custom data"
     assert.match(preview.warnings.join(" "), /锁音频/);
     assert.deepEqual(preview.preset.sourceCheckpoints, ["private-checkpoint.safetensors"]);
     assert.equal(JSON.stringify(workflow), before);
+});
+
+test("CFG conversion follows the selected sampler guider and ignores disconnected nodes", () => {
+    const workflow = structuredClone(graph) as Record<string, {class_type: string; inputs: Record<string, unknown>}>;
+    workflow["99"] = {class_type: "CFGGuider", inputs: {model: ["14", 0], cfg: 13}};
+    const preview = () => previewTelaPreset({name: "cfg.json", workflow, config: {
+        title: "", backend: "", operation: "", description: "", fields: [],
+    }}, workflow);
+    assert.equal(preview().preset.defaults.cfg, 2.25);
+    workflow["8"].inputs.guider = ["99", 0];
+    assert.equal(preview().preset.defaults.cfg, 13);
+    workflow["99"].class_type = "BasicGuider";
+    assert.equal(preview().preset.defaults.cfg, undefined);
 });
 
 test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela without changing source", async () => {
@@ -104,7 +117,8 @@ test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela 
         assert.equal((await (await request(name)).json()).telaConvertible, true);
         const preview = await (await request(endpoint)).json();
         assert.equal(preview.enabled, false);
-        assert.deepEqual(preview.preset.defaults, { size: "1280x704", seconds: 8, seed: 27, steps: 23 });
+        assert.deepEqual(preview.preset.defaults, { size: "1280x704", seconds: 8, seed: 27, steps: 23, cfg: 2.25 });
+        assert.match(preview.warnings.join(" "), /CFG 大于 1/);
         assert.match(preview.warnings.join(" "), /24 fps/);
         assert.deepEqual(preview.preset.sourceCheckpoints, [sourceCheckpoint]);
         assert.doesNotMatch(JSON.stringify(preview), /secret-folder/);
@@ -153,13 +167,16 @@ test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela 
         assert.equal(verify.values.size, "960x544");
         assert.equal(verify.values.steps, 23);
         assert.equal(verify.values.checkpoint, sourceCheckpoint);
+        assert.equal(verify.values.cfg, 2.25);
+        const alternate = await (await request("/v1/videos", "POST", { model: preset.id, prompt: "Override", cfg: 1, dry_run: true })).json();
+        assert.equal(alternate.values.cfg, 1);
         assert.deepEqual(verify.values.loras, preview.preset.loras);
         assert.equal(submitted.length, 0);
         assert.equal((await request("/v1/videos/pinned", "POST", { model: preset.id, prompt: "test" })).status, 409);
 
         const task = await (await request("/v1/videos", "POST", { model: preset.id, prompt: "test via local stub", options: ["lora=wrong.safetensors:2"], loras: [{file:"wrong.safetensors", strength: 2}] })).json();
         for (let tries = 0; !submitted.length && tries < 150; tries++) await sleep(20);
-        assert.deepEqual(submitted, [{ prompt: "test via local stub", size: "1280x704", seconds: 8, seed: 27, steps: 23, model: sourceCheckpoint, options: ["lora=none", "lora=character.safetensors:0.6:branch", "lora=turbo.safetensors:0.85:branch"] }]);
+        assert.deepEqual(submitted, [{ prompt: "test via local stub", size: "1280x704", seconds: 8, seed: 27, steps: 23, cfg: 2.25, model: sourceCheckpoint, options: ["lora=none", "lora=character.safetensors:0.6:branch", "lora=turbo.safetensors:0.85:branch"] }]);
         assert.equal(task.model, preset.id);
         assert.equal(engine.tasks.get(task.id)?.model, preset.id);
 

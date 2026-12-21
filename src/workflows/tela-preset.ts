@@ -14,7 +14,7 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 export const telaPresetId = (workflow: string) => PREFIX + hash(workflow).slice(0, 24);
 export const isTelaPresetId = (id: string) => /^tela-h3-preset-[a-f0-9]{24}$/.test(id);
 
-type Param = "size" | "seconds" | "frames" | "seed" | "steps" | "audio" | "sampler" | "knots";
+type Param = "size" | "seconds" | "frames" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots";
 export type TelaPresetDefaults = Partial<Record<Param, string | number>>;
 type Snapshot = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults; frameSlots?: TelaFrame[]; sourceCheckpoints?: string[]; checkpoint?: string; loras?: TelaLora[] };
 export type TelaPreset = Snapshot & { createdAt: string; updatedAt: string };
@@ -145,6 +145,8 @@ export function previewTelaPreset(detail: WorkflowDetail, workflow: Record<strin
     if (fromH3("启用锁音频") === true || fromH3("开启音频驱动模式") === true) warnings.push("锁音频/音频驱动不迁移；如需音频条件，请在生成请求中提供。");
     const frameSlots = telaFrameSlots(graph, h3, view, nativeTypes);
     const sampling = telaSampling(graph, view, nativeTypes, warnings);
+    add("cfg", sampling.cfg, "原提示词引导强度");
+    if (Number(defaults.cfg) > 1) warnings.push("原 CFG 大于 1。负面提示词不会从源工作流复制，请在请求中提供或确认 Tela 已配置。");
     if (sampling.sampler) add("sampler", sampling.sampler, "原采样器");
     if (sampling.knots) { delete defaults.steps; add("knots", sampling.knots, "原 Sigma 序列"); }
     const loras = extractTelaLoras(graph, roots, nativeTypes, detail.config.fields, view);
@@ -182,7 +184,7 @@ export function withTelaPresetDefaults(body: Record<string, unknown>, defaults: 
 export function listTelaPresets(settings: SettingStore): TelaPreset[] {
     const value = settings.get(SETTINGS_KEY);
     if (!Array.isArray(value)) return [];
-    const keys: Param[] = ["size", "seconds", "frames", "seed", "steps", "audio", "sampler", "knots"];
+    const keys: Param[] = ["size", "seconds", "frames", "seed", "steps", "cfg", "audio", "sampler", "knots"];
     return value.flatMap((row): TelaPreset[] => {
         if (!row || typeof row.id !== "string" || typeof row.sourceWorkflow !== "string" || row.id !== telaPresetId(row.sourceWorkflow)
             || typeof row.title !== "string" || typeof row.createdAt !== "string" || typeof row.updatedAt !== "string"
