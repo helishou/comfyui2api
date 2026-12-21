@@ -12,7 +12,7 @@ export const isTelaPresetId = (id: string) => /^tela-h3-preset-[a-f0-9]{24}$/.te
 
 type Param = "size" | "seconds" | "frames" | "seed" | "steps" | "audio";
 export type TelaPresetDefaults = Partial<Record<Param, string | number>>;
-type Snapshot = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults };
+type Snapshot = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults; sourceCheckpoints?: string[]; checkpoint?: string };
 export type TelaPreset = Snapshot & { createdAt: string; updatedAt: string };
 type GraphNode = { class_type?: string; inputs?: Record<string, unknown> };
 type Graph = Record<string, GraphNode>;
@@ -64,7 +64,20 @@ function validDefault(key: Param, value: unknown): string | number | undefined {
     } catch { /* Unsupported local settings never become a saved Tela default. */ }
 }
 
-const NEVER_COPIED = "提示词、参考图/视频/音频、首尾帧、LoRA、模型文件、采样器、二采、超分及其他 ComfyUI 节点设置不迁移；需要时在 Tela 请求中重选参考素材。";
+const weightName = (value: unknown): string | undefined => {
+    if (typeof value !== "string") return;
+    const name = value.trim().split(/[\\/]/).pop();
+    return name && /^[^\x00-\x1f]{1,250}\.(safetensors|ckpt|pt|gguf)$/i.test(name) ? name : undefined;
+};
+const weightStem = (value: string) => (weightName(value) ?? value).replace(/\.safetensors$/i, "").toLowerCase();
+export function matchTelaCheckpoint(sources: string[], candidates: string[]) {
+    const names = new Set(sources.map(weightStem));
+    if (names.size !== 1) return;
+    const matches = candidates.filter(id => names.has(weightStem(id)));
+    return matches.length === 1 ? matches[0] : undefined;
+}
+
+const NEVER_COPIED = "提示词、参考图/视频/音频、首尾帧、LoRA、文本编码器与 VAE、采样器、二采、超分及其他 ComfyUI 节点设置不迁移；需要时在 Tela 请求中重选参考素材。";
 
 export function previewTelaPreset(detail: WorkflowDetail, workflow: Record<string, unknown>, current?: TelaPreset) {
     const graph = workflow as Graph;
@@ -134,7 +147,21 @@ export function previewTelaPreset(detail: WorkflowDetail, workflow: Record<strin
     if (fps !== undefined && Number(fps) !== 24) warnings.push("Tela 固定使用 24 fps；原帧率未迁移。");
     if (fromH3("启用锁音频") === true || fromH3("开启音频驱动模式") === true) warnings.push("锁音频/音频驱动不迁移；如需音频条件，请在生成请求中提供。");
     warnings.push(NEVER_COPIED);
-    const preset: Snapshot = { id: telaPresetId(detail.name), title: `${detail.config.title || detail.name} · Tela`, sourceWorkflow: detail.name, defaults };
+    const checkpointValues = [...active].flatMap(id => {
+        const node = graph[id];
+        const type = node?.class_type ?? "";
+        if (nativeTypes.has(type)) return [nodeValue(id, "模型")];
+        if (["UNETLoader", "UNETLoaderGGUF", "DiffusionModelLoader", "NanFengH3ReleaseAtStartV15"].includes(type)) {
+            return [nodeValue(id, "unet_name")];
+        }
+        if (["CheckpointLoader", "CheckpointLoaderSimple"].includes(type)) return [nodeValue(id, "ckpt_name")];
+        return [];
+    });
+    const sourceCheckpoints = [...new Set(checkpointValues.flatMap(value => {
+        const name = weightName(value);
+        return name ? [name] : [];
+    }))].sort();
+    const preset: Snapshot = { ...(sourceCheckpoints.length ? { sourceCheckpoints } : {}), id: telaPresetId(detail.name), title: `${detail.config.title || detail.name} · Tela`, sourceWorkflow: detail.name, defaults };
     return { preset, warnings, current, revision: hash(JSON.stringify([preset, warnings, current ?? null])) };
 }
 
@@ -162,13 +189,16 @@ export function listTelaPresets(settings: SettingStore): TelaPreset[] {
             const normalized = validDefault(key, row.defaults[key]);
             if (normalized !== undefined && (key !== "frames" || defaults.seconds === undefined)) defaults[key] = normalized;
         }
-        return [{ id: row.id, title: row.title, sourceWorkflow: row.sourceWorkflow, defaults, createdAt: row.createdAt, updatedAt: row.updatedAt }];
+        return [{ id: row.id, title: row.title, sourceWorkflow: row.sourceWorkflow, defaults,
+            ...(Array.isArray(row.sourceCheckpoints) ? { sourceCheckpoints: [...new Set<string>(row.sourceCheckpoints.map(weightName).filter(Boolean))] } : {}),
+            ...(typeof row.checkpoint === "string" && row.checkpoint ? { checkpoint: row.checkpoint } : {}),
+            createdAt: row.createdAt, updatedAt: row.updatedAt }];
     });
 }
 
 export function saveTelaPreset(settings: SettingStore, snapshot: Snapshot, rows: TelaPreset[]) {
     const existing = rows.find(row => row.id === snapshot.id);
-    if (existing && JSON.stringify({ id: existing.id, title: existing.title, sourceWorkflow: existing.sourceWorkflow, defaults: existing.defaults }) === JSON.stringify(snapshot)) return existing;
+    if (existing && hash(JSON.stringify([existing.defaults, existing.title, existing.sourceCheckpoints, existing.checkpoint])) === hash(JSON.stringify([snapshot.defaults, snapshot.title, snapshot.sourceCheckpoints, snapshot.checkpoint]))) return existing;
     const now = new Date().toISOString();
     const saved = { ...snapshot, createdAt: existing?.createdAt ?? now, updatedAt: now };
     settings.set(SETTINGS_KEY, [...rows.filter(row => row.id !== snapshot.id), saved]);

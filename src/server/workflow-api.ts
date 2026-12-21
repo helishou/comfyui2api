@@ -16,7 +16,7 @@ import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import { clearCompileCache } from "./llm.js";
 import { listModelEntries, pruneWorkflowReferences, workflowCapability, type ModelCapability } from "../models/registry.js";
 import type { Engine } from "./engine.js";
-import { isH3VideoWorkflow, isTelaPresetId, listTelaPresets, previewTelaPreset, removeTelaPreset, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
+import { isH3VideoWorkflow, isTelaPresetId, listTelaPresets, matchTelaCheckpoint, previewTelaPreset, removeTelaPreset, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
 
 /**
  * 引擎自己的工作流管理面（`/api/*`）。
@@ -300,12 +300,28 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             } catch (cause) {
                 return error(400, cause instanceof Error ? cause.message : String(cause));
             }
-            if (method === "GET") return { status: 200, body: { ...preview, enabled: Boolean(engine.tela) } };
+            let checkpoints: string[] = [];
+            let catalogError: string | undefined;
+            if (engine.tela) {
+                try { checkpoints = await engine.tela.videoCheckpoints(); }
+                catch { catalogError = "无法读取 Tela 模型目录，请检查服务与鉴权后重新预览。"; }
+            }
+            const autoCheckpoint = matchTelaCheckpoint(preview.preset.sourceCheckpoints ?? [], checkpoints);
+            const unchangedSource = JSON.stringify(current?.sourceCheckpoints ?? []) === JSON.stringify(preview.preset.sourceCheckpoints ?? []);
+            const checkpoint = unchangedSource && current?.checkpoint && checkpoints.includes(current.checkpoint) ? current.checkpoint : autoCheckpoint;
+            if (method === "GET") return { status: 200, body: { ...preview,
+                preset: { ...preview.preset, checkpoint }, checkpoints, catalogError, enabled: Boolean(engine.tela) } };
             if (payload.revision !== preview.revision) return error(409, "工作流或现有 Tela 预设已变化，请重新预览后再保存");
             if (listModelEntries(engine).some(model => model.name === id || model.alias === id)) {
                 return error(409, "该 Tela 模型 ID 已被占用，请先调整原模型的名称或别名");
             }
-            return { status: current ? 200 : 201, body: { preset: saveTelaPreset(engine.settings, preview.preset, rows), enabled: Boolean(engine.tela) } };
+            const selected = !engine.tela && payload.checkpoint === undefined ? (unchangedSource ? current?.checkpoint : undefined) : payload.checkpoint === undefined ? checkpoint : payload.checkpoint;
+            if (selected !== undefined && (typeof selected !== "string" || ((!!engine.tela || payload.checkpoint !== undefined) && !checkpoints.includes(selected)))) {
+                return error(409, "所选模型不在 Tela 可用视频模型目录中，请重新预览和选择");
+            }
+            if (!selected && engine.tela) return error(409, catalogError ?? "未找到对应视频模型，请选择一个已安装的 Tela 模型");
+            const preset = { ...preview.preset, ...(typeof selected === "string" ? { checkpoint: selected } : {}) };
+            return { status: current ? 200 : 201, body: { preset: saveTelaPreset(engine.settings, preset, rows), enabled: Boolean(engine.tela) } };
         }
         if (!suffix && method === "GET") {
             const detail = await engine.workflows.get(name);

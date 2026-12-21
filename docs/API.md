@@ -299,7 +299,9 @@ POST /v1/images/generations
 在控制台的已保存 H3 视频工作流详情点「转为 Tela 工作流」，预览可用参数后保存。原工作流和其执行设置不变。Tela 工作流单独列在工作流库，可以从那里进入试用页或删除该预设。每个源工作流有一个独立且稳定的模型 ID；源流修改后不会自动重写预设，同源再次转换会更新该 ID 的默认值。
 
 - 预览：`GET /api/workflows/{encoded_name}/tela-conversion`。
-- 保存：`POST /api/workflows/{encoded_name}/tela-conversion`，请求体 `{"revision":"<预览返回的 revision>"}`。预览过期时返回 409，请重新预览。保存不调用 Tela，也不会生成视频。
+- 保存：`POST /api/workflows/{encoded_name}/tela-conversion`，请求体 `{"revision":"<预览返回的 revision>"}`。预览过期时返回 409，请重新预览。保存只查询 Tela 模型目录，不会生成视频。
 - 管理：`GET /api/tela-workflows`；`DELETE /api/tela-workflows/{preset_id}` 只删除预设。未配置 Tela 时仍可保存和管理。
 - 配置 Tela 后，预设以 `driver: "tela"` 出现在 `GET /v1/models`；模型详情包含 `source_workflow` 和 `defaults`。执行用普通 `POST /v1/videos`，`model` 填预设 ID，和直接调用 `tela-h3` 使用同一套接口。`prompt` 按次提供，`dry_run: true` 可验证生效参数而不调用上游。
-- 仅迁移 Tela 可验证的尺寸、时长或帧数、种子、步数和安全的音频模式。运行时显式的 `size` 或 `width`＋`height`，以及 `seconds` 或 `frames`，会覆盖预设相应默认值。Tela 固定 24 fps；提示词、参考素材、LoRA、权重路径和 ComfyUI 专用节点设置不会复制。此功能不将 ComfyUI 节点图转换成可逐节点运行的图。
+- 仅迁移 Tela 可验证的尺寸、时长或帧数、种子、步数和安全的音频模式。运行时显式的 `size` 或 `width`＋`height`，以及 `seconds` 或 `frames`，会覆盖预设相应默认值。Tela 固定 24 fps；提示词、参考素材、LoRA、文本编码器/VAE 路径和 ComfyUI 专用节点设置不会复制。此功能不将 ComfyUI 节点图转换成可逐节点运行的图。
+
+转换预览从 H3 模型加载器读取原模型名，并查询 Tela 的视频模型目录。唯一同名模型会自动选中；其余情况需显式选择。POST 可传 `checkpoint`（预览中的 Tela 模型 ID）。离线转换可保存原模型名，但未绑定的预设不会提交任务；配置服务后重新预览并绑定。保存的模型 ID 优先于实例默认配置，真实异步提交及 dry_run 使用同一选择。

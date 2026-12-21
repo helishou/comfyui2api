@@ -87,11 +87,20 @@ export class TelaH3 {
         this.base = url.href.replace(/\/+$/, "").replace(/\/v1$/, "") + "/v1/videos";
     }
 
-    run(input: Record<string, unknown>, model = TELA_H3_MODEL) {
+    async videoCheckpoints(): Promise<string[]> {
+        const response = await this.request(this.base.replace(/\/videos$/, "/models"), { signal: AbortSignal.timeout(4000) });
+        if (!response.ok) throw new Error(`Tela 模型目录返回 HTTP ${response.status}`);
+        const body = await response.json() as { data?: unknown };
+        if (!Array.isArray(body.data)) throw new Error("Tela 模型目录格式无效");
+        return [...new Set<string>(body.data.flatMap(row => row?.capabilities?.video === true && row.upscaler !== true
+            && typeof row.id === "string" && row.id.trim() ? [row.id] : []))].sort();
+    }
+
+    run(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string) {
         const { size, seconds } = input;
         const task = this.tasks.create(TELA_TASK_KIND, {}, { size, seconds: seconds === undefined ? undefined : String(seconds) });
         this.update(task.id, { model, executor: "tela" });
-        this.start(task.id, input);
+        this.start(task.id, { ...input, ...((checkpoint ?? this.options.model) ? { model: checkpoint ?? this.options.model } : {}) });
         return task;
     }
 
@@ -171,7 +180,7 @@ export class TelaH3 {
             this.update(id, { status: "running" });
             const response = await this.request(this.base, { method: "POST", signal,
                 headers: { "content-type": "application/json" },
-                body: JSON.stringify({ ...input, ...(this.options.model ? { model: this.options.model } : {}) }),
+                body: JSON.stringify(input),
             }).catch(() => { throw new Error("Tela 提交结果未知；请先检查 Tela 队列，勿直接重试"); });
             const job = await this.state(response, "提交");
             if (typeof job.id !== "string" || !job.id.trim()) throw new Error("Tela 未返回任务 ID；请先检查 Tela 队列");

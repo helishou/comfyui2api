@@ -137,7 +137,7 @@ function telaModelDetail(preset?: TelaPreset) {
             supported: telaRoles.map(([role]) => role), missing: [],
             roles: telaRoles.map(([role, label]) => ({ role, label, openai_param: role, bound: true })),
         },
-        ...(preset ? { source_workflow: preset.sourceWorkflow, defaults: preset.defaults } : {}),
+        ...(preset ? { source_workflow: preset.sourceWorkflow, defaults: preset.defaults, checkpoint: preset.checkpoint, source_checkpoints: preset.sourceCheckpoints } : {}),
     };
 }
 
@@ -1052,16 +1052,18 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 let input: ReturnType<typeof telaH3Input>;
                 try { input = telaH3Input(withTelaPresetDefaults(json, preset?.defaults), uploads); }
                 catch (error) { throw new HttpError(400, error instanceof Error ? error.message : String(error)); }
+                if (preset && !preset.checkpoint) throw new HttpError(409,
+                    "此 Tela 工作流未绑定视频模型，请从原工作流重新转换并选择模型", { code: "tela_checkpoint_required" });
                 const { refs, videos, audios } = input;
                 if (json.dry_run === true || json.dry_run === "true") {
                     return send(res, 200, { object: "params_preview", model, workflow: null, values: {
-                        size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, audio: input.audio,
+                        size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, audio: input.audio, checkpoint: preset?.checkpoint,
                         references: Array.isArray(refs) ? refs.length : 0, videos: Array.isArray(videos) ? videos.length : 0,
                         audios: Array.isArray(audios) ? audios.length : 0, first_frame: !!input["first-frame"], last_frame: !!input["last-frame"],
                     } });
                 }
                 if (isMocked(engine)) throw new HttpError(409, "调试模式不提交真实 Tela 任务", { code: "mock_mode_enabled" });
-                const task = engine.tela.run(input, model);
+                const task = engine.tela.run(input, model, preset?.checkpoint);
                 return send(res, 200, { id: task.id, object: "video", status: "queued", model,
                     seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });
             }

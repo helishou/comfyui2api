@@ -233,8 +233,8 @@ export type WorkflowDetail = {
     source?: WorkflowSourceLink;
 };
 export type TelaPresetDefaults = Partial<Record<"size" | "seconds" | "frames" | "seed" | "steps" | "audio", string | number>>;
-export type TelaPreset = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults; createdAt: string; updatedAt: string };
-export type TelaConversion = { preset: Omit<TelaPreset, "createdAt" | "updatedAt">; current?: TelaPreset; enabled: boolean; warnings: string[]; revision: string };
+export type TelaPreset = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults; sourceCheckpoints?: string[]; checkpoint?: string; createdAt: string; updatedAt: string };
+export type TelaConversion = { preset: Omit<TelaPreset, "createdAt" | "updatedAt">; current?: TelaPreset; enabled: boolean; warnings: string[]; revision: string; checkpoints: string[]; catalogError?: string };
 export type FlatNode = { id: string; classType: string; title?: string; outputLike: boolean; inputs: Array<{ name: string; type: "text" | "number" | "boolean" | "link"; value?: string | number | boolean }> };
 /** 节点图上可直接改的标量 widget 输入（与后端 listGraphNodeValues 同形）。 */
 export type GraphNodeValueInput = { name: string; kind: "text" | "number" | "boolean" | "combo"; value: string | number | boolean; options?: string[] };
@@ -407,9 +407,9 @@ export const api = {
     workflow: (name: string) => call<WorkflowDetail>(`/api/workflows/${encodeURIComponent(name)}`),
     telaWorkflows: () => call<{ data: TelaPreset[]; enabled: boolean }>("/api/tela-workflows"),
     telaConversion: (name: string) => call<TelaConversion>(`/api/workflows/${encodeURIComponent(name)}/tela-conversion`),
-    saveTelaConversion: (name: string, revision: string) =>
+    saveTelaConversion: (name: string, revision: string, checkpoint?: string) =>
         call<{ preset: TelaPreset; enabled: boolean }>(`/api/workflows/${encodeURIComponent(name)}/tela-conversion`, {
-            method: "POST", body: JSON.stringify({ revision }),
+            method: "POST", body: JSON.stringify({ revision, checkpoint }),
         }),
     removeTelaWorkflow: (id: string) => call<{ ok: boolean }>(`/api/tela-workflows/${encodeURIComponent(id)}`, { method: "DELETE" }),
     /** 节点图布局（旁挂 .layout.json，不写 workflow 本体）。 */
