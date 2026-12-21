@@ -13,6 +13,7 @@ const USAGE = `用法：
   --data-dir <path>     数据目录（默认 ~/.comfyui2api，环境变量 COMFYUI2API_DATA_DIR）
   --media-dir <path>    媒体目录（默认 <data-dir>/runtime-media）
   --token <value>       Bearer 鉴权令牌（环境变量 COMFYUI2API_TOKEN）
+  COMFYUI2API_TELA_URL   可选 Tela 服务地址（启用 tela-h3 模型）
   --sync-timeout <sec>  同步接口等待上限（默认 600）`;
 
 function flag(name: string) {
@@ -35,7 +36,9 @@ function main() {
 
     // 执行器遇到 /media/<storageKey> 会回来拉，所以要把自己的回环地址告诉它
     const loopback = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
-    const engine = createEngine({ dirs: { dataDir, mediaDir }, comfyUrl, mediaBaseUrl: `http://${loopback}:${port}` });
+    const telaUrl = process.env.COMFYUI2API_TELA_URL?.trim();
+    const tela = telaUrl ? { url: telaUrl, model: process.env.COMFYUI2API_TELA_MODEL?.trim(), key: process.env.COMFYUI2API_TELA_API_KEY } : undefined;
+    const engine = createEngine({ dirs: { dataDir, mediaDir }, comfyUrl, mediaBaseUrl: `http://${loopback}:${port}`, tela });
     const server = createEngineServer(engine, { token: token || undefined, syncTimeoutMs });
     server.listen(port, host, () => {
         console.log(`comfyui2api 已启动：http://${host}:${port}`);
@@ -47,6 +50,7 @@ function main() {
         // 能按 clientId 接回的接回，ComfyUI 在线但已消失的收敛成 failed 供用户重跑。
         // 保留期：默认 0 = 不清理，只有用户设了天数才会删；启动跑一次，之后每 6 小时一次。
         scheduleRetention(engine);
+        engine.tela?.recover();
         void engine.bridge.reapOrphanTasks()
             .then((r) => { if (r.scanned) console.log(`[startup] 孤儿任务回收：扫描 ${r.scanned}，接回 ${r.resumed}，判失败 ${r.failed}，ComfyUI 不可达 ${r.unreachable}`); })
             .catch((error) => console.warn("[startup] 孤儿任务回收失败：", error instanceof Error ? error.message : String(error)));

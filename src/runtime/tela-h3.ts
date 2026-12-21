@@ -1,0 +1,235 @@
+import { Readable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { MediaStore, RuntimeTask, TaskStore } from "../contracts.js";
+
+export const TELA_H3_MODEL = "tela-h3";
+export const TELA_TASK_KIND = "tela:video";
+const MAX_MEDIA = 32 * 1024 * 1024;
+const DATA = /^data:(image\/(?:png|jpeg|webp)|video\/(?:mp4|webm|quicktime)|audio\/(?:wav|x-wav|mpeg|flac|ogg));base64,([a-z\d+/]+={0,2})$/i;
+
+export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ field: string; sourceField?: string; mimeType: string; data: Buffer }>) {
+    const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+    if (!prompt) throw new Error("Tela H3 需要提示词");
+    const width = body.width, height = body.height;
+    if ((width === undefined) !== (height === undefined)) throw new Error("width 和 height 必须同时指定");
+    const dimensions = width === undefined ? undefined : `${width}x${height}`;
+    if (dimensions && body.size !== undefined && body.size !== dimensions) throw new Error("size 与 width/height 不一致");
+    const size = body.size ?? dimensions ?? "1280x704";
+    if (typeof size !== "string" || !/^[1-9]\d{1,3}x[1-9]\d{1,3}$/.test(size)) throw new Error("size 必须是 宽x高");
+    if (size.split("x").some(value => Number(value) % 32 !== 0)) throw new Error("Tela H3 宽高必须是 32 的倍数");
+    if (body.fps !== undefined && Number(body.fps) !== 24) throw new Error("Tela H3 仅支持 24 fps");
+    const out: Record<string, unknown> = { prompt, size };
+    const number = (k: string, min: number, max: number, int = true) => {
+        const val = body[k];
+        if (val === undefined) return;
+        const n = typeof val === "string" && val.trim() ? Number(val) : val;
+        if (typeof n !== "number" || !Number.isFinite(n) || n < min || n > max || (int && !Number.isInteger(n))) throw new Error(`${k} 超出支持范围`);
+        out[k] = n;
+    };
+    number("seconds", 0.01, 120, false);
+    number("frames", 5, 1024);
+    number("seed", -1, 0xffffffff);
+    number("steps", 1, 100);
+    if (out.seconds !== undefined && out.frames !== undefined) throw new Error("seconds 和 frames 只能指定一项");
+    if (out.seconds === undefined && out.frames === undefined) out.seconds = 6;
+    if (body.audio !== undefined) {
+        if (!["generate", "forced", "none"].includes(String(body.audio))) throw new Error("audio 模式无效");
+        out.audio = body.audio;
+    }
+    if (typeof body.negative_prompt === "string" && body.negative_prompt.trim()) out["prompt-neg"] = body.negative_prompt;
+    const list = (x: unknown): unknown[] => x === undefined ? [] : Array.isArray(x) ? x : [x];
+    let total = 0;
+    function localBytes(mime: string, bytes: Buffer, kind: string) {
+        if (!DATA.test(`data:${mime};base64,AA==`) || !mime.toLowerCase().startsWith(kind + "/") || !bytes.length) {
+            throw new Error(`Tela H3 不支持此 ${kind} 媒体类型`);
+        }
+        total += bytes.length;
+        if (total > MAX_MEDIA) throw new Error("Tela H3 参考素材总大小不能超过 32 MiB");
+        return `data:${mime};base64,${bytes.toString("base64")}`;
+    }
+    function inline(value: unknown, kind: string) {
+        const m = typeof value === "string" ? DATA.exec(value) : null;
+        if (!m || !m[1].toLowerCase().startsWith(kind + "/") || m[2].length % 4 !== 0) {
+            throw new Error(`Tela H3 的 ${kind} 参考只接受文件上传或 base64 data URI`);
+        }
+        total += m[2].length / 4 * 3 - (m[2].endsWith("==") ? 2 : m[2].endsWith("=") ? 1 : 0);
+        if (total > MAX_MEDIA) throw new Error("Tela H3 参考素材总大小不能超过 32 MiB");
+        return value as string;
+    }
+    for (const [field, singular, kind, target] of [
+        ["images", "image", "image", "refs"], ["videos", "video", "video", "videos"], ["audios", "audio_reference", "audio", "audios"],
+    ] as const) {
+        const items = list(body[field] ?? body[singular]).map(x => inline(x, kind));
+        for (const file of uploads.filter(x => x.field === field && x.sourceField !== "first_frame" && x.sourceField !== "last_frame")) items.push(localBytes(file.mimeType, file.data, kind));
+        if (items.length) out[target] = target === "audios" ? items : items.map(data => ({ data }));
+    }
+    for (const [key, target] of [["first_frame", "first-frame"], ["last_frame", "last-frame"]] as const) {
+        const files = uploads.filter(x => x.sourceField === key);
+        if (files.length > 1 || (files.length && body[key] !== undefined)) throw new Error(`${key} 只能指定一张图片`);
+        if (files.length) out[target] = localBytes(files[0].mimeType, files[0].data, "image");
+        else if (body[key] !== undefined) out[target] = inline(body[key], "image");
+    }
+    return out;
+}
+
+export type TelaOptions = { url: string; model?: string; key?: string };
+type RemoteState = { id?: unknown; status?: string; progress?: number; error?: { message?: string } | string };
+
+export class TelaH3 {
+    private readonly active = new Map<string, AbortController>();
+    private readonly base: string;
+    constructor(private readonly options: TelaOptions, private readonly tasks: TaskStore, private readonly media: MediaStore,
+        private readonly publish: (task: RuntimeTask) => void, private readonly pollMs = 1000) {
+        const url = new URL(options.url);
+        if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+            throw new Error("Tela H3 地址必须是没有凭据或查询参数的 HTTP(S) 地址");
+        }
+        this.base = url.href.replace(/\/+$/, "").replace(/\/v1$/, "") + "/v1/videos";
+    }
+
+    run(input: Record<string, unknown>) {
+        const { size, seconds } = input;
+        const task = this.tasks.create(TELA_TASK_KIND, {}, { size, seconds: seconds === undefined ? undefined : String(seconds) });
+        this.update(task.id, { model: TELA_H3_MODEL, executor: "tela" });
+        this.start(task.id, input);
+        return task;
+    }
+
+    private getRemote(id: string) {
+        const meta = this.tasks.events(id).findLast(x => x.type === "submitted" && x.payload.provider === "tela")?.payload;
+        if (meta && meta.origin !== this.base) throw new Error("Tela 服务地址已变更，请恢复原地址后查询旧任务");
+        return typeof meta?.taskId === "string" ? meta.taskId : undefined;
+    }
+
+    recover() {
+        for (const status of ["queued", "running"] as const) {
+            // Gather first: changing status while paging would skip rows.
+            const ids: string[] = [];
+            for (let offset = 0;; offset += 100) {
+                const page = this.tasks.listSummaries({ kind: TELA_TASK_KIND, status, limit: 100, offset });
+                ids.push(...page.map(x => x.id));
+                if (page.length < 100) break;
+            }
+            for (const id of ids) this.start(id);
+        }
+    }
+
+    async cancel(task: RuntimeTask) {
+        if (!["queued", "running"].includes(task.status)) return task;
+        let remote: string | undefined;
+        try { remote = this.getRemote(task.id); } catch { return task; }
+        // POST may already have been accepted. Do not report cancelled or allow an unsafe retry before we have a receipt.
+        if (!remote) return this.tasks.get(task.id) ?? task;
+        const endpoint = this.endpoint(remote);
+        const state = await this.request(endpoint).then(res => this.state(res, "查询")).catch(() => null);
+        if (state?.status !== "queued") return this.tasks.get(task.id) ?? task;
+        const response = await this.request(endpoint, { method: "DELETE" }).catch(() => null);
+        if (!response?.ok) return this.tasks.get(task.id) ?? task;
+        const now = this.tasks.get(task.id) ?? task;
+        if (!["queued", "running"].includes(now.status)) return now;
+        const cancelled = this.tasks.cancel(task.id);
+        this.active.get(task.id)?.abort();
+        this.publish(cancelled);
+        return cancelled;
+    }
+
+    close() { for (const controller of this.active.values()) controller.abort(); }
+
+    private endpoint(id: string) { return `${this.base}/${encodeURIComponent(id)}`; }
+
+    private request(url: string, init: RequestInit = {}) {
+        const headers = new Headers(init.headers);
+        if (this.options.key) headers.set("authorization", `Bearer ${this.options.key}`);
+        const deadline = AbortSignal.timeout(url.endsWith("/content") ? 300_000 : 30_000);
+        return fetch(url, { ...init, headers, redirect: "error", signal: init.signal ? AbortSignal.any([init.signal, deadline]) : deadline });
+    }
+
+    private async state(response: Response, step: string): Promise<RemoteState> {
+        const body = await response.json().catch(() => null) as RemoteState | null;
+        if (!response.ok || !body) {
+            const reason = typeof body?.error === "string" ? body.error : body?.error?.message;
+            throw new Error(`Tela ${step}失败（HTTP ${response.status}）${reason ? `：${reason.slice(0, 600)}` : ""}`);
+        }
+        return body;
+    }
+
+    private start(id: string, input?: Record<string, unknown>) {
+        if (this.active.has(id)) return;
+        const controller = new AbortController();
+        this.active.set(id, controller);
+        void this.execute(id, controller.signal, input).catch(error => {
+            if (!controller.signal.aborted && ["queued", "running"].includes(this.tasks.get(id)?.status ?? "")) {
+                this.update(id, { status: "failed", error: error instanceof Error ? error.message : String(error) });
+            }
+        }).finally(() => this.active.delete(id));
+    }
+
+    private async execute(id: string, signal: AbortSignal, input?: Record<string, unknown>) {
+        let remote = this.getRemote(id);
+        if (!remote) {
+            if (!input) throw new Error("重启前未保存 Tela 任务回执，无法确认是否已提交；请先检查 Tela 队列");
+            this.update(id, { status: "running" });
+            const response = await this.request(this.base, { method: "POST", signal,
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ ...input, ...(this.options.model ? { model: this.options.model } : {}) }),
+            }).catch(() => { throw new Error("Tela 提交结果未知；请先检查 Tela 队列，勿直接重试"); });
+            const job = await this.state(response, "提交");
+            if (typeof job.id !== "string" || !job.id.trim()) throw new Error("Tela 未返回任务 ID；请先检查 Tela 队列");
+            remote = job.id;
+            this.tasks.addEvent(id, "submitted", { provider: "tela", taskId: remote, origin: this.base });
+        }
+        const endpoint = this.endpoint(remote);
+        const deadline = Date.now() + 60 * 60_000;
+        while (Date.now() < deadline) {
+            let job: RemoteState | null;
+            try {
+                const response = await this.request(endpoint, { signal });
+                if (response.status === 429 || response.status >= 500) {
+                    await response.body?.cancel();
+                    job = null;
+                } else {
+                    job = await this.state(response, "查询");
+                }
+            } catch (error) {
+                if (signal.aborted) return;
+                if (!(error instanceof TypeError) && (error as Error).name !== "TimeoutError") throw error;
+                job = null;
+            }
+            if (!job) {
+                await sleep(Math.max(2500, this.pollMs), undefined, { signal });
+                continue;
+            }
+            if (job.status === "completed") {
+                const output = await this.request(`${endpoint}/content`, { signal });
+                if (!output.ok || !output.body || output.headers.get("content-type")?.split(";")[0] !== "video/mp4") {
+                    throw new Error(`Tela 成片读取失败（HTTP ${output.status}，需要 MP4）`);
+                }
+                const stored = await this.media.storeStream(Readable.fromWeb(output.body as unknown as import("node:stream/web").ReadableStream),
+                    { name: `tela-${id}.mp4`, mimeType: "video/mp4", category: "output" });
+                if (signal.aborted) return;
+                this.update(id, { status: "succeeded", progress: 1, result: {
+                    remoteTaskId: remote, media: [{ storageKey: stored.storageKey, url: this.media.url(stored), mimeType: stored.mimeType, filename: `tela-${id}.mp4` }],
+                } });
+                return;
+            }
+            if (["cancelled", "canceled"].includes(job.status ?? "")) {
+                this.publish(this.tasks.cancel(id));
+                return;
+            }
+            if (job.status === "failed") {
+                const reason = typeof job.error === "string" ? job.error : job.error?.message;
+                throw new Error(`Tela 生成失败：${reason?.slice(0, 600) || "未返回原因"}`);
+            }
+            if (job.status !== "queued" && job.status !== "in_progress") throw new Error(`Tela 返回未知任务状态：${job.status ?? "空"}`);
+            const previous = this.tasks.getState?.(id)?.progress ?? this.tasks.get(id)?.progress ?? 0;
+            const reported = Number.isFinite(job.progress) ? Math.min(0.99, Math.max(0, Number(job.progress) / 100)) : 0;
+            if (reported > previous) this.update(id, { progress: reported });
+            await sleep(this.pollMs, undefined, { signal });
+        }
+        throw new Error(`Tela 等待超时；原任务 ${remote} 可能仍在执行，请先检查 Tela 队列`);
+    }
+
+    private update(id: string, patch: Parameters<TaskStore["update"]>[1]) {
+        this.publish(this.tasks.update(id, patch));
+    }
+}

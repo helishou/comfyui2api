@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { TELA_TASK_KIND } from "../runtime/tela-h3.js";
+import { createEngine } from "./engine.js";
+import { createEngineServer } from "./http.js";
+
+async function listen(server: http.Server) {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    return `http://127.0.0.1:${(server.address() as {port: number}).port}`;
+}
+async function eventually(check: () => boolean) {
+    for (let tries = 0; tries < 200; tries++) {
+        if (check()) return;
+        await sleep(20);
+    }
+    assert.fail("timed out waiting for task");
+}
+
+const sample = Buffer.from("000000186674797069736f6d0000020069736f6d69736f32", "hex");
+const image = "data:image/png;base64,AA==";
+const video = "data:video/mp4;base64,AA==";
+const audio = "data:audio/wav;base64,AA==";
+
+test("Tela H3: discovery, validation, media mapping, restart recovery and cancellation", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tela-h3-"));
+    let state = "in_progress";
+    let submitted: Record<string, unknown>[] = [];
+    let deleted = 0;
+    const upstream = http.createServer(async (req, res) => {
+        const json = (status: number, body: unknown) => {
+            res.writeHead(status, {"content-type": "application/json"}).end(JSON.stringify(body));
+        };
+        if (req.headers.authorization !== "Bearer from-config") return json(401, {});
+        if (req.url === "/v1/videos" && req.method === "POST") {
+            const chunks: Buffer[] = [];
+            for await (const chunk of req) chunks.push(chunk);
+            submitted.push(JSON.parse(Buffer.concat(chunks).toString()));
+            return json(202, { id: `remote-${submitted.length}`, status: "queued" });
+        }
+        if (req.method === "DELETE") {
+            deleted++;
+            return json(state === "queued" ? 200 : 409, {deleted: state === "queued"});
+        }
+        if (req.url?.endsWith("/content")) return res.writeHead(200, {"content-type": "video/mp4"}).end(sample);
+        return json(200, {status: state, progress: 51, error: state === "failed" ? {message: "checkpoint unavailable"} : undefined});
+    });
+    const url = await listen(upstream);
+    const dirs = { dataDir: dir, mediaDir: path.join(dir, "media") };
+    const opts = {dirs, tela: {url: url + "/v1", model: "checkpoint.safetensors", key: "from-config"}};
+    let engine = createEngine(opts);
+    let server = createEngineServer(engine, {token: "client"});
+    let base = await listen(server);
+    const get = (route: string) => fetch(base + route, {headers: {authorization: "Bearer client"}});
+    const post = (route: string, body: unknown) => fetch(base + route, {method: "POST", headers: {authorization: "Bearer client", "content-type": "application/json"}, body: JSON.stringify(body)});
+    const payload = {model: "tela-h3", prompt: "A", width: 1280, height: 704, seconds: "6", images: [image], videos: [video], audios: [audio], first_frame: image};
+    try {
+        const models = await (await get("/v1/models")).json() as {data: Array<{id: string}>};
+        assert.equal(models.data.filter(x => x.id === "tela-h3").length, 1);
+        assert.equal((await get("/v1/models/tela-h3?video_workflow_plan=1")).status, 200);
+        const preview = await (await post("/v1/videos", {...payload, dry_run: true})).json() as {values: Record<string, unknown>};
+        assert.equal(preview.values.first_frame, true);
+        assert.equal(preview.values.references, 1);
+        assert.equal(JSON.stringify(preview).includes("base64"), false);
+        assert.equal((await post("/v1/videos", {...payload, width: 1279})).status, 400);
+        assert.equal((await post("/v1/videos", {...payload, images: ["https://example.com/ref.png"]})).status, 400);
+        assert.equal((await post("/v1/videos/pinned", payload)).status, 409);
+        assert.equal(submitted.length, 0);
+
+        const first = await (await post("/v1/videos", payload)).json() as {id: string};
+        await eventually(() => engine.tasks.events(first.id).some(e => e.type === "submitted"));
+        assert.deepEqual(submitted[0], {prompt: "A", size: "1280x704", seconds: 6, refs: [{data: image}],
+            videos: [{data: video}], audios: [audio], "first-frame": image, model: "checkpoint.safetensors"});
+        assert.equal(engine.tasks.get(first.id)?.kind, TELA_TASK_KIND);
+        assert.equal((await (await post("/v1/tasks/" + first.id + "/cancel", {})).json() as {status: string}).status, "running");
+        assert.equal(deleted, 0);
+
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        engine.close();
+        engine = createEngine(opts);
+        engine.tela?.recover();
+        server = createEngineServer(engine, {token: "client"});
+        base = await listen(server);
+        state = "completed";
+        await eventually(() => engine.tasks.get(first.id)?.status === "succeeded");
+        assert.equal(submitted.length, 1);
+        const finished = await (await get("/v1/videos/" + first.id)).json() as {status: string; seconds: string};
+        assert.equal(finished.status, "completed");
+        assert.equal(finished.seconds, "6");
+        const result = await get("/v1/videos/" + first.id + "/content");
+        assert.equal(result.headers.get("content-type"), "video/mp4");
+        assert.deepEqual(Buffer.from(await result.arrayBuffer()), sample);
+
+        state = "queued";
+        const form = new FormData();
+        form.set("model", "tela-h3");
+        form.set("prompt", "B");
+        form.append("image[]", new Blob([Buffer.from([1])], {type: "image/png"}), "ref.png");
+        form.append("first_frame", new Blob([Buffer.from([2])], {type: "image/png"}), "pin.png");
+        const second = await (await fetch(base + "/v1/videos", {method: "POST", body: form, headers: {authorization: "Bearer client"}})).json() as {id: string};
+        await eventually(() => engine.tasks.events(second.id).some(e => e.type === "submitted"));
+        assert.deepEqual(submitted[1].refs, [{data: "data:image/png;base64,AQ=="}]);
+        assert.equal(submitted[1]["first-frame"], "data:image/png;base64,Ag==");
+        assert.equal((await (await post("/api/tasks/" + second.id + "/cancel", {})).json() as {status: string}).status, "cancelled");
+        assert.equal(deleted, 1);
+
+        state = "failed";
+        const third = await (await post("/v1/videos", payload)).json() as {id: string};
+        await eventually(() => engine.tasks.get(third.id)?.status === "failed");
+        assert.match(engine.tasks.get(third.id)?.error ?? "", /checkpoint unavailable/);
+    } finally {
+        engine.close();
+        server.closeAllConnections();
+        upstream.closeAllConnections();
+        await Promise.all([new Promise<void>(resolve => server.close(() => resolve())), new Promise<void>(resolve => upstream.close(() => resolve()))]);
+        fs.rmSync(dir, {recursive: true, force: true});
+    }
+});

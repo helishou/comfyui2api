@@ -478,7 +478,7 @@ export class ComfyUiBackend {
         const staleCutoff = Date.now() - 24 * 3600_000;
         for (const id of candidates) {
             const task = tasks.get(id);
-            if (this.owns(id) || !isActiveTask(task) || task.kind.startsWith("runninghub:")) continue;
+            if (this.owns(id) || !isActiveTask(task) || task.kind.startsWith("runninghub:") || task.kind === "tela:video") continue;
             const events = tasks.events(id);
             const { url, promptId } = recoveryTarget(events, this.url);
             if (!promptId) {

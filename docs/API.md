@@ -283,3 +283,12 @@ POST /v1/images/generations
 - 配方 id 匹配不到对应底模的配方时静默忽略，行为与不带该字段完全一致。
 - 应用链路复用 `parseDynamicLoras` / `applyDynamicLoras`：**追加**到工作流原 LoRA 链尾，不会用 `setLoraChain` 覆盖预置链。H3 的 `loraSlots` 属于 bridge/runtime-params，不走这里。
 - 控制台「试用」页动态 LoRA 区提供保存/选择应用/删除入口；应用只回填输入框，改完再生成。
+
+### 可选视频引擎：Tela MiniMax H3
+
+在另一个进程启动 [`tela serve`](https://github.com/sfumato-ai/tela/blob/main/docs/cli.md#persistent-server--tela-serve)，加载支持所需生成模式的 H3 checkpoint。设置 `COMFYUI2API_TELA_URL=http://127.0.0.1:8765` 后重启 comfyui2api，`GET /v1/models` 会列出 `tela-h3`。可用 `COMFYUI2API_TELA_MODEL` 指定 Tela 已安装的 checkpoint；若 Tela 鉴权已启用，使用服务端环境变量 `COMFYUI2API_TELA_API_KEY`。未配置 URL 时原有模型和工作流不变。
+
+- `POST /v1/videos`：请求示例 `{"model":"tela-h3","prompt":"镜头缓慢推近一只猫","size":"1280x704","seconds":6}`。也支持同时传 `width` 和 `height`，两边均须为 32 的倍数；可用 `frames` 代替 `seconds`，帧率为 24。模型会将时长对齐到支持的帧数。支持 `seed`、`steps`、`negative_prompt` 和 `audio`（`generate` / `forced` / `none`）。
+- 参考：`images`、`videos`、`audios` 可传有序 data URI 数组，或用 multipart 上传；`first_frame`、`last_frame` 为单独的首尾帧，不占普通参考图的序号。素材合计不超过 32 MiB。不接受 URL 或上游文件路径。
+- 用 `dry_run=true` 本地检查请求，不联网也不入队。直接调用 Tela 不使用 ComfyUI 工作流，不支持 `/v1/videos/pinned`。
+- 从 `GET /v1/videos/{id}` 查询进度或错误，从 `GET /v1/videos/{id}/content` 下载本地归档的 MP4。重启时根据原 Tela 回执继续查询，不自动重发生成请求。Tela 仅支持删除排队任务；无法确认取消时，任务保留原状态。

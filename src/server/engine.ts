@@ -12,6 +12,7 @@ import { openEngineDatabase, type EngineDatabase } from "../storage/database.js"
 import { WorkflowExecutor } from "../workflows/executor.js";
 import { WorkflowStore } from "../workflows/store.js";
 import { RunningHubBackend } from "../runtime/runninghub.js";
+import { TelaH3, TELA_TASK_KIND, type TelaOptions } from "../runtime/tela-h3.js";
 import { createEngineEventBus } from "./event-bus.js";
 
 export type EngineBuildOptions = {
@@ -21,6 +22,7 @@ export type EngineBuildOptions = {
     /** 引擎对媒体回拉用的自身基址（宿主媒体引用解析用），独立服务一般留空。 */
     mediaBaseUrl?: string;
     databaseFile?: string;
+    tela?: TelaOptions;
 };
 
 /** 独立服务的组合根：库 + 四个 store + 执行器，一个进程一套。 */
@@ -67,6 +69,10 @@ export function createEngine(options: EngineBuildOptions = {}) {
     const runningHub = new RunningHubBackend(tasks, settings, bus, media);
     const executor = new WorkflowExecutor(bridge, tasks, media, bus, persistence, options.mediaBaseUrl, runningHub);
 
+    const tela = options.tela ? new TelaH3(options.tela, tasks, media, (task) => {
+        bus.publish({ type: "task.updated", entityId: task.id, payload: task });
+    }) : undefined;
+
     function cancelOne(id: string) {
         if (executor.owns(id)) return executor.cancel(id);
         if (runningHub.owns(id)) return runningHub.cancel(id);
@@ -79,7 +85,7 @@ export function createEngine(options: EngineBuildOptions = {}) {
     }
 
     return {
-        dirs, db, tasks, media, settings, persistence, workflows, bridge, executor, runningHub, bus,
+        dirs, db, tasks, media, settings, persistence, workflows, bridge, executor, runningHub, bus, tela,
         workflowsDir: path.join(dirs.dataDir, "workflows"),
         /**
          * 取消任务的唯一入口。
@@ -90,10 +96,16 @@ export function createEngine(options: EngineBuildOptions = {}) {
          * （实测：21:19:28 标记取消，同一 prompt 一直跑到 21:27:26 才被外部中断）。
          * 所以这里按「谁在跟踪这个任务」分发，匹配不到才退化为只收敛状态。
          */
-        cancelTask(id: string) {
+        async requestCancelTask(id: string): Promise<RuntimeTask | undefined> {
+            const task = tasks.get(id);
+            if (task?.kind === TELA_TASK_KIND) return tela ? tela.cancel(task) : task;
+            return this.cancelTask(id);
+        },
+        cancelTask(id: string): RuntimeTask | undefined {
             const task = tasks.get(id);
             if (!task) return undefined;
             if (!["queued", "running"].includes(task.status)) return task;
+            if (task.kind === TELA_TASK_KIND) return task;
             const cancelled = cancelOne(id);
             // 长片父任务不直接提交给 ComfyUI。按计划精确寻址分段并核对归属，
             // 两个 HTTP 入口都不依赖默认只返回最近 100 条的列表或 ID 前缀猜测。
@@ -109,6 +121,7 @@ export function createEngine(options: EngineBuildOptions = {}) {
             return cancelled;
         },
         close() {
+            tela?.close();
             try { db.close(); } catch { /* 已关闭 */ }
         },
     };

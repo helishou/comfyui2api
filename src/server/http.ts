@@ -12,6 +12,7 @@ import { retentionOf } from "../storage/retention.js";
 import { effectiveStatsMaxScan } from "./log-stats.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
+import { TELA_H3_MODEL, telaH3Input } from "../runtime/tela-h3.js";
 import { absoluteMediaUrl, fieldValuesFor, fieldValuesForDetailed, standardAliasMap, type ParamReport, type UploadedMedia } from "./openai-mapping.js";
 import { roleCoverage } from "../workflows/standard-fields.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
@@ -113,6 +114,15 @@ class HttpError extends Error {
     }
 }
 
+const publicTelaModel = {
+    id: TELA_H3_MODEL, object: "model", created: 0, owned_by: "comfyui2api",
+    title: "Tela · MiniMax H3", capability: "video", model_type: "video", driver: "tela",
+    media_inputs: ["images", "videos", "audios"], routing: {}, workflows: [],
+    tags: ["video"], field_count: 0, duration: null,
+};
+
+type NamedUpload = UploadedMedia & { sourceField?: string };
+
 const MAX_BODY = 256 * 1024 * 1024;
 
 function readBody(req: http.IncomingMessage): Promise<Buffer> {
@@ -166,18 +176,18 @@ function mediaKindOf(name: string, mimeType: string, filename?: string): Uploade
     return null;
 }
 
-async function parseRequest(req: http.IncomingMessage): Promise<{ json: Record<string, unknown>; uploads: UploadedMedia[] }> {
+async function parseRequest(req: http.IncomingMessage): Promise<{ json: Record<string, unknown>; uploads: NamedUpload[] }> {
     const body = await readBody(req);
     const contentType = String(req.headers["content-type"] ?? "");
     if (contentType.includes("multipart/form-data")) {
         const parts = parseMultipart(body, contentType);
         const json: Record<string, unknown> = {};
-        const uploads: UploadedMedia[] = [];
+        const uploads: NamedUpload[] = [];
         for (const part of parts) {
             const text = part.data.toString("utf8");
             if (part.filename) {
-                const kind = mediaKindOf(part.name, part.mimeType, part.filename);
-                if (kind) uploads.push({ field: kind, name: part.filename, mimeType: part.mimeType, data: part.data });
+                const kind = ["first_frame", "last_frame"].includes(part.name) ? "images" : mediaKindOf(part.name, part.mimeType, part.filename);
+                if (kind) uploads.push({ field: kind, sourceField: part.name, name: part.filename, mimeType: part.mimeType, data: part.data });
                 continue;
             }
             if (part.name === "fields" || part.name === "params") {
@@ -786,7 +796,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 const capability = String(item.capability ?? "");
                 return capability ? { ...item, model_type: capability } : item;
             };
-            const data: unknown[] = models.map((model) => withModelType(publicModel(model) as Record<string, unknown>));
+            const data: unknown[] = models.filter(model => !engine.tela || (publicModel(model) as { id?: string }).id !== TELA_H3_MODEL)
+                .map((model) => withModelType(publicModel(model) as Record<string, unknown>));
+            if (engine.tela) data.push(publicTelaModel);
             // 文字模型默认不对外暴露（text.exposeModels 开关）：引擎对外的目录只有生图/视频/音频工作流。
             // 打开后只放一个固定别名的文本模型 default-text，实际指向 llm.settings.defaultModel：
             // 换模型只改引擎默认模型，画布和外部客户端的 model id 都不用动。
@@ -821,6 +833,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         const modelMatch = /^\/v1\/models\/(.+)$/.exec(path);
         if (modelMatch && method === "GET") {
             const id = decodeURIComponent(modelMatch[1]);
+            if (id === TELA_H3_MODEL && engine.tela) {
+                return send(res, 200, { ...publicTelaModel, workflow_revision: null });
+            }
             if (url.searchParams.get("video_workflow_plan") === "1") {
                 res.setHeader("cache-control", "no-store");
                 const rawCount = url.searchParams.get("reference_count") ?? "0";
@@ -1004,6 +1019,24 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         if ((path === "/v1/videos" || path === "/v1/videos/pinned") && method === "POST") {
             const { json, uploads } = await parseRequest(req);
             const pinned = path === "/v1/videos/pinned";
+            if (json.model === TELA_H3_MODEL && engine.tela) {
+                if (pinned) throw new HttpError(409, "Tela H3 不使用 ComfyUI 工作流版本", { code: "workflow_revision_unavailable" });
+                let input: ReturnType<typeof telaH3Input>;
+                try { input = telaH3Input(json, uploads); }
+                catch (error) { throw new HttpError(400, error instanceof Error ? error.message : String(error)); }
+                const { refs, videos, audios } = input;
+                if (json.dry_run === true || json.dry_run === "true") {
+                    return send(res, 200, { object: "params_preview", model: TELA_H3_MODEL, workflow: null, values: {
+                        size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, audio: input.audio,
+                        references: Array.isArray(refs) ? refs.length : 0, videos: Array.isArray(videos) ? videos.length : 0,
+                        audios: Array.isArray(audios) ? audios.length : 0, first_frame: !!input["first-frame"], last_frame: !!input["last-frame"],
+                    } });
+                }
+                if (isMocked(engine)) throw new HttpError(409, "调试模式不提交真实 Tela 任务", { code: "mock_mode_enabled" });
+                const task = engine.tela.run(input);
+                return send(res, 200, { id: task.id, object: "video", status: "queued", model: TELA_H3_MODEL,
+                    seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });
+            }
             if (pinned && (typeof json.expected_workflow_revision !== "string" || !/^v1:[a-f0-9]{64}$/.test(json.expected_workflow_revision))) {
                 throw new HttpError(400, "缺少有效的 expected_workflow_revision", { code: "invalid_workflow_revision" });
             }
@@ -1336,7 +1369,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (taskMatch[2] && method === "POST") {
                 const task = engine.tasks.getSummary(id);
                 if (!task) throw new HttpError(404, "任务不存在");
-                const cancelled = engine.cancelTask(id) ?? task;
+                const cancelled = (await engine.requestCancelTask(id)) ?? task;
                 return send(res, 200, { id: cancelled.id, status: cancelled.status });
             }
             if (method === "GET") {
