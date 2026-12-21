@@ -106,9 +106,13 @@ test("production Comfy and Tela requests single-flight startup, wait for readine
     await until(async()=>(await read("tela.pids")).length===1);
     for(const driver of ["comfyui","tela"]) assert.deepEqual(await read(driver+".posts"),[]);
     assert.equal(engine.tasks.list().length,0);
+    assert.equal((await call("/api/tasks?activity=1",undefined,false)).status,401);
+    assert.deepEqual(await (await call("/api/tasks?activity=1")).json(),{object:"engine.activity.v1",busy:true},
+        "cold submissions are in flight even before a task row exists");
     await Promise.all([ready("comfyui"),ready("tela")]);
     for(const r of await Promise.all([...imgs,...vids])) assert.equal(r.status,200,await r.text());
     await until(async()=>engine.tasks.list().length===4&&engine.tasks.list().every(x=>x.status==="succeeded"));
+    assert.deepEqual(await (await call("/api/tasks?activity=1")).json(),{object:"engine.activity.v1",busy:false});
     for(const driver of ["comfyui","tela"]){const posts=(await read(driver+".posts")).map(x=>JSON.parse(x));
         assert.equal(posts.length,2); assert(posts.every(p=>p.ready)); assert.equal((await read(driver+".pids")).length,1);}
     // An already-running engine needs no launcher and no second spawn.
