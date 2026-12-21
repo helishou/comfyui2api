@@ -14,7 +14,7 @@ import { OutputPreview } from "../components/RunMediaPreview";
 import { useRunResource } from "../hooks/use-run-resource";
 import { formatDuration } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
-import { canClearRunLogs, RUN_STATUS_OPTIONS, runName, runStatusColor, runStatusLabel, shortName } from "../lib/run-history";
+import { canClearRunLogs, RUN_STATUS_OPTIONS, runStatusColor, runStatusLabel, runTitle, shortName, telaPresetLabel, type TelaPresetName } from "../lib/run-history";
 import { sortableColumn, sortRows, sortStateFrom, type SortState } from "../lib/table-sort";
 
 import {
@@ -39,6 +39,7 @@ export function TasksPage() {
     const [revision, setRevision] = useState(0);
     const [summaryOpen, setSummaryOpen] = useState(false);
     const [summarySort, setSummarySort] = useState<SortState>(null);
+    const [telaPresets, setTelaPresets] = useState<Map<string, TelaPresetName>>(new Map());
     const [exporting, setExporting] = useState(false);
     const [pendingAction, setPendingAction] = useState<string | null>(null);
     const actionLock = useRef(false);
@@ -68,6 +69,14 @@ export function TasksPage() {
         const lastPage = Math.max(1, Math.ceil(list.data.total / size));
         if (page > lastPage) updateView({ ...view, page: lastPage }, true);
     }, [list.data, page, size, updateView, view]);
+
+    useEffect(() => {
+        let live = true;
+        api.telaWorkflows().then((res) => {
+            if (live) setTelaPresets(new Map(res.data.map((preset) => [preset.id, { title: preset.title, sourceWorkflow: preset.sourceWorkflow }])));
+        }).catch(() => { /* engines without tela presets keep the empty map and show raw ids */ });
+        return () => { live = false; };
+    }, [revision]);
 
     function applyFilter(patch: TaskFilters) {
         updateView({ ...view, filters: { ...filters, ...patch }, page: 1 });
@@ -167,7 +176,7 @@ export function TasksPage() {
                 <Input.Search aria-label="搜索任务" allowClear value={keyword} className="tasks-page-search" placeholder="任务 ID / 提示词 / 错误" onChange={(e) => setKeyword(e.target.value)}
                     onSearch={(q) => { setKeyword(q.trim()); applyFilter({ q: q.trim() || undefined }); }} />
                 <Select allowClear showSearch aria-label="筛选工作流或模型" className="tasks-page-model" placeholder="工作流 / 模型" value={filters.model}
-                    onChange={(model) => applyFilter({ model })} options={groups.map(({ workflow }) => ({ value: workflow, label: workflow }))} />
+                    onChange={(model) => applyFilter({ model })} options={groups.map(({ workflow }) => ({ value: workflow, label: telaPresetLabel(telaPresets, workflow) }))} />
                 <Select allowClear aria-label="筛选平台" className="tasks-page-platform" placeholder="平台" value={filters.platform}
                     onChange={(platform) => applyFilter({ platform })} options={summary.data?.platforms.map((value) => ({ value, label: value }))} />
                 <DatePicker.RangePicker allowClear showTime className="tasks-page-date"
@@ -194,8 +203,8 @@ export function TasksPage() {
             onChange={(_p, _f, sorter, extra) => { if (extra.action === "sort") updateView({ ...view, sort: sortStateFrom(sorter, DEFAULT_TASK_SORT) ?? DEFAULT_TASK_SORT, page: 1 }); }}
             columns={([
                 { title: "任务 / 工作流", width: compact ? 145 : 224, ...sortableColumn("model", sort), render: (_, row) => {
-                    const name = runName(row); const id = row.taskId || row.runtimeTaskId || row.logId || row.id;
-                    return <div className="run-name"><a href={`?${taskRowParams(view, row.id, params).toString()}`} title={name} onClick={(event) => {
+                    const { name, source, raw } = runTitle(row, telaPresets); const id = row.taskId || row.runtimeTaskId || row.logId || row.id;
+                    return <div className="run-name"><a href={`?${taskRowParams(view, row.id, params).toString()}`} title={[name, source, raw].filter(Boolean).join("\n")} onClick={(event) => {
                         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                         event.preventDefault(); open(row.id);
                     }}>{shortName(name)}</a><Typography.Text type="secondary" copyable={{ text: id }} title={id}>{id.slice(0, 12)}</Typography.Text>
@@ -218,7 +227,7 @@ export function TasksPage() {
                 { title: "耗时", width: 86, ...sortableColumn("durationMs", sort), render: (_, row) => formatDuration(row.durationMs) },
                 { key: "actions", title: "操作", width: compact ? 94 : 146, render: (_, row) => <Space size={2} wrap>
                     <Button size="small" type="link" onClick={() => open(row.id)}>详情</Button>
-                    {row.canCancel && row.taskId && <Popconfirm title="取消这次执行？" description={shortName(runName(row))} onConfirm={() => action(row, "cancel")} okText="取消执行" cancelText="保留">
+                    {row.canCancel && row.taskId && <Popconfirm title="取消这次执行？" description={shortName(runTitle(row, telaPresets).name)} onConfirm={() => action(row, "cancel")} okText="取消执行" cancelText="保留">
                         <Button size="small" disabled={Boolean(pendingAction)} loading={pendingAction === row.id}>取消</Button></Popconfirm>}
                     {row.canReclaim && row.taskId && <Tooltip title="在 ComfyUI 中找回原执行，不重新提交">
                         <Button size="small" disabled={Boolean(pendingAction)} loading={pendingAction === row.id} onClick={() => void action(row, "reclaim")}>接回原任务</Button></Tooltip>}
@@ -232,12 +241,12 @@ export function TasksPage() {
                 pagination={{ pageSize: 10, hideOnSinglePage: true }} onChange={(_p, _f, sorter) => setSummarySort(sortStateFrom(sorter, null))}
                 columns={[
                     { title: "工作流", dataIndex: "workflow", width: 205, ...sortableColumn("workflow", summarySort), render: (workflow: string) =>
-                        <Button size="small" type="link" onClick={() => { applyFilter({ model: workflow }); setSummaryOpen(false); }}>{shortName(workflow)}</Button> },
+                        <Button size="small" type="link" onClick={() => { applyFilter({ model: workflow }); setSummaryOpen(false); }}>{shortName(telaPresetLabel(telaPresets, workflow))}</Button> },
                     ...([{ key: "total", label: "全部" }, { key: "running", label: "进行中" }, { key: "succeeded", label: "成功" }, { key: "failed", label: "失败" }]
                         .map(({ key, label }) => ({ title: label, dataIndex: key, width: 75, ...sortableColumn(key, summarySort) }))),
                     { title: "最近一次", width: 180, ...sortableColumn("lastAt", summarySort), render: (_, row) => <Tooltip title={runStatusLabel(row.lastStatus)}>{formatLocalTime(row.lastAt)}</Tooltip> },
                 ]} />
         </Modal>
-        <RunDetailDrawer id={params.get("run")} auto={auto} revision={revision} close={() => open(null)} />
+        <RunDetailDrawer id={params.get("run")} auto={auto} revision={revision} telaPresets={telaPresets} close={() => open(null)} />
     </div>;
 }

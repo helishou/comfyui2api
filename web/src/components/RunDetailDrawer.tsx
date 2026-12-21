@@ -5,7 +5,7 @@ import { useSearchParams } from "react-router-dom";
 import { api, type RunDetail } from "../api";
 import { formatDuration } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
-import { runName, runStatusColor, runStatusLabel } from "../lib/run-history";
+import { runStatusColor, runStatusLabel, runTitle, type TelaPresetName } from "../lib/run-history";
 import { diagnosticJson, diagnosticText, resolveRunLog, runAdvice } from "../lib/run-diagnostics";
 import { loraInstruction, parameterText, taskParameterView } from "../lib/task-parameter-view";
 import { runDetailPath } from "../lib/task-views";
@@ -59,7 +59,7 @@ function TaskParameters({ detail, showPrompt }: { detail: RunDetail; showPrompt:
     </section>;
 }
 
-export function RunDetailDrawer({ id, close, auto, revision }: { id: string | null; close: () => void; auto: boolean; revision: number }) {
+export function RunDetailDrawer({ id, close, auto, revision, telaPresets }: { id: string | null; close: () => void; auto: boolean; revision: number; telaPresets?: Map<string, TelaPresetName> }) {
     const [reload, setReload] = useState(0);
     const fetchDetail = useCallback((signal: AbortSignal) => api.runDetail(id!, signal), [id]);
     const resource = useRunResource(fetchDetail, { enabled: Boolean(id), auto, shouldPoll: pending, revision: revision + reload });
@@ -67,13 +67,13 @@ export function RunDetailDrawer({ id, close, auto, revision }: { id: string | nu
         <Drawer open={Boolean(id)} size="min(880px, 100vw)" onClose={close} title="任务详情" className="run-detail-drawer" destroyOnHidden>
             {resource.error && <Alert type="error" showIcon message={resource.data ? "更新失败，以下是上次读取的详情" : "读取任务详情失败"}
                 description={diagnosticText(resource.error)} action={<Button size="small" icon={<ReloadOutlined />} onClick={() => setReload(n => n + 1)}>重试</Button>} />}
-            {resource.data ? <RunDetailBody key={resource.data.id} detail={resource.data} /> :
+            {resource.data ? <RunDetailBody key={resource.data.id} detail={resource.data} telaPresets={telaPresets} /> :
                 resource.loading ? <div className="run-loading" role="status" aria-label="正在读取任务详情"><Spin /></div> : null}
         </Drawer>
     );
 }
 
-function RunDetailBody({ detail }: { detail: RunDetail }) {
+function RunDetailBody({ detail, telaPresets }: { detail: RunDetail; telaPresets?: Map<string, TelaPresetName> }) {
     const { message } = AntApp.useApp();
     const [manualLink, setManualLink] = useState("");
     const [params, setParams] = useSearchParams();
@@ -85,6 +85,8 @@ function RunDetailBody({ detail }: { detail: RunDetail }) {
     const failure = detail.status === "failed";
     const errorText = detail.error ? diagnosticText(detail.error) : null;
     const advice = runAdvice(detail.status, detail.error);
+    const title = runTitle(detail, telaPresets);
+    const workflowDisplay = detail.workflow || title.source;
     const changeLog = (value: string) => {
         setManualLink("");
         setParams(old => { const next = new URLSearchParams(old); next.set("log", value); return next; }, { replace: true });
@@ -100,12 +102,12 @@ function RunDetailBody({ detail }: { detail: RunDetail }) {
     return <div className="run-detail">
         <header className="run-detail-head">
             <div className="run-detail-title">
-                <Typography.Title level={2}>{runName(detail)}</Typography.Title>
+                <Typography.Title level={2}>{title.name}</Typography.Title>
                 <Tag color={runStatusColor(detail.status)}>{runStatusLabel(detail.status)}</Tag>
                 <Button size="small" type="text" icon={<LinkOutlined />} aria-label="复制详情链接" title="复制详情链接" onClick={copyLink} />
             </div>
             <div className="run-detail-meta">
-                {detail.workflow && detail.workflow !== runName(detail) && <span title={detail.workflow}>{detail.workflow}</span>}
+                {workflowDisplay && workflowDisplay !== title.name && <span title={workflowDisplay}>{workflowDisplay}</span>}
                 <span>提交于 {formatLocalTime(detail.createdAt)}</span>
                 {detail.durationMs != null && <span>耗时 {formatDuration(detail.durationMs)}</span>}
             </div>

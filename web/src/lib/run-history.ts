@@ -15,6 +15,24 @@ export const canClearRunLogs = (run: Pick<RunSummary, "logCount" | "status">) =>
 export const runName = (run: Pick<RunSummary, "model" | "workflow" | "kind">) => run.model || run.workflow || run.kind || "未命名";
 export const shortName = (name: string) => name.replace(/^custom\//, "").replace(/\.json$/i, "");
 
+export type TelaPresetName = { title: string; sourceWorkflow: string };
+const telaTitleOf = (title: string) => title.replace(/\s*·\s*Tela\s*$/, "");
+/** Tela preset IDs are opaque hashes (`tela-h3-preset-<hash>`); resolve them to the preset's
+ * readable title so task rows and the detail drawer show a name. The raw ID stays reachable
+ * through tooltips and through `model` for filtering. */
+export function runTitle(run: Pick<RunSummary, "model" | "workflow" | "kind">, presets?: Map<string, TelaPresetName>) {
+    const preset = presets && typeof run.model === "string" && run.model.startsWith("tela-h3-preset-") ? presets.get(run.model) : undefined;
+    return {
+        name: preset ? telaTitleOf(preset.title) : runName(run),
+        source: preset ? shortName(preset.sourceWorkflow) : undefined,
+        raw: run.model ?? undefined,
+    };
+}
+export const telaPresetLabel = (presets: Map<string, TelaPresetName> | undefined, id: string) => {
+    const preset = presets?.get(id);
+    return preset ? telaTitleOf(preset.title) : id;
+};
+
 /** Return the archive key only for our engine's /media route. Foreign paths with the same
  * basename (or different signed URLs) are not evidence that two files are the same. */
 function localMediaKey(raw: string, origin?: string): string | undefined {
