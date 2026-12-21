@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import { api, type SyncCheckRow } from "../api";
 
 import { syncStatusMeta } from "../lib/workflow-sync-status";
+import "./workflow-sync.css";
 
 /** 一键对比全部工作流与 ComfyUI 原流的差异，勾选后批量同步；可忽略某流以后默认不对比。 */
 export function WorkflowSyncPanel() {
@@ -66,6 +67,7 @@ export function WorkflowSyncPanel() {
             width: 60,
             render: (_: unknown, row: SyncCheckRow) => (
                 <Checkbox
+                    aria-label={`选择工作流：${row.title || row.name}`}
                     checked={selected.includes(row.name)}
                     disabled={row.state !== "changed"}
                     onChange={(e) => setSelected((cur) => e.target.checked ? [...cur, row.name] : cur.filter((n) => n !== row.name))}
@@ -96,8 +98,9 @@ export function WorkflowSyncPanel() {
 
     return (
         <Card
+            className="workflow-sync"
             title="ComfyUI 同步对比"
-            extra={<Space>
+            extra={<Space wrap>
                 <Button icon={<ReloadOutlined />} loading={checking} onClick={check}>一键对比全部</Button>
                 <Button type="primary" icon={<SyncOutlined />} loading={syncing} disabled={!selected.length} onClick={applySync}>
                     同步选中（{selected.length}）

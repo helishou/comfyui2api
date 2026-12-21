@@ -1,0 +1,30 @@
+/* The tab can be far narrower than the viewport when the library sidebar is open. */
+.workflow-sync { container-type: inline-size; }
+@container (max-width: 580px) {
+    .workflow-sync .ant-card-head-wrapper { flex-direction: column; align-items: stretch; gap: 8px; padding-block: 8px; }
+    .workflow-sync .ant-card-head-title { white-space: normal; }
+    .workflow-sync .ant-card-extra { margin-inline-start: 0; }
+    .workflow-sync .ant-alert-section { min-width: 0; overflow-wrap: anywhere; }
+    .workflow-sync .ant-table-header { display: none; }
+    .workflow-sync .ant-table-body table, .workflow-sync .ant-table-tbody { display: block; width: 100% !important; min-width: 0 !important; }
+    .workflow-sync .ant-table-body colgroup, .workflow-sync .ant-table-measure-row { display: none; }
+    .workflow-sync .ant-table-tbody > tr.ant-table-row {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        padding-block: 6px;
+        border-bottom: 1px solid var(--border);
+    }
+    .workflow-sync .ant-table-row > td.ant-table-cell { display: block; width: auto; border: 0; padding: 3px 4px !important; overflow-wrap: anywhere; }
+    .workflow-sync .ant-table-row > td:nth-child(n+3) { grid-column: 2; }
+    .workflow-sync .ant-table-row > td:nth-child(3) .ant-space { flex-wrap: wrap; }
+    .workflow-sync .ant-tag { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+}
+
+@container (max-width: 240px) {
+    .workflow-sync .ant-card-body, .workflow-sync .ant-card-head { padding-inline: 6px; }
+    .workflow-sync .ant-alert { padding: 6px; }
+    .workflow-sync .ant-alert-icon { display: none; }
+    .workflow-sync .ant-card-extra .ant-btn { height: auto; min-height: 30px; padding-inline: 4px; font-size: 12px; white-space: normal; }
+    .workflow-sync .ant-card-extra .ant-btn-icon { display: none; }
+    .workflow-sync .ant-table-row > td:nth-child(n+3) { grid-column: 1 / -1; }
+}
