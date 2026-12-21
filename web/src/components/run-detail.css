@@ -1,7 +1,7 @@
-.run-detail { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere }
-.run-detail-head { border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+.run-detail { display: grid; gap: 16px; min-width: 0; overflow-wrap: anywhere }
+.run-detail-head { padding-bottom: 4px }
 .run-detail-title { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; }
-.run-detail-title h4.ant-typography { flex: 0 1 auto; min-width: 0; margin: 0; font-size: 18px; line-height: 1.4 }
+.run-detail-title h2.ant-typography { flex: 0 1 auto; min-width: 0; margin: 0; font-size: clamp(19px, 3vw, 24px); line-height: 1.3 }
 .run-detail-title .ant-tag { margin: 0 }
 .run-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 14px; margin: 12px 0 0; font-size: 13px }
 .run-facts dt, .run-log-picker, .run-timeline time { color: var(--muted) }
@@ -58,32 +58,80 @@
 .run-detail .ant-tabs-tab { padding-block: 8px }
 .run-log { display: grid; gap: 14px; min-width: 0 }
 .run-log-historical { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px; color: var(--text-secondary, var(--muted)); font-size: 12px }
-.run-log-summary { display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: center; min-width: 0 }
-.run-log-summary:empty { display: none }
-.run-log-summary > div { display: grid; gap: 1px; min-width: 0 }
-.run-log-summary > div > span { font-size: 11px; color: var(--text-secondary, var(--muted)) }
-.run-log-summary strong { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums }
-.run-log-summary > .ant-btn { margin-inline-start: auto; padding-inline: 0 }
 .run-log-section h3, .run-log-technical h3 { margin: 0 0 7px; font-size: 13px; font-weight: 600 }
 .run-log h3 > span { margin-inline-start: 4px; font-size: 11px; color: var(--text-secondary, var(--muted)); font-weight: 400 }
-.run-reference-grid { display: grid; gap: 9px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 124px), 1fr)) }
-.run-reference-grid:not([data-kind="image"]) { grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)) }
+.run-reference-grid { display: grid; gap: 9px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)) }
 .run-reference-grid .run-input-ref { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--panel-2); gap: 0 }
 .run-reference-grid .run-input-ref figcaption { font-size: 11px; padding: 5px 7px; order: 2; line-height: 1.35 }
 .run-reference-grid .run-input-ref figcaption strong { display: none }
 .run-reference-grid .run-input-ref > a { padding: 4px 7px }
-.run-reference-grid .run-input-ref[data-kind="image"] > a:has(img) { padding: 0; display: block }
-.run-reference-grid .run-input-ref .log-thumb { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: contain; background: var(--panel); border: none; border-radius: 0; max-height: none }
 .run-reference-grid .run-input-ref video, .run-reference-grid .run-input-ref audio { width: 100%; min-width: 0 }
 .run-reference-grid .input-ref-unavailable { padding: 8px }
 .run-log-section .engine-json { margin: 0; line-height: 1.6 }
 .run-log-technical { border-top: 1px solid var(--border); padding-top: 6px }
 .run-log-technical > :not(summary) { margin-top: 8px }
-@media (max-width: 480px) {
-    .run-detail-drawer .ant-drawer-header, .run-detail-drawer .ant-drawer-body { padding-inline: 12px }
-    .run-log-summary { gap: 5px 14px }
-    .run-reference-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+
+/* A media inspector: imagery on the left, a quiet spec sheet on the right. */
+.run-detail-drawer .ant-drawer-header { padding: 12px clamp(14px, 3vw, 28px) }
+.run-detail-drawer .ant-drawer-body { padding: 20px clamp(14px, 3vw, 28px) 26px }
+.run-detail-drawer .ant-drawer-title { font-size: 13px; color: var(--text-secondary) }
+.run-detail-title { display: grid; grid-template-columns: minmax(0, 1fr) auto auto }
+.run-detail-title .ant-tag { font-size: 11px }
+.run-detail-meta { margin: 7px 0 3px }
+.run-detail .ant-tabs-nav { margin-bottom: 18px }
+.run-detail .ant-tabs-tab { padding-block: 10px }
+.run-tab-label { display: inline-flex; align-items: baseline; gap: 6px }
+.run-tab-count { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums }
+.run-detail-tabs .ant-tabs-tabpane { display: grid; gap: 18px }
+.run-detail-tabs .ant-tabs-tabpane-hidden { display: none }
+.run-log-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 }
+.run-log-picker .ant-select { width: min(100%, 320px) }
+.run-log { gap: 18px }
+.run-input-layout { display: grid; gap: 20px; align-items: start; min-width: 0 }
+.run-input-media { display: grid; gap: 16px; min-width: 0 }
+.run-input-media:empty, .run-input-layout:empty { display: none }
+.run-input-layout:not(:has(.run-input-media > *, .run-specs)) { display: none }
+.run-specs { min-width: 0; padding: 12px 14px; background: var(--panel-2); border-radius: 9px }
+.run-specs > h3, .run-section-head > h3 { margin: 0; font-size: 14px; font-weight: 600 }
+.run-log-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; margin: 10px 0 0 }
+.run-log-summary dt { color: var(--text-secondary); font-size: 11px }
+.run-log-summary dd { margin: 2px 0 0; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums }
+.run-specs > .ant-btn { padding-inline: 0; margin-block-start: 8px }
+.run-output-shortcut { justify-self: start; padding-inline: 0 }
+.run-reference-grid .run-input-ref figcaption { padding: 6px 2px 0; color: var(--text-secondary); font-size: 12px }
+.run-reference-grid .run-input-ref a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.run-prompt { border-top: 1px solid var(--border); padding-top: 12px; min-width: 0 }
+.run-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px }
+.run-prompt-text { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); font-size: 14px; line-height: 1.7 }
+.run-prompt-text[data-format="code"] { font-family: ui-monospace, monospace; font-size: 12px; background: var(--panel-2); padding: 10px 12px; border-radius: 8px }
+.run-prompt-text[data-collapsed="true"] { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden }
+.run-prompt-toggle.ant-btn { margin-top: 4px; padding-inline: 0; color: var(--accent) }
+.run-records { display: grid; gap: 14px; min-width: 0 }
+.run-records > details, .run-extra-parameters { padding: 7px 10px; background: var(--panel-2); border: 0; border-radius: 7px }
+.run-extra-parameters[open] .run-task-params { margin-top: 8px }
+@media (min-width: 660px) {
+    .run-input-layout[data-with-media="true"]:has(.run-specs) { grid-template-columns: minmax(0, 1fr) minmax(155px, 26%) }
+    .run-input-layout[data-with-media="false"] .run-log-summary { grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)) }
 }
-@media (min-width: 360px) and (max-width: 480px) {
-    .run-reference-grid[data-kind="image"] { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+@media (max-width: 359px) {
+    .run-detail .ant-tabs-tab+.ant-tabs-tab { margin-inline-start: 12px }
 }
+.run-image-review { min-width: 0 }
+.run-review-frame { display: grid; place-items: center; min-width: 0; background: var(--panel-2); color: var(--text-secondary) }
+.run-image-review > .run-review-frame { height: clamp(160px, 29vw, 300px); border-radius: 10px; overflow: hidden }
+.run-review-frame img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain }
+.run-image-caption { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; padding-block: 8px; color: var(--text-secondary); font-size: 12px }
+.run-image-caption a { flex: none; color: var(--accent) }
+.run-image-strip { display: flex; gap: 7px; overflow-x: auto; padding: 3px 3px 6px }
+.run-image-strip button { position: relative; flex: 0 0 62px; height: 48px; padding: 0; border-radius: 6px; border: 1px solid var(--border); overflow: hidden; background: var(--panel-2); cursor: pointer }
+.run-image-strip button .run-review-frame { height: 100% }
+.run-image-strip button[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) }
+.run-image-strip button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.run-image-strip button small { position: absolute; right: 2px; bottom: 2px; color: white; background: #171922e8; padding: 0 4px; border-radius: 3px; font-size: 10px }
+.run-content { display: grid; gap: 14px; min-width: 0 }
+/* The rail may scroll independently without increasing the drawer's intrinsic width. */
+.run-input-layout, .run-input-media { grid-template-columns: minmax(0, 1fr) }
+@media (min-width: 660px) {
+    .run-input-layout[data-with-media="true"]:has(.run-specs) { grid-template-columns: minmax(0, 1fr) minmax(155px, 26%) }
+}
+.run-image-strip { min-width: 0; max-width: 100% }

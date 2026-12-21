@@ -1,12 +1,14 @@
-import { Alert, Button, Space, Tag, Typography } from "antd";
+import { useState } from "react";
+import { Alert, App, Button, Space, Tag, Typography } from "antd";
 import { DiagnosticDisclosure } from "./RunDiagnostics";
 import { diagnosticText } from "../lib/run-diagnostics";
 import type { GenerationLog, RunDetail } from "../api";
 import { formatLocalTime } from "../lib/local-time";
-import { PromptBlock } from "../lib/prompt-display";
+import { CopyOutlined } from "@ant-design/icons";
+import { prettyPrompt, PromptBlock } from "../lib/prompt-display";
 import { formatDuration } from "../lib/format-duration";
 import { outputsForLog, runStatusColor, runStatusLabel } from "../lib/run-history";
-import { InputRefPreview } from "./RunMediaPreview";
+import { InputRefPreview, RunImageReview } from "./RunMediaPreview";
 import { RunOutputs } from "./RunOutputs";
 
 /** 标准参数 key → 中文名，与后端 log-stats.PARAM_LABELS 一致（单一协议，前端只负责显示）。 */
@@ -17,8 +19,75 @@ const STANDARD_LABEL: Record<string, string> = {
 };
 
 export function RunLogPanel({ opened, detail, showOutputs }: { opened: GenerationLog; detail: RunDetail; showOutputs: () => void }) {
-    const outputs = outputsForLog(opened.outputs, detail.outputs, window.location.origin);
+
     const references = Array.isArray(opened.references) ? opened.references.filter((ref) => ref && typeof ref === "object") : [];
+    const order = ["size", "seconds", "fps", "frames", "steps", "seed"];
+    const rank = (field: string) => order.includes(field) ? order.indexOf(field) : order.length;
+    const metrics = Object.entries(opened.standard ?? {}).filter(([, value]) => value != null && value !== "")
+        .sort(([a], [b]) => rank(a) - rank(b));
+
+    return (
+        <div className="run-log">
+            {opened.status !== detail.status && <div className="run-log-historical">
+                <span>所选日志状态</span><Tag color={runStatusColor(opened.status)}>{runStatusLabel(opened.status)}</Tag>
+            </div>}
+            {opened.error && opened.error !== detail.error && <Alert type="error" showIcon message="这条日志记录的错误"
+                description={<Typography.Paragraph copyable className="run-error-text">{diagnosticText(opened.error)}</Typography.Paragraph>} />}
+            <div className="run-input-layout" data-with-media={references.length > 0}>
+                <div className="run-input-media">
+                    {(["image", "video", "audio"] as const).map(kind => {
+                        const items = references.filter(ref => (ref.type === "video" || ref.type === "audio" ? ref.type : "image") === kind);
+                        if (!items.length) return null;
+                        const label = { video: "输入视频", image: "输入参考图", audio: "输入音频" }[kind];
+                        return <section key={kind} aria-label={label} className="run-log-section">
+                            <h3>{label} <span>{items.length}</span></h3>
+                            {kind === "image" ? <RunImageReview items={items} /> : <div className="run-reference-grid">
+                                {items.map((refItem, index) => (
+                                    <InputRefPreview key={`${refItem.storageKey || refItem.file || refItem.name || ""}:${index}`} refItem={refItem} index={index} />
+                                ))}
+                            </div>}
+                        </section>;
+                    })}
+                </div>
+                {metrics.length > 0 && <aside className="run-specs">
+                    <h3>提交参数</h3>
+                    <dl className="run-log-summary">
+                        {metrics.map(([key, value]) => <div key={key}>
+                            <dt>{STANDARD_LABEL[key] ?? key}</dt>
+                            <dd>{diagnosticText(String(value))}{key === "seconds" && /^\d+(?:\.\d+)?$/.test(String(value)) ? " 秒" : ""}</dd>
+                        </div>)}
+                    </dl>
+                    {detail.outputs.length > 0 && <Button type="link" size="small" onClick={showOutputs}>查看任务产物（{detail.outputs.length}）</Button>}
+                </aside>}
+            </div>
+            {!metrics.length && detail.outputs.length > 0 &&
+                <Button className="run-output-shortcut" type="link" size="small" onClick={showOutputs}>查看任务产物（{detail.outputs.length}）</Button>}
+            {opened.prompt && <RunPrompt text={opened.prompt} />}
+        </div>
+    );
+}
+
+export function RunPrompt({ text, label = "提示词" }: { text: string; label?: string }) {
+    const [expanded, setExpanded] = useState(false);
+    const { message } = App.useApp();
+    const display = prettyPrompt(text);
+    const formatted = display !== text || /^[\s]*[\[{]/.test(display);
+    const long = display.length > 420 || display.split("\n").length > 7;
+    const copy = async () => {
+        try { await navigator.clipboard.writeText(text); message.success("提示词已复制"); }
+        catch { message.error("未能复制，可展开后选择原文"); }
+    };
+    return <section className="run-prompt" aria-label={label}>
+        <div className="run-section-head"><h3>{label}</h3>
+            <Button type="text" size="small" icon={<CopyOutlined />} onClick={copy}>复制</Button></div>
+        <div className="run-prompt-text" data-format={formatted ? "code" : "prose"} data-collapsed={long && !expanded}>{display}</div>
+        {long && <Button type="text" size="small" className="run-prompt-toggle" aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}>{expanded ? "收起提示词" : "展开全文"}</Button>}
+    </section>;
+}
+
+export function RunLogDiagnostics({ opened, detail }: { opened: GenerationLog; detail: RunDetail }) {
+    const outputs = outputsForLog(opened.outputs, detail.outputs, window.location.origin);
     // 前置解析报告与耗时拆分由执行器写进日志 params（老日志没有这两块，自动隐藏）
     const llmReport = (opened?.params?.llm ?? null) as Record<string, unknown> | null;
     const timing = (opened?.params?.timing ?? null) as Record<string, unknown> | null;
@@ -35,42 +104,8 @@ export function RunLogPanel({ opened, detail, showOutputs }: { opened: Generatio
         model?: string;
     } | null;
 
-    return (
-        <div className="run-log">
-            {opened.status !== detail.status && <div className="run-log-historical">
-                <span>所选日志状态</span><Tag color={runStatusColor(opened.status)}>{runStatusLabel(opened.status)}</Tag>
-            </div>}
-            {opened.error && opened.error !== detail.error && <Alert type="error" showIcon message="这条日志记录的错误"
-                description={<Typography.Paragraph copyable className="run-error-text">{diagnosticText(opened.error)}</Typography.Paragraph>} />}
-            <div className="run-log-summary">
-                {Object.entries(opened.standard ?? {}).filter(([, value]) => value != null && value !== "").sort(([a], [b]) => {
-                    const order = ["size", "seconds", "fps", "frames", "steps", "seed"];
-                    const rank = (key: string) => order.includes(key) ? order.indexOf(key) : order.length;
-                    return rank(a) - rank(b);
-                }).map(([key, value]) => <div key={key}><span>{STANDARD_LABEL[key] ?? key}</span>
-                    <strong>{diagnosticText(String(value))}{key === "seconds" && /^\d+(?:\.\d+)?$/.test(String(value)) ? " 秒" : ""}</strong></div>)}
-                {(outputs.length > 0 || detail.outputs.length > 0) &&
-                    <Button type="link" size="small" onClick={showOutputs}>查看任务产物（{detail.outputs.length}）</Button>}
-            </div>
-            {(["video", "image", "audio"] as const).map(kind => {
-                const items = references.filter(ref => (ref.type === "video" || ref.type === "audio" ? ref.type : "image") === kind);
-                if (!items.length) return null;
-                const label = { video: "输入视频", image: "输入参考图", audio: "输入音频" }[kind];
-                return <section key={kind} aria-label={label} className="run-log-section">
-                    <h3>{label} <span>{items.length}</span></h3>
-                    <div className="run-reference-grid" data-kind={kind}>
-                        {items.map((refItem, index) => (
-                            <InputRefPreview key={`${refItem.storageKey || refItem.file || refItem.name || ""}:${index}`} refItem={refItem} index={index} />
-                        ))}
-                    </div>
-                </section>;
-            })}
-
-            {opened.prompt && <section className="run-log-section" aria-label="提示词">
-                <h3>提示词</h3><PromptBlock text={opened.prompt} />
-            </section>}
-            <details className="run-disclosure run-log-technical">
-                <summary>日志记录与诊断</summary>
+    return <details className="run-disclosure run-log-technical">
+        <summary>所选日志的诊断与原始数据</summary>
                 <dl className="run-facts">
                     <dt>日志 ID</dt><dd><Typography.Text copyable>{opened.id}</Typography.Text></dd>
                     <dt>记录时间</dt><dd>{formatLocalTime(opened.createdAt)}</dd>
@@ -154,7 +189,5 @@ export function RunLogPanel({ opened, detail, showOutputs }: { opened: Generatio
                         {llmReport.error ? <pre className="engine-json engine-json-error">{diagnosticText(String(llmReport.error))}</pre> : null}
                     </div>
                 ) : null}
-            </details>
-        </div>
-    );
+    </details>;
 }

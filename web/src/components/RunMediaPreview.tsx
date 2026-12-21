@@ -22,13 +22,46 @@ function isAudio(output: OutputLike) {
 type InputRef = NonNullable<GenerationLog["references"]>[number];
 
 /** Only link typed, bound archives or legacy image filenames. Never navigate to a raw source URL. */
-export function InputRefPreview({ refItem, index }: { refItem: InputRef; index: number }) {
+function inputRefUrl(refItem: InputRef) {
     const type = refItem.type || "image";
     const kind = type === "video" || type === "audio" ? type : "image";
-    const href = refItem.storageKey ? mediaUrl(`/media/${encodeURIComponent(refItem.storageKey)}`)
+    return refItem.storageKey ? mediaUrl(`/media/${encodeURIComponent(refItem.storageKey)}`)
         : kind === "image" && refItem.file && !/[\\/:?#]/.test(refItem.file)
             ? mediaUrl(`/api/logs/input-image?file=${encodeURIComponent(refItem.file)}`) : "";
+}
+
+export function InputRefPreview({ refItem, index }: { refItem: InputRef; index: number }) {
+    const kind = refItem.type === "video" || refItem.type === "audio" ? refItem.type : "image";
+    const href = inputRefUrl(refItem);
     return <InputAsset key={kind + href} kind={kind} href={href} label={refItem.name || `输入 ${index + 1}`} />;
+}
+
+/** Inspect archived references in place, with the original still one click away. */
+export function RunImageReview({ items }: { items: InputRef[] }) {
+    const [index, setIndex] = useState(0);
+    const active = Math.min(index, items.length - 1);
+    const item = items[active];
+    if (!item) return null;
+    const href = inputRefUrl(item);
+    const name = item.name || `参考图 ${active + 1}`;
+    return <div className="run-image-review">
+        <PreviewFrame key={href} href={href} name={name} />
+        <div className="run-image-caption"><span>{name}</span>
+            {href && <a href={href} target="_blank" rel="noreferrer">打开原图</a>}
+        </div>
+        {items.length > 1 && <div className="run-image-strip" role="group" aria-label="选择参考图">
+            {items.map((ref, i) => <button type="button" key={i} aria-pressed={i === active}
+                aria-label={`参考图 ${i + 1}：${ref.name || "未命名"}`} title={ref.name || `参考图 ${i + 1}`}
+                onClick={() => setIndex(i)}><PreviewFrame key={inputRefUrl(ref)} href={inputRefUrl(ref)} name="" /><small>{i + 1}</small></button>)}
+        </div>}
+    </div>;
+}
+
+function PreviewFrame({ href, name }: { href: string; name: string }) {
+    const [failed, setFailed] = useState(false);
+    return <div className="run-review-frame">{href && !failed
+        ? <img src={href} alt={name} loading="lazy" decoding="async" onError={() => setFailed(true)} />
+        : <span>{name ? "原图无法预览" : "—"}</span>}</div>;
 }
 
 function InputAsset({ kind, href, label }: { kind: "image" | "video" | "audio"; href: string; label: string }) {

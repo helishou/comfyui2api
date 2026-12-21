@@ -11,16 +11,16 @@ import { loraInstruction, parameterText, taskParameterView } from "../lib/task-p
 import { runDetailPath } from "../lib/task-views";
 import { useRunResource } from "../hooks/use-run-resource";
 import { DiagnosticDisclosure, ExecutionTimeline } from "./RunDiagnostics";
-import { RunLogPanel } from "./RunLogPanel";
+import { RunLogPanel, RunLogDiagnostics, RunPrompt } from "./RunLogPanel";
 import { RunOutputs } from "./RunOutputs";
-import { PromptBlock } from "../lib/prompt-display";
+
 import "./run-detail.css";
 
 const pending = (detail: RunDetail) => ["queued", "running", "awaiting_confirmation"].includes(detail.status);
 
-function TaskParameters({ detail }: { detail: RunDetail }) {
+function TaskParameters({ detail, showPrompt }: { detail: RunDetail; showPrompt: boolean }) {
     const { groups, prompt, promptLabel, negative } = taskParameterView(detail.taskParameters, detail.prompt, detail.logs[0]?.prompt);
-    const hasPrompt = typeof prompt === "string";
+    const hasPrompt = showPrompt && typeof prompt === "string";
     const hasValues = groups.length > 0 || hasPrompt || negative !== undefined;
     return <section aria-label="任务参数" className="run-task-params">
         {hasValues && detail.task?.kind === "tela:video" &&
@@ -37,8 +37,8 @@ function TaskParameters({ detail }: { detail: RunDetail }) {
                     : parameterText(key, value)}</dd>
             </div>)}</dl>
         </div>)}
-        {hasPrompt && <PromptBlock text={prompt} label={promptLabel} />}
-        {negative !== undefined && <PromptBlock text={negative} label="负面提示词" />}
+        {hasPrompt && <RunPrompt text={prompt} label={promptLabel} />}
+        {negative !== undefined && <RunPrompt text={negative} label="负面提示词" />}
         {!hasValues && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="此任务没有保存生成参数" />}
         {detail.taskParameters && Object.keys(detail.taskParameters).length > 0 &&
             <DiagnosticDisclosure title="查看原始参数记录" value={detail.taskParameters} />}
@@ -50,7 +50,7 @@ export function RunDetailDrawer({ id, close, auto, revision }: { id: string | nu
     const fetchDetail = useCallback((signal: AbortSignal) => api.runDetail(id!, signal), [id]);
     const resource = useRunResource(fetchDetail, { enabled: Boolean(id), auto, shouldPoll: pending, revision: revision + reload });
     return (
-        <Drawer open={Boolean(id)} size="min(760px, 100vw)" onClose={close} title="任务详情" className="run-detail-drawer" destroyOnHidden>
+        <Drawer open={Boolean(id)} size="min(880px, 100vw)" onClose={close} title="任务详情" className="run-detail-drawer" destroyOnHidden>
             {resource.error && <Alert type="error" showIcon message={resource.data ? "更新失败，以下是上次读取的详情" : "读取任务详情失败"}
                 description={diagnosticText(resource.error)} action={<Button size="small" icon={<ReloadOutlined />} onClick={() => setReload(n => n + 1)}>重试</Button>} />}
             {resource.data ? <RunDetailBody key={resource.data.id} detail={resource.data} /> :
@@ -65,8 +65,7 @@ function RunDetailBody({ detail }: { detail: RunDetail }) {
     const [params, setParams] = useSearchParams();
     const { log, missing } = resolveRunLog(detail.logs, params.get("log"));
     const showTaskParameters = detail.taskParameters !== undefined || (!detail.logs.length && !!detail.prompt);
-    const [tab, setTab] = useState(() => !params.get("log") && showTaskParameters && !detail.logs.length
-        ? "parameters" : params.get("log") || !detail.outputs.length || detail.status !== "succeeded" ? "logs" : "outputs");
+    const [tab, setTab] = useState(() => params.get("log") || !detail.outputs.length || detail.status !== "succeeded" ? "content" : "outputs");
     const events = detail.task?.events ?? [];
     const id = detail.taskId || detail.runtimeTaskId;
     const failure = detail.status === "failed";
@@ -79,7 +78,7 @@ function RunDetailBody({ detail }: { detail: RunDetail }) {
     const copyLink = async () => {
         // Only include navigation IDs; never carry across a token or unrelated search parameters.
         const url = new URL(runDetailPath(detail.id), window.location.origin);
-        if (tab === "logs" && log) url.searchParams.set("log", log.id);
+        if (log && (tab !== "outputs" || params.has("log"))) url.searchParams.set("log", log.id);
         try { await navigator.clipboard.writeText(url.href); setManualLink(""); message.success("详情链接已复制"); }
         catch { setManualLink(url.href); }
     };
@@ -87,9 +86,9 @@ function RunDetailBody({ detail }: { detail: RunDetail }) {
     return <div className="run-detail">
         <header className="run-detail-head">
             <div className="run-detail-title">
-                <Typography.Title level={4}>{runName(detail)}</Typography.Title>
+                <Typography.Title level={2}>{runName(detail)}</Typography.Title>
                 <Tag color={runStatusColor(detail.status)}>{runStatusLabel(detail.status)}</Tag>
-                <Button size="small" type="text" icon={<LinkOutlined />} onClick={copyLink}>复制链接</Button>
+                <Button size="small" type="text" icon={<LinkOutlined />} aria-label="复制详情链接" title="复制详情链接" onClick={copyLink} />
             </div>
             <div className="run-detail-meta">
                 {detail.workflow && detail.workflow !== runName(detail) && <span title={detail.workflow}>{detail.workflow}</span>}
@@ -99,14 +98,6 @@ function RunDetailBody({ detail }: { detail: RunDetail }) {
             {detail.progress != null && ["running", "queued"].includes(detail.status) &&
                 <Progress size="small" aria-label="执行进度" percent={Math.min(100, Math.max(0, Math.round(detail.progress * 100)))} />}
             {manualLink && <label className="run-manual-link">请手动复制详情链接<input value={manualLink} readOnly onFocus={e => e.target.select()} /></label>}
-            <details className="run-disclosure run-task-identifiers">
-                <summary>任务标识</summary>
-                <dl className="run-facts">
-                    {detail.platform && <><dt>平台</dt><dd>{detail.platform}</dd></>}
-                    {id ? <><dt>任务 ID</dt><dd><Typography.Text copyable>{id}</Typography.Text></dd></> :
-                        <><dt>来源</dt><dd>历史生成日志</dd></>}
-                </dl>
-            </details>
         </header>
         {(failure || errorText || advice) && <Alert type={failure ? "error" : "warning"} showIcon
             message={failure ? "任务失败" : detail.status === "awaiting_confirmation" ? "等待确认" : "执行提示"}
@@ -117,21 +108,38 @@ function RunDetailBody({ detail }: { detail: RunDetail }) {
             <figcaption>实时预览{detail.task.preview.step != null && detail.task.preview.total != null ? ` · ${detail.task.preview.step}/${detail.task.preview.total}` : ""}</figcaption>
             <img alt="执行中的预览帧" src={detail.task.preview.dataUrl} />
         </figure>}
-        {detail.task?.longVideoRecovery && <DiagnosticDisclosure title="长视频接续信息" value={detail.task.longVideoRecovery} />}
         <Tabs activeKey={tab} onChange={key => { setTab(key); setManualLink(""); }} className="run-detail-tabs" items={[
-            ...(showTaskParameters ? [{ key: "parameters", label: "生成参数", children: <TaskParameters detail={detail} /> }] : []),
-            { key: "logs", destroyOnHidden: true, label: `生成日志（${detail.logs.length}）`, children: <>
+            { key: "content", label: "生成内容", children: <div className="run-content">
                 {missing && <Alert type="warning" showIcon message={log ? "链接指定的日志已不存在，以下显示最近一条。" : "链接指定的日志已不存在。"} />}
-                {detail.logs.length > 1 && <label className="run-log-picker">查看日志<Select aria-label="选择生成日志" value={log?.id} onChange={changeLog}
-                    options={detail.logs.map((item, i) => ({ value: item.id, label: `${i === 0 ? "最近 · " : ""}${formatLocalTime(item.createdAt)} · ${runStatusLabel(item.status)} · ${item.id}` }))} /></label>}
+                {detail.logs.length > 1 && <label className="run-log-picker">提交记录<Select aria-label="选择生成日志" value={log?.id} onChange={changeLog}
+                    options={detail.logs.map((item, i) => ({ value: item.id, label: `${i === 0 ? "最近 · " : ""}${formatLocalTime(item.createdAt)} · ${runStatusLabel(item.status)}` }))} /></label>}
                 {log ? <RunLogPanel key={log.id} opened={log} detail={detail} showOutputs={() => setTab("outputs")} /> :
-                    <>{detail.prompt && <PromptBlock text={detail.prompt} label="任务提示词" />}<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无生成日志" /></>}
-            </> },
-            { key: "outputs", destroyOnHidden: true, label: `产物（${detail.outputs.length}）`, children: detail.outputs.length ? <>
-                <p className="run-asset-note">整个任务的产物，含执行结果和各条生成日志中记录的文件，重复文件只列一次。</p>
-                <RunOutputs outputs={detail.outputs} label="任务全部产物" /></> :
+                    detail.prompt ? <RunPrompt text={detail.prompt} label="任务提示词" /> :
+                        !showTaskParameters && <p className="run-asset-note">尚未记录提交内容</p>}
+                {showTaskParameters && (log ? <details className="run-disclosure run-extra-parameters"><summary>任务保存的参数</summary>
+                    <TaskParameters detail={detail} showPrompt={!log.prompt} />
+                </details> : <TaskParameters detail={detail} showPrompt={!detail.prompt} />)}
+            </div> },
+            { key: "outputs", destroyOnHidden: true, label: <RunTab title="产物" count={detail.outputs.length} />, children: detail.outputs.length ?
+                <RunOutputs outputs={detail.outputs} label="任务全部产物" /> :
                 <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={pending(detail) ? "执行尚未结束，暂无产物" : "此次执行未记录产物"} /> },
-            { key: "events", label: `执行事件（${events.length}）`, children: <ExecutionTimeline events={events} /> },
+            { key: "events", label: "执行记录", children: <div className="run-records">
+                <details className="run-disclosure run-task-identifiers">
+                <summary>任务标识</summary>
+                <dl className="run-facts">
+                    {detail.platform && <><dt>平台</dt><dd>{detail.platform}</dd></>}
+                    {id ? <><dt>任务 ID</dt><dd><Typography.Text copyable>{id}</Typography.Text></dd></> :
+                        <><dt>来源</dt><dd>历史生成日志</dd></>}
+                </dl>
+            </details>
+                {detail.task?.longVideoRecovery && <DiagnosticDisclosure title="长视频接续信息" value={detail.task.longVideoRecovery} />}
+                {log && <RunLogDiagnostics key={log.id} opened={log} detail={detail} />}
+                <ExecutionTimeline events={events} />
+            </div> },
         ]} />
     </div>;
+}
+
+function RunTab({ title, count }: { title: string; count: number }) {
+    return <span className="run-tab-label">{title}{count > 0 && <span className="run-tab-count">{count}</span>}</span>;
 }
