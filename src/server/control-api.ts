@@ -191,38 +191,8 @@ async function handleComfyImport(engine: Engine, method: string, pathname: strin
         let workflow: unknown;
         try { workflow = JSON.parse(read.raw); } catch { return err(400, "不是合法 JSON"); }
 
-        // 命名去重与画布一致：同名优先；没有同名就找「同一个来源文件」的旧条目；
-        // 都没有才用 `custom/<文件名>`，仍然撞名就加 (2)(3)。
-        const address = instance.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
-        const sourceName = path.basename(relativePath);
-        const extension = path.extname(sourceName) || ".json";
-        const stem = path.basename(sourceName, extension);
-        const library = await engine.workflows.list();
-        const lower = (value: string) => value.toLocaleLowerCase();
-        const existing = new Set(library.map((item) => lower(item.name)));
-        const customName = `custom/${sourceName}`;
-        const sameName = library.find((item) => lower(item.name) === lower(customName)) ?? library.find((item) => lower(item.name) === lower(sourceName));
-        let sameSource: (typeof library)[number] | undefined;
-        if (!sameName) {
-            for (const item of library) {
-                const link = await engine.workflows.getSourceLink(item.name);
-                if (link?.instance === address && link.relativePath === relativePath) {
-                    sameSource = item;
-                    break;
-                }
-            }
-        }
-        let name = sameName?.name ?? sameSource?.name ?? sourceName;
-        if (!sameName && !sameSource && existing.has(lower(name))) {
-            for (let suffix = 2; existing.has(lower(`custom/${name}`)) || existing.has(lower(name)); suffix += 1) {
-                name = `${stem} (${suffix})${extension}`;
-            }
-        }
-
-        const stored = await engine.workflows.upload(name, workflow as Record<string, unknown>);
-        // 记来源：之后才能显示「ComfyUI 里已改动」并支持「从 ComfyUI 同步」
-        await engine.workflows.saveSourceLink(stored.name, {
-            instance: address,
+        const stored = await engine.workflows.importLocalSource(workflow as Record<string, unknown>, {
+            instance,
             relativePath,
             syncedSha256: read.sha256,
             syncedAt: new Date().toISOString(),

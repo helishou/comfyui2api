@@ -7,6 +7,7 @@ import {
     Button,
     Card,
     Checkbox,
+    ConfigProvider,
     Descriptions,
     Empty,
     Input,
@@ -39,6 +40,7 @@ import { TelaConversionButton } from "./workflow-sections/TelaConversionButton";
 import { moveMediaId, reorderMediaFields } from "../lib/run-fields";
 import { ROLE_OPTIONS, coverageText } from "../lib/roles";
 import { groupRunFields } from "../lib/run-fields";
+import { standardRoleEdit, workflowDraftBlockReason } from "../lib/workflow-draft";
 import { readFieldOptions } from "../../../src/workflows/field-options";
 
 const FIELD_TYPES: WorkflowFieldCfg["type"][] = ["text", "number", "boolean", "image", "video", "audio", "dropdown"];
@@ -93,6 +95,10 @@ function guessType(node: FlatNode, input: FlatNode["inputs"][number]): WorkflowF
 
 export function WorkflowPage() {
     const { name = "" } = useParams();
+    return <WorkflowEditor key={name} name={name} />;
+}
+
+function WorkflowEditor({ name }: { name: string }) {
     const { message } = AntApp.useApp();
     const [detail, setDetail] = useState<WorkflowDetail | null>(null);
     const [nodes, setNodes] = useState<FlatNode[]>([]);
@@ -103,6 +109,11 @@ export function WorkflowPage() {
     const [llmPreview, setLlmPreview] = useState<{ prompt: string; params: Record<string, unknown>; notes: string; ms: number; error?: string } | null>(null);
     const [llmBusy, setLlmBusy] = useState<"" | "preview" | "fields">("");
     const [dirty, setDirty] = useState(false);
+    const [refreshing, setRefreshing] = useState(false);
+    const draftDirty = useRef(false);
+    const draftVersion = useRef(0);
+    const storing = useRef(false);
+    const loadSequence = useRef(0);
     const [saving, setSaving] = useState(false);
     const [tab, setTab] = useState("fields");
     const [grouped, setGrouped] = useState(false);
@@ -123,55 +134,62 @@ export function WorkflowPage() {
             .catch(() => setCoverage(null));
     }, []);
 
-    const loadRef = useRef<() => void>(() => undefined);
-
-    const fillStandardFields = useCallback(async () => {
+    // Graph/LoRA refreshes may complete while the operator is editing fields.
+    // Refresh the graph regardless, but only replace a clean configuration.
+    const load = useCallback(async () => {
+        const request = ++loadSequence.current;
         try {
-            const result = await api.fillStandardFields(name);
-            setCoverage({ supported: result.supported, missing: result.missing });
-            loadRef.current();
-            const roles = (result.added ?? []).map((item) => item.role);
-            message.success(roles.length ? `补齐 ${roles.length} 个字段：${roles.join(" / ")}` : "图里没有可补的标准输入");
+            const [loadedDetail, loadedNodes] = await Promise.all([api.workflow(name), api.nodes(name)]);
+            const raw = loadedDetail.workflow as { nodes?: unknown };
+            const graph = Array.isArray(raw.nodes)
+                ? ((await api.convertGraph(loadedDetail.workflow).catch(() => null))?.workflow as Record<string, { class_type?: string; inputs?: Record<string, unknown>; _meta?: { title?: string } }> | null)
+                : (loadedDetail.workflow as Record<string, { class_type?: string; inputs?: Record<string, unknown>; _meta?: { title?: string } }>);
+            if (request !== loadSequence.current) return;
+            setDetail(loadedDetail);
+            setNodes(loadedNodes.nodes);
+            if (!draftDirty.current) {
+                const defaults = graph ? derivedConfigDefaults(loadedDetail.config, graph) : null;
+                setConfig({
+                    ...loadedDetail.config,
+                    ...(defaults?.outputNodes ? { outputNodes: defaults.outputNodes } : {}),
+                    ...(defaults?.previewNodeId ? { previewNodeId: defaults.previewNodeId } : {}),
+                });
+            }
+            refreshCoverage(name);
         } catch (error) {
-            message.error((error as Error).message);
+            if (request === loadSequence.current) message.error((error as Error).message);
         }
-    }, [name, message]);
-
-    const autoDetectStandardFields = useCallback(async () => {
-        try {
-            const result = await api.detectStandardFields(name, true);
-            setCoverage({ supported: result.supported, missing: result.missing });
-            loadRef.current();
-            message.success(`已按识别结果绑定标准角色（${result.roles.filter((role) => role.bound).length} 个）`);
-        } catch (error) {
-            message.error((error as Error).message);
-        }
-    }, [name, message]);
-
-    const load = useCallback(() => {
-        Promise.all([api.workflow(name), api.nodes(name)])
-            .then(async ([loadedDetail, loadedNodes]) => {
-                setDetail(loadedDetail);
-                setNodes(loadedNodes.nodes);
-                // 与画布一致：没配过输出节点就默认勾链路末端，没配过预览节点就采用唯一的逐帧桥。
-                // 判定需要 API 格式图，UI 图先经后端换一次。
-                const raw = loadedDetail.workflow as { nodes?: unknown };
-                const graph = Array.isArray(raw.nodes)
-                    ? ((await api.convertGraph(loadedDetail.workflow).catch(() => null))?.workflow as Record<string, { class_type?: string; inputs?: Record<string, unknown>; _meta?: { title?: string } }> | null)
-                    : (loadedDetail.workflow as Record<string, { class_type?: string; inputs?: Record<string, unknown>; _meta?: { title?: string } }>);
-                const defaults = graph ? derivedConfigDefaults(loadedDetail.config, graph) : { persistPreview: false };
-                const nextConfig = { ...loadedDetail.config, ...(defaults.outputNodes ? { outputNodes: defaults.outputNodes } : {}), ...(defaults.previewNodeId ? { previewNodeId: defaults.previewNodeId } : {}) };
-                setConfig(JSON.parse(JSON.stringify(nextConfig)) as WorkflowDetail["config"]);
-                setDirty(false);
-                // 自动采用的预览节点必须落库：后端运行时读的是持久化配置，只在前端选中不生效
-                if (defaults.persistPreview) {
-                    void api.saveConfig(name, nextConfig).catch(() => undefined);
-                }
-            })
-            .catch((error: Error) => message.error(error.message))
-            .finally(() => refreshCoverage(name));
     }, [name, message, refreshCoverage]);
-    loadRef.current = load;
+
+    const withSavedConfig = async (operation: () => Promise<void>) => {
+        const blocked = workflowDraftBlockReason(draftDirty.current, storing.current);
+        if (blocked) { message.warning(blocked); return; }
+        storing.current = true;
+        setRefreshing(true);
+        try {
+            await operation();
+        } catch (error) {
+            message.error((error as Error).message);
+        } finally {
+            storing.current = false;
+            setRefreshing(false);
+        }
+    };
+
+    const fillStandardFields = () => withSavedConfig(async () => {
+        const result = await api.fillStandardFields(name);
+        setCoverage({ supported: result.supported, missing: result.missing });
+        await load();
+        const roles = (result.added ?? []).map((item) => item.role);
+        message.success(roles.length ? `补齐 ${roles.length} 个字段：${roles.join(" / ")}` : "图里没有可补的标准输入");
+    });
+
+    const autoDetectStandardFields = () => withSavedConfig(async () => {
+        const result = await api.detectStandardFields(name, true);
+        setCoverage({ supported: result.supported, missing: result.missing });
+        await load();
+        message.success(`已按识别结果绑定标准角色（${result.roles.filter((role) => role.bound).length} 个）`);
+    });
 
     const loadHistory = useCallback(() => {
         setHistoryLoading(true);
@@ -181,7 +199,10 @@ export function WorkflowPage() {
             .finally(() => setHistoryLoading(false));
     }, [name, message]);
 
-    useEffect(load, [load]);
+    useEffect(() => {
+        void load();
+        return () => { loadSequence.current++; };
+    }, [load]);
     useEffect(() => {
         api.runningHubProfiles()
             .then((value) => setProfiles(value.data))
@@ -201,6 +222,8 @@ export function WorkflowPage() {
     }, []);
 
     const update = (change: Partial<WorkflowDetail["config"]>) => {
+        draftVersion.current++;
+        draftDirty.current = true;
         setConfig((current) => (current ? { ...current, ...change } : current));
         setDirty(true);
     };
@@ -224,6 +247,8 @@ export function WorkflowPage() {
     };
 
     const runLlmFields = () => {
+        const blocked = workflowDraftBlockReason(draftDirty.current, storing.current);
+        if (blocked) { message.warning(blocked); return; }
         setLlmBusy("fields");
         api.llmFields(name, { ...(config?.llm?.model ? { model: config.llm.model } : {}) })
             .then((value) => {
@@ -250,11 +275,11 @@ export function WorkflowPage() {
                         />
                     ),
                     okText: "应用这些字段",
-                    onOk: async () => {
+                    onOk: () => withSavedConfig(async () => {
                         const applied = await api.llmFields(name, { ...(config?.llm?.model ? { model: config.llm.model } : {}), apply: true });
+                        await load();
                         message.success(`已加入 ${applied.added ?? 0} 个字段，当前共 ${applied.fieldCount ?? 0} 个`);
-                        load();
-                    },
+                    }),
                 });
             })
             .catch((error: Error) => message.error(error.message))
@@ -394,21 +419,31 @@ export function WorkflowPage() {
 
     const removeFieldOf = (fieldId: string) => update({ fields: (config?.fields ?? []).filter((field) => field.id !== fieldId) });
 
-    const save = () => {
-        if (!config) return;
+    const save = async () => {
+        if (!config || storing.current || !draftDirty.current) return;
+        const snapshot = draftVersion.current;
+        storing.current = true;
         setSaving(true);
-        api.saveConfig(name, config)
-            .then(() => {
-                message.success("配置已保存");
+        try {
+            await api.saveConfig(name, config);
+            if (draftVersion.current === snapshot) {
+                draftDirty.current = false;
                 setDirty(false);
-                load();
-            })
-            .catch((error: Error) => message.error(error.message))
-            .finally(() => setSaving(false));
+            }
+            await load();
+            message.success(draftDirty.current ? "上一版已保存，后续改动仍未保存" : "配置已保存");
+        } catch (error) {
+            message.error((error as Error).message);
+        } finally {
+            storing.current = false;
+            setSaving(false);
+        }
     };
 
     const run = () => {
-        if (!config) return;
+        if (!config || running) return;
+        const blocked = workflowDraftBlockReason(draftDirty.current, storing.current);
+        if (blocked) { message.warning(blocked); return; }
         const fields: Record<string, unknown> = {};
         for (const field of config.fields) {
             const raw = values[field.id];
@@ -532,8 +567,8 @@ export function WorkflowPage() {
                                                 allowClear
                                                 style={{ flex: 1 }}
                                                 placeholder="标准角色（OpenAI 参数）"
-                                                value={field.role}
-                                                onChange={(role: string | undefined) => updateField(index, { role })}
+                                                value={field.role || undefined}
+                                                onChange={(role: string | undefined) => updateField(index, standardRoleEdit(role))}
                                                 options={ROLE_OPTIONS.map((option) => ({ value: option.value, label: option.param ? `${option.label} · ${option.param}` : option.label }))}
                                             />
                                         </Space.Compact>
@@ -668,8 +703,8 @@ export function WorkflowPage() {
                             allowClear
                             style={{ width: "100%" }}
                             placeholder="未绑定"
-                            value={field.role}
-                            onChange={(role: string | undefined) => updateField(index, { role })}
+                            value={field.role || undefined}
+                            onChange={(role: string | undefined) => updateField(index, standardRoleEdit(role))}
                             options={ROLE_OPTIONS.map((option) => ({ value: option.value, label: option.param ? `${option.label} · ${option.param}` : option.label }))}
                         />
                     ),
@@ -790,6 +825,8 @@ export function WorkflowPage() {
         (field) => field.required && field.default === undefined && !String(values[field.id] ?? "").trim(),
     ).length;
 
+    const configBlocked = workflowDraftBlockReason(dirty, saving || refreshing);
+
     const runPanel = (
         <Space direction="vertical" size={10} style={{ width: "100%" }}>
             <div className="run-toolbar">
@@ -797,10 +834,11 @@ export function WorkflowPage() {
                     {config.fields.length} 个字段{requiredMissingCount ? ` · ${requiredMissingCount} 个必填未填` : " · 必填已填齐"}
                 </span>
                 <span className="grow" />
-                <Button type="primary" icon={<PlayCircleOutlined />} loading={running} onClick={run}>
+                <Button type="primary" icon={<PlayCircleOutlined />} loading={running} disabled={Boolean(configBlocked)} onClick={run}>
                     执行
                 </Button>
             </div>
+            {configBlocked ? <Alert type="info" showIcon message={configBlocked} /> : null}
             {config.fields.length === 0 ? (
                 <Alert
                     type="warning"
@@ -825,7 +863,7 @@ export function WorkflowPage() {
                                     key={field.id}
                                     className={`run-media-row ${dragOverId === field.id ? "drag-over" : ""}`}
                                     draggable
-                                    title="拖动可以调整参考图顺序（本地链按媒体字段顺序注入）"
+                                    title="拖动调整媒体字段的显示顺序，不改变字段绑定的节点"
                                     onDragStart={(event) => {
                                         dragIdRef.current = field.id;
                                         event.dataTransfer.effectAllowed = "move";
@@ -894,7 +932,7 @@ export function WorkflowPage() {
                 </div>
             ))}
             <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                媒体字段可以拖动排序；顺序即注入模型的参考图顺序。
+                拖动可调整媒体字段的显示顺序，保存后生效。每项媒体仍传给它绑定的节点；要交换参考图，请更换对应字段的图片。
             </Typography.Text>
             {task ? (
                 <Space direction="vertical" size={6} style={{ width: "100%" }}>
@@ -935,14 +973,11 @@ export function WorkflowPage() {
         </Space>
     );
 
-    const syncFromComfy = () =>
-        api
-            .syncFromComfy(name)
-            .then(() => {
-                message.success("已从 ComfyUI 重新读取节点图");
-                load();
-            })
-            .catch((error: Error) => message.error(error.message));
+    const syncFromComfy = () => withSavedConfig(async () => {
+        await api.syncFromComfy(name);
+        await load();
+        message.success("已从 ComfyUI 重新读取节点图");
+    });
 
     const openInComfy = () =>
         api
@@ -963,6 +998,7 @@ export function WorkflowPage() {
             .catch((error: Error) => message.error(error.message));
 
     return (
+        <ConfigProvider componentDisabled={refreshing}>
         <div className="engine-page">
             <div className="page-header">
                 <div>
@@ -992,7 +1028,7 @@ export function WorkflowPage() {
                 </div>
                 <Space size={6} wrap>
                     {detail.source ? (
-                        <Button icon={<SyncOutlined />} onClick={syncFromComfy} disabled={detail.source.syncState === "missing"} title="从本机 ComfyUI 的工作流文件重新读取节点图">
+                        <Button icon={<SyncOutlined />} onClick={syncFromComfy} disabled={Boolean(configBlocked) || detail.source.syncState === "missing"} title={configBlocked ?? "从本机 ComfyUI 的工作流文件重新读取节点图"}>
                             从 ComfyUI 同步
                         </Button>
                     ) : null}
@@ -1000,10 +1036,10 @@ export function WorkflowPage() {
                     <Button icon={<ExportOutlined />} onClick={openInComfy} title="把这份节点图写进 ComfyUI 并在浏览器里打开">
                         在 ComfyUI 打开
                     </Button>
-                    <Button icon={<ReloadOutlined />} onClick={load}>
+                    <Button icon={<ReloadOutlined />} disabled={Boolean(configBlocked)} title={configBlocked} onClick={() => withSavedConfig(load)}>
                         重新读取
                     </Button>
-                    <Button type="primary" icon={<SaveOutlined />} disabled={!dirty} loading={saving} onClick={save}>
+                    <Button type="primary" icon={<SaveOutlined />} disabled={!dirty || refreshing} loading={saving} onClick={save}>
                         保存配置
                     </Button>
                 </Space>
@@ -1012,8 +1048,8 @@ export function WorkflowPage() {
             <Card size="small" title="基本配置" extra={<Typography.Text type="secondary" style={{ fontSize: 11 }}>改动后点右上「保存配置」生效</Typography.Text>}>
                 <div className="config-grid">
                     <div className="field">
-                        <div className="field__label">标题<span className="field__hint">失焦即写入</span></div>
-                        <Input id="cfg-title" value={config.title ?? ""} onChange={(event) => update({ title: event.target.value })} onBlur={() => api.rename(name, config.title ?? "").catch((error: Error) => message.error(error.message))} />
+                        <div className="field__label">标题</div>
+                        <Input id="cfg-title" value={config.title ?? ""} onChange={(event) => update({ title: event.target.value })} />
                     </div>
                     <div className="field">
                         <div className="field__label">描述</div>
@@ -1159,13 +1195,13 @@ export function WorkflowPage() {
                                                 识别媒体字段
                                             </Button>
                                         </Tooltip>
-                                        <Tooltip title="按提示词、宽高、seed、steps、cfg 等常见角色，从已配字段里认出标准参数">
-                                            <Button size="small" onClick={autoDetectStandardFields}>
+                                        <Tooltip title={configBlocked ?? "按提示词、宽高、seed、steps、cfg 等常见角色，从已配字段里认出标准参数"}>
+                                            <Button size="small" disabled={Boolean(configBlocked)} onClick={autoDetectStandardFields}>
                                                 识别标准参数
                                             </Button>
                                         </Tooltip>
-                                        <Tooltip title="从节点图里找「本来能改但没露出来」的输入（提示词 / 宽高 / seed / steps / cfg），补成字段并绑好角色">
-                                            <Button size="small" type="primary" onClick={fillStandardFields}>
+                                        <Tooltip title={configBlocked ?? "从节点图里找「本来能改但没露出来」的输入（提示词 / 宽高 / seed / steps / cfg），补成字段并绑好角色"}>
+                                            <Button size="small" type="primary" disabled={Boolean(configBlocked)} onClick={fillStandardFields}>
                                                 补齐标准字段
                                             </Button>
                                         </Tooltip>
@@ -1202,7 +1238,7 @@ export function WorkflowPage() {
                             label: `节点图（${nodes.length}）`,
                             children: (
                                 <Space direction="vertical" size={10} style={{ width: "100%" }}>
-                                    <LoraManager workflowName={name} onSaved={() => loadRef.current()} />
+                                    <LoraManager workflowName={name} onSaved={load} />
                                     <div style={{ display: "grid", gridTemplateColumns: activeNode ? "minmax(0, 1fr) 460px" : "minmax(0, 1fr)", gap: 12, alignItems: "start" }}>
                                         <GraphView
                                             workflow={detail.workflow}
@@ -1211,7 +1247,7 @@ export function WorkflowPage() {
                                             onSelect={(nodeId) => setSelectedNode(nodeId)}
                                             activeId={selectedNode}
                                             workflowName={name}
-                                            onGraphChanged={() => loadRef.current()}
+                                            onGraphChanged={load}
                                         />
                                         {activeNode ? nodePanel : null}
                                     </div>
@@ -1253,5 +1289,6 @@ export function WorkflowPage() {
                 />
             </Card>
         </div>
+        </ConfigProvider>
     );
 }

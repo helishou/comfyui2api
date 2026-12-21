@@ -107,3 +107,79 @@ test("从 ComfyUI 导入：记来源、比哈希、能同步、重复导入不�
         fs.rmSync(root, { recursive: true, force: true });
     }
 });
+
+test("导入以实例和相对路径为身份：异源同名不覆盖，同源并发重导保留配置", async () => {
+    const roots = ["127.0.0.1:8188", "127.0.0.1:8189"].map(address => ({
+        address, root: fs.mkdtempSync(path.join(os.tmpdir(), "engine-source-collision-")),
+    }));
+    const sourceFile = (root: string, relativePath: string, image: string) => {
+        const filename = path.join(root, "user", "default", "workflows", relativePath);
+        fs.mkdirSync(path.dirname(filename), { recursive: true });
+        fs.writeFileSync(filename, JSON.stringify(UI_WORKFLOW(image)), "utf8");
+    };
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "engine-source-collision-data-"));
+    fs.writeFileSync(path.join(dataDir, "comfyui-instances.json"), JSON.stringify({
+        instances: roots.map(row => row.address), roots: Object.fromEntries(roots.map(row => [row.address, row.root])),
+    }));
+    const engine = createEngine({ dirs: { dataDir, mediaDir: path.join(dataDir, "media") }, comfyUrl: `http://${roots[0].address}` });
+    const server = createEngineServer(engine, { token: "t" });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const call = (pathname: string, body?: object, method = body ? "POST" : "GET") => fetch(`${base}${pathname}`, {
+        method, headers: { authorization: "Bearer t", "content-type": "application/json" },
+        ...(body && { body: JSON.stringify(body) }),
+    });
+    const ingest = async (instance: string, relativePath: string) => {
+        const response = await call("/api/workflows/import-comfyui", { instance, relativePath });
+        assert.equal(response.status, 201);
+        return (await response.json() as { name: string }).name;
+    };
+    try {
+        sourceFile(roots[0].root, "first/demo.json", "first");
+        sourceFile(roots[0].root, "second/demo.json", "second");
+        sourceFile(roots[1].root, "first/demo.json", "other-instance");
+        // A manually uploaded workflow has no source and must not get claimed by a same-name file.
+        const standalone = await call("/api/workflows", { name: "demo.json", workflow: UI_WORKFLOW("standalone") });
+        assert.equal(standalone.status, 201);
+        const names = await Promise.all([
+            ingest(roots[0].address, "first/demo.json"),
+            ingest(roots[0].address, "second/demo.json"),
+            ingest(roots[1].address, "first/demo.json"),
+        ]);
+        assert.equal(new Set(names).size, 3);
+        assert.ok(names.every(name => name !== "custom/demo.json"));
+        const firstUrl = `/api/workflows/${encodeURIComponent(names[0])}`;
+        const saved = await call(`${firstUrl}/config`, {
+            title: "Keep mapped fields", fields: [{ id: "caption", node: "2", input: "filename_prefix", type: "text", default: "keep" }],
+        }, "PUT");
+        assert.equal(saved.status, 200);
+        assert.equal((await call(`${firstUrl}/source`, { source: { ignoreSync: true } }, "PUT")).status, 200);
+        sourceFile(roots[0].root, "first/demo.json", "first-updated");
+        const reimports = await Promise.all([
+            ingest(roots[0].address, "first/demo.json"),
+            ingest(`http://${roots[0].address}/`, "./first//demo.json"),
+        ]);
+        assert.deepEqual(reimports, [names[0], names[0]]);
+        const expected = [
+            { name: "custom/demo.json", image: "standalone", relativePath: undefined },
+            { name: names[0], image: "first-updated", relativePath: "first/demo.json" },
+            { name: names[1], image: "second", relativePath: "second/demo.json" },
+            { name: names[2], image: "other-instance", relativePath: "first/demo.json" },
+        ];
+        for (const expectedRow of expected) {
+            const detail = await engine.workflows.get(expectedRow.name);
+            assert.match(JSON.stringify(detail.workflow), new RegExp(`"${expectedRow.image}\\.png"`));
+            assert.equal(detail.source?.relativePath, expectedRow.relativePath);
+        }
+        const first = await engine.workflows.get(names[0]);
+        assert.equal(first.config.fields[0]?.default, "keep");
+        assert.equal(first.source?.ignoreSync, true);
+        assert.equal((await engine.workflows.get(names[2])).source?.instance, roots[1].address);
+        assert.equal((await engine.workflows.list()).filter(row => /demo/.test(row.name)).length, 4);
+    } finally {
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        engine.close();
+        fs.rmSync(dataDir, { recursive: true, force: true });
+        for (const entry of roots) fs.rmSync(entry.root, { recursive: true, force: true });
+    }
+});

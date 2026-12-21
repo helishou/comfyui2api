@@ -7,6 +7,7 @@ import test from "node:test";
 
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
+import { standardRoleEdit } from "../../web/src/lib/workflow-draft.js";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489", "hex");
 
@@ -181,6 +182,35 @@ test("改配置是合并而不是覆盖：客户端没带的键必须原样保�
         await new Promise<void>((resolve) => server.close(() => resolve()));
         engine.close();
         await comfy.close();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("工作流角色：旧客户端省略时继承，控制台清除后不会保存回旧角色", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "engine-clear-role-"));
+    const engine = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: "http://127.0.0.1:1" });
+    const server = createEngineServer(engine, { token: "secret" });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    try {
+        const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+        const saved = await engine.workflows.upload("role.json", pipeWorkflow());
+        const detailUrl = `${base}/api/workflows/${encodeURIComponent(saved.name)}`;
+        const headers = { "content-type": "application/json", authorization: "Bearer secret" };
+        const field = { id: "custom_caption", node: "1", input: "filename_prefix", name: "字幕", type: "text" };
+        const put = async (editedField: typeof field & { role?: string | null }) => {
+            const response = await fetch(`${detailUrl}/config`, { method: "PUT", headers, body: JSON.stringify({ fields: [editedField] }) });
+            assert.equal(response.status, 200);
+            return (await (await fetch(detailUrl, { headers })).json() as { config: { fields: Array<{ role?: string }> } }).config.fields[0];
+        };
+        assert.equal((await put({ ...field, role: "prompt" })).role, "prompt");
+        assert.equal((await put({ ...field, name: "改名" })).role, "prompt");
+        assert.equal((await put({ ...field, ...standardRoleEdit(undefined) })).role, undefined);
+        assert.equal((await put({ ...field, name: "再次改名" })).role, undefined);
+        assert.equal((await put({ ...field, ...standardRoleEdit("prompt") })).role, "prompt");
+        assert.equal((await put({ ...field, role: null })).role, undefined);
+    } finally {
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        engine.close();
         fs.rmSync(root, { recursive: true, force: true });
     }
 });

@@ -383,7 +383,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
                 // 显式带了 role 键就是「人已经表态」——包括显式清除（null / 空串）。
                 // 只有完全没这个键（同步/导入带回来的新字段）才继承旧绑定，
                 // 否则错误的 role 永远清不掉：PUT role:null 会被 previousRoles 覆盖回原值。
-                if ("role" in field) return field;
+                if ("role" in field) return field.role === "" || field.role === null ? { ...field, role: undefined } : field;
                 const inherited = previousRoles.get(`${field.node}|${field.input ?? field.name}`);
                 return inherited ? { ...field, role: inherited } : field;
             });

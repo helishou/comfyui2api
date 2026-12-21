@@ -134,7 +134,36 @@ function workflowSourcePath(name: string) {
     return `${workflowFilePath(name)}.source`;
 }
 
+function validateImportWorkflow(workflow: Record<string, unknown>): void {
+    if (typeof workflow !== "object" || workflow === null || Object.keys(workflow).length === 0) {
+        throw new Error("工作流 JSON 为空");
+    }
+    // UI source (including virtual nodes, widgets and layout) is authoritative.
+    // Compilation here is validation only; the derived prompt is never stored.
+    if (Array.isArray(workflow.nodes)) convertComfyWorkflowToApi(workflow);
+    else {
+        const sample = Object.values(workflow)[0];
+        if (typeof sample !== "object" || sample === null || !("class_type" in sample)) {
+            throw new Error("不是有效的 ComfyUI API 工作流 JSON（需包含 class_type）");
+        }
+    }
+}
+
+function normalizeLocalSource({ instance, relativePath }: Pick<WorkflowSourceLink, "instance" | "relativePath">) {
+    return {
+        instance: instance.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, ""),
+        relativePath: path.posix.normalize(relativePath.replace(/\\/g, "/").replace(/^\/+/, "")),
+    };
+}
+
+function localSourceIdentity(source: Pick<WorkflowSourceLink, "instance" | "relativePath">): string {
+    const { instance, relativePath } = normalizeLocalSource(source);
+    return JSON.stringify([instance.toLowerCase(), relativePath]);
+}
+
 export class WorkflowStore {
+    private localImports: Promise<unknown> = Promise.resolve();
+
     constructor(private readonly db: EnginePersistence) {}
 
     async list(): Promise<WorkflowListItem[]> {
@@ -225,29 +254,59 @@ export class WorkflowStore {
         await fs.writeFile(workflowSourcePath(name), JSON.stringify({ ...source, syncState: undefined }, null, 2), "utf8");
     }
 
-    async upload(name: string, workflow: Record<string, unknown>): Promise<{ name: string }> {
+    async upload(name: string, workflow: Record<string, unknown>, createOnly = false): Promise<{ name: string }> {
         const cleanName = path.basename(name.trim());
         const finalName = cleanName.endsWith(".json") ? cleanName : `${cleanName}.json`;
         if (!NAME_RE.test(finalName)) {
             throw new Error('工作流名称不合法：不能含路径符 / \\ : * ? " < > | 或控制字符');
         }
-        if (typeof workflow !== "object" || workflow === null || Object.keys(workflow).length === 0) {
-            throw new Error("工作流 JSON 为空");
-        }
-        // UI source (including virtual nodes, widgets and layout) is authoritative.
-        // Compilation here is validation only; the derived prompt is never stored.
-        if (Array.isArray(workflow.nodes)) convertComfyWorkflowToApi(workflow);
-        else {
-            const sample = Object.values(workflow)[0];
-            if (typeof sample !== "object" || sample === null || !("class_type" in sample)) {
-                throw new Error("不是有效的 ComfyUI API 工作流 JSON（需包含 class_type）");
-            }
-        }
+        validateImportWorkflow(workflow);
         const storedName = `${CUSTOM_SUBDIR}/${finalName}`;
         const dir = path.join(workflowDir(), CUSTOM_SUBDIR);
         await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-        await fs.writeFile(workflowFilePath(storedName), JSON.stringify(workflow, null, 2), "utf8");
+        await fs.writeFile(workflowFilePath(storedName), JSON.stringify(workflow, null, 2), { encoding: "utf8", flag: createOnly ? "wx" : "w" });
         return { name: storedName };
+    }
+
+    async importLocalSource(workflow: Record<string, unknown>, source: WorkflowSourceLink): Promise<{ name: string }> {
+        // Batch imports can arrive concurrently. Allocate the name and persist the link together
+        // so the next import can find the same source before it chooses a new name.
+        const operation = this.localImports.then(async () => {
+            const link = { ...source, ...normalizeLocalSource(source) };
+            const identity = localSourceIdentity(link);
+            const library = await this.list();
+            const sameSource = await Promise.all(library.map(async item => ({ item, source: await this.getSourceLink(item.name) })));
+            for (const existing of sameSource) {
+                if (!existing.source || localSourceIdentity(existing.source) !== identity) continue;
+                // Same source keeps the same workflow ID and all field/model bindings.
+                validateImportWorkflow(workflow);
+                await this.saveWorkflow(existing.item.name, workflow);
+                await this.saveSourceLink(existing.item.name, { ...link, ignoreSync: existing.source.ignoreSync });
+                return { name: existing.item.name };
+            }
+
+            // A different source (or a standalone import) with the same basename is a different asset.
+            // Count built-ins too, since they shadow custom entries with the same filename in list().
+            const occupied = new Set(library.map(item => path.posix.basename(item.name).toLowerCase()));
+            const original = path.posix.basename(link.relativePath).trim();
+            const stem = original.replace(/\.json$/i, "");
+            for (let slot = 1; ; slot++) {
+                const candidate = `${stem}${slot === 1 ? "" : ` (${slot})`}.json`;
+                if (occupied.has(candidate.toLowerCase())) continue;
+                let saved: { name: string };
+                try {
+                    saved = await this.upload(candidate, workflow, true);
+                } catch (error) {
+                    // The exclusive create also protects against a concurrent standalone upload.
+                    if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+                    throw error;
+                }
+                await this.saveSourceLink(saved.name, link);
+                return saved;
+            }
+        });
+        this.localImports = operation.catch(() => undefined);
+        return operation;
     }
 
     async exportPackage(name: string): Promise<WorkflowPackage> {
