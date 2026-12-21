@@ -129,6 +129,8 @@ function migrate(db: DatabaseSync) {
             updated_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS generation_logs_task ON generation_logs (runtime_task_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS generation_workflow_logs_open ON generation_logs (platform)
+            WHERE platform = 'workflow' AND status IN ('queued', 'running');
     `);
     // 老库补列：CREATE TABLE IF NOT EXISTS 不会给已存在的表加列
     ensureColumn(db, "workflow_configs", "llm_json", "TEXT NOT NULL DEFAULT ''");

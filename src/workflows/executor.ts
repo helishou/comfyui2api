@@ -1463,11 +1463,16 @@ export class WorkflowExecutor {
                 })),
                 params: { ...baseParams, timing },
             };
-            if (logId) {
-                this.db?.updateGenerationLog(logId, successResult);
-            } else if (!skipLog) {
-                // running 阶段没写成功（db 不可用/抛错）时的兜底，保持原有行为。
-                this.db?.createGenerationLog({ ...baseFields, ...successResult });
+            try {
+                if (logId) {
+                    this.db?.updateGenerationLog(logId, successResult);
+                } else if (!skipLog) {
+                    this.db?.createGenerationLog({ ...baseFields, ...successResult });
+                }
+            } catch (logError) {
+                // The task result and media are already committed. A log write failure
+                // must never turn a successful provider call into a retryable task.
+                console.warn("[workflows:run] 成功任务的生成日志写入失败", logError);
             }
             return { taskId: task.id, ...finalResult };
         } catch (error) {
@@ -1498,10 +1503,14 @@ export class WorkflowExecutor {
                 error: message,
                 params: { ...baseParams, timing: failureTiming },
             };
-            if (logId) {
-                this.db?.updateGenerationLog(logId, failedResult);
-            } else if (!skipLog) {
-                this.db?.createGenerationLog({ ...baseFields, ...failedResult });
+            try {
+                if (logId) {
+                    this.db?.updateGenerationLog(logId, failedResult);
+                } else if (!skipLog) {
+                    this.db?.createGenerationLog({ ...baseFields, ...failedResult });
+                }
+            } catch (logError) {
+                console.warn("[workflows:run] 失败任务的生成日志写入失败", logError);
             }
             throw error;
         } finally {

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { RuntimeTask } from "../contracts.js";
+import { createWorkflowLogRecovery } from "../storage/workflow-log-recovery.js";
 import type { EngineEventBus } from "../events.js";
 import { resolveEngineDirs, setEngineDirs, type EngineDirs } from "../dirs.js";
 import { ComfyUiBackend } from "../comfyui/bridge.js";
@@ -40,27 +41,16 @@ export function createEngine(options: EngineBuildOptions = {}) {
     const bus: EngineEventBus = createEngineEventBus();
 
     if (options.comfyUrl && !settings.get("comfyui.url")) settings.set("comfyui.url", options.comfyUrl);
-    // 重启时原 WorkflowExecutor 已退出，接回的任务由 bridge 收尾。
-    // 仅更新本次工作流留下的 running 日志，不创建新记录或覆盖画布的日志。
+    const workflowLogRecovery = createWorkflowLogRecovery(db);
+    // A restart after committing a terminal task must also settle its old log.
+    try { workflowLogRecovery.onStartup(); }
+    catch (error) { console.warn("[workflows:recover] 启动日志修复失败", error); }
+
     function finishRecoveredLog(task: RuntimeTask) {
         if (task.kind !== "workflow") return;
-        const { status } = task;
-        if (status !== "succeeded" && status !== "failed" && status !== "cancelled") return;
-        try {
-            const [log] = persistence.listGenerationLogs({ runtimeTaskId: task.id, platform: "workflow", status: "running", limit: 1 });
-            if (!log) return;
-            const outputs = Array.isArray(task.result?.media) ? task.result.media : [];
-            const elapsed = Date.parse(task.updatedAt) - Date.parse(log.startedAt);
-            persistence.updateGenerationLog(log.id, {
-                status: status === "succeeded" ? "success" : status,
-                finishedAt: task.updatedAt,
-                durationMs: Number.isFinite(elapsed) ? Math.max(0, elapsed) : 0,
-                outputs: outputs.map(({ url, storageKey, mimeType, filename }) => ({ url, storageKey, mimeType, name: filename })),
-                error: status === "cancelled" ? "任务已取消" : task.error ?? undefined,
-            });
-        } catch (error) {
-            console.warn("[workflows:recover] 运行日志更新失败", error);
-        }
+        if (task.status !== "succeeded" && task.status !== "failed" && task.status !== "cancelled") return;
+        try { workflowLogRecovery.forTask(task.id); }
+        catch (error) { console.warn("[workflows:recover] 运行日志更新失败", error); }
     }
     const bridge = new ComfyUiBackend({ tasks, settings, media, events: bus, onTaskTerminal: finishRecoveredLog });
     const workflows = new WorkflowStore(persistence);

@@ -365,3 +365,36 @@ test("轮询任务、视频、预览、产物不回读原始大字段，保留�
     assert.equal(full.mock.callCount(), 0);
     assert.equal(tasks.get(id)?.params.graph, big);
 });
+
+test("终态日志暂时无法写入时，已经成功的生成仍可取回，不会误标失败", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "c2-log-failure-"));
+    const comfy = await startFakeComfy();
+    const engine = createEngine({ dirs: { dataDir: root }, comfyUrl: comfy.url });
+    const server = createEngineServer(engine, { syncTimeoutMs: 20_000 });
+    const base = await listen(server);
+    const originalWebSocket = globalThis.WebSocket;
+    (globalThis as { WebSocket?: unknown }).WebSocket = undefined;
+    try {
+        fs.mkdirSync(path.join(root, "workflows"), { recursive: true });
+        fs.writeFileSync(path.join(root, "workflows", "pipe.json"), JSON.stringify({ "1": { class_type: "SaveImage", inputs: { filename_prefix: "out" } } }));
+        const updateLog = engine.persistence.updateGenerationLog;
+        engine.persistence.updateGenerationLog = function (id, patch) {
+            if (patch.status === "success") throw new Error("fixture: could not write generation log");
+            return updateLog.call(this, id, patch);
+        };
+        const response = await api(base)("/v1/images/generations", {
+            method: "POST", body: JSON.stringify({ model: "pipe.json", prompt: "persist the result" }),
+        });
+        const body = await response.json();
+        assert.equal(response.status, 200, JSON.stringify(body));
+        assert.equal(engine.tasks.get(body.task_id)?.status, "succeeded");
+        assert.equal(engine.persistence.listGenerationLogs({ runtimeTaskId: body.task_id })[0]?.status, "running");
+        assert.deepEqual(Buffer.from(await (await fetch(body.data[0].url)).arrayBuffer()), PNG);
+    } finally {
+        (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket;
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        engine.close();
+        await comfy.close();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
