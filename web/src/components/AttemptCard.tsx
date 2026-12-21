@@ -1,5 +1,6 @@
 import { Alert, Card, Collapse, Empty, Space, Spin, Tag, Typography } from "antd";
 
+import { Link } from "react-router-dom";
 import { JsonBlock } from "../lib/prompt-display";
 
 export type Cap = "text" | "image" | "video" | "audio";
@@ -16,6 +17,7 @@ export type Attempt = {
     text?: string;
     mediaUrls?: string[];
     taskId?: string;
+    taskLink?: string;
     channel?: string;
     raw?: string;
     error?: string;
@@ -49,6 +51,7 @@ export function AttemptCard({ attempt, capLabel, capColor }: { attempt: Attempt;
         >
             <Space direction="vertical" size={8} style={{ width: "100%" }}>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis={{ tooltip: attempt.prompt }}>{attempt.prompt}</Typography.Text>
+                {attempt.taskLink && <Link to={attempt.taskLink}>查看任务详情</Link>}
                 {attempt.error ? <Alert type="error" showIcon message={attempt.error} /> : null}
                 {attempt.text ? (
                     <Typography.Paragraph style={{ whiteSpace: "pre-wrap", marginBottom: 0, fontSize: 13 }}>

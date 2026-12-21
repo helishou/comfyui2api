@@ -7,6 +7,8 @@ import {
 import { api, getToken, type ExposedModel, type ExposedModelDetail, type ModelFieldSpec, type StyleRecipe } from "../api";
 import { AttemptCard, type Attempt, type Cap } from "../components/AttemptCard";
 import { libraryReturnPath } from "../lib/workflow-library-location";
+import { playgroundBody, playgroundRequest } from "../lib/playground-request";
+import { runDetailPath } from "../lib/task-views";
 import { JsonBlock } from "../lib/prompt-display";
 type ParamValue = string | number | boolean | undefined;
 type RefKind = "images" | "audios" | "videos";
@@ -115,6 +117,7 @@ export function PlaygroundPage() {
     const [advanced, setAdvanced] = useState("");
     const [showAllFields, setShowAllFields] = useState(false);
     const [dryRun, setDryRun] = useState(false);
+    const [telaPreview, setTelaPreview] = useState(false);
     const [stream, setStream] = useState(true);
     const [running, setRunning] = useState(false);
     const [attempts, setAttempts] = useState<Attempt[]>([]);
@@ -383,7 +386,7 @@ export function PlaygroundPage() {
         reader.readAsDataURL(file);
     });
 
-    const buildBody = async (model: string, asDryRun: boolean): Promise<Record<string, unknown>> => {
+    const buildBody = async (model: string, forceValidation: boolean): Promise<Record<string, unknown>> => {
         const base: Record<string, unknown> = { model };
         const standard = cleanStd();
         if (cap === "text") {
@@ -413,36 +416,13 @@ export function PlaygroundPage() {
                 .filter((row) => row.name);
             if (loras.length) base.loras = loras;
         }
-        if (asDryRun && cap !== "text") base.dry_run = true;
-        if (advanced.trim()) {
-            let extra: unknown;
-            try {
-                extra = JSON.parse(advanced);
-            } catch {
-                throw new Error("原始 JSON 解析失败");
-            }
-            if (!extra || typeof extra !== "object" || Array.isArray(extra)) throw new Error("原始 JSON 必须是对象");
-            Object.assign(base, extra as Record<string, unknown>);
-        }
-        return base;
+        return playgroundBody(base, advanced, { cap, validateOnly: dryRun, forceValidation, telaPreview: tela && telaPreview });
     };
 
     const buildInit = (body: Record<string, unknown>): RequestInit => {
-        const mediaRefs = refs.filter((ref) => !(cap === "text" && ref.isImage));
-        const frameFiles = tela ? Object.entries(pins) : [];
-        if (!mediaRefs.length && !frameFiles.length) {
-            return { method: "POST", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify(body) };
-        }
-        // multipart：文本部分只能是字符串；params/overrides/fields 引擎会尝试 JSON.parse
-        const form = new FormData();
-        for (const [key, value] of Object.entries(body)) {
-            if (key === "messages") { form.append("prompt", prompt); continue; }
-            if (key === "params" || key === "overrides" || key === "fields") { form.append(key, JSON.stringify(value)); continue; }
-            form.append(key, typeof value === "object" ? JSON.stringify(value) : String(value));
-        }
-        for (const [slot, file] of frameFiles) form.append(slot, file);
-        for (const ref of mediaRefs) form.append(ref.kind, ref.file);
-        return { method: "POST", headers: authHeaders(), body: form };
+        const frameFiles = tela ? Object.entries(pins).filter((entry): entry is [string, File] => Boolean(entry[1])) : [];
+        const files = refs.filter(ref => !(cap === "text" && ref.isImage)).map(ref => [ref.kind, ref.file] as const);
+        return playgroundRequest(body, [...frameFiles, ...files], prompt, authHeaders());
     };
 
     /* -------------------------------------------------------------- 发送 */
@@ -540,7 +520,7 @@ export function PlaygroundPage() {
             return;
         }
         const taskId = parsed.id ?? "";
-        patchAttempt(key, { ok: true, status: response.status, taskId, raw: body.slice(0, 4000), text: "任务已提交，等待出片…" });
+        patchAttempt(key, { ok: true, status: response.status, taskId, ...(tela && taskId ? { taskLink: runDetailPath("task:" + taskId) } : {}), raw: body.slice(0, 4000), text: "任务已提交，等待出片…" });
         for (let round = 0; round < 300; round += 1) {
             await new Promise((resolve) => setTimeout(resolve, 2000));
             const detailResponse = await fetch(`/v1/videos/${encodeURIComponent(taskId)}`, { headers: authHeaders() });
@@ -583,13 +563,13 @@ export function PlaygroundPage() {
         });
     };
 
-    const submit = async (asDryRun = false) => {
+    const submit = async (forceValidation = false) => {
         if (!activeModel) { message.warning("先选一个模型"); return; }
         if (!prompt.trim()) { message.warning("写点内容再发"); return; }
         let body: Record<string, unknown>;
         let init: RequestInit;
         try {
-            body = await buildBody(activeModel, asDryRun);
+            body = await buildBody(activeModel, forceValidation);
             init = buildInit(body);
         } catch (error) {
             message.error((error as Error).message);
@@ -781,13 +761,17 @@ export function PlaygroundPage() {
                                     <Typography.Text style={{ fontSize: 12 }}>流式返回</Typography.Text>
                                 </Space>
                             ) : (
-                                <Tooltip title="只校验参数并建任务，不真正生成，用来确认字段都通了">
+                                <Tooltip title="只校验生成参数，不创建生成任务">
                                     <Space size={7}>
-                                        <Switch size="small" checked={dryRun} onChange={setDryRun} />
+                                        <Switch aria-label="只校验不生成" size="small" checked={dryRun} onChange={setDryRun} />
                                         <Typography.Text style={{ fontSize: 12 }}>只校验不生成</Typography.Text>
                                     </Space>
                                 </Tooltip>
                             )}
+                            {tela && <Space size={7}>
+                                <Switch aria-label="生成中预览" size="small" checked={telaPreview} onChange={setTelaPreview} />
+                                <Typography.Text style={{ fontSize: 12 }}>生成中预览</Typography.Text>
+                            </Space>}
                         </Space>
                     </div>
 
@@ -858,7 +842,7 @@ export function PlaygroundPage() {
                     <div className="field">
                         <div className="field__label">
                             提示词<span className="req">*</span>
-                            <span className="field__hint">{prompt.length} 字 · Ctrl/⌘+Enter 发送</span>
+                            <span className="field__hint">{prompt.length} 字 · Ctrl/⌘+Enter {cap !== "text" && dryRun ? "校验" : "发送"}</span>
                         </div>
                         <Input.TextArea
                             value={prompt}
@@ -877,8 +861,8 @@ export function PlaygroundPage() {
                         <Button size="small" type="text" onClick={() => setAttempts([])} disabled={!attempts.length}>清空结果</Button>
                         <span className="grow" />
                         <Button size="small" onClick={() => { abortRef.current?.abort(); setRunning(false); }} disabled={!running}>中断</Button>
-                        {cap !== "text" ? <Button size="small" onClick={() => submit(true)} disabled={!activeModel || detailLoading}>校验参数</Button> : null}
-                        <Button type="primary" loading={running} onClick={() => submit()} disabled={!activeModel}>发送</Button>
+                        {cap !== "text" && !dryRun ? <Button size="small" onClick={() => submit(true)} disabled={!activeModel || detailLoading}>校验参数</Button> : null}
+                        <Button type="primary" loading={running} onClick={() => submit()} disabled={!activeModel}>{cap !== "text" && dryRun ? "校验参数" : "发送"}</Button>
                     </div>
                 </div>
             </Card>

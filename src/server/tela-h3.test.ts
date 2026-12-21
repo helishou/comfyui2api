@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { TELA_TASK_KIND } from "../runtime/tela-h3.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
+import { playgroundBody, playgroundRequest } from "../../web/src/lib/playground-request.js";
 
 async function listen(server: http.Server) {
     server.listen(0, "127.0.0.1");
@@ -277,6 +278,20 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
         assert.equal(trial.status, 200);
         assert.equal((await trial.json() as any).values.preview, true);
         assert.equal((await post({preview: "nonsense"})).status, 400);
+        const initialCount = engine.db.prepare("SELECT COUNT(*) AS count FROM tasks").get()?.count;
+        for (const force of [false, true]) {
+            const body = playgroundBody({ model: "tela-h3", prompt: "Playground validation" }, '{"dry_run":false}', {
+                cap: "video", validateOnly: !force, forceValidation: force, telaPreview: true,
+            });
+            const files = force ? [["first_frame", new File([png], "frame.png", { type: "image/png" })] as const] : [];
+            const check = await fetch(base + "/v1/videos", playgroundRequest(body, files, "", { authorization: "Bearer client" }));
+            assert.equal(check.status, 200);
+            const checked = await check.json() as any;
+            assert.equal(checked.object, "params_preview");
+            assert.equal(checked.values.preview, true);
+            assert.equal(checked.values.first_frame, force);
+        }
+        assert.equal(engine.db.prepare("SELECT COUNT(*) AS count FROM tasks").get()?.count, initialCount);
         assert.equal(posts.length, 0);
         const {id} = await (await post({preview: true})).json() as any;
         await eventually(() => engine.tasks.events(id).some(e => e.type === "submitted"));
