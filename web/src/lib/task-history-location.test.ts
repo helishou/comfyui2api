@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_TASK_SORT, readTaskList, taskListKey, taskListParams, taskListPath, taskRowParams } from "./task-history-location";
+import { DEFAULT_TASK_SORT, readTaskDetailTab, readTaskList, taskListKey, taskListParams, taskListPath, taskRowParams } from "./task-history-location";
 
 const read = (s: string) => readTaskList(new URLSearchParams(s));
 const empty = read("");
@@ -41,4 +41,20 @@ test("list sharing and row hrefs carry no arbitrary query params; changing run d
     assert.equal(taskListKey(current), taskListKey(row));
     current.delete("run"); current.delete("log"); current.set("unknown", "value");
     assert.equal(taskListKey(current), taskListKey(row));
+});
+
+test("output shortcuts and bookmarked tabs preserve filters but never bleed into another task", () => {
+    const current = new URLSearchParams("status=failed&run=task:one&log=log-one&detail=events");
+    const view = readTaskList(current);
+    assert.equal(readTaskDetailTab(current), "events");
+    assert.equal(readTaskDetailTab(new URLSearchParams("detail=unknown")), undefined);
+    assert.equal(taskRowParams(view, "task:one", current).get("detail"), "events");
+    const other = taskRowParams(view, "task:two", current);
+    assert.equal(other.get("log"), null);
+    assert.equal(other.get("detail"), null);
+    const outputs = taskRowParams(view, "task:two", current, "outputs");
+    assert.equal(readTaskDetailTab(outputs), "outputs");
+    assert.equal(taskListKey(current), taskListKey(outputs));
+    assert.equal(taskRowParams(view, null, outputs).get("detail"), null);
+    assert.equal(taskListPath(readTaskList(outputs)), "/tasks?status=failed");
 });

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { App as AntApp, Button, Input, Layout, Menu, Popover, Space, Switch, Typography } from "antd";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { App as AntApp, Button, Input, Layout, Menu, Popover, Space, Spin, Switch, Typography } from "antd";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import {
     ApiOutlined,
@@ -26,21 +26,23 @@ import { api, getToken, setToken } from "./api";
 import { LocalEngineQuickControls } from "./components/LocalEngineQuickControls";
 import { CommandPalette } from "./components/CommandPalette";
 import { resetAllTableWidths } from "./hooks/use-table-preferences";
-import { DashboardPage } from "./pages/DashboardPage";
-import { LibraryPage } from "./pages/LibraryPage";
-import { WorkflowPage } from "./pages/WorkflowPage";
-import { TasksPage } from "./pages/TasksPage";
-import OutputGalleryPage from "./pages/OutputGalleryPage";
 import { legacyHistoryLocation, isTaskHistoryPath, isOutputGalleryPath, OUTPUT_GALLERY_PATH, LEGACY_LOGS_PATH, TASKS_PATH } from "./lib/task-views";
-import { RunningHubPage } from "./pages/RunningHubPage";
-import { DebugPage } from "./pages/DebugPage";
-import { PlaygroundPage } from "./pages/PlaygroundPage";
-import { TextModelsPage } from "./pages/TextModelsPage";
-import { InstancesPage } from "./pages/InstancesPage";
-import { StatsPage } from "./pages/StatsPage";
-import { ModelsPage } from "./pages/ModelsPage";
-import { OmniPage } from "./pages/OmniPage";
-import { SettingsPage } from "./pages/SettingsPage";
+
+// Keep the shell interactive while the selected page loads.
+const DashboardPage = lazy(() => import("./pages/DashboardPage").then(module => ({ default: module.DashboardPage })));
+const LibraryPage = lazy(() => import("./pages/LibraryPage").then(module => ({ default: module.LibraryPage })));
+const WorkflowPage = lazy(() => import("./pages/WorkflowPage").then(module => ({ default: module.WorkflowPage })));
+const TasksPage = lazy(() => import("./pages/TasksPage").then(module => ({ default: module.TasksPage })));
+const RunningHubPage = lazy(() => import("./pages/RunningHubPage").then(module => ({ default: module.RunningHubPage })));
+const DebugPage = lazy(() => import("./pages/DebugPage").then(module => ({ default: module.DebugPage })));
+const PlaygroundPage = lazy(() => import("./pages/PlaygroundPage").then(module => ({ default: module.PlaygroundPage })));
+const TextModelsPage = lazy(() => import("./pages/TextModelsPage").then(module => ({ default: module.TextModelsPage })));
+const InstancesPage = lazy(() => import("./pages/InstancesPage").then(module => ({ default: module.InstancesPage })));
+const StatsPage = lazy(() => import("./pages/StatsPage").then(module => ({ default: module.StatsPage })));
+const ModelsPage = lazy(() => import("./pages/ModelsPage").then(module => ({ default: module.ModelsPage })));
+const OmniPage = lazy(() => import("./pages/OmniPage").then(module => ({ default: module.OmniPage })));
+const SettingsPage = lazy(() => import("./pages/SettingsPage").then(module => ({ default: module.SettingsPage })));
+const OutputGalleryPage = lazy(() => import("./pages/OutputGalleryPage"));
 
 const NAV = [
     { key: "overview", path: "/", icon: <DashboardOutlined />, label: "总览", group: "概览" },
@@ -249,6 +251,7 @@ export function App() {
                             </Button>
                         </div>
                     ) : null}
+                    <Suspense fallback={<div className="engine-page" role="status" aria-live="polite"><Space><Spin size="small" />正在打开页面…</Space></div>}>
                     <Routes>
                         <Route path="/" element={<DashboardPage key={nonce} />} />
                         <Route path="/library" element={<LibraryPage key={nonce} />} />
@@ -267,6 +270,7 @@ export function App() {
                         <Route path="/debug" element={<DebugPage key={nonce} />} />
                         <Route path="/settings" element={<SettingsPage key={nonce} />} />
                     </Routes>
+                    </Suspense>
                     <CommandPalette
                         open={paletteOpen}
                         onClose={() => setPaletteOpen(false)}

@@ -1,0 +1,22 @@
+.workflow-run__field {
+    display: grid;
+    grid-template-columns: minmax(6rem, 11rem) minmax(0, 35rem);
+    align-items: start;
+    gap: 6px 12px;
+}
+.workflow-run__field > .ant-typography {
+    padding-block: 3px;
+    overflow-wrap: anywhere;
+}
+.workflow-run__choice { width: min(100%, 18rem); }
+.workflow-run__number { width: min(100%, 12rem); }
+.workflow-run__chosen-file {
+    display: block;
+    max-width: min(45vw, 14rem);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+@media (max-width: 575px) {
+    .workflow-run__field { grid-template-columns: minmax(0, 1fr); }
+}

@@ -18,7 +18,7 @@ import { canClearRunLogs, RUN_STATUS_OPTIONS, runStatusColor, runStatusLabel, ru
 import { sortableColumn, sortRows, sortStateFrom, type SortState } from "../lib/table-sort";
 
 import {
-    DEFAULT_TASK_SORT, readTaskList, TASK_PAGE_SIZES, taskListKey, taskListPath, taskRowParams, type TaskFilters, type TaskListView,
+    DEFAULT_TASK_SORT, readTaskList, TASK_PAGE_SIZES, taskListKey, taskListPath, taskRowParams, type TaskDetailTab, type TaskFilters, type TaskListView,
 } from "../lib/task-history-location";
 
 export function TasksPage() {
@@ -50,7 +50,7 @@ export function TasksPage() {
     const query = useMemo(() => ({ ...filters, sort: sort?.key, order: sort?.order === "ascend" ? "asc" : "desc" }), [filters, sort]);
     const fetchPage = useCallback((signal: AbortSignal) => api.runs({ ...query, offset: (page - 1) * size, limit: size }, signal), [query, page, size]);
     const list = useRunResource(fetchPage, { auto, revision });
-    const summary = useRunResource(api.runsSummary, { auto: auto && summaryOpen, revision });
+    const summary = useRunResource(api.runsSummary, { enabled: filtersOpen || summaryOpen, auto: auto && summaryOpen, revision });
     const rows = list.data?.data ?? [];
     const total = list.data?.total ?? 0;
     const selectedRows = rows.filter((row) => selected.includes(row.id));
@@ -83,8 +83,8 @@ export function TasksPage() {
     function applyFilter(patch: TaskFilters) {
         updateView({ ...view, filters: { ...filters, ...patch }, page: 1 });
     }
-    function open(id: string | null) {
-        setParams(taskRowParams(view, id, params), { replace: !id });
+    function open(id: string | null, tab?: TaskDetailTab) {
+        setParams(taskRowParams(view, id, params, tab), { replace: !id });
     }
     async function copyListLink() {
         try {
@@ -197,7 +197,7 @@ export function TasksPage() {
                     onChange={(range) => applyFilter({ from: range?.[0]?.toISOString(), to: range?.[1]?.toISOString() })} />
             </div>
         </div>
-        {list.error && <Alert type="error" showIcon message="读取任务失败" description={list.error} action={<Button size="small" onClick={refresh}>重试</Button>} />}
+        {list.error && <Alert type={list.data ? "warning" : "error"} showIcon message={list.data ? "刷新失败，仍显示上次读取的任务" : "读取任务失败"} description={list.error} action={<Button size="small" onClick={refresh}>重试</Button>} />}
         {selectedRows.length > 0 && <Space>
             <Typography.Text type="secondary">已选 {selectedRows.length} 项</Typography.Text>
             <Tooltip title={removable ? undefined : "仅可删除已结束任务附带的生成日志"}>
@@ -223,7 +223,7 @@ export function TasksPage() {
                         <Typography.Text className="tasks-page-compact-time" type="secondary">{formatLocalTime(row.createdAt)}</Typography.Text>
                         {(compact || standard) && row.error && <Typography.Text className="task-inline-error" type="danger" ellipsis={{ tooltip: row.error }}>{row.error}</Typography.Text>}
                         {compact && row.outputCount > 0 && <div className="task-inline-output">
-                            <Button size="small" type="link" onClick={() => open(row.id)}>查看产物（{row.outputCount}）</Button>
+                            <Button size="small" type="link" onClick={() => open(row.id, "outputs")}>查看产物（{row.outputCount}）</Button>
                         </div>}</div>;
                 } },
                 { title: "状态 / 进度", width: compact ? 90 : 116, ...sortableColumn("status", sort), render: (_, row) => <div>
@@ -237,7 +237,7 @@ export function TasksPage() {
                     <Typography.Text ellipsis={{ tooltip: row.error || row.prompt }} type={row.error ? "danger" : undefined}>{row.error || row.prompt || "—"}</Typography.Text> },
                 { key: "outputs", title: "产物", width: 146, render: (_, row) => <Space size={4} wrap>
                     {row.previewOutputs.map((output, index) => <OutputPreview key={output.url} output={output} index={index} />)}
-                    {row.outputCount > row.previewOutputs.length && <Button type="link" size="small" onClick={() => open(row.id)}>+{row.outputCount - row.previewOutputs.length}</Button>}
+                    {row.outputCount > row.previewOutputs.length && <Button type="link" size="small" onClick={() => open(row.id, "outputs")}>+{row.outputCount - row.previewOutputs.length}</Button>}
                     {!row.outputCount && "—"}
                 </Space> },
                 { title: "耗时", width: 86, ...sortableColumn("durationMs", sort), render: (_, row) => formatDuration(row.durationMs) },

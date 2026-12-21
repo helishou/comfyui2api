@@ -1,3 +1,40 @@
+import { readFieldOptions } from "../../../src/workflows/field-options";
+import type { WorkflowFieldCfg } from "../api";
+
+export type RunInput = string | number | boolean;
+export type RunInputs = Record<string, RunInput | undefined>;
+
+export function workflowRunChoices(options: unknown): Array<{ value: string | number; label: string }> {
+    const seen = new Set<string>();
+    return readFieldOptions(options).flatMap(value => {
+        const key = String(value);
+        // The executor matches COMBO options by String(value), using the first match.
+        if (seen.has(key)) return [];
+        seen.add(key);
+        return [{ value, label: key === "" ? "（空值）" : key }];
+    });
+}
+
+export function workflowRunValues(fields: WorkflowFieldCfg[], draft: RunInputs) {
+    const entries: Array<[string, RunInput]> = [];
+    const missingFields: string[] = [];
+    for (const field of fields) {
+        const value = draft[field.id];
+        const explicit = value !== undefined && (
+            field.type === "number" ? typeof value === "number" && Number.isFinite(value) :
+            field.type === "boolean" ? typeof value === "boolean" :
+            field.type === "dropdown" && value === "" ? workflowRunChoices(field.options).some(choice => choice.value === "") :
+            value !== ""
+        );
+        if (explicit) entries.push([field.id, value]);
+        const effective = explicit ? value : isMediaField(field) ? undefined : field.default;
+        if (field.required && (effective === undefined || effective === null || effective === "")) {
+            missingFields.push(field.id);
+        }
+    }
+    return { values: Object.fromEntries(entries), missingFields };
+}
+
 /**
  * 运行页签的字段分组与「拖拽调整参考图顺序」（与画布同一套语义）。
  *

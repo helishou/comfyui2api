@@ -463,8 +463,9 @@ export type GalleryOutput = {
 };
 
 export const api = {
-    outputGallery: (kind: "all" | GalleryOutput["kind"], after?: string | null, signal?: AbortSignal) =>
-        call<{ data: GalleryOutput[]; next: string | null }>(`/api/output-gallery?${new URLSearchParams({ kind, ...(after ? { after } : {}) })}`, { signal }),
+    outputGallery: ({ kind, q, after }: { kind: "all" | GalleryOutput["kind"]; q?: string; after?: string | null }, signal?: AbortSignal) =>
+        call<{ data: GalleryOutput[]; next: string | null }>(
+            `/api/output-gallery?${new URLSearchParams({ kind, ...(q ? { q } : {}), ...(after ? { after } : {}) })}`, { signal }),
     outputGalleryParameters: (id: string, signal?: AbortSignal) =>
         call<GalleryOutputParameters>(`/api/output-gallery/${encodeURIComponent(id)}/parameters`, { signal }),
     deleteGalleryOutput: (id: string) =>

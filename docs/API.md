@@ -345,7 +345,7 @@ POST /v1/images/generations
 
 控制台的侧栏「输出图库」展示通过 comfyui2api 已归档的图片和视频，包括 ComfyUI 与 Tela 的产物。可按类型筛选、预览和下载；桌面端将指针移到视频卡片上可静音预播。图库不扫描其他程序的输出目录，也不展示参考图等输入素材。
 
-`GET /api/output-gallery?kind=all&limit=24` 按归档时间倒序返回 `{data,next}`。类型支持 `all`、`image`、`video`，每页最多 50 个产物；把返回的 `next` 原样作为下一页的 `after` 参数。
+`GET /api/output-gallery?kind=all&limit=24` 按归档时间倒序返回 `{data,next}`。类型支持 `all`、`image`、`video`，每页最多 50 个产物。可用 `q` 参数按显示文件名搜索（字面子串，最多 200 字符，ASCII 字母不区分大小写）。翻页时把返回的 `next` 原样作为 `after` 参数，并保留相同的 `kind` 和 `q`。
 
 
 ### 真实生成请求按需启动本机引擎

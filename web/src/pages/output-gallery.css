@@ -1,0 +1,5 @@
+.output-gallery-toolbar .output-gallery-search {
+    flex: 1 1 220px;
+    min-width: 0;
+    max-width: 360px;
+}
