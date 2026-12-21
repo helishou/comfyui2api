@@ -2124,3 +2124,51 @@ body {
 .run-name { display: flex; flex-direction: column; min-width: 0; }
 .run-name > a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-name > .ant-typography { font-size: 11px; }
+
+/* One workflow result list; filenames and actions stay reachable at phone widths. */
+.workflow-library__filters .ant-input-search { width: min(100%, 240px); }
+.workflow-library__engine { min-width: 114px; }
+.workflow-library__capabilities { max-width: 100%; overflow-x: auto; }
+.workflow-library__identity { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.workflow-library__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workflow-library__name-button {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    cursor: pointer;
+    text-align: start;
+}
+.workflow-library__name-button:hover { text-decoration: underline; }
+.workflow-library__badge { flex: none; margin-inline-end: 0; }
+.workflow-library__detail { width: 100%; overflow-wrap: anywhere; }
+.workflow-library__compact-list { display: flex; flex-direction: column; gap: 4px; }
+.workflow-library__compact-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 8px;
+    min-height: 56px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+}
+.workflow-library__compact-info { grid-column: 2; min-width: 0; }
+.workflow-library__compact-meta { display: flex; align-items: center; gap: 4px; margin-top: 3px; font-size: 12px; }
+.workflow-library__compact-row .ant-btn { min-height: 30px; }
+.workflow-library__status { font-size: 12px; }
+@media (max-width: 599px) {
+    .workflow-library__filters .grow { display: none; }
+    .workflow-library__capabilities { flex-basis: 100%; }
+    .workflow-library__filters .ant-input-search { flex: 1; min-width: 130px; }
+    .workflow-library__filters .list-toolbar__count { flex-basis: 100%; }
+    .workflow-library__compact-row { column-gap: 6px; }
+    .workflow-library__compact-info .workflow-library__identity { flex-wrap: wrap; }
+    .workflow-library__compact-info .workflow-library__name {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+}

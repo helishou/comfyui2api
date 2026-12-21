@@ -1,22 +1,27 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { OperationProgress, type OperationEvent } from "../components/OperationProgress";
 import { PrefTable } from "../components/PrefTable";
-import { App as AntApp, Button, Card, Checkbox, Dropdown, Input, Modal, Popconfirm, Segmented, Space, Table, Tabs, Tag, Tooltip, Typography, Upload } from "antd";
+import { Alert, App as AntApp, Button, Checkbox, Descriptions, Dropdown, Empty, Grid, Input, Modal, Pagination, Popconfirm, Segmented, Select, Space, Spin, Tabs, Tag, Tooltip, Typography, Upload } from "antd";
 import { CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, MoreOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
 import { Link, useSearchParams } from "react-router-dom";
 
-import { api, type WorkflowSummary, type ModelCapability, type EngineModel, type TelaPreset } from "../api";
+import { api, type WorkflowSummary, type EngineModel, type TelaPreset } from "../api";
 import { sortRows, sortStateFrom, sortableColumn, type SortState } from "../lib/table-sort";
+import {
+    filterWorkflowLibrary, selectedOriginals, sourceCapability, telaPresetAvailability, telaSourceLabel,
+    workflowLibraryTotals, type LibraryCapability, type LibraryEngine, type LibraryEntry, type SourceListState,
+} from "../lib/workflow-library";
 import { WorkflowSyncPanel } from "./SyncPage";
 
 type LocalFile = { instance: string; relativePath: string; name: string; bytes: number; modifiedAt: number; ui: boolean };
 
-const CAPS: Array<{ value: "all" | ModelCapability; label: string }> = [
+const CAPS: Array<{ value: LibraryCapability; label: string }> = [
     { value: "all", label: "全部" },
     { value: "image", label: "图像" },
     { value: "video", label: "视频" },
     { value: "audio", label: "音频" },
     { value: "text", label: "文本" },
+    { value: "workflow", label: "其他" },
 ];
 const CAP_META: Record<string, { color: string; label: string }> = {
     image: { color: "blue", label: "图像" },
@@ -26,18 +31,30 @@ const CAP_META: Record<string, { color: string; label: string }> = {
     workflow: { color: "default", label: "其他" },
 };
 
-/** 排序取值：标题回退到文件名（列里显示的也是这个），运行位置回退到 local，类型按中文文案排。 */
-function librarySortValue(row: WorkflowSummary, key: string): unknown {
+const ENGINES: Array<{ value: LibraryEngine; label: string }> = [
+    { value: "all", label: "全部引擎" },
+    { value: "comfyui", label: "ComfyUI" },
+    { value: "tela", label: "Tela" },
+];
+const PAGE_SIZE = 20;
+const workflowUrl = (name: string) => `/w/${encodeURIComponent(name)}`;
+const telaTryUrl = (id: string) => `/try?model=${encodeURIComponent(id)}`;
+
+function librarySortValue(row: LibraryEntry, key: string): unknown {
     switch (key) {
-        case "title": return row.title || row.name;
-        case "capability": return CAP_META[row.capability ?? "workflow"]?.label ?? row.capability ?? "";
-        case "runTarget": return row.config?.runTarget ?? "local";
-        default: return (row as unknown as Record<string, unknown>)[key];
+        case "title": return row.kind === "preset" ? row.preset.title : row.source.title || row.source.name;
+        case "name": return row.kind === "preset" ? row.preset.sourceWorkflow : row.source.name;
+        case "capability": return CAP_META[row.kind === "preset" ? "video" : sourceCapability(row.source)]?.label;
+        case "runTarget": return row.kind === "source" ? row.source.config?.runTarget ?? "local" : undefined;
+        case "fieldCount": return row.kind === "source" ? row.source.fieldCount : undefined;
+        default: return undefined;
     }
 }
 
 export function LibraryPage() {
-    const { message } = AntApp.useApp();
+    const { message, modal } = AntApp.useApp();
+    const screens = Grid.useBreakpoint();
+    const compact = !screens.lg;
     const [searchParams, setSearchParams] = useSearchParams();
     const activeTab = searchParams.get("tab") === "sync" ? "sync" : "workflows";
     const showingWorkflows = activeTab === "workflows";
@@ -56,9 +73,16 @@ export function LibraryPage() {
     const [models, setModels] = useState<EngineModel[]>([]);
     const [tela, setTela] = useState<{ data: TelaPreset[]; enabled: boolean }>({ data: [], enabled: false });
     const [loading, setLoading] = useState(false);
+    const [sourceState, setSourceState] = useState<SourceListState>("pending");
+    const [presetState, setPresetState] = useState<SourceListState>("pending");
+    const [presetDetailId, setPresetDetailId] = useState<string>();
+    const [originalDetailName, setOriginalDetailName] = useState<string>();
+    const latestLoad = useRef(0);
     const [keyword, setKeyword] = useState("");
     const [sort, setSort] = useState<SortState>(null);
-    const [cap, setCap] = useState<"all" | ModelCapability>("all");
+    const [cap, setCap] = useState<LibraryCapability>("all");
+    const [engine, setEngine] = useState<LibraryEngine>("all");
+    const [page, setPage] = useState(1);
     const [selected, setSelected] = useState<string[]>([]);
     const [importOpen, setImportOpen] = useState(false);
     const [uploadName, setUploadName] = useState("");
@@ -110,17 +134,26 @@ export function LibraryPage() {
     }, [showingWorkflows, selected.length]);
 
     const load = useCallback(() => {
+        const requested = ++latestLoad.current;
+        const current = () => requested === latestLoad.current;
         setLoading(true);
-        api.telaWorkflows().then(setTela).catch((error: Error) => message.error(error.message));
-        Promise.all([api.workflows(), api.models().catch(() => ({ data: [] as EngineModel[] }))])
-            .then(([workflows, modelResult]) => {
-                setRows(workflows.data);
-                setModels(modelResult.data);
-                setSelected([]);
-            })
-            .catch((error: Error) => message.error(error.message))
-            .finally(() => setLoading(false));
-    }, [message]);
+        setSourceState("pending");
+        setPresetState("pending");
+        setSelected([]);
+        const loadSources = api.workflows().then(result => {
+            if (!current()) return;
+            setRows(result.data);
+            setSourceState("ready");
+        }).catch(() => { if (current()) setSourceState("error"); });
+        const loadPresets = api.telaWorkflows().then(result => {
+            if (!current()) return;
+            setTela(result);
+            setPresetState("ready");
+        }).catch(() => { if (current()) setPresetState("error"); });
+        // A failure loading Omni metadata must not block browseable workflows.
+        void api.models().then(result => { if (current()) setModels(result.data); }).catch(() => undefined);
+        void Promise.all([loadSources, loadPresets]).then(() => { if (current()) setLoading(false); });
+    }, []);
 
     useEffect(() => {
         if (showingWorkflows) setHasOpenedWorkflows(true);
@@ -130,25 +163,27 @@ export function LibraryPage() {
         if (hasOpenedWorkflows) load();
     }, [hasOpenedWorkflows, load]);
 
-    const filtered = useMemo(() => {
-        const text = keyword.trim().toLowerCase();
-        return rows.filter((row) => {
-            if (cap !== "all" && row.capability !== cap) return false;
-            if (!text) return true;
-            return row.name.toLowerCase().includes(text) || (row.title ?? "").toLowerCase().includes(text);
-        });
-    }, [rows, keyword, cap]);
-
+    const filtered = useMemo(() => filterWorkflowLibrary(rows, tela.data, {
+        engine, capability: cap, keyword,
+    }), [rows, tela.data, engine, cap, keyword]);
     const sortedRows = useMemo(() => sortRows(filtered, sort, librarySortValue), [filtered, sort]);
+    const capCounts = useMemo(() => Object.fromEntries(CAPS.map(({ value }) => [
+        value,
+        filterWorkflowLibrary(rows, tela.data, { engine, capability: value, keyword }).length,
+    ])), [rows, tela.data, engine, keyword]);
+    const totals = useMemo(() => workflowLibraryTotals(filtered), [filtered]);
+    const presetBySource = useMemo(() => new Map(tela.data.map(preset => [preset.sourceWorkflow, preset])), [tela.data]);
+    const sourceByName = useMemo(() => new Map(rows.map(source => [source.name, source])), [rows]);
+    const presetDetail = tela.data.find(preset => preset.id === presetDetailId);
+    const originalDetail = originalDetailName ? sourceByName.get(originalDetailName) : undefined;
+    const pickedNames = selectedOriginals(filtered, selected);
+    const currentPage = Math.min(page, Math.max(1, Math.ceil(filtered.length / PAGE_SIZE)));
 
-    const capCounts = useMemo(() => {
-        const result: Record<string, number> = { all: rows.length };
-        for (const row of rows) {
-            const key = row.capability ?? "workflow";
-            result[key] = (result[key] ?? 0) + 1;
-        }
-        return result;
-    }, [rows]);
+    const changeFilters = (update: () => void) => {
+        update();
+        setPage(1);
+        setSelected([]);
+    };
 
     // 工作流 → 挂在哪些 omni 模型下、触发词、是否启用。让用户在工作流库一眼看出
     // 这个流会不会被全能模型路由选中，不必翻 DB。
@@ -166,6 +201,7 @@ export function LibraryPage() {
         }
         return index;
     }, [models]);
+    const originalDetailOmni = originalDetail ? omniIndex.get(originalDetail.name) ?? [] : [];
 
     const loadLocal = () => {
         setLocalLoading(true);
@@ -225,202 +261,313 @@ export function LibraryPage() {
             .catch((error: Error) => message.error(error.message));
 
     const removeMany = () => {
-        if (!selected.length) return;
-        runOperation("批量删除工作流", `共 ${selected.length} 个`, selected.map((name) => ({
+        if (!pickedNames.length) return;
+        runOperation("批量删除工作流", `共 ${pickedNames.length} 个`, pickedNames.map((name) => ({
             label: name,
             run: () => api.remove(name),
         })), (failed) => {
             if (failed) message.error(`${failed} 个删除失败`);
-            else message.success(`已删除 ${selected.length} 个`);
+            else message.success(`已删除 ${pickedNames.length} 个`);
             setSelected([]);
             load();
         });
     };
 
     const exportSelected = () => {
-        if (!selected.length) return;
-        runOperation("批量导出工作流", `共 ${selected.length} 个`, selected.map((name) => ({
+        if (!pickedNames.length) return;
+        runOperation("批量导出工作流", `共 ${pickedNames.length} 个`, pickedNames.map((name) => ({
             label: name,
             run: () => api.exportWorkflowUi(name).then((value) => downloadJson(`${stemOf(name)}.json`, value.workflow)),
         })), (failed) => {
-            if (!failed) message.success(`已导出 ${selected.length} 个`);
+            if (!failed) message.success(`已导出 ${pickedNames.length} 个`);
         });
     };
 
-    const workflows = (
-        <div className="engine-page">
-            {tela.data.length ? (
-                <Card title="Tela 工作流" size="small" extra={!tela.enabled ? <Tag color="orange">未配置 Tela 服务</Tag> : null}>
-                    <Space direction="vertical" style={{ width: "100%" }}>
-                        {tela.data.map(preset => (
-                            <Space key={preset.id} wrap>
-                                <Typography.Text strong>{preset.title}</Typography.Text>
-                                <Typography.Text type="secondary" copyable={{ text: preset.id }}>{preset.id}</Typography.Text>
-                                {rows.some(row => row.name === preset.sourceWorkflow)
-                                    ? <Link to={`/w/${encodeURIComponent(preset.sourceWorkflow)}`}>原工作流</Link>
-                                    : <Typography.Text type="secondary">原工作流已移除</Typography.Text>}
-                                {tela.enabled ? <Link to={`/try?model=${encodeURIComponent(preset.id)}`}>试用</Link> : null}
-                                <Popconfirm title={`删除「${preset.title}」？`} description="只删除 Tela 预设，保留原工作流。"
-                                    onConfirm={() => api.removeTelaWorkflow(preset.id)
-                                        .then(() => { setTela(current => ({ ...current, data: current.data.filter(row => row.id !== preset.id) })); message.success("Tela 工作流已删除"); })
-                                        .catch((error: Error) => message.error(error.message))}>
-                                    <Button danger type="text" size="small">删除</Button>
-                                </Popconfirm>
-                            </Space>
-                        ))}
-                    </Space>
-                </Card>
-            ) : null}
+    const deletePreset = (preset: TelaPreset) => {
+        modal.confirm({
+            title: `删除「${preset.title}」？`,
+            content: "只删除 Tela 预设，保留原工作流。",
+            okText: "删除",
+            okButtonProps: { danger: true },
+            cancelText: "取消",
+            autoFocusButton: "cancel",
+            onOk: async () => {
+                try {
+                    await api.removeTelaWorkflow(preset.id);
+                    setPresetDetailId(current => current === preset.id ? undefined : current);
+                    message.success("Tela 预设已删除");
+                    load();
+                } catch (error) {
+                    message.error((error as Error).message);
+                    throw error;
+                }
+            },
+        });
+    };
 
-            <div className="list-toolbar">
-                <Segmented
-                    value={cap}
-                    onChange={(value) => setCap(value as typeof cap)}
-                    options={CAPS.map((item) => ({
-                        value: item.value,
-                        label: <span>{item.label}<span className="seg-count">{capCounts[item.value] ?? 0}</span></span>,
-                    }))}
-                />
+    const sourceLink = (preset: TelaPreset) => {
+        const source = sourceByName.get(preset.sourceWorkflow);
+        const label = telaSourceLabel(source, sourceState);
+        return source
+            ? <Link to={workflowUrl(source.name)} title={source.title || source.name}>{label}</Link>
+            : <Typography.Text type="secondary">{label}</Typography.Text>;
+    };
+
+    const availability = (preset: TelaPreset) =>
+        presetState === "error" ? "暂无法核验 Tela 状态" : telaPresetAvailability(preset, tela.enabled);
+
+    const detailsButton = (preset: TelaPreset) =>
+        <Button className="workflow-library__badge" size="small" onClick={() => setPresetDetailId(preset.id)}>Tela 预设</Button>;
+
+    const renderIdentity = (row: LibraryEntry) => (
+        <div className="workflow-library__identity">
+            {row.kind === "source" ? (
+                <Link className="workflow-library__name" to={workflowUrl(row.source.name)} title={row.source.title || row.source.name}>
+                    {row.source.title || row.source.name}
+                </Link>
+            ) : (
+                <button className="workflow-library__name workflow-library__name-button" type="button"
+                    onClick={() => setPresetDetailId(row.preset.id)} title={row.preset.title}>{row.preset.title}</button>
+            )}
+            {row.kind === "source" && row.preset ? detailsButton(row.preset) : null}
+            {row.kind === "preset" ? <Tag color="geekblue" className="workflow-library__badge">Tela</Tag> : null}
+        </div>
+    );
+
+    const renderCapability = (row: LibraryEntry) => {
+        const meta = CAP_META[row.kind === "preset" ? "video" : sourceCapability(row.source)] ?? CAP_META.workflow;
+        return <Tag color={meta.color}>{meta.label}</Tag>;
+    };
+
+    const renderOmni = (row: LibraryEntry) => {
+        const items = row.kind === "source" ? omniIndex.get(row.source.name) ?? [] : [];
+        if (!items.length) return <Typography.Text type="secondary">—</Typography.Text>;
+        const allTriggers = items.flatMap(item => item.triggers);
+        const tip = <div style={{ maxWidth: 420 }}>{items.map((item, i) => (
+            <div key={i} style={{ marginBottom: 6 }}>
+                <b>{item.model}</b> · {item.enabled ? <span style={{ color: "#52c41a" }}>启用</span> : <span style={{ color: "#999" }}>禁用</span>}
+                <div>{item.triggers.join(" / ") || "（无触发词）"}</div>
+            </div>
+        ))}</div>;
+        return (
+            <Tooltip title={tip}>
+                <Space size={4} style={{ flexWrap: "nowrap", overflow: "hidden", opacity: items.some(item => item.enabled) ? 1 : 0.5 }}>
+                    <Tag bordered={false} style={{ margin: 0, fontSize: 11, maxWidth: 132, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {allTriggers[0] || "无触发词"}
+                    </Tag>
+                    {allTriggers.length > 1 ? <Typography.Text type="secondary" style={{ fontSize: 11, whiteSpace: "nowrap" }}>+{allTriggers.length - 1}</Typography.Text> : null}
+                </Space>
+            </Tooltip>
+        );
+    };
+
+    const renderActions = (row: LibraryEntry) => {
+        if (row.kind === "preset") {
+            const blocked = availability(row.preset);
+            return (
+                <Space size={2}>
+                    {!blocked ? <Button size="small" type="link" href={telaTryUrl(row.preset.id)}>试用</Button>
+                        : <Button className="workflow-library__status" size="small" type="text" onClick={() => setPresetDetailId(row.preset.id)}>{blocked}</Button>}
+                    <Dropdown trigger={["click"]} menu={{
+                        items: [
+                            { key: "detail", label: "预设详情 / 复制 ID" },
+                            { type: "divider" },
+                            { key: "delete", danger: true, label: "删除 Tela 预设", icon: <DeleteOutlined /> },
+                        ],
+                        onClick: ({ key }) => key === "delete" ? deletePreset(row.preset) : setPresetDetailId(row.preset.id),
+                    }}>
+                        <Button aria-label={`${row.preset.title}的更多操作`} size="small" type="text" icon={<MoreOutlined />} />
+                    </Dropdown>
+                </Space>
+            );
+        }
+
+        const { source } = row;
+        return (
+            <Space size={2}>
+                <Button size="small" type="link" href={workflowUrl(source.name)}>打开</Button>
+                <Dropdown trigger={["click"]} menu={{
+                    items: [
+                        { key: "info", label: "工作流信息" },
+                        { key: "ui", label: "导出工作流 .json", icon: <DownloadOutlined /> },
+                        { key: "package", label: "导出数据包（含字段配置）", icon: <DownloadOutlined /> },
+                        { type: "divider" },
+                        { key: "delete", danger: true, label: "删除原工作流", icon: <DeleteOutlined /> },
+                    ],
+                    onClick: ({ key }) => {
+                        if (key === "info") return setOriginalDetailName(source.name);
+                        if (key === "ui") return void exportOne(source.name);
+                        if (key === "package") return void exportPackageOne(source.name);
+                        if (key === "delete") modal.confirm({
+                            title: `删除 ${source.name}？`,
+                            content: presetBySource.has(source.name)
+                                ? "会删除原工作流及其字段配置和来源记录。关联的 Tela 预设保留。"
+                                : "会同时删掉字段配置与来源记录，不可撤销。",
+                            okText: "删除",
+                            okButtonProps: { danger: true },
+                            cancelText: "取消",
+                            autoFocusButton: "cancel",
+                            onOk: async () => {
+                                try {
+                                    await api.remove(source.name);
+                                    message.success("已删除");
+                                    load();
+                                } catch (error) {
+                                    message.error((error as Error).message);
+                                    throw error;
+                                }
+                            },
+                        });
+                    },
+                }}>
+                    <Button aria-label={`${source.title || source.name}的更多操作`} size="small" type="text" icon={<MoreOutlined />} />
+                </Dropdown>
+            </Space>
+        );
+    };
+
+    const workflows = (
+        <div className="engine-page workflow-library">
+            <div className="list-toolbar workflow-library__filters">
+                <div className="workflow-library__capabilities">
+                    <Segmented aria-label="工作流类型" value={cap} onChange={value => changeFilters(() => setCap(value))}
+                        options={CAPS.map(item => ({
+                            value: item.value,
+                            label: <span>{item.label}<span className="seg-count">{capCounts[item.value] ?? 0}</span></span>,
+                        }))} />
+                </div>
+                <Select<LibraryEngine> aria-label="执行引擎" className="workflow-library__engine"
+                    options={ENGINES} value={engine} onChange={value => changeFilters(() => setEngine(value))} />
                 <span className="grow" />
-                <Input.Search allowClear placeholder="按名称/标题过滤" value={keyword} onChange={(event) => setKeyword(event.target.value)} />
-                <span className="list-toolbar__count">共 {filtered.length} 个</span>
+                <Input.Search aria-label="搜索工作流" allowClear placeholder="搜索标题、文件名或模型 ID"
+                    value={keyword} onChange={event => changeFilters(() => setKeyword(event.target.value))} />
+                <span className="list-toolbar__count" aria-live="polite">
+                    {sourceState === "ready" || totals.originals ? `${totals.originals} 个原工作流` : "原工作流待核验"}
+                    {" · "}
+                    {presetState === "ready" || totals.presets ? `${totals.presets} 个 Tela 预设` : "Tela 预设待核验"}
+                </span>
             </div>
 
-            {selected.length ? (
+            {sourceState === "error" || presetState === "error" ? (
+                <Alert type="warning" showIcon message={`未能刷新${sourceState === "error" ? "原工作流" : ""}${sourceState === "error" && presetState === "error" ? "和" : ""}${presetState === "error" ? "Tela 预设" : ""}，已加载的结果仍可查看。`}
+                    action={<Button size="small" onClick={load}>重试</Button>} />
+            ) : null}
+
+            {pickedNames.length ? (
                 <div className="selection-bulk-bar" role="status">
-                    <span className="selection-bulk-bar__count">已选择 <strong>{selected.length}</strong> 个</span>
+                    <span className="selection-bulk-bar__count">已选择 <strong>{pickedNames.length}</strong> 个原工作流</span>
                     <Space size={6} wrap>
-                        <Button size="small" icon={<CheckOutlined />} onClick={() => setSelected(filtered.map((row) => row.name))}>全选当前结果</Button>
+                        <Button size="small" icon={<CheckOutlined />}
+                            onClick={() => setSelected(filtered.flatMap(row => row.kind === "source" ? [row.key] : []))}>全选当前原工作流</Button>
                         <Button size="small" icon={<CloseOutlined />} onClick={() => setSelected([])}>取消选择</Button>
                         <Button size="small" icon={<DownloadOutlined />} onClick={exportSelected}>导出</Button>
-                        <Popconfirm title={`删除选中的 ${selected.length} 个工作流？`} onConfirm={() => { removeMany(); setSelected([]); }}>
+                        <Popconfirm title={`删除选中的 ${pickedNames.length} 个原工作流？`} description="关联的 Tela 预设会保留。"
+                            okText="删除" cancelText="取消" onConfirm={removeMany}>
                             <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
                         </Popconfirm>
                     </Space>
                 </div>
             ) : null}
 
-            <PrefTable<WorkflowSummary> tableKey="librarypage-1"
-                size="small"
-                rowKey="name"
-                loading={loading}
-                dataSource={sortedRows}
-                onChange={(_pagination, _filters, sorter) => setSort(sortStateFrom(sorter, null))}
-                scroll={{ x: 1092 }}
-                tableLayout="fixed"
-                pagination={{ pageSize: 20, hideOnSinglePage: true }}
-                rowSelection={{
-                    selectedRowKeys: selected,
-                    onChange: (keys) => setSelected(keys.map(String)),
-                }}
-                columns={[
-                    {
-                        title: "标题",
-                        dataIndex: "title",
-                        width: 180,
-                        ellipsis: true,
-                        ...sortableColumn("title", sort),
-                        render: (title: string | undefined, row) => (
-                            <Space size={6}>
-                                <Link to={`/w/${encodeURIComponent(row.name)}`}>{title || row.name}</Link>
-                            </Space>
-                        ),
-                    },
-                    {
-                        title: "文件名",
-                        dataIndex: "name",
-                        width: 300,
-                        ellipsis: true,
-                        ...sortableColumn("name", sort),
-                        render: (name: string) => <Typography.Text type="secondary" ellipsis={{ tooltip: name }} copyable={{ text: name }}>{name}</Typography.Text>,
-                    },
-                    { title: "字段", dataIndex: "fieldCount", width: 80, ...sortableColumn("fieldCount", sort), render: (count: number | undefined) => (count === undefined ? "—" : `${count} 个`) },
-                    {
-                        title: "类型",
-                        dataIndex: "capability",
-                        width: 80,
-                        ...sortableColumn("capability", sort),
-                        render: (value: string | undefined) => {
-                            const meta = CAP_META[value ?? "workflow"] ?? CAP_META.workflow;
-                            return <Tag color={meta.color}>{meta.label}</Tag>;
-                        },
-                    },
-                    {
-                        title: "全能触发词",
-                        width: 200,
-                        render: (_, row) => {
-                            const items = omniIndex.get(row.name) ?? [];
-                            if (!items.length) return <Typography.Text type="secondary">—</Typography.Text>;
-                            const allTriggers = items.flatMap((item) => item.triggers);
-                            const anyEnabled = items.some((item) => item.enabled);
-                            const shown = allTriggers.slice(0, 2);
-                            const tip = (
-                                <div style={{ maxWidth: 420 }}>
-                                    {items.map((item, i) => (
-                                        <div key={i} style={{ marginBottom: 6 }}>
-                                            <b>{item.model}</b> · {item.enabled ? <span style={{ color: "#52c41a" }}>启用</span> : <span style={{ color: "#999" }}>禁用</span>}
-                                            <div>{item.triggers.join(" / ") || "（无触发词）"}</div>
-                                        </div>
-                                    ))}
+            {compact ? (
+                <Spin spinning={loading && !sortedRows.length}>
+                    <div className="workflow-library__compact-list">
+                        {!sortedRows.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无匹配的工作流" /> : null}
+                        {sortedRows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE).map(row => (
+                            <div className="workflow-library__compact-row" key={row.key}>
+                                {row.kind === "source" ? (
+                                    <Checkbox aria-label={`选择 ${row.source.title || row.source.name}`} checked={selected.includes(row.key)}
+                                        onChange={event => setSelected(current => event.target.checked ? [...current, row.key] : current.filter(key => key !== row.key))} />
+                                ) : null}
+                                <div className="workflow-library__compact-info">
+                                    {renderIdentity(row)}
+                                    <div className="workflow-library__compact-meta">
+                                        {renderCapability(row)}
+                                        {row.kind === "preset" ? sourceLink(row.preset) : renderOmni(row)}
+                                    </div>
                                 </div>
-                            );
-                            return (
-                                <Tooltip title={tip}>
-                                    <Space size={4} style={{ flexWrap: "nowrap", overflow: "hidden", opacity: anyEnabled ? 1 : 0.5 }}>
-                                        <Tag bordered={false} style={{ margin: 0, fontSize: 11, maxWidth: 132, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{shown[0]}</Tag>
-                                        {allTriggers.length > 1 ? <Typography.Text type="secondary" style={{ fontSize: 11, whiteSpace: "nowrap" }}>+{allTriggers.length - 1}</Typography.Text> : null}
-                                    </Space>
-                                </Tooltip>
-                            );
+                                {renderActions(row)}
+                            </div>
+                        ))}
+                        {sortedRows.length > PAGE_SIZE ? <Pagination size="small" current={currentPage} onChange={setPage}
+                            pageSize={PAGE_SIZE} total={sortedRows.length} showSizeChanger={false} /> : null}
+                    </div>
+                </Spin>
+            ) : (
+                <PrefTable<LibraryEntry> tableKey="librarypage-unified"
+                    size="small"
+                    rowKey="key"
+                    loading={loading && !sortedRows.length}
+                    dataSource={sortedRows}
+                    onChange={(_pagination, _filters, sorter) => setSort(sortStateFrom(sorter, null))}
+                    pagination={{ current: currentPage, onChange: setPage, showSizeChanger: false, pageSize: PAGE_SIZE, hideOnSinglePage: true }}
+                    rowSelection={engine === "tela" ? undefined : {
+                        selectedRowKeys: selected,
+                        onChange: keys => setSelected(keys.map(String)),
+                        getCheckboxProps: row => ({ disabled: row.kind !== "source" }),
+                    }}
+                    columns={[
+                        { title: "标题", width: 288, ...sortableColumn("title", sort), render: (_, row) => renderIdentity(row) },
+                        {
+                            title: "文件名 / 原工作流", width: 200, ellipsis: true, ...sortableColumn("name", sort),
+                            render: (_, row) => row.kind === "preset" ? sourceLink(row.preset)
+                                : <Typography.Text type="secondary" ellipsis={{ tooltip: row.source.name }} copyable={{ text: row.source.name }}>{row.source.name}</Typography.Text>,
                         },
-                    },
-                    { title: "运行位置", width: 100, ...sortableColumn("runTarget", sort), render: (_, row) => row.config?.runTarget ?? "local" },
-                    { title: "输出节点", width: 120, render: (_, row) => (row.config?.outputNodes?.length ? row.config.outputNodes.join(", ") : <Typography.Text type="secondary">叶子</Typography.Text>) },
-                    {
-                        title: "操作",
-                        dataIndex: "actions",
-                        width: 116,
-                        fixed: "right",
-                        render: (_, row) => (
-                            <Space size={2}>
-                                {/* 行内只留主操作，次要动作收进「⋯」，避免三个文字按钮挤在一起、危险操作和常用操作同权重 */}
-                                <Button size="small" type="link" href={`/w/${encodeURIComponent(row.name)}`}>
-                                    打开
-                                </Button>
-                                <Dropdown
-                                    trigger={["click"]}
-                                    menu={{
-                                        items: [
-                                            { key: "ui", label: "导出工作流 .json", icon: <DownloadOutlined /> },
-                                            { key: "package", label: "导出数据包（含字段配置）", icon: <DownloadOutlined /> },
-                                            { type: "divider" },
-                                            { key: "delete", danger: true, label: "删除", icon: <DeleteOutlined /> },
-                                        ],
-                                        onClick: ({ key }: { key: string }) => {
-                                            if (key === "ui") { exportOne(row.name); return; }
-                                            if (key === "package") { exportPackageOne(row.name); return; }
-                                            if (key === "delete") {
-                                                Modal.confirm({
-                                                    title: `删除 ${row.name}？`,
-                                                    content: "会同时删掉字段配置与 source 记录，不可撤销。",
-                                                    okText: "删除",
-                                                    okButtonProps: { danger: true },
-                                                    cancelText: "取消",
-                                                    onOk: () => api.remove(row.name).then(() => { message.success("已删除"); load(); }).catch((error: Error) => message.error(error.message)),
-                                                });
-                                            }
-                                        },
-                                    }}
-                                >
-                                    <Tooltip title="导出 / 删除">
-                                        <Button size="small" type="text" icon={<MoreOutlined />} />
-                                    </Tooltip>
-                                </Dropdown>
-                            </Space>
-                        ),
-                    },
-                ]}
-            />
+                        { title: "字段", width: 65, ...sortableColumn("fieldCount", sort), render: (_, row) => row.kind === "source" && row.source.fieldCount !== undefined ? `${row.source.fieldCount} 个` : "—" },
+                        { title: "类型", width: 75, ...sortableColumn("capability", sort), render: (_, row) => renderCapability(row) },
+                        { title: "全能触发词", width: 150, render: (_, row) => renderOmni(row) },
+                        { title: "运行位置", width: 90, ...sortableColumn("runTarget", sort), render: (_, row) => row.kind === "source" ? row.source.config?.runTarget ?? "local" : "—" },
+                        { title: "输出节点", width: 90, ellipsis: true, render: (_, row) => row.kind === "source" ? row.source.config?.outputNodes?.join(", ") || "叶子" : "—" },
+                        { title: "操作", key: "actions", width: 148, fixed: "right", render: (_, row) => renderActions(row) },
+                    ]}
+                />
+            )}
+
+            <Modal open={showingWorkflows && !!originalDetail} title="工作流信息" onCancel={() => setOriginalDetailName(undefined)}
+                footer={<Button onClick={() => setOriginalDetailName(undefined)}>关闭</Button>}>
+                {originalDetail ? (
+                    <Descriptions className="workflow-library__detail" size="small" column={1} items={[
+                        { key: "title", label: "标题", children: originalDetail.title || originalDetail.name },
+                        { key: "file", label: "文件名", children: <Typography.Text copyable>{originalDetail.name}</Typography.Text> },
+                        { key: "fields", label: "字段", children: originalDetail.fieldCount === undefined ? "—" : `${originalDetail.fieldCount} 个` },
+                        { key: "runTarget", label: "运行位置", children: originalDetail.config?.runTarget ?? "local" },
+                        { key: "outputs", label: "输出节点", children: originalDetail.config?.outputNodes?.join(", ") || "叶子" },
+                        { key: "omni", label: "全能触发词", children: originalDetailOmni.length ? originalDetailOmni.map((item, index) => (
+                            <div key={index}>{item.model} · {item.enabled ? "启用" : "禁用"} · {item.triggers.join(" / ") || "无触发词"}</div>
+                        )) : "—" },
+                    ]} />
+                ) : null}
+            </Modal>
+
+            <Modal open={showingWorkflows && !!presetDetail} title="Tela 预设" onCancel={() => setPresetDetailId(undefined)}
+                footer={presetDetail ? (
+                    <Space wrap>
+                        <Button onClick={() => setPresetDetailId(undefined)}>关闭</Button>
+                        {!availability(presetDetail) ? <Button type="primary" href={telaTryUrl(presetDetail.id)}>试用</Button> : null}
+                    </Space>
+                ) : null}>
+                {presetDetail ? (
+                    <Space direction="vertical" className="workflow-library__detail">
+                        {availability(presetDetail) ? (
+                            <Alert type="warning" showIcon message={availability(presetDetail)} description={
+                                presetState === "error" ? "刷新工作流库后再试。"
+                                    : !tela.enabled ? "配置 Tela 服务后可在这里试用。"
+                                        : sourceByName.has(presetDetail.sourceWorkflow) ? "打开原工作流，重新转换并选择 Tela 视频模型。"
+                                            : sourceState === "ready" ? "重新导入同名原工作流后，再转换并选择 Tela 视频模型。"
+                                                : "确认原工作流状态后，再转换并选择 Tela 视频模型。"
+                            } />
+                        ) : null}
+                        <Descriptions size="small" column={1} items={[
+                            { key: "title", label: "预设名称", children: presetDetail.title },
+                            { key: "source", label: "来源", children: sourceLink(presetDetail) },
+                            { key: "file", label: "源文件名", children: <Typography.Text copyable>{presetDetail.sourceWorkflow}</Typography.Text> },
+                            { key: "id", label: "模型 ID", children: <Typography.Text copyable>{presetDetail.id}</Typography.Text> },
+                            { key: "checkpoint", label: "已绑定模型", children: presetDetail.checkpoint || "—" },
+                        ]} />
+                        <Button danger type="text" onClick={() => deletePreset(presetDetail)}>删除 Tela 预设</Button>
+                    </Space>
+                ) : null}
+            </Modal>
 
             <Modal open={showingWorkflows && importOpen} onCancel={() => setImportOpen(false)} footer={null} width={760} title="导入工作流">
                 <Tabs
