@@ -1,3 +1,4 @@
+import { handleOutputGallery } from "./output-gallery.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { basename as pathBasename, join as pathJoin } from "node:path";
@@ -993,7 +994,7 @@ async function handleLlm(engine: Engine, method: string, path: string, url: URL,
 }
 
 export async function handleControlApi(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
-    for (const handler of [handleDebug, handleTextChannels, handleLlm, handleSettings, handleStyleRecipes, handleInstances, handleComfyImport, handleStats, handleLogs, handleRunningHub, handleModels]) {
+    for (const handler of [handleDebug, handleTextChannels, handleLlm, handleSettings, handleStyleRecipes, handleInstances, handleComfyImport, handleStats, handleOutputGallery, handleLogs, handleRunningHub, handleModels]) {
         const result = await handler(engine, method, path, url, body);
         if (result) return result;
     }

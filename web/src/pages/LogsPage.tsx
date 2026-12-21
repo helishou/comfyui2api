@@ -316,9 +316,6 @@ export function LogsPage() {
         <div className="engine-page">
             <div className="page-header">
                 <div>
-                    <Typography.Title level={4} style={{ margin: 0 }}>
-                        生成日志
-                    </Typography.Title>
                     <Typography.Text type="secondary">
                         每次生成留一条记录；可按状态、工作流、平台、关键词和时间范围筛选，产物支持预览。
                     </Typography.Text>

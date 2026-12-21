@@ -53,9 +53,6 @@ export function TasksPage() {
         <div className="engine-page">
             <div className="page-header">
                 <div>
-                    <Typography.Title level={4} style={{ margin: 0 }}>
-                        任务
-                    </Typography.Title>
                     <Typography.Text type="secondary">执行引擎的在途与最近 50 次运行，每 5 秒自动刷新。</Typography.Text>
                 </div>
                 <Space>

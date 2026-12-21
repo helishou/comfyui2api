@@ -81,6 +81,7 @@ function migrate(db: DatabaseSync) {
             sha256 TEXT,
             created_at TEXT NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS media_files_output_order ON media_files (created_at DESC, storage_key DESC) WHERE storage_key >= 'output:' AND storage_key < 'output;';
         CREATE TABLE IF NOT EXISTS runtime_settings (
             key TEXT PRIMARY KEY,
             value_json TEXT NOT NULL,
@@ -131,6 +132,7 @@ function migrate(db: DatabaseSync) {
     `);
     // 老库补列：CREATE TABLE IF NOT EXISTS 不会给已存在的表加列
     ensureColumn(db, "workflow_configs", "llm_json", "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, "media_files", "original_name", "TEXT");
     const current = Number(readMeta(db, "schema_version") ?? 0);
     if (current !== ENGINE_SCHEMA_VERSION) writeMeta(db, "schema_version", String(ENGINE_SCHEMA_VERSION));
 }

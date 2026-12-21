@@ -75,13 +75,14 @@ export function createEngineMediaStore(db: EngineDatabase): MediaStore {
         return db.prepare("SELECT * FROM media_files WHERE storage_key = ?").get(storageKey) as MediaRow | undefined;
     }
 
-    function record(file: MediaFile) {
-        db.prepare(`INSERT INTO media_files (storage_key, file_path, mime_type, bytes, width, height, duration_ms, sha256, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    function record(file: MediaFile, name?: string) {
+        db.prepare(`INSERT INTO media_files (storage_key, file_path, mime_type, bytes, width, height, duration_ms, sha256, created_at, original_name)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(storage_key) DO UPDATE SET file_path = excluded.file_path, bytes = excluded.bytes,
                         mime_type = excluded.mime_type, width = excluded.width, height = excluded.height,
-                        duration_ms = excluded.duration_ms, sha256 = excluded.sha256`)
-            .run(file.storageKey, file.filePath, file.mimeType, file.bytes, file.width, file.height, file.durationMs, file.sha256 ?? null, file.createdAt);
+                        duration_ms = excluded.duration_ms, sha256 = excluded.sha256,
+                        original_name = COALESCE(excluded.original_name, media_files.original_name)`)
+            .run(file.storageKey, file.filePath, file.mimeType, file.bytes, file.width, file.height, file.durationMs, file.sha256 ?? null, file.createdAt, name?.split(/[\\/]/).pop()?.slice(0, 255) || null);
     }
 
     function targetPath(storageKey: string, category: MediaCategory, mimeType: string) {
@@ -116,7 +117,7 @@ export function createEngineMediaStore(db: EngineDatabase): MediaStore {
                 width: options.width ?? null, height: options.height ?? null, durationMs: options.durationMs ?? null,
                 createdAt: nowIso(), sha256: crypto.createHash("sha256").update(data).digest("hex"),
             };
-            record(file);
+            record(file, options.name);
             return file;
         },
 
@@ -152,7 +153,7 @@ export function createEngineMediaStore(db: EngineDatabase): MediaStore {
                     createdAt: nowIso(), sha256: hash.digest("hex"), prefix,
                 };
                 fs.renameSync(temp, finalPath);
-                record(file);
+                record(file, options.name);
                 return file;
             } catch (error) {
                 await fsp.unlink(temp).catch(() => {});

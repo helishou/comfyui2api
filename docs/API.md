@@ -318,3 +318,9 @@ POST /v1/images/generations
 - 启动日志写在数据目录的 `engine-logs/comfyui.log` 和 `engine-logs/tela.log`。引擎独立运行，关闭控制台或重启 comfyui2api 不会主动关闭已启动的引擎。
 
 控制台 API 需 Bearer header，不接受 URL token：`GET /api/local-engines`、`PUT /api/local-engines/{comfyui|tela}/settings`、`POST /api/local-engines/{comfyui|tela}/start`（不带启动参数）。引擎通过自己的健康接口报告在线；端口被别的程序占用时不会再启动。
+
+### 输出图库
+
+控制台的「任务 → 输出图库」展示通过 comfyui2api 已归档的图片和视频，包括 ComfyUI 与 Tela 的产物。可按类型筛选、预览和下载；桌面端将指针移到视频卡片上可静音预播。图库不扫描其他程序的输出目录，也不展示参考图等输入素材。
+
+`GET /api/output-gallery?kind=all&limit=24` 按归档时间倒序返回 `{data,next}`。类型支持 `all`、`image`、`video`，每页最多 50 个产物；把返回的 `next` 原样作为下一页的 `after` 参数。
