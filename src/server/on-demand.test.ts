@@ -37,7 +37,7 @@ const srv=http.createServer((req,res) => {
    const parts=[];req.on("data",p=>parts.push(p));req.on("end",()=>{ fs.appendFileSync(name+".posts",JSON.stringify({ready,body:JSON.parse(Buffer.concat(parts))})+"\\n"); json(tela?{id:"v"+(++serial)}:{prompt_id:"p"+(++serial)}); }); return;
  }
  if(tela && /^\\/v1\\/videos\\/v\\d+$/.test(req.url)) return json({status:"completed"});
- if(tela && req.url.endsWith("/content")) {res.writeHead(200,{"content-type":"video/mp4"});return res.end("fake");}
+ if(tela && req.url.endsWith("/content")) {res.writeHead(200,{"content-type":"video/mp4"});return res.end(Buffer.from("000000186674797069736f6d0000020069736f6d69736f32","hex"));}
  if(req.url.startsWith("/history/")) return json({[req.url.slice(9)]:{outputs:{"1":{images:[{filename:"a.png",type:"output",subfolder:""}]}},status:{status_str:"success",completed:true}}});
  if(req.url.startsWith("/view")) {res.writeHead(200,{"content-type":"image/png"});return res.end(Buffer.from("89504e470d0a1a0a","hex"));}
  return json({});

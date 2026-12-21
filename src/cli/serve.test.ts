@@ -316,6 +316,7 @@ test("Tela CLI never repeats an ambiguous POST; definite rejection and invalid c
             if (req.url === "/v1/videos/empty/content") return res.writeHead(200, { "content-type": "video/mp4" }).end();
             if (req.url === "/v1/videos/partial/content") return res.writeHead(206,
                 { "content-type": "video/mp4", "content-range": "bytes 0-2/40" }).end("abc");
+            if (req.url === "/v1/videos/fake-mp4/content") return res.writeHead(200, { "content-type": "video/mp4" }).end("<html>proxy error</html>");
             return res.writeHead(200, { "content-type": "text/html" }).end("not a video");
         }
         if (req.url?.startsWith("/v1/videos/")) return res.end(JSON.stringify({ status: "completed" }));
@@ -328,7 +329,7 @@ test("Tela CLI never repeats an ambiguous POST; definite rejection and invalid c
         const cases = [
             ["lost", /提交结果未知/], ["truncated", /提交结果未知（HTTP 202）/], ["proxy", /提交结果未知（HTTP 504）/],
             ["missing-id", /提交结果未知：未返回任务 ID/], ["rejected", /提交失败（HTTP 400）：unsupported field/],
-            ["bad-mime", /已生成.*需要 MP4/], ["empty", /成片响应为空/], ["partial", /已生成.*HTTP 206/],
+            ["bad-mime", /已生成.*需要 MP4/], ["empty", /成片响应为空/], ["partial", /已生成.*HTTP 206/], ["fake-mp4", /成片不是有效的 MP4 文件头/],
         ] as const;
         const rows = [];
         for (const [i, [prompt, message]] of cases.entries()) {
@@ -351,7 +352,7 @@ test("Tela CLI never repeats an ambiguous POST; definite rejection and invalid c
             assert.equal((await cli.call("/v1/video-submissions/" + key)).task_id, id);
             assert.equal((await cli.call("/api/tasks/" + id)).status, "failed");
         }
-        assert.deepEqual(posts, cases.map(([prompt]) => prompt)); assert.equal(contentReads, 3);
+        assert.deepEqual(posts, cases.map(([prompt]) => prompt)); assert.equal(contentReads, 4);
     } finally {
         if (cli) await cli.stop();
         upstream.closeAllConnections(); await new Promise<void>(r => upstream.close(() => r()));

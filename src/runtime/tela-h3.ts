@@ -374,8 +374,13 @@ export class TelaH3 {
                 }
                 // storeStream publishes only after a complete pipeline; a broken response is not an output.
                 const stored = await this.media.storeStream(Readable.fromWeb(output.body as unknown as import("node:stream/web").ReadableStream),
-                    { name: filename, mimeType: "video/mp4", category: "output", resolveMimeType: (_prefix, bytes) => {
+                    { name: filename, mimeType: "video/mp4", category: "output", resolveMimeType: (prefix, bytes) => {
                         if (!bytes) throw new Error(`Tela 任务 ${remote} 已生成，但成片响应为空`);
+                        // Tela writes FFmpeg MP4s; do not archive a proxy error page mislabeled as video.
+                        if (prefix.length < 16 || prefix.toString("ascii", 4, 8) !== "ftyp"
+                            || prefix.readUInt32BE(0) < 16 || prefix.readUInt32BE(0) > bytes) {
+                            throw new Error(`Tela 任务 ${remote} 已生成，但成片不是有效的 MP4 文件头`);
+                        }
                         return "video/mp4";
                     } });
                 if (signal.aborted) return;
