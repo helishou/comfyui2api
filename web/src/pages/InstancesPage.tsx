@@ -3,6 +3,7 @@ import { PrefTable } from "../components/PrefTable";
 import { App as AntApp, Button, Input, Popconfirm, Space, Switch, Table, Tag, Typography } from "antd";
 import { ApiOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
 
+import { LocalEngineControls } from "./LocalEngineControls";
 import { api, type ComfyInstance } from "../api";
 import { sortableColumn, sortRows, sortStateFrom, type SortState } from "../lib/table-sort";
 
@@ -53,6 +54,7 @@ export function InstancesPage() {
 
     return (
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
+            <LocalEngineControls />
             <Space wrap>
                 <Typography.Title level={5} style={{ margin: 0 }}>
                     ComfyUI 实例

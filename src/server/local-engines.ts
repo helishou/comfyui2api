@@ -1,0 +1,172 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs/promises";
+import net from "node:net";
+import path from "node:path";
+
+import type { Engine } from "./engine.js";
+import type { ApiResult } from "./workflow-api.js";
+type JsonResult = Extract<ApiResult, { body: unknown }>; 
+
+type Driver = "comfyui" | "tela";
+type Profile = { device: number | null; vram: "auto" | "low" | "high" | "none"; idleUnload: number | null };
+type Phase = "disabled" | "offline" | "starting" | "online" | "failed";
+type State = { port?: number; child?: ChildProcess; pending?: boolean; error?: string };
+const defaults: Profile = { device: null, vram: "auto", idleUnload: null };
+
+class LaunchError extends Error {
+    constructor(readonly status: number, message: string) { super(message); }
+}
+const errorResult = (status: number, message: string): JsonResult => ({ status, body: { error: { message } } });
+
+function parseProfile(driver: Driver, input: Record<string, unknown>): Profile {
+    const { device = null, vram = "auto", idleUnload = null } = input;
+    const allowed = driver === "comfyui" ? ["device", "vram"] : ["device", "idleUnload"];
+    if (Object.keys(input).some((key) => !allowed.includes(key))) throw new LaunchError(400, "包含不支持的启动参数");
+    const integer = (x: unknown, max: number) => x === null || (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= max);
+    if (!integer(device, 255) || !integer(idleUnload, 86_400) || !["auto", "low", "high", "none"].includes(vram as string)) {
+        throw new LaunchError(400, "GPU 编号、显存模式或空闲卸载秒数无效");
+    }
+    return { device, vram, idleUnload } as Profile;
+}
+
+function targetOf(raw: string | undefined, driver: Driver) {
+    if (!raw) return null;
+    try {
+        const u = new URL(raw);
+        if (u.protocol !== "http:" || u.username || u.password || u.search || u.hash || !["127.0.0.1", "localhost"].includes(u.hostname)
+            || !(driver === "tela" ? /^\/(?:v1\/?)?$/.test(u.pathname) : u.pathname === "/")) return null;
+        return { base: `http://127.0.0.1:${u.port || "80"}`, port: Number(u.port || 80) };
+    } catch { return null; }
+}
+
+async function probe(base: string, driver: Driver): Promise<"online" | "starting" | null> {
+    try {
+        const response = await fetch(base + (driver === "tela" ? "/health" : "/system_stats"), {
+            signal: AbortSignal.timeout(900), redirect: "error",
+        });
+        if (!response.ok) return null;
+        const body = await response.json();
+        if (driver === "tela") return body?.ok === true && typeof body?.ready === "boolean" ? body.ready ? "online" : "starting" : null;
+        return body?.system && Array.isArray(body.devices) ? "online" : null;
+    } catch { return null; }
+}
+
+async function occupied(port: number): Promise<boolean> {
+    return new Promise((resolve) => {
+        const socket = net.connect(port, "127.0.0.1");
+        const done = (value: boolean) => { socket.destroy(); resolve(value); };
+        socket.once("connect", () => done(true));
+        socket.once("error", () => done(false));
+        socket.setTimeout(800, () => done(true)); // Unknown ownership: never start a competing process.
+    });
+}
+
+function configuredCommand(driver: Driver, profile: Profile, port: number, env: NodeJS.ProcessEnv) {
+    const prefix = `COMFYUI2API_LAUNCH_${driver.toUpperCase()}`;
+    const executable = env[prefix + "_EXE"]?.trim();
+    const root = env.COMFYUI2API_LAUNCH_COMFYUI_ROOT?.trim();
+    if (!executable || !path.isAbsolute(executable) || (driver === "comfyui" && (!root || !path.isAbsolute(root)))) {
+        throw new LaunchError(409, driver === "tela" ? "请在服务端设置 Tela 可执行文件的绝对路径" : "请在服务端设置 ComfyUI 的 Python 可执行文件及根目录绝对路径");
+    }
+    if (process.platform === "win32" && path.extname(executable).toLowerCase() !== ".exe") {
+        throw new LaunchError(409, "Windows 只支持直接启动 .exe，不运行批处理或脚本外壳");
+    }
+    let extra: unknown;
+    try { extra = JSON.parse(env[prefix + "_ARGS"] || "[]"); } catch { throw new LaunchError(409, "服务端附加参数必须是 JSON 字符串数组"); }
+    if (!Array.isArray(extra) || extra.some((v) => typeof v !== "string" || v.includes("\0") || v === "--" || /^--(?:listen|port|cuda-device|device|idle-unload-seconds|lowvram|normalvram|highvram|novram|gpu-only|cpu)(?:=|$)/.test(v))) {
+        throw new LaunchError(409, "服务端附加参数无效；监听地址、端口和可在页面设置的参数不能在这里覆盖");
+    }
+    const args = driver === "comfyui"
+        ? [path.join(root!, "main.py"), ...extra, "--disable-auto-launch", "--listen", "127.0.0.1", "--port", String(port),
+            ...(profile.device === null ? [] : ["--cuda-device", String(profile.device)]),
+            ...(profile.vram === "auto" ? [] : [profile.vram === "none" ? "--novram" : `--${profile.vram}vram`])]
+        : ["serve", ...extra, "--listen", `127.0.0.1:${port}`,
+            ...(profile.device === null ? [] : ["--device", String(profile.device)]),
+            ...(profile.idleUnload === null ? [] : ["--idle-unload-seconds", String(profile.idleUnload)])];
+    // Do not inherit the gateway's bearer credentials or unrelated service secrets.
+    const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
+        /^(?:PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|LANG|LC_.*|VIRTUAL_ENV|PYTHON.*|LD_LIBRARY_PATH|CUDA_.*|NVIDIA_.*|HF_HOME|HF_HUB_CACHE|XDG_CACHE_HOME|COMFYUI_MODELS)$/i.test(key) || (driver === "tela" && /^TELA_/i.test(key))));
+    if (driver === "tela" && env.COMFYUI2API_TELA_API_KEY) childEnv.TELA_API_KEY = env.COMFYUI2API_TELA_API_KEY;
+    return { executable, args, cwd: driver === "comfyui" ? root : path.dirname(executable), env: childEnv };
+}
+
+export function localEngineApi(engine: Engine, env = process.env) {
+    const slots: Record<Driver, State> = { comfyui: {}, tela: {} };
+    const target = (driver: Driver) => targetOf(driver === "comfyui" ? engine.bridge.getUrl() : engine.tela?.serviceUrl(), driver);
+    // ComfyUI considers itself ready only when the actual system-stats endpoint responds.
+    const profileOf = (driver: Driver): Profile => ({ ...defaults, ...(engine.settings.get(`local-engines.${driver}`) as Partial<Profile> ?? {}) });
+    function config(driver: Driver) {
+        const destination = target(driver);
+        if (!destination) return { destination: null, reason: "仅支持从本机回环 HTTP 地址启动已配置的引擎" };
+        try { configuredCommand(driver, profileOf(driver), destination.port, env); return { destination, reason: undefined }; }
+        catch (error) { return { destination, reason: (error as Error).message }; }
+    }
+    async function status(driver: Driver) {
+        const slot = slots[driver];
+        const { destination, reason } = config(driver);
+        const actual = destination ? await probe(destination.base, driver) : null;
+        const phase: Phase = actual ?? (slot.child || slot.pending ? "starting" : reason ? "disabled" : slot.error ? "failed" : "offline");
+        const profile = profileOf(driver);
+        return { driver, phase, configured: !reason, reason, error: phase === "failed" ? slot.error : undefined,
+            url: destination?.base, profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram } : { device: profile.device, idleUnload: profile.idleUnload } };
+    }
+    async function start(driver: Driver) {
+        const slot = slots[driver];
+        if (slot.pending || slot.child) return;
+        slot.pending = true; slot.error = undefined;
+        try {
+            const { destination, reason } = config(driver);
+            if (!destination || reason) throw new LaunchError(409, reason ?? "引擎未配置");
+            const other = slots[driver === "comfyui" ? "tela" : "comfyui"];
+            if (other.port === destination.port) throw new LaunchError(409, "另一个引擎正在使用该端口");
+            slot.port = destination.port;
+            if (await probe(destination.base, driver)) return;
+            if (await occupied(destination.port)) throw new LaunchError(409, "端口已被占用，未重复启动");
+            const command = configuredCommand(driver, profileOf(driver), destination.port, env);
+            try {
+                if (!(await fs.stat(command.executable)).isFile()) throw new Error();
+                if (driver === "comfyui" && !(await fs.stat(path.join(command.cwd!, "main.py"))).isFile()) throw new Error();
+            } catch { throw new LaunchError(409, "找不到已配置的可执行文件或 ComfyUI main.py"); }
+            const logDir = path.join(engine.dirs.dataDir, "engine-logs");
+            await fs.mkdir(logDir, { recursive: true });
+            const log = await fs.open(path.join(logDir, `${driver}.log`), "a", 0o600);
+            try {
+                const child = spawn(command.executable, command.args, { cwd: command.cwd, env: command.env, shell: false,
+                    detached: true, windowsHide: true, stdio: ["ignore", log.fd, log.fd] });
+                slot.child = child;
+                const ended = (message: string) => { if (slot.child === child) { slot.child = undefined; slot.port = undefined; slot.error = message; } };
+                child.once("exit", (code, signal) => ended(`引擎已退出（${code ?? signal}）；请查看 engine-logs/${driver}.log`));
+                child.once("error", () => ended(`无法启动引擎；请查看 engine-logs/${driver}.log`));
+                await new Promise<void>((resolve, reject) => {
+                    child.once("spawn", resolve);
+                    child.once("error", () => reject(new LaunchError(409, "无法启动已配置的引擎，请检查运行权限")));
+                });
+                child.unref();
+            } finally { await log.close(); }
+        } finally { slot.pending = false; if (!slot.child) slot.port = undefined; }
+    }
+    return async (method: string, pathname: string, body: () => Promise<Record<string, unknown>>): Promise<JsonResult> => {
+        try {
+            if (method === "GET" && pathname === "/api/local-engines") {
+                return { status: 200, body: { data: await Promise.all((["comfyui", "tela"] as const).map(status)) } };
+            }
+            const match = /^\/api\/local-engines\/(comfyui|tela)\/(settings|start)$/.exec(pathname);
+            if (!match) return errorResult(404, "启动入口不存在");
+            const driver = match[1] as Driver;
+            if (match[2] === "settings" && method === "PUT") {
+                engine.settings.set(`local-engines.${driver}`, parseProfile(driver, await body()));
+                return { status: 200, body: await status(driver) };
+            }
+            if (match[2] === "start" && method === "POST") {
+                const input = await body();
+                if (Object.keys(input).length) return errorResult(400, "启动请求不得携带命令或参数；请先保存启动设置");
+                await start(driver);
+                return { status: 200, body: await status(driver) };
+            }
+            return errorResult(405, "不支持的操作");
+        } catch (error) {
+            if (error instanceof LaunchError) return errorResult(error.status, error.message);
+            throw error;
+        }
+    };
+}

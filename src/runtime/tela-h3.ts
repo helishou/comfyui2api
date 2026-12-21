@@ -87,6 +87,8 @@ export class TelaH3 {
         this.base = url.href.replace(/\/+$/, "").replace(/\/v1$/, "") + "/v1/videos";
     }
 
+    serviceUrl() { return this.options.url; }
+
     async videoCheckpoints(): Promise<string[]> {
         const response = await this.request(this.base.replace(/\/videos$/, "/models"), { signal: AbortSignal.timeout(4000) });
         if (!response.ok) throw new Error(`Tela 模型目录返回 HTTP ${response.status}`);

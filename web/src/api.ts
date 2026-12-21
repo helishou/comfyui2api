@@ -52,6 +52,18 @@ export function mediaUrl(url: string): string {
     return `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
 }
 
+export type LocalEngineName = "comfyui" | "tela";
+export type LocalEngineProfile = { device: number | null; vram?: "auto" | "low" | "high" | "none"; idleUnload?: number | null };
+export type LocalEngineStatus = {
+    driver: LocalEngineName;
+    phase: "disabled" | "offline" | "starting" | "online" | "failed";
+    configured: boolean;
+    url?: string;
+    reason?: string;
+    error?: string;
+    profile: LocalEngineProfile;
+};
+
 export type ExposedModel = { id: string; title?: string; capability?: string; driver?: string; channel?: string };
 
 /** 模型字段规格（引擎 /v1/models/{id} 的 parameter_spec） */
@@ -478,6 +490,11 @@ export const api = {
     task: (id: string) => call<TaskSummary & { events?: Array<{ at: number; type: string; data?: unknown }> }>(`/api/tasks/${encodeURIComponent(id)}`),
     cancelTask: (id: string) => call<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
 
+    localEngines: () => call<{ data: LocalEngineStatus[] }>("/api/local-engines"),
+    saveLocalEngineSettings: (name: LocalEngineName, profile: LocalEngineProfile) =>
+        call<LocalEngineStatus>(`/api/local-engines/${name}/settings`, { method: "PUT", body: JSON.stringify(profile) }),
+    startLocalEngine: (name: LocalEngineName) =>
+        call<LocalEngineStatus>(`/api/local-engines/${name}/start`, { method: "POST" }),
     instances: (probe = false) => call<{ data: ComfyInstance[]; comfyUrl: string }>(`/api/instances?probe=${probe ? "1" : "0"}`),
     addInstance: (url: string, root: string) => call<{ url: string }>("/api/instances", { method: "POST", body: JSON.stringify({ url, root }) }),
     setInstanceRoot: (url: string, root: string) => call<{ url: string; root: string | null }>("/api/instances/root", { method: "PUT", body: JSON.stringify({ url, root }) }),

@@ -18,6 +18,7 @@ import { absoluteMediaUrl, fieldValuesFor, fieldValuesForDetailed, standardAlias
 import { roleCoverage } from "../workflows/standard-fields.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
+import { localEngineApi } from "./local-engines.js";
 import { handleControlApi } from "./control-api.js";
 import { videoPoster } from "./media-poster.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
@@ -716,6 +717,7 @@ export function imageIdempotencyKey(fingerprint: string): string {
 }
 
 export function createEngineServer(engine: Engine, options: EngineServerOptions = {}) {
+    const localEngines = localEngineApi(engine);
     const syncTimeoutMs = options.syncTimeoutMs ?? Number(process.env.COMFYUI2API_SYNC_TIMEOUT_MS ?? 600_000);
     // 幂等窗口：同参数的请求在这个时间内重投，接回原任务；超出就当新请求重跑。
     // 不能无限期复用——同参数隔久了再要一张是新的意图，不该拿到旧图。
@@ -795,6 +797,14 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         };
         // /v1/* 请求里的 styleRecipeId 要按当前 engine 的设置查配方，先绑一次。
         bindStyleRecipeStore(engine.settings);
+        if (path === "/api/local-engines" || path.startsWith("/api/local-engines/")) {
+            // Process control is opt-in via server-side executables and requires explicit Bearer auth.
+            if (!options.token) throw new HttpError(403, "请先为 comfyui2api 配置控制台令牌，再使用启动入口");
+            const header = String(req.headers.authorization ?? "");
+            if (!header.toLowerCase().startsWith("bearer ") || header.slice(7).trim() !== options.token) throw new HttpError(401, "启动入口需要控制台令牌");
+            const result = await localEngines(method, path, readJsonBody);
+            return send(res, result.status, result.body);
+        }
         const apiResult = await handleControlApi(engine, method, path, url, readJsonBody);
         if (apiResult) {
             if ("body" in apiResult) return send(res, apiResult.status, apiResult.body);

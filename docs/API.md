@@ -305,3 +305,16 @@ POST /v1/images/generations
 - 仅迁移 Tela 可验证的尺寸、时长或帧数、种子、步数和安全的音频模式。运行时显式的 `size` 或 `width`＋`height`，以及 `seconds` 或 `frames`，会覆盖预设相应默认值。Tela 固定 24 fps；提示词、参考素材、LoRA、文本编码器/VAE 路径和 ComfyUI 专用节点设置不会复制。此功能不将 ComfyUI 节点图转换成可逐节点运行的图。
 
 转换预览从 H3 模型加载器读取原模型名，并查询 Tela 的视频模型目录。唯一同名模型会自动选中；其余情况需显式选择。POST 可传 `checkpoint`（预览中的 Tela 模型 ID）。离线转换可保存原模型名，但未绑定的预设不会提交任务；配置服务后重新预览并绑定。保存的模型 ID 优先于实例默认配置，真实异步提交及 dry_run 使用同一选择。
+
+### 从控制台启动本机 ComfyUI / Tela
+
+在「系统 → 实例 → 本机引擎启动」保存 GPU 编号、ComfyUI 显存模式或 Tela 空闲卸载时间，再点对应的启动按钮。参数保存在 comfyui2api，下次启动生效。它不会重启在线实例，也不会执行 Docker 容器之外的宿主机程序。
+
+启动功能默认不启用。先在 **comfyui2api 服务进程** 环境配置 `COMFYUI2API_TOKEN`（或既有的 `--token`）并在控制台填写该令牌，再配置您需要启动的引擎：
+
+- ComfyUI：`COMFYUI2API_LAUNCH_COMFYUI_EXE` 为已安装的 Python 绝对路径（便携版可指向内置的 python.exe），`COMFYUI2API_LAUNCH_COMFYUI_ROOT` 为包含 main.py 的目录。使用控制台已选的本机 ComfyUI 地址作为端口来源。
+- Tela：`COMFYUI2API_LAUNCH_TELA_EXE` 为 Tela 可执行文件绝对路径，`COMFYUI2API_TELA_URL` 为同机服务地址，例如 `http://127.0.0.1:8765`。已使用 Tela API key 的部署沿用 `COMFYUI2API_TELA_API_KEY`。
+- 高级参数由部署者在 `COMFYUI2API_LAUNCH_COMFYUI_ARGS` 或 `COMFYUI2API_LAUNCH_TELA_ARGS` 设置为 JSON 字符串数组（例如 Tela 的 `["--checkpoint","h3.safetensors"]`），不使用 shell。监听固定在 127.0.0.1，端口取现有引擎地址；网页不接受命令、路径或任意参数。远程引擎仍沿用独立部署。
+- 启动日志写在数据目录的 `engine-logs/comfyui.log` 和 `engine-logs/tela.log`。引擎独立运行，关闭控制台或重启 comfyui2api 不会主动关闭已启动的引擎。
+
+控制台 API 需 Bearer header，不接受 URL token：`GET /api/local-engines`、`PUT /api/local-engines/{comfyui|tela}/settings`、`POST /api/local-engines/{comfyui|tela}/start`（不带启动参数）。引擎通过自己的健康接口报告在线；端口被别的程序占用时不会再启动。
