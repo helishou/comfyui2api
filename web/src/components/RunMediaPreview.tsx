@@ -30,10 +30,16 @@ function inputRefUrl(refItem: InputRef) {
             ? mediaUrl(`/api/logs/input-image?file=${encodeURIComponent(refItem.file)}`) : "";
 }
 
+function referenceOptions(ref: InputRef) {
+    const opts = ref.options;
+    return [opts?.size && `尺寸 ${opts.size}`, opts?.window && `窗口 ${opts.window}`,
+        typeof opts?.prompt_only === "boolean" && `仅提示 ${opts.prompt_only ? "开" : "关"}`].filter(Boolean).join(" · ");
+}
+
 export function InputRefPreview({ refItem, index }: { refItem: InputRef; index: number }) {
     const kind = refItem.type === "video" || refItem.type === "audio" ? refItem.type : "image";
     const href = inputRefUrl(refItem);
-    return <InputAsset key={kind + href} kind={kind} href={href} label={refItem.name || `输入 ${index + 1}`} />;
+    return <InputAsset key={kind + href} kind={kind} href={href} label={[refItem.name || `输入 ${index + 1}`, referenceOptions(refItem)].filter(Boolean).join(" · ")} />;
 }
 
 /** Show the submitted images in order; each archived image opens directly. */
@@ -45,7 +51,7 @@ export function RunImageReview({ items }: { items: InputRef[] }) {
             const name = ref.name || "参考图";
             const content = <>
                 <PreviewFrame key={href} href={href} />
-                <span className="run-image-caption"><b>{index + 1}</b><span>{name}</span></span>
+                <span className="run-image-caption"><b>{index + 1}</b><span>{[name, referenceOptions(ref)].filter(Boolean).join(" · ")}</span></span>
             </>;
             return <li key={index}>{href
                 ? <a href={href} target="_blank" rel="noreferrer" aria-label={`打开参考图 ${index + 1}：${name}（新窗口）`}>{content}</a>

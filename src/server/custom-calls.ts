@@ -35,6 +35,8 @@ export function createCustomCalls(options: Options) {
 
     let state: CallsState = "idle";
     let failedUntil = 0;
+    let beforeFlight: Promise<void> | undefined;
+    let afterCycle = 0;
 
     async function fire(spec: CallSpec, which: "before" | "after", fallbackTimeout: number): Promise<{ ok: boolean; detail: string; status?: number; transport?: boolean }> {
         try {
@@ -62,38 +64,36 @@ export function createCustomCalls(options: Options) {
         }
     }
 
-    /** 启动/提交任务前触发 before（幂等：本轮已成功不重发）。失败进入退避。绝不抛错。 */
-    async function fireBefore(): Promise<void> {
+    /** A burst is one attempt, including when the peer refuses it. Later requests retain the existing retry policy. */
+    function fireBefore(): Promise<void> {
         const cfg = options.settings();
-        if (!cfg?.enabled || !cfg.before) return;
-        if (state === "active") return;
-        if (state === "calling-after") {
-            // after 载入途中又来任务：重发 before（对端自决如何打断），回到本轮协调。
-            const { ok } = await fire(cfg.before, "before", beforeTimeoutMs);
-            if (ok) state = "active";
-            return;
-        }
-        if (now() < failedUntil) return;
-        const result = await fire(cfg.before, "before", beforeTimeoutMs);
-        if (!result.ok) {
-            // 退避只给端点不可用（传输错误/超时/5xx）。4xx 是对端的明确拒绝（如 strata 409
-            // 「没有载入的模型」）：条件可能已变（比如模型刚被托盘载上），不退避、只记日志，
-            // 下轮任务照常重试——否则 before 被跳过，tela 任务会和已载模型抢卡。
-            if (result.transport || (result.status ?? 0) >= 500) failedUntil = now() + failureBackoffMs;
-            return;
-        }
-        state = "active";
-        note(`before 已触发（${cfg.before.url}），等待任务终态触发 after`);
+        if (!cfg?.enabled || !cfg.before || state === "active") return Promise.resolve();
+        if (beforeFlight) return beforeFlight;
+        if (state !== "calling-after" && now() < failedUntil) return Promise.resolve();
+        const spec = cfg.before;
+        beforeFlight = fire(spec, "before", beforeTimeoutMs).then(result => {
+            if (result.ok) {
+                afterCycle++; // invalidate any older after response, even if a new after is already underway
+                failedUntil = 0;
+                state = "active";
+                note(`before 已触发（${spec.url}），等待任务终态触发 after`);
+            } else if (result.transport || (result.status ?? 0) >= 500) {
+                // Explicit 4xx refusals are not sticky: the next independent request may try again.
+                failedUntil = now() + failureBackoffMs;
+            }
+        }).finally(() => { beforeFlight = undefined; });
+        return beforeFlight;
     }
 
     /** 任务终态时触发 after。配对保证：只有本轮 before 成功才触发（不恢复没卸掉的东西）。 */
     async function fireAfter(): Promise<void> {
         const cfg = options.settings();
-        if (state !== "active" || !cfg?.after) return;
+        if (state !== "active" || !cfg?.enabled || !cfg.after) return;
+        const cycle = ++afterCycle;
         state = "calling-after";
         const { ok, detail } = await fire(cfg.after, "after", afterTimeoutMs);
         // after 调用途中 before 被重发时状态已被抢回；迟到的结果不覆盖。
-        if (state !== "calling-after") return;
+        if (state !== "calling-after" || cycle !== afterCycle) return;
         state = "idle";
         if (ok) note(`after 已触发（${cfg.after.url}），本轮协调结束`);
         else note(`after 未成功（${detail}）——对端判定暂不载入时由用户手动恢复（如托盘聊天模式）`);

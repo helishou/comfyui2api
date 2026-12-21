@@ -14,7 +14,7 @@ import { RunOutputs } from "./RunOutputs";
 /** 标准参数 key → 中文名，与后端 log-stats.PARAM_LABELS 一致（单一协议，前端只负责显示）。 */
 const STANDARD_LABEL: Record<string, string> = {
     size: "尺寸", seed: "随机种子", steps: "步数", cfg: "CFG", guidance: "引导强度",
-    fps: "帧率", frames: "帧数", seconds: "时长", speed: "语速", quality: "质量",
+    model: "视频模型", sampler: "采样器", audio: "声音模式", knots: "Sigma 序列", fps: "帧率", frames: "帧数", seconds: "时长", speed: "语速", quality: "质量",
     style: "风格", language: "语言", voice: "音色",
 };
 
@@ -99,7 +99,8 @@ export function RunLogPanel({ opened, detail, showOutputs }: { opened: Generatio
             </div>}
             {opened.error && opened.error !== detail.error && <Alert type="error" showIcon message="这条日志记录的错误"
                 description={<Typography.Paragraph copyable className="run-error-text">{diagnosticText(opened.error)}</Typography.Paragraph>} />}
-            <RunInputLayout references={references}>
+            <RunInputLayout references={references} emptyMessage={references.length ? undefined : opened.params?.inputRefVersion === 2
+                ? "这条日志未记录输入素材。" : "这条日志没有可核对的输入素材记录。"}>
                 {canCopy && <RunInputSpecs metrics={metrics.map(([key, value]) => [key, String(value)])}
                     copy={copyParams} outputCount={detail.outputs.length} openOutputs={showOutputs} />}
             </RunInputLayout>

@@ -400,3 +400,141 @@ test("pending Tela conversions cannot erase other saves, revive deleted presets,
         fs.rmSync(dir, {recursive: true, force: true});
     }
 });
+
+type Pins = Record<string, {class_type:string; inputs:Record<string,unknown>}>;
+const namedLoader = (type:string, inputs:Record<string,unknown>) => ({class_type:type,inputs});
+
+test("sampler MODEL socket owns the checkpoint; CLIP, VAE and an unused half of a LoRA loader cannot nominate weights", () => {
+    const flow: Pins = {
+        model: namedLoader("UnetLoaderGGUF", {unet_name:"models\\h3.gguf"}),
+        aux: namedLoader("CheckpointLoaderSimple", {ckpt_name:"library/vae-only.safetensors"}),
+        clip: namedLoader("MysteryLoRAClip", {}),
+        lora: namedLoader("LoraLoader", {model:["model",0], lora_name:"moves/dance.safetensors",strength_model:-0.25,clip:["clip",0],strength_clip:3}),
+        cond: namedLoader("MiniMaxH3ReferenceToVideo", {vae:["aux",2]}),
+        sample: namedLoader("KSampler", {model:["lora",0],latent_image:["cond",1]}),
+        end: namedLoader("SaveVideo",{video:["sample",0]}),
+    };
+    let p=convert(flow);
+    assert.deepEqual(p.preset.sourceCheckpoints,["h3.gguf"]);
+    assert.deepEqual(p.preset.loras,[{file:"dance.safetensors",strength:-0.25}]);
+    flow.model=namedLoader("UnknownModelSource", {});
+    p=convert(flow);
+    assert.deepEqual(p.preset.sourceCheckpoints ?? [],[]);
+    assert.match(p.warnings.join(" "),/采样模型.*无法|无法.*采样模型/);
+    flow.cond.inputs.clip=["lora",1];
+    assert.throws(()=>convert(flow),/LoRA/);
+});
+
+test("real expanded dance preset's checkpoint flows through the filename value pin; an unrelated release signal never wins", () => {
+    const fixture="workflows/custom/H3展开流_双舞蹈LoRA.json";
+    const wf=JSON.parse(fs.readFileSync(fixture,"utf8")) as Pins;
+    const cfg=JSON.parse(fs.readFileSync(fixture+".config.json","utf8"));
+    const preview=()=>previewTelaPreset({name:"dance.json",workflow:wf,config:cfg},wf);
+    const base=preview();
+    assert.deepEqual(base.preset.loras?.map(({strength})=>strength),[0.85,1,1.35]);
+    assert.deepEqual(base.preset.sourceCheckpoints,[(wf.nf_start.inputs.unet_name as string).split("\\").at(-1)]);
+    wf.external=namedLoader("PrimitiveString",{value:"private\\replacement.gguf"});
+    wf.nf_gate_unet.inputs.value=["external",0];
+    const replacement=preview();
+    assert.deepEqual(replacement.preset.sourceCheckpoints,["replacement.gguf"]);
+    assert.doesNotMatch(JSON.stringify(replacement),/private\\\\replacement/);
+    assert.deepEqual(replacement.preset.loras,base.preset.loras);
+});
+
+test("two active sampling branches with different checkpoint paths cannot collapse to a single Tela model",()=>{
+    const nf=(path:string)=>namedLoader("NanFengH3MultiReferenceGeneratorV15",{"模型":path});
+    const base={a:nf("left/shared.safetensors"),b:nf("right/shared.safetensors"),out1:namedLoader("SaveVideo",{video:["a",0]}),out2:namedLoader("SaveVideo",{video:["b",0]})};
+    assert.throws(()=>convert(base),/不同.*采样模型|采样模型.*不同/);
+    base.b.inputs["模型"]="left\\shared.safetensors";
+    assert.deepEqual(convert(base).preset.sourceCheckpoints,["shared.safetensors"]);
+});
+
+test("HTTP preview invalidates stale adapter/weight paths and does not carry an old manual binding across same-basename weights", async ()=>{
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),"tela-weight-provenance-"));
+    const engine=createEngine({dirs:{dataDir:dir,workflowsDir:path.join(dir,"flows"),mediaDir:path.join(dir,"media")},tela:{url:"http://127.0.0.1:1"}});
+    const server=createEngineServer(engine),base=await open(server);
+    engine.tela!.videoCheckpoints=async()=>[sourceCheckpoint,otherCheckpoint];
+    const make=(folder:string,loraFolder:string):Pins=>({
+        n:namedLoader("NanFengH3MultiReferenceGeneratorV15",{"模型":folder+"/"+sourceCheckpoint,"启用LoRA":true,LoRA1:loraFolder+"/dance.safetensors",LoRA1启用:true,LoRA1强度:0.5}),
+        o:namedLoader("SaveVideo",{video:["n",0]})
+    });
+    try {
+        const {name}=await engine.workflows.upload("model-dir.json",make("private-a","private-X"));
+        const url=base+"/api/workflows/"+encodeURIComponent(name)+"/tela-conversion";
+        const preview=async()=>await (await fetch(url)).json();
+        const save=async(revision:string,checkpoint?:string)=>fetch(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({revision,checkpoint})});
+        const old=await preview();
+        await engine.workflows.saveWorkflow(name,make("private-a","private-Y"));
+        assert.equal((await save(old.revision,otherCheckpoint)).status,409,"same LoRA name but a different source file");
+        const fresh=await preview();assert.equal((await save(fresh.revision,otherCheckpoint)).status,201);
+        const unchanged=await preview();assert.equal(unchanged.preset.checkpoint,otherCheckpoint);
+        await engine.workflows.saveWorkflow(name,make("private-b","private-Y"));
+        assert.equal((await save(unchanged.revision,otherCheckpoint)).status,409);
+        const different=await preview();
+        assert.equal(different.preset.checkpoint,sourceCheckpoint,"old manual mapping belongs to a different sampler source");
+        assert.doesNotMatch(JSON.stringify(different),/private-[abXY]/);
+        const saved=await save(different.revision);
+        assert.equal(saved.status,200);assert.equal((await saved.json()).preset.checkpoint,sourceCheckpoint);
+        const unknown=make("private-b","private-Y");
+        unknown.n.inputs["模型"]=["unresolved",0]; unknown.unresolved=namedLoader("UnrecognizedFileChoice",{index:0});
+        await engine.workflows.saveWorkflow(name,unknown);
+        const manual=await preview();assert.equal(manual.preset.checkpoint,undefined);
+        assert.equal((await save(manual.revision,otherCheckpoint)).status,200);
+        assert.equal((await preview()).preset.checkpoint,otherCheckpoint,"a verified manual choice survives reopening the same unresolved source");
+        unknown.unresolved.inputs.index=1;await engine.workflows.saveWorkflow(name,unknown);
+        assert.equal((await preview()).preset.checkpoint,undefined,"a changed unresolved source must be checked again");
+    } finally {engine.close();await close(server);fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test("a dynamic second-pass gate cannot silently drop an independent LoRA; statically inherited stacks remain representable",()=>{
+    const flow: Pins={
+        signal:namedLoader("CustomBooleanExpression",{}),
+        n:namedLoader("NanFengH3MultiReferenceGeneratorV15",{"模型":"model.safetensors","启用H3潜空间放大二采":["signal",0],"H3二采LoRA模式":"专用4步LoRA","H3二采LoRA":"separate.safetensors"}),
+        out:namedLoader("SaveVideo",{video:["n",0]})
+    };
+    assert.throws(()=>convert(flow),/独立 LoRA|二采.*开关/);
+    flow.n.inputs["H3二采LoRA模式"]="继承一采LoRA";
+    assert.deepEqual(convert(flow).preset.loras,[]);
+    flow.n.inputs["启用H3潜空间放大二采"]=false; flow.n.inputs["H3二采LoRA模式"]="专用4步LoRA";
+    assert.deepEqual(convert(flow).preset.loras,[]);
+});
+
+test("CLIP passthrough treats a scalar decimal zero as disabled but never guesses a missing or dynamic strength",()=>{
+    const g=stack();g["14"].class_type="LoraLoader";g["1"].inputs.clip=["14",1];
+    g["14"].inputs.strength_clip="0.00";
+    assert.equal(convert(g).preset.loras?.length,2);
+    for(const unresolved of ["",true,["u",0]]) {
+        g["14"].inputs.strength_clip=unresolved;
+        assert.throws(()=>convert(g),/CLIP LoRA/);
+    }
+});
+
+test("the bundled R2I workflow exposes neither a conversion button nor a save path for an internal video output", async ()=>{
+    const name="R2I_MiniMaxH3_REF2I_INT8.json", file="workflows/custom/"+name;
+    const graph=JSON.parse(fs.readFileSync(file,"utf8")), config=JSON.parse(fs.readFileSync(file+".config.json","utf8"));
+    assert.equal(config.operation,"image-edit");
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),"tela-image-operation-"));
+    const engine=createEngine({dirs:{dataDir:dir,workflowsDir:path.join(dir,"flows"),mediaDir:path.join(dir,"media")}});
+    const server=createEngineServer(engine),base=await open(server);
+    try {
+        const {name:saved}=await engine.workflows.upload(name,graph);
+        await engine.workflows.saveConfig(saved,config);
+        const url=base+"/api/workflows/"+encodeURIComponent(saved);
+        const detail=await (await fetch(url)).json();
+        assert.equal(detail.telaConvertible,false);
+        const preview=await fetch(url+"/tela-conversion");assert.equal(preview.status,400);
+        const save=await fetch(url+"/tela-conversion",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({revision:"x"})});
+        assert.equal(save.status,400);assert.equal((await (await fetch(base+"/api/tela-workflows")).json()).data.length,0);
+    } finally {engine.close();await close(server);fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test("original-soundtrack variant warns about muxed audio; conditioning on the same song doesn't imply an original output soundtrack",()=>{
+    const convertFixture=(name:string)=>{
+        const f="workflows/custom/"+name, w=JSON.parse(fs.readFileSync(f,"utf8")),config=JSON.parse(fs.readFileSync(f+".config.json","utf8"));
+        return previewTelaPreset({name,config,workflow:w},w);
+    };
+    const original=convertFixture("H3展开流_双舞蹈LoRA_原曲音轨.json"),generated=convertFixture("H3展开流_双舞蹈LoRA.json");
+    assert.match(original.warnings.join(" "),/原音轨.*不会/);
+    assert.doesNotMatch(generated.warnings.join(" "),/原音轨/);
+    assert.equal(original.preset.defaults.audio,undefined,"do not misrepresent reference audio or audio conditioning as a mux");
+});

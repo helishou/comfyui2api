@@ -205,3 +205,25 @@ test("an externally started Tela reports loading before ready; do not require or
     await until(async()=>probes>0); ready=true; await wait;
     assert.deepEqual(await read("tela.pids"),[]);assert.ok(probes>=2);
 });
+
+
+for (const loadingFirst of [false, true]) {
+    test(`draining Tela reports stopping, does not time out, start or dispatch (loading first: ${loadingFirst})`, async t => {
+        const { engine, read, call, tela } = await setup(t, 1200);
+        let probes = 0, posts = 0;
+        const server = http.createServer((req, res) => {
+            if (req.url === "/health") {
+                probes++; res.end(JSON.stringify({ ok: true, ready: false,
+                    status: loadingFirst && probes === 1 ? "loading" : "draining", jobs_queued: 0, jobs_in_progress: 0 }));
+            } else { if (req.method === "POST") posts++; res.writeHead(404).end(); }
+        });
+        await new Promise<void>(resolve => server.listen(Number(new URL(tela).port), "127.0.0.1", resolve));
+        t.after(() => close(server));
+        const result = await call("/v1/videos", { model: "tela-h3", prompt: "fixture" });
+        assert.equal(result.status, 409);
+        assert.equal((await result.json()).error.code, "local_engine_stopping");
+        assert.deepEqual(await read("tela.pids"), []);
+        assert.equal(engine.tasks.list().length, 0);
+        assert.equal(posts, 0);
+    });
+}

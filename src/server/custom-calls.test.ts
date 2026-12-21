@@ -213,3 +213,35 @@ test("任务终态编排：一批跑完才触发 after；非 tela 事件与关�
         await new Promise<void>((resolve) => server.close(() => resolve()));
     }
 });
+
+test("parallel submissions share a single in-flight before, including a rejected attempt", async () => {
+    for (const status of [200, 409]) {
+        let releases!: () => void;
+        const latch = new Promise<void>(resolve => { releases = resolve; });
+        let hits = 0;
+        const calls = createCustomCalls({ settings: () => settings(), fetchImpl: async () => {
+            hits++; await latch; return new Response("{}", { status });
+        } });
+        const attempts = Array.from({ length: 12 }, () => calls.fireBefore());
+        releases(); await Promise.all(attempts);
+        assert.equal(hits, 1);
+        assert.equal(calls.state, status === 200 ? "active" : "idle");
+        await calls.fireBefore();
+        assert.equal(hits, status === 200 ? 1 : 2);
+    }
+});
+
+test("an older after cannot consume a newer cycle while its own after is pending", async () => {
+    const releases: Array<() => void> = [];
+    const calls = createCustomCalls({ settings: () => settings(), fetchImpl: async url => {
+        if (String(url).endsWith("/after")) await new Promise<void>(resolve => releases.push(resolve));
+        return new Response("{}");
+    } });
+    await calls.fireBefore(); const first = calls.fireAfter();
+    await calls.fireBefore(); const second = calls.fireAfter();
+    assert.equal(releases.length, 2);
+    releases[0](); await first;
+    assert.equal(calls.state, "calling-after");
+    releases[1](); await second;
+    assert.equal(calls.state, "idle");
+});

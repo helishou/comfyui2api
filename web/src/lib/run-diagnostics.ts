@@ -20,6 +20,9 @@ export function diagnosticJson(value: unknown): string {
 export function runAdvice(status: RunStatus, error: string | null) {
     if (/提交状态未确认|reconcile_submission/.test(error ?? ""))
         return "先用原任务 ID 核对上游是否已接收，避免重复提交。";
+    if (/Tela (?:提交结果未知|未返回任务 ID)|未保存 Tela 任务回执|Tela 等待超时/.test(error ?? ""))
+        return "先在原 Tela 服务核对任务是否仍在执行，避免重复提交。";
+    if (/Tela 服务地址已变更/.test(error ?? "")) return "恢复提交时使用的 Tela 地址，再查询原任务。";
     if (status === "awaiting_confirmation") return "查看执行事件，核对任务正在等待哪一步确认。";
     if (status !== "failed" || !error) return null;
     if (/prompt outputs failed validation|value not in list|缺少 ComfyUI 节点|missing_node_type/i.test(error))
@@ -48,4 +51,24 @@ export function eventLabel(event: RunEvent) {
 export function resolveRunLog(logs: RunDetail["logs"], requestedId: string | null) {
     const requested = requestedId ? logs.find(log => log.id === requestedId) : undefined;
     return { log: requested ?? logs[0], missing: Boolean(requestedId && !requested) };
+}
+
+/** The task submission and its logs are independent records. An explicit log deep link
+ * always wins when it exists; default to the Tela request when viewing the whole run. */
+export function contentSource(detail: Pick<RunDetail, "task" | "logs">, requested: string | null) {
+    const tela = detail.task?.kind === "tela:video";
+    const selected = resolveRunLog(detail.logs, requested);
+    const log = tela && (!requested || selected.missing) ? undefined : selected.log;
+    return { tela, log, missing: selected.missing };
+}
+
+export function telaInputNote(detail: Pick<RunDetail, "submittedReferences" | "taskParameters">) {
+    if (detail.submittedReferences?.length) return undefined;
+    const p = detail.taskParameters;
+    const noMedia = p?.reference_count === 0 && p.video_reference_count === 0
+        && p.audio_reference_count === 0 && p.first_frame === false && p.last_frame === false;
+    // An empty descriptor set can also result from a corrupt or partial archive. If the
+    // recorded counts disagree, report the gap instead of presenting text-only generation.
+    if (noMedia) return "本次请求未使用输入素材。";
+    return "这条任务未保存可核对的输入素材记录。";
 }

@@ -16,7 +16,7 @@ export const isTelaPresetId = (id: string) => /^tela-h3-preset-[a-f0-9]{24}$/.te
 
 type Param = "size" | "seconds" | "frames" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots";
 export type TelaPresetDefaults = Partial<Record<Param, string | number>>;
-type Snapshot = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults; frameSlots?: TelaFrame[]; sourceCheckpoints?: string[]; checkpoint?: string; loras?: TelaLora[] };
+type Snapshot = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults; frameSlots?: TelaFrame[]; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; checkpoint?: string; loras?: TelaLora[] };
 export type TelaPreset = Snapshot & { createdAt: string; updatedAt: string };
 type GraphNode = { class_type?: string; inputs?: Record<string, unknown> };
 type Graph = Record<string, GraphNode>;
@@ -42,7 +42,14 @@ function videoRoots(graph: Graph, declared?: string[]) {
     return outputs.length ? outputs : roots.length ? roots : direct;
 }
 
-export function isH3VideoWorkflow(graph: Record<string, unknown>, declared?: string[], fields: WorkflowField[] = []) {
+// Non-video operations can contain a temporary SaveVideo on the way to a
+// selected still (for example the bundled R2I workflow). Preserve metadata-free
+// imports and other custom labels: only an explicit conflicting purpose vetoes.
+const nonVideoOperation = (operation?: string) => new Set(["image", "image-edit", "image-generation", "text-to-image", "image-to-image",
+    "tts", "text-to-speech"]).has((operation ?? "").trim().toLowerCase().replace(/_/g, "-"));
+
+export function isH3VideoWorkflow(graph: Record<string, unknown>, declared?: string[], fields: WorkflowField[] = [], operation?: string) {
+    if (nonVideoOperation(operation)) return false;
     const api = graph as Graph;
     const used = inspectTelaGraph(api, videoRoots(api,declared),fields).active;
     return [...used.keys()].some(id => expandedTypes.has(api[id]?.class_type ?? "") || nativeTypes.has(api[id]?.class_type ?? ""));
@@ -74,6 +81,7 @@ export function matchTelaCheckpoint(sources: string[], candidates: string[]) {
 const NEVER_COPIED = "提示词及参考素材文件、文本编码器与 VAE、二采、超分及其他 ComfyUI 节点设置不迁移；需要时在 Tela 请求中重选参考素材。";
 
 export function previewTelaPreset(detail: WorkflowDetail, workflow: Record<string, unknown>, current?: TelaPreset) {
+    if (nonVideoOperation(detail.config.operation)) throw new Error("当前工作流声明的输出不是视频，不能转为 Tela 视频预设。");
     const graph = workflow as Graph;
     const roots = videoRoots(graph, detail.config.outputNodes);
     const view = inspectTelaGraph(graph, roots, detail.config.fields);
@@ -143,6 +151,19 @@ export function previewTelaPreset(detail: WorkflowDetail, workflow: Record<strin
     const fps = role("fps") ?? fromType("CreateVideo", "fps") ?? fromType("VHS_VideoCombine", "frame_rate");
     if (fps !== undefined && Number(fps) !== 24) warnings.push("Tela 固定使用 24 fps；原帧率未迁移。");
     if (fromH3("启用锁音频") === true || fromH3("开启音频驱动模式") === true) warnings.push("锁音频/音频驱动不迁移；如需音频条件，请在生成请求中提供。");
+    // Audio used for conditioning is not necessarily the output soundtrack. Only
+    // report a lost mux when the video packer's *audio* socket uses an input file.
+    const externallyMuxed = [...active].some(id => {
+        if (!/^(?:CreateVideo|VHS_VideoCombine.*)$/.test(graph[id].class_type ?? "")) return false;
+        const at = view.source(view.input(id, "audio"));
+        if (!at) return false;
+        const type = graph[at[0]].class_type;
+        if (type === "LoadAudio" && at[1] === 0) return true;
+        if (type !== "GetVideoComponents" || at[1] !== 1) return false;
+        const video = view.source(view.input(at[0], "video"));
+        return !!video && video[1] === 0 && graph[video[0]].class_type === "LoadVideo";
+    });
+    if (externallyMuxed) warnings.push("原工作流把输入素材的原音轨直接合入成片。Tela 预设不会保留这条音轨；需要原声时，请在生成后重新合并原音轨。");
     const frameSlots = telaFrameSlots(graph, h3, view, nativeTypes);
     const sampling = telaSampling(graph, view, nativeTypes, warnings);
     add("cfg", sampling.cfg, "原提示词引导强度");
@@ -151,21 +172,23 @@ export function previewTelaPreset(detail: WorkflowDetail, workflow: Record<strin
     if (sampling.knots) { delete defaults.steps; add("knots", sampling.knots, "原 Sigma 序列"); }
     const loras = extractTelaLoras(graph, roots, nativeTypes, detail.config.fields, view);
     warnings.push(...loras.warnings, NEVER_COPIED);
-    const checkpointValues = [...active].flatMap(id => {
-        const node = graph[id];
-        const type = node?.class_type ?? "";
-        if (nativeTypes.has(type)) return [nodeValue(id, "模型")];
-        if (["UNETLoader", "UNETLoaderGGUF", "DiffusionModelLoader", "NanFengH3ReleaseAtStartV15"].includes(type)) {
-            return [nodeValue(id, "unet_name")];
-        }
-        if (["CheckpointLoader", "CheckpointLoaderSimple"].includes(type)) return [nodeValue(id, "ckpt_name")];
-        return [];
-    });
-    const sourceCheckpoints = [...new Set(checkpointValues.flatMap(value => {
-        const name = weightName(value);
-        return name ? [name] : [];
-    }))].sort();
-    const preset: Snapshot = { frameSlots, ...(sourceCheckpoints.length ? { sourceCheckpoints } : {}), id: telaPresetId(detail.name), title: `${detail.config.title || detail.name} · Tela`, sourceWorkflow: detail.name, defaults, loras: loras.stack };
+    const paths = loras.checkpointValues.map(value => typeof value === "string" && weightName(value)
+        ? value.trim().replace(/\\/g, "/") : undefined);
+    const knownPaths = [...new Set(paths.filter((p): p is string => p !== undefined))];
+    if (knownPaths.length > 1) throw new Error("不同出片分支使用不同采样模型，不能转为一个 Tela 预设。");
+    const knownModel = paths.length && paths.every(p => p !== undefined) ? knownPaths[0] : undefined;
+    if (!knownModel) warnings.push("无法从采样模型输入确定原 checkpoint；绑定前请手动核对 Tela 模型。");
+    const sourceCheckpoints = knownModel ? [weightName(knownModel)!] : [];
+    // A changed subdirectory can point to different weights under the very same
+    // basename. Bind previous selections and preview revisions to source identity
+    // without publishing ComfyUI's private directory paths.
+    // An opaque/custom model source still permits an explicit manual mapping.
+    // Reuse it while the source is identical, but don't assume changes to the
+    // source graph or its saved parameters are unrelated to that opaque model.
+    const sourceCheckpointKey = knownModel ? hash(JSON.stringify(["file", knownModel]))
+        : hash(JSON.stringify(["unresolved", roots, graph, detail.config.fields]));
+    const sourceLoraKey = loras.sourceLoraPaths.length ? hash(JSON.stringify(loras.sourceLoraPaths)) : undefined;
+    const preset: Snapshot = { frameSlots, sourceCheckpointKey, ...(sourceLoraKey ? {sourceLoraKey} : {}), ...(sourceCheckpoints.length ? { sourceCheckpoints } : {}), id: telaPresetId(detail.name), title: `${detail.config.title || detail.name} · Tela`, sourceWorkflow: detail.name, defaults, loras: loras.stack };
     return { preset, warnings, current, revision: hash(JSON.stringify([preset, warnings, current ?? null])) };
 }
 
@@ -200,6 +223,8 @@ export function listTelaPresets(settings: SettingStore): TelaPreset[] {
         const loras = readTelaLoraStack(row.loras);
         return [{ id: row.id, title: row.title, sourceWorkflow: row.sourceWorkflow, defaults, ...(frameSlots ? {frameSlots} : {}), ...(loras === undefined ? {} : { loras }),
             ...(Array.isArray(row.sourceCheckpoints) ? { sourceCheckpoints: [...new Set<string>(row.sourceCheckpoints.map(weightName).filter(Boolean))] } : {}),
+            ...(typeof row.sourceCheckpointKey === "string" && /^[a-f0-9]{64}$/.test(row.sourceCheckpointKey) ? {sourceCheckpointKey: row.sourceCheckpointKey} : {}),
+            ...(typeof row.sourceLoraKey === "string" && /^[a-f0-9]{64}$/.test(row.sourceLoraKey) ? {sourceLoraKey: row.sourceLoraKey} : {}),
             ...(typeof row.checkpoint === "string" && row.checkpoint ? { checkpoint: row.checkpoint } : {}),
             createdAt: row.createdAt, updatedAt: row.updatedAt }];
     });
@@ -207,7 +232,7 @@ export function listTelaPresets(settings: SettingStore): TelaPreset[] {
 
 export function saveTelaPreset(settings: SettingStore, snapshot: Snapshot, rows: TelaPreset[]) {
     const existing = rows.find(row => row.id === snapshot.id);
-    if (existing && hash(JSON.stringify([existing.defaults, existing.frameSlots, existing.title, existing.sourceCheckpoints, existing.checkpoint, existing.loras])) === hash(JSON.stringify([snapshot.defaults, snapshot.frameSlots, snapshot.title, snapshot.sourceCheckpoints, snapshot.checkpoint, snapshot.loras]))) return existing;
+    if (existing && hash(JSON.stringify([existing.defaults, existing.frameSlots, existing.title, existing.sourceCheckpoints, existing.sourceCheckpointKey, existing.sourceLoraKey, existing.checkpoint, existing.loras])) === hash(JSON.stringify([snapshot.defaults, snapshot.frameSlots, snapshot.title, snapshot.sourceCheckpoints, snapshot.sourceCheckpointKey, snapshot.sourceLoraKey, snapshot.checkpoint, snapshot.loras]))) return existing;
     const now = new Date().toISOString();
     const saved = { ...snapshot, createdAt: existing?.createdAt ?? now, updatedAt: now };
     settings.set(SETTINGS_KEY, [...rows.filter(row => row.id !== snapshot.id), saved]);

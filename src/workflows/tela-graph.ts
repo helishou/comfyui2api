@@ -42,7 +42,17 @@ export function inspectTelaGraph(graph: TelaGraph, roots: string[], fields: Work
             return typeof x === "boolean" ? x ? "on_true" : "on_false" : null;
         }
     }
-    const branches = (id: string) => {
+    const branches = (id: string, port?: number) => {
+        // These nodes expose separate channels. An unused CLIP (or sequencing
+        // signal) may have dependencies, but it does not contribute those weights.
+        const type = graph[id].class_type;
+        if (type === "LoraLoader" && (port === 0 || port === 1)) {
+            const side = port === 0 ? "model" : "clip";
+            return [input(id, side), input(id, "lora_name"), input(id, "strength_" + side)];
+        }
+        if (type === "ImpactExecutionOrderController" && (port === 0 || port === 1)) {
+            return [input(id, port === 1 ? "value" : "signal")];
+        }
         const key = switchKey(id);
         if (typeof key === "string") return [input(id, key)];
         return Object.keys(graph[id].inputs ?? {}).map(name => input(id, name));
@@ -57,10 +67,25 @@ export function inspectTelaGraph(graph: TelaGraph, roots: string[], fields: Work
             const ports = used.get(id) ?? new Set<number>();
             if (ports.has(port)) continue;
             ports.add(port); used.set(id, ports);
-            pending.push(...branches(id));
+            pending.push(...branches(id, port));
         }
         return used;
     };
+    // Resolve transparent routing nodes without losing the effective output
+    // port. MULTI-output utility nodes aren't interchangeable by node id alone.
+    function source(value: unknown): [string, number] | undefined {
+        const seen = new Set<string>();
+        let at = link(graph, value);
+        while (at) {
+            const [id, port] = at, key = id + ":" + port;
+            if (seen.has(key)) return;
+            seen.add(key);
+            const pin = port === 0 ? switchKey(id) : undefined;
+            if (typeof pin === "string") at = link(graph, input(id, pin));
+            else if (graph[id].class_type === "ImpactExecutionOrderController" && port === 1) at = link(graph, input(id, "value"));
+            else return at;
+        }
+    }
     const active = collect(roots.map(id => [id, 0]));
-    return { input, scalar, switchKey, branches, collect, active, link: (value: unknown) => link(graph, value) };
+    return { input, scalar, switchKey, branches, collect, active, source, link: (value: unknown) => link(graph, value) };
 }

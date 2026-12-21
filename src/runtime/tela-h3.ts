@@ -4,14 +4,14 @@ import type { MediaStore, RuntimeTask, TaskStore } from "../contracts.js";
 
 import { retainRunInput, type LoggedInput } from "../workflows/input-references.js";
 import { safeSettings } from "./generation-settings.js";
+import { telaRefOptions, telaRequestParameters, type TelaRefOptions } from "./tela-request-parameters.js";
 import { normalizeTelaKnots, TELA_SAMPLERS, type TelaFrame } from "./tela-options.js";
+
+import { TELA_DATA as DATA, telaMediaInput, type TelaPart } from "./tela-media.js";
 
 export const TELA_H3_MODEL = "tela-h3";
 export const TELA_TASK_KIND = "tela:video";
-const MAX_MEDIA = 32 * 1024 * 1024;
-const DATA = /^data:(image\/(?:png|jpeg|webp)|video\/(?:mp4|webm|quicktime)|audio\/(?:wav|x-wav|mpeg|flac|ogg));base64,([a-z\d+/]+={0,2})$/i;
-
-export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ field: string; sourceField?: string; mimeType: string; data: Buffer }>, frameSlots: TelaFrame[] = []) {
+export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ field: string; sourceField?: string; mimeType: string; data: Buffer }>, frameSlots: TelaFrame[] = [], parts?: TelaPart[]) {
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
     if (!prompt) throw new Error("Tela H3 需要提示词");
     const width = body.width, height = body.height;
@@ -61,66 +61,26 @@ export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ fiel
     if (new Set(negatives).size > 1) throw new Error("负面提示词的多个参数值不一致");
     // Always emit the same key, regardless of which public spelling the caller used.
     if (negatives[0]) out["prompt-neg"] = negatives[0];
-    const list = (x: unknown): unknown[] => x === undefined ? [] : Array.isArray(x) ? x : [x];
-    let total = 0;
-    function localBytes(mime: string, bytes: Buffer, kind: string) {
-        if (!DATA.test(`data:${mime};base64,AA==`) || !mime.toLowerCase().startsWith(kind + "/") || !bytes.length) {
-            throw new Error(`Tela H3 不支持此 ${kind} 媒体类型`);
-        }
-        total += bytes.length;
-        if (total > MAX_MEDIA) throw new Error("Tela H3 参考素材总大小不能超过 32 MiB");
-        return `data:${mime};base64,${bytes.toString("base64")}`;
-    }
-    function inline(value: unknown, kind: string) {
-        const m = typeof value === "string" ? DATA.exec(value) : null;
-        if (!m || !m[1].toLowerCase().startsWith(kind + "/") || m[2].length % 4 !== 0) {
-            throw new Error(`Tela H3 的 ${kind} 参考只接受文件上传或 base64 data URI`);
-        }
-        total += m[2].length / 4 * 3 - (m[2].endsWith("==") ? 2 : m[2].endsWith("=") ? 1 : 0);
-        if (total > MAX_MEDIA) throw new Error("Tela H3 参考素材总大小不能超过 32 MiB");
-        return value as string;
-    }
-    for (const [field, singular, kind, target] of [
-        ["images", "image", "image", "refs"], ["videos", "video", "video", "videos"], ["audios", "audio_reference", "audio", "audios"],
-    ] as const) {
-        const items = list(body[field] ?? body[singular]).map(x => inline(x, kind));
-        for (const file of uploads.filter(x => x.field === field && x.sourceField !== "first_frame" && x.sourceField !== "last_frame")) items.push(localBytes(file.mimeType, file.data, kind));
-        if (items.length) out[target] = target === "audios" ? items : items.map(data => ({ data }));
-    }
-    for (const [key, target] of [["first_frame", "first-frame"], ["last_frame", "last-frame"]] as const) {
-        const files = uploads.filter(x => x.sourceField === key);
-        if (files.length > 1 || (files.length && body[key] !== undefined)) throw new Error(`${key} 只能指定一张图片`);
-        if (files.length) out[target] = localBytes(files[0].mimeType, files[0].data, "image");
-        else if (body[key] !== undefined) out[target] = inline(body[key], "image");
-    }
-    if (frameSlots.length) {
-        const named = out["first-frame"] !== undefined || out["last-frame"] !== undefined;
-        if (!named && Array.isArray(out.refs) && out.refs.length === frameSlots.length) {
-            // Native FL2VA/I2VA accepts ordered images: first, then last. Consume once.
-            for (const [i,slot] of frameSlots.entries()) out[slot.replace("_","-")] = out.refs[i].data;
-            delete out.refs;
-        }
-        const missing = frameSlots.filter(slot => out[slot.replace("_","-")] === undefined);
-        if (missing.length) throw new Error("此 Tela 预设缺少首尾帧输入：" + missing.join("、") + "；请使用具名图片，或按顺序传入正好 " + frameSlots.length + " 张图片。");
-    }
-    return out;
+    return Object.assign(out, telaMediaInput(body, uploads, frameSlots, parts));
 }
 
 /** Snapshot the final bridge inputs, including anchors consumed from ordered refs. */
-function snapshotTelaInputs(input: Record<string, unknown>, media: MediaStore): LoggedInput[] {
-    const result: LoggedInput[] = [];
-    const add = (raw: unknown, fieldId: string, type: LoggedInput["type"], name: string) => {
+type TelaLoggedInput = LoggedInput & { options?: TelaRefOptions };
+function snapshotTelaInputs(input: Record<string, unknown>, media: MediaStore): TelaLoggedInput[] {
+    const result: TelaLoggedInput[] = [];
+    const add = (raw: unknown, fieldId: string, type: LoggedInput["type"], name: string, descriptor?: unknown) => {
         const match = typeof raw === "string" ? DATA.exec(raw) : null;
         if (!match || typeof raw !== "string") return;
         let storageKey: string | undefined;
         try { storageKey = retainRunInput(media, raw, Buffer.from(match[2], "base64"), match[1], type); }
         catch { /* A preview archive failure must not break the provider submission. */ }
-        result.push({ fieldId, type, name, ...(storageKey ? { storageKey } : {}) });
+        const options = telaRefOptions(descriptor);
+        result.push({ fieldId, type, name, ...(storageKey ? { storageKey } : {}), ...(options ? { options } : {}) });
     };
     for (const [key, type, name] of [["refs", "image", "参考图"], ["videos", "video", "参考视频"], ["audios", "audio", "参考音频"]] as const) {
         const entries = input[key];
         if (!Array.isArray(entries)) continue;
-        entries.forEach((entry, index) => add(typeof entry === "string" ? entry : entry?.data, `${key}:${index + 1}`, type, `${name} ${index + 1}`));
+        entries.forEach((entry, index) => add(typeof entry === "string" ? entry : entry?.data, `${key}:${index + 1}`, type, `${name} ${index + 1}`, entry));
     }
     add(input["first-frame"], "first-frame", "image", "首帧");
     add(input["last-frame"], "last-frame", "image", "尾帧");
@@ -128,7 +88,7 @@ function snapshotTelaInputs(input: Record<string, unknown>, media: MediaStore): 
 }
 
 /** Read only this task's archived reference descriptors. Never expose inline payloads or file paths. */
-export function readTelaInputSnapshot(value: unknown, media: MediaStore): LoggedInput[] | undefined {
+export function readTelaInputSnapshot(value: unknown, media: MediaStore): TelaLoggedInput[] | undefined {
     if (!Array.isArray(value)) return;
     return value.flatMap(ref => {
         if (!ref || typeof ref.fieldId !== "string") return [];
@@ -139,12 +99,23 @@ export function readTelaInputSnapshot(value: unknown, media: MediaStore): Logged
         const name = slot && match ? `${slot[1]} ${match[2]}` : ref.fieldId === "first-frame" ? "首帧" : ref.fieldId === "last-frame" ? "尾帧" : undefined;
         if (!name || ref.type !== type) return [];
         const key = typeof ref.storageKey === "string" && /^input:workflow-[a-f0-9]{64}-[a-z0-9_]+$/.test(ref.storageKey) ? ref.storageKey : undefined;
-        return [{ fieldId: ref.fieldId, type, name, ...(key && media.meta(key)?.mimeType.startsWith(type + "/") ? { storageKey: key } : {}) }];
+        const options = telaRefOptions(ref.options);
+        return [{ fieldId: ref.fieldId, type, name, ...(options ? { options } : {}), ...(key && media.meta(key)?.mimeType.startsWith(type + "/") ? { storageKey: key } : {}) }];
     });
 }
 
 export type TelaOptions = { url: string; model?: string; key?: string };
 type RemoteState = { id?: unknown; status?: string; progress?: number; error?: { message?: string } | string };
+
+// Node fetch can fail before headers, or while reading an accepted response body.
+function interruptedRead(error: unknown) {
+    return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"
+        || error instanceof TypeError && (error.message === "fetch failed" || error.message === "terminated"));
+}
+
+function temporaryReadStatus(status: number) {
+    return status === 408 || status === 429 || status >= 500;
+}
 
 export class TelaH3 {
     private readonly active = new Map<string, AbortController>();
@@ -170,8 +141,10 @@ export class TelaH3 {
             && typeof row.id === "string" && row.id.trim() ? [row.id] : []))].sort();
     }
 
+    effectiveCheckpoint(override?: string) { return override ?? this.options.model; }
+
     run(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string) {
-        const chosenCheckpoint = checkpoint ?? this.options.model;
+        const chosenCheckpoint = this.effectiveCheckpoint(checkpoint);
         const submitted = { ...input, ...(chosenCheckpoint ? { model: chosenCheckpoint } : {}) };
         // Store the effective bridge request, without inline media or provider credentials.
         const { size, seconds, prompt, frames, seed, steps, cfg, sampler, knots, audio, options, refs, videos, audios } = input;
@@ -192,6 +165,7 @@ export class TelaH3 {
         const taskInput = {
             ...(typeof safePrompt === "string" ? { prompt: safePrompt } : {}),
             submittedReferences: snapshotTelaInputs(submitted, this.media),
+            requestParameters: telaRequestParameters(submitted),
         };
         const task = clientTaskId ? this.tasks.create(clientTaskId, TELA_TASK_KIND, taskInput, params)
             : this.tasks.create(TELA_TASK_KIND, taskInput, params);
@@ -200,10 +174,16 @@ export class TelaH3 {
         return task;
     }
 
-    private getRemote(id: string) {
-        const meta = this.tasks.events(id).findLast(x => x.type === "submitted" && x.payload.provider === "tela")?.payload;
-        if (meta && meta.origin !== this.base) throw new Error("Tela 服务地址已变更，请恢复原地址后查询旧任务");
-        return typeof meta?.taskId === "string" ? meta.taskId : undefined;
+    private receipt(id: string) {
+        const events = this.tasks.events(id);
+        const submitted = events.findLast(x => x.type === "submitted" && x.payload.provider === "tela");
+        if (!submitted) return;
+        const { origin, taskId } = submitted.payload;
+        if (origin !== this.base) throw new Error("Tela 服务地址已变更，请恢复原地址后查询旧任务");
+        if (typeof taskId !== "string") return;
+        const outputReady = events.some(x => x.id > submitted.id && x.type === "tela.output_ready"
+            && x.payload.taskId === taskId && x.payload.origin === origin);
+        return { taskId, outputReady };
     }
 
     recover() {
@@ -222,7 +202,11 @@ export class TelaH3 {
     async cancel(task: RuntimeTask) {
         if (!["queued", "running"].includes(task.status)) return task;
         let remote: string | undefined;
-        try { remote = this.getRemote(task.id); } catch { return task; }
+        try {
+            const receipt = this.receipt(task.id);
+            if (receipt?.outputReady) return this.tasks.get(task.id) ?? task;
+            remote = receipt?.taskId;
+        } catch { return task; }
         // POST may already have been accepted. Do not report cancelled or allow an unsafe retry before we have a receipt.
         if (!remote) return this.tasks.get(task.id) ?? task;
         const endpoint = this.endpoint(remote);
@@ -250,7 +234,10 @@ export class TelaH3 {
     }
 
     private async state(response: Response, step: string, hasLoraOptions = false): Promise<RemoteState> {
-        const body = await response.json().catch(() => null) as RemoteState | null;
+        const body = await response.json().catch((error: unknown) => {
+            if (response.ok && interruptedRead(error)) throw error;
+            return null;
+        }) as RemoteState | null;
         if (!response.ok || !body) {
             const reason = typeof body?.error === "string" ? body.error : body?.error?.message;
             if (hasLoraOptions && response.status === 400 && typeof reason === "string"
@@ -274,7 +261,8 @@ export class TelaH3 {
     }
 
     private async execute(id: string, signal: AbortSignal, input?: Record<string, unknown>) {
-        let remote = this.getRemote(id);
+        const prior = this.receipt(id);
+        let remote = prior?.taskId;
         if (!remote) {
             if (!input) throw new Error("重启前未保存 Tela 任务回执，无法确认是否已提交；请先检查 Tela 队列");
             this.update(id, { status: "running" });
@@ -282,18 +270,26 @@ export class TelaH3 {
                 headers: { "content-type": "application/json" },
                 body: JSON.stringify(input),
             }).catch(() => { throw new Error("Tela 提交结果未知；请先检查 Tela 队列，勿直接重试"); });
-            const job = await this.state(response, "提交", Array.isArray(input.options));
-            if (typeof job.id !== "string" || !job.id.trim()) throw new Error("Tela 未返回任务 ID；请先检查 Tela 队列");
+            const job = await this.state(response, "提交", Array.isArray(input.options)).catch(error => {
+                // The provider may have accepted the POST even if the response body was truncated
+                // or a proxy timed out. A local task ID is not a remote receipt.
+                if (response.ok || response.status === 408 || response.status >= 500) {
+                    throw new Error(`Tela 提交结果未知（HTTP ${response.status}）；请先检查 Tela 队列，勿直接重试`);
+                }
+                throw error;
+            });
+            if (typeof job.id !== "string" || !job.id.trim()) throw new Error("Tela 提交结果未知：未返回任务 ID；请先检查 Tela 队列，勿直接重试");
             remote = job.id;
             this.tasks.addEvent(id, "submitted", { provider: "tela", taskId: remote, origin: this.base });
         }
+        if (prior?.outputReady) return this.archiveOutput(id, remote, signal);
         const endpoint = this.endpoint(remote);
         const deadline = Date.now() + 60 * 60_000;
         while (Date.now() < deadline) {
             let job: RemoteState | null;
             try {
                 const response = await this.request(endpoint, { signal });
-                if (response.status === 429 || response.status >= 500) {
+                if (temporaryReadStatus(response.status)) {
                     await response.body?.cancel();
                     job = null;
                 } else {
@@ -301,7 +297,7 @@ export class TelaH3 {
                 }
             } catch (error) {
                 if (signal.aborted) return;
-                if (!(error instanceof TypeError) && (error as Error).name !== "TimeoutError") throw error;
+                if (!interruptedRead(error)) throw error;
                 job = null;
             }
             if (!job) {
@@ -309,17 +305,8 @@ export class TelaH3 {
                 continue;
             }
             if (job.status === "completed") {
-                const output = await this.request(`${endpoint}/content`, { signal });
-                if (!output.ok || !output.body || output.headers.get("content-type")?.split(";")[0] !== "video/mp4") {
-                    throw new Error(`Tela 成片读取失败（HTTP ${output.status}，需要 MP4）`);
-                }
-                const stored = await this.media.storeStream(Readable.fromWeb(output.body as unknown as import("node:stream/web").ReadableStream),
-                    { name: `tela-${id}.mp4`, mimeType: "video/mp4", category: "output" });
-                if (signal.aborted) return;
-                this.update(id, { status: "succeeded", progress: 1, result: {
-                    remoteTaskId: remote, media: [{ storageKey: stored.storageKey, url: this.media.url(stored), mimeType: stored.mimeType, filename: `tela-${id}.mp4` }],
-                } });
-                return;
+                this.tasks.addEvent(id, "tela.output_ready", { taskId: remote, origin: this.base });
+                return this.archiveOutput(id, remote, signal);
             }
             if (["cancelled", "canceled"].includes(job.status ?? "")) {
                 this.publish(this.tasks.cancel(id));
@@ -336,6 +323,45 @@ export class TelaH3 {
             await sleep(this.pollMs, undefined, { signal });
         }
         throw new Error(`Tela 等待超时；原任务 ${remote} 可能仍在执行，请先检查 Tela 队列`);
+    }
+
+    private async archiveOutput(id: string, remote: string, signal: AbortSignal) {
+        const url = this.endpoint(remote) + "/content";
+        const filename = `tela-${id}.mp4`;
+        let lastIssue = "";
+        for (let attempt = 0; attempt < 5; attempt++) {
+            if (attempt) await sleep(1000 * 2 ** (attempt - 1), undefined, { signal });
+            try {
+                const output = await this.request(url, { signal });
+                const mime = output.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+                if (temporaryReadStatus(output.status)) {
+                    await output.body?.cancel();
+                    lastIssue = `HTTP ${output.status}`;
+                    continue;
+                }
+                if (output.status !== 200 || output.headers.has("content-range") || !output.body || mime !== "video/mp4") {
+                    await output.body?.cancel();
+                    throw new Error(`Tela 任务 ${remote} 已生成，但成片读取失败（HTTP ${output.status}，需要 MP4 完整响应）`);
+                }
+                // storeStream publishes only after a complete pipeline; a broken response is not an output.
+                const stored = await this.media.storeStream(Readable.fromWeb(output.body as unknown as import("node:stream/web").ReadableStream),
+                    { name: filename, mimeType: "video/mp4", category: "output", resolveMimeType: (_prefix, bytes) => {
+                        if (!bytes) throw new Error(`Tela 任务 ${remote} 已生成，但成片响应为空`);
+                        return "video/mp4";
+                    } });
+                if (signal.aborted) return;
+                this.update(id, { status: "succeeded", progress: 1, result: {
+                    remoteTaskId: remote, media: [{ storageKey: stored.storageKey, url: this.media.url(stored), mimeType: stored.mimeType, filename }],
+                } });
+                return;
+            } catch (error) {
+                if (signal.aborted) return;
+                // Retry only transport failures. Local filesystem/SQLite errors and wrong media are permanent here.
+                if (!interruptedRead(error)) throw error;
+                lastIssue = "网络连接中断或超时";
+            }
+        }
+        throw new Error(`Tela 任务 ${remote} 已生成，但成片下载重试后仍失败（${lastIssue}）；请从原任务取回成片，勿重新生成`);
     }
 
     private update(id: string, patch: Parameters<TaskStore["update"]>[1]) {

@@ -204,7 +204,7 @@ function mediaKindOf(name: string, mimeType: string, filename?: string): Uploade
     return null;
 }
 
-async function parseRequest(req: http.IncomingMessage): Promise<{ json: Record<string, unknown>; uploads: NamedUpload[] }> {
+async function parseRequest(req: http.IncomingMessage): Promise<{ json: Record<string, unknown>; uploads: NamedUpload[]; parts?: MultipartPart[] }> {
     const body = await readBody(req);
     const contentType = String(req.headers["content-type"] ?? "");
     if (contentType.includes("multipart/form-data")) {
@@ -212,12 +212,12 @@ async function parseRequest(req: http.IncomingMessage): Promise<{ json: Record<s
         const json: Record<string, unknown> = {};
         const uploads: NamedUpload[] = [];
         for (const part of parts) {
-            const text = part.data.toString("utf8");
             if (part.filename) {
                 const kind = ["first_frame", "last_frame"].includes(part.name) ? "images" : mediaKindOf(part.name, part.mimeType, part.filename);
                 if (kind) uploads.push({ field: kind, sourceField: part.name, name: part.filename, mimeType: part.mimeType, data: part.data });
                 continue;
             }
+            const text = part.data.toString("utf8");
             if (part.name === "fields" || part.name === "params") {
                 try { json[part.name] = JSON.parse(text); } catch { json[part.name] = text; }
             } else json[part.name] = text;
@@ -232,7 +232,7 @@ async function parseRequest(req: http.IncomingMessage): Promise<{ json: Record<s
             const raw = json[key];
             if (typeof raw === "string" && raw.trim() !== "" && Number.isFinite(Number(raw))) json[key] = Number(raw);
         }
-        return { json, uploads };
+        return { json, uploads, parts };
     }
     if (!body.length) return { json: {}, uploads: [] };
     try {
@@ -1123,7 +1123,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         }
 
         if ((path === "/v1/videos" || path === "/v1/videos/pinned") && method === "POST") {
-            const { json, uploads } = await parseRequest(req);
+            const { json, uploads, parts } = await parseRequest(req);
             const pinned = path === "/v1/videos/pinned";
             const model = typeof json.model === "string" ? json.model : "";
             const dryRun = json.dry_run === true || json.dry_run === "true";
@@ -1150,7 +1150,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     if (preset && preset.loras === undefined) throw new HttpError(409,
                         "此 Tela 预设没有已验证的 LoRA 栈，请从原工作流重新转换后再生成", { code: "tela_lora_reconversion_required" });
                     let input: ReturnType<typeof telaH3Input>;
-                    try { input = telaH3Input(withTelaPresetDefaults(json, preset?.defaults), uploads, preset?.frameSlots); }
+                    try { input = telaH3Input(withTelaPresetDefaults(json, preset?.defaults), uploads, preset?.frameSlots, parts); }
                     catch (error) { throw new HttpError(400, error instanceof Error ? error.message : String(error)); }
                     if (preset && !preset.checkpoint) throw new HttpError(409,
                         "此 Tela 工作流未绑定视频模型，请从原工作流重新转换并选择模型", { code: "tela_checkpoint_required" });
@@ -1158,7 +1158,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     const { refs, videos, audios } = input;
                     if (json.dry_run === true || json.dry_run === "true") {
                         return send(res, 200, { object: "params_preview", model, workflow: null, values: {
-                            size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, checkpoint: preset?.checkpoint, ...(preset?.loras ? { loras: preset.loras } : {}),
+                            size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, checkpoint: engine.tela.effectiveCheckpoint(preset?.checkpoint), ...(preset?.loras ? { loras: preset.loras } : {}),
                             references: Array.isArray(refs) ? refs.length : 0, videos: Array.isArray(videos) ? videos.length : 0,
                             audios: Array.isArray(audios) ? audios.length : 0, first_frame: !!input["first-frame"], last_frame: !!input["last-frame"],
                         } });

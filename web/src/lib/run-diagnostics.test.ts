@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { diagnosticJson, diagnosticText, eventLabel, resolveRunLog, runAdvice } from "./run-diagnostics";
-import type { GenerationLog } from "../api";
+import { contentSource, telaInputNote, diagnosticJson, diagnosticText, eventLabel, resolveRunLog, runAdvice } from "./run-diagnostics";
+import type { GenerationLog, RunDetail } from "../api";
 
 test("diagnostics hide inline media, nested auth fields, signed query parameters and bearer values", () => {
     const data = { fields: [{ apiKey: "private-A", access_token: "private-B", image: "data:image/jpeg;base64,YWJjZA==", width: 768 }],
@@ -34,4 +34,25 @@ test("timeline localizes known states but preserves unknown event types", () => 
     assert.equal(eventLabel({ ...base, type: "status" }), "状态变更：成功");
     assert.equal(eventLabel({ ...base, type: "submission_accepted" }), "上游已接收");
     assert.equal(eventLabel({ ...base, type: "custom-event" }), "custom-event");
+});
+
+test("task snapshots and historical logs never borrow one another's inputs", () => {
+    const logs = ["new", "old"].map(id => ({ id } as GenerationLog));
+    const own = { task: { kind: "tela:video" } as RunDetail["task"], logs };
+    assert.equal(contentSource(own, null).log, undefined);
+    assert.equal(contentSource(own, "old").log?.id, "old");
+    assert.deepEqual(contentSource(own, "another-task"), { tela: true, log: undefined, missing: true });
+    assert.equal(contentSource({ task: null, logs }, null).log?.id, "new");
+    assert.equal(contentSource({ task: null, logs }, "old").log?.id, "old");
+});
+test("only all five explicit zero values prove text-only generation", () => {
+    const zero = { reference_count: 0, video_reference_count: 0, audio_reference_count: 0, first_frame: false, last_frame: false };
+    assert.match(telaInputNote({ submittedReferences: [], taskParameters: zero })!, /未使用/);
+    assert.match(telaInputNote({ submittedReferences: [], taskParameters: { ...zero, last_frame: true } })!, /未保存/);
+    assert.match(telaInputNote({})!, /未保存/);
+    assert.equal(telaInputNote({ submittedReferences: [{ type: "image" }] }), undefined);
+});
+test("uncertain Tela outcomes recommend confirming the original task, not submitting again", () => {
+    assert.match(runAdvice("failed", "重启前未保存 Tela 任务回执，无法确认是否已提交")!, /避免重复提交/);
+    assert.match(runAdvice("failed", "Tela 服务地址已变更，请恢复原地址后查询旧任务")!, /恢复/);
 });

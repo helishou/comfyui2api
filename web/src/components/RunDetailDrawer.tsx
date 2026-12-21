@@ -6,7 +6,7 @@ import { api, type RunDetail } from "../api";
 import { formatDuration } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
 import { runStatusColor, runStatusLabel, runTitle, type TelaPresetName } from "../lib/run-history";
-import { diagnosticJson, diagnosticText, resolveRunLog, runAdvice } from "../lib/run-diagnostics";
+import { diagnosticJson, diagnosticText, contentSource, telaInputNote, runAdvice } from "../lib/run-diagnostics";
 import { loraInstruction, parameterText, taskParameterView } from "../lib/task-parameter-view";
 import { runDetailPath } from "../lib/task-views";
 import { readTaskDetailTab, type TaskDetailTab } from "../lib/task-history-location";
@@ -78,14 +78,15 @@ function RunDetailBody({ detail, telaPresets }: { detail: RunDetail; telaPresets
     const { message } = AntApp.useApp();
     const [manualLink, setManualLink] = useState("");
     const [params, setParams] = useSearchParams();
-    const { log, missing } = resolveRunLog(detail.logs, params.get("log"));
-    const isTela = detail.task?.kind === "tela:video";
+    const { log, missing, tela: isTela } = contentSource(detail, params.get("log"));
+    const taskPrompt = detail.taskPrompt ?? (!detail.logs.length ? detail.prompt : null);
     const telaReferences = detail.submittedReferences ?? [];
     const telaParams = detail.taskParameters;
-    const legacyUnrecorded = isTela && detail.submittedReferences === undefined
-        && (!telaParams || !["reference_count", "video_reference_count", "audio_reference_count", "first_frame", "last_frame"].every(key => telaParams[key] === 0 || telaParams[key] === false));
-    const telaMetrics = ["size", "seconds", "fps", "frames", "steps", "seed"].flatMap((key): Array<[string, string]> => {
-        const value = telaParams?.[key];
+    const wire = detail.requestParameters;
+    const telaMetrics = (wire
+        ? ["size", "seconds", "frames", "steps", "knots", "cfg", "seed", "sampler", "audio", "model"]
+        : ["size", "seconds", "fps", "frames", "steps", "cfg", "seed"]).flatMap((key): Array<[string, string]> => {
+        const value = (wire ?? telaParams)?.[key];
         return typeof value === "string" || typeof value === "number" ? [[key, String(value)]] : [];
     });
     const showTaskParameters = detail.taskParameters !== undefined || (!detail.logs.length && !!detail.prompt);
@@ -104,7 +105,7 @@ function RunDetailBody({ detail, telaPresets }: { detail: RunDetail; telaPresets
     const workflowDisplay = detail.workflow || title.source;
     const changeLog = (value: string) => {
         setManualLink("");
-        setParams(old => { const next = new URLSearchParams(old); next.set("log", value); return next; }, { replace: true });
+        setParams(old => { const next = new URLSearchParams(old); if (value === "task") next.delete("log"); else next.set("log", value.slice(4)); return next; }, { replace: true });
     };
     const copyLink = async () => {
         // Only include navigation IDs; never carry across a token or unrelated search parameters.
@@ -142,22 +143,25 @@ function RunDetailBody({ detail, telaPresets }: { detail: RunDetail; telaPresets
         </figure>}
         <Tabs activeKey={tab} onChange={setTab} className="run-detail-tabs" items={[
             { key: "content", label: "生成内容", children: <div className="run-content">
-                {missing && <Alert type="warning" showIcon message={log ? "链接指定的日志已不存在，以下显示最近一条。" : "链接指定的日志已不存在。"} />}
-                {detail.logs.length > 1 && <label className="run-log-picker">提交记录<Select aria-label="选择生成日志" value={log?.id} onChange={changeLog}
-                    options={detail.logs.map((item, i) => ({ value: item.id, label: `${i === 0 ? "最近 · " : ""}${formatLocalTime(item.createdAt)} · ${runStatusLabel(item.status)}` }))} /></label>}
+                {missing && <Alert type="warning" showIcon message={log ? "链接指定的日志已不存在，以下显示最近一条。" : isTela ? "链接指定的日志已不存在，以下显示任务记录。" : "链接指定的日志已不存在。"} />}
+                {(detail.logs.length > 1 || (isTela && detail.logs.length > 0)) && <label className="run-log-picker">查看记录<Select aria-label="选择提交记录" value={log ? "log:" + log.id : "task"} onChange={changeLog}
+                    options={[...(isTela ? [{ value: "task", label: "任务提交给 Tela 的请求" }] : []), ...detail.logs.map((item, i) => ({
+                        value: "log:" + item.id, label: `${i === 0 ? "最近日志 · " : "日志 · "}${formatLocalTime(item.createdAt)} · ${runStatusLabel(item.status)}` }))]} /></label>}
                 {log ? <RunLogPanel key={log.id} opened={log} detail={detail} showOutputs={() => setTab("outputs")} /> :
                     isTela ? <>
                         <RunInputLayout references={telaReferences} distinguishAnchors
-                            emptyMessage={legacyUnrecorded ? "这条历史任务未保存输入素材，无法预览。" : undefined}>
+                            emptyMessage={telaInputNote(detail)}>
                             {(telaMetrics.length > 0 || detail.outputs.length > 0) &&
                                 <RunInputSpecs metrics={telaMetrics} outputCount={detail.outputs.length} openOutputs={() => setTab("outputs")} />}
                         </RunInputLayout>
-                        {detail.prompt && <RunPrompt text={detail.prompt} />}
+                        {taskPrompt && <RunPrompt text={taskPrompt} label="任务提示词" />}
+                        {wire ? <DiagnosticDisclosure title="桥接请求字段（已脱敏，素材另列）" value={wire} />
+                            : <p className="run-asset-note">历史任务未留存逐字段请求快照，以下参数以当时的摘要为准。</p>}
                     </> :
                     detail.prompt ? <RunPrompt text={detail.prompt} label="任务提示词" /> :
                         !showTaskParameters && <p className="run-asset-note">尚未记录提交内容</p>}
-                {showTaskParameters && (log || isTela ? <details className="run-disclosure run-extra-parameters"><summary>任务保存的参数</summary>
-                    <TaskParameters detail={detail} showPrompt={!(log?.prompt || detail.prompt)} />
+                {showTaskParameters && !(log && isTela) && (log || isTela ? <details className="run-disclosure run-extra-parameters"><summary>任务保存的参数</summary>
+                    <TaskParameters detail={detail} showPrompt={!isTela && !(log?.prompt || detail.prompt)} />
                 </details> : <TaskParameters detail={detail} showPrompt={!detail.prompt} />)}
             </div> },
             { key: "outputs", destroyOnHidden: true, label: <RunTab title="产物" count={detail.outputs.length} />, children: detail.outputs.length ?

@@ -336,7 +336,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
                 return error(400, cause instanceof Error ? cause.message : String(cause));
             }
             const autoCheckpoint = matchTelaCheckpoint(preview.preset.sourceCheckpoints ?? [], checkpoints);
-            const unchangedSource = JSON.stringify(current?.sourceCheckpoints ?? []) === JSON.stringify(preview.preset.sourceCheckpoints ?? []);
+            const unchangedSource = !!preview.preset.sourceCheckpointKey && current?.sourceCheckpointKey === preview.preset.sourceCheckpointKey;
             const checkpoint = unchangedSource && current?.checkpoint && checkpoints.includes(current.checkpoint) ? current.checkpoint : autoCheckpoint;
             if (method === "GET") return { status: 200, body: { ...preview,
                 preset: { ...preview.preset, checkpoint }, checkpoints, catalogError, enabled: Boolean(engine.tela) } };
@@ -372,7 +372,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
                     config: normalizeWorkflowConfig(detail.config),
                     imageInputCounts: media.imageCounts,
                     imageInputFieldIds: media.images,
-                    telaConvertible: isH3VideoWorkflow(workflow, detail.config.outputNodes, detail.config.fields),
+                    telaConvertible: isH3VideoWorkflow(workflow, detail.config.outputNodes, detail.config.fields, detail.config.operation),
                 },
             };
         }

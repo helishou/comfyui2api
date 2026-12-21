@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
+import { localEngineApi } from "./local-engines.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
 
@@ -32,7 +33,7 @@ fs.writeFileSync(name+".pid",String(process.pid));
 const server=http.createServer((req,res)=>{
     const json=body=>res.end(JSON.stringify(body)), ready=exists("ready"), busy=exists("busy"), unknown=exists("unknown");
     if(req.url==="/system_stats") return ready?json({system:{},devices:[]}):res.writeHead(503).end();
-    if(req.url==="/health") return json({ok:true,ready,...(unknown?{}:{jobs_queued:busy?1:0,jobs_in_progress:0})});
+    if(req.url==="/health") { log("health"); return json({ok:true,ready,...(unknown?{}:{jobs_queued:busy?1:0,jobs_in_progress:0})}); }
     if(req.url==="/queue") {
         log("queue-seen");
         return setTimeout(()=>json(unknown?{}:{queue_pending:busy?[[]]:[],queue_running:[]}),exists("delay")?350:0);
@@ -219,4 +220,103 @@ test("wildcard listener cannot enable passwordless controls even from a local cl
     const port=(server.address() as {port:number}).port;
     const result=await fetch("http://127.0.0.1:"+port+"/api/local-engines");
     assert.equal(result.status,403);
+});
+
+
+test("a finished Tela batch waits for an in-flight ComfyUI lease and its later task terminal", async t => {
+    const { engine, call, comfy, url } = await setup(t);
+    const hits: string[] = [];
+    const router = http.createServer((req, res) => { hits.push(String(req.url)); res.end("{}"); });
+    const endpoint = await listen(router); t.after(() => close(router));
+    const cfg = await fetch(url + "/api/local-engines/tela/settings", { method: "PUT",
+        headers: { authorization: "Bearer secret", "content-type": "application/json" },
+        body: JSON.stringify({ calls: { enabled: true, before: { url: endpoint + "/before" }, after: { url: endpoint + "/after" } } }),
+    });
+    assert.equal(cfg.status, 200);
+    const gate = localEngineApi(engine);
+    t.after(()=>gate.disposeCustomCalls());
+    const release = gate.beginUse("comfyui", comfy);
+    const result = await call("/v1/videos", { model: "tela-h3", prompt: "test" });
+    assert.equal(result.status, 200);
+    const id = (await result.json()).id;
+    await waitFor(async () => engine.tasks.get(id)?.status === "failed");
+    // No upstream listening: real failed Tela task, but a ComfyUI submission already holds a lease.
+    assert.deepEqual(hits, ["/before"]);
+    const task = engine.tasks.create("workflow", {}, {});
+    release();
+    await sleep(30);
+    assert.deepEqual(hits, ["/before"]);
+    engine.cancelTask(task.id);
+    await waitFor(async () => hits.includes("/after"));
+    assert.deepEqual(hits, ["/before", "/after"]);
+});
+
+test("managed Tela refusing an automatic stop never signals resource return until actual exit", async t => {
+    const { engine, call, local, status, flag, clear, url, read } = await setup(t);
+    const hits: string[] = [];
+    const router = http.createServer((req, res) => { hits.push(String(req.url)); res.end("{}"); });
+    const endpoint = await listen(router); t.after(() => close(router));
+    const cfg = await fetch(url + "/api/local-engines/tela/settings", { method: "PUT",
+        headers: { authorization: "Bearer secret", "content-type": "application/json" },
+        body: JSON.stringify({ calls: { enabled: true, before: { url: endpoint + "/before" }, after: { url: endpoint + "/after" } } }),
+    });
+    assert.equal(cfg.status, 200);
+    await flag("tela.ready"); await flag("tela.busy");
+    assert.equal((await local("tela", "start")).status, 200);
+    const row=await waitFor(async()=>{const r=await status("tela");return r.phase==="online"&&r});
+    const generation = await call("/v1/videos", { model: "tela-h3", prompt: "test" });
+    const id = (await generation.json()).id;
+    await waitFor(async()=>Boolean(await read("tela.submit")));
+    const done = engine.tasks.update(id, { status: "succeeded" });
+    engine.bus.publish({ type: "task.updated", entityId: id, payload: done });
+    engine.bus.publish({ type: "task.completed", entityId: id, payload: done });
+    await sleep(80);
+    assert.deepEqual(hits, ["/before"]);
+    assert.equal((await status("tela")).canStop, false);
+    await clear("tela.busy");
+    assert.equal((await local("tela", "stop", { instanceId: row.instanceId })).status, 200);
+    await waitFor(async () => hits.includes("/after"));
+    assert.deepEqual(hits, ["/before", "/after"]);
+    assert.equal((await status("tela")).phase, "offline");
+});
+
+
+test("the managed Tela control surface uses one health observation; stop always makes a fresh one", async t => {
+    const { local, status, flag, read } = await setup(t);
+    await flag("tela.ready"); await local("tela", "start");
+    const row = await waitFor(async () => { const x = await status("tela"); return x.phase === "online" && x; });
+    const count = async () => (await read("tela.health")).split("\n").filter(Boolean).length;
+    const before = await count();
+    for (let i = 0; i < 5; i++) assert.equal((await status("tela")).canStop, true);
+    assert.equal((await count()) - before, 5);
+    await flag("tela.busy");
+    const denial = await local("tela", "stop", { instanceId: row.instanceId });
+    assert.equal(denial.status, 409);
+    assert.equal((await denial.json()).error.code, "local_engine_stop_busy");
+    assert.equal((await count()) - before, 6);
+});
+
+test("a foreign listener acquiring the target while the before hook is held cannot be launched over", async t => {
+    const { local, status, read, url, tela } = await setup(t);
+    let entered!: () => void, release!: () => void;
+    const seen = new Promise<void>(done => { entered = done; });
+    const gate = new Promise<void>(done => { release = done; });
+    const router = http.createServer(async (_req, res) => { entered(); await gate; res.end("{}"); });
+    const endpoint = await listen(router); t.after(() => close(router));
+    const cfg = await fetch(url + "/api/local-engines/tela/settings", { method: "PUT",
+        headers: { authorization: "Bearer secret", "content-type": "application/json" },
+        body: JSON.stringify({ calls: { enabled: true, before: { url: endpoint + "/before" } } }) });
+    assert.equal(cfg.status, 200);
+    const pending = local("tela", "start");
+    const external = http.createServer((_req, res) => res.writeHead(404).end());
+    t.after(() => close(external));
+    try {
+        await seen;
+        await new Promise<void>(resolve => external.listen(Number(new URL(tela).port), "127.0.0.1", resolve));
+    } finally { release(); }
+    const result = await pending;
+    assert.equal(result.status, 409);
+    assert.match((await result.json()).error.message, /端口已被占用/);
+    assert.equal((await status("tela")).managed, false);
+    assert.equal(await read("tela.pid"), "");
 });

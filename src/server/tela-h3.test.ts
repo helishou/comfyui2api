@@ -68,6 +68,7 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
         assert.equal(preview.values.first_frame, true);
         assert.equal(preview.values.references, 1);
         assert.equal(preview.values.cfg, 2.5);
+        assert.equal(preview.values.checkpoint, "checkpoint.safetensors");
         assert.equal(preview.values.negative_prompt_present, true);
         assert.equal(JSON.stringify(preview).includes("private negative"), false);
         for (const cfg of [-1, "no", null, 1e40]) {
@@ -117,6 +118,9 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
         }
         assert.doesNotMatch(JSON.stringify(refs), /base64|from-config|filePath/);
         assert.equal(detail.prompt, submitted[0].prompt);
+        assert.equal(detail.taskPrompt, submitted[0].prompt);
+        const { refs: _refs, videos: _videos, audios: _audios, "first-frame": _first, ...wire } = submitted[0];
+        assert.deepEqual(detail.requestParameters, wire, "show only forwarded fields; no inferred fps or width, preserve numeric seconds");
         assert.deepEqual(detail.taskParameters, {
             negative_prompt: "blur", size: submitted[0].size, width: 1280, height: 704, seconds: "6",
             fps: 24, cfg: submitted[0].cfg, checkpoint: submitted[0].model,

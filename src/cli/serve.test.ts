@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +26,7 @@ async function until(ready: () => Promise<boolean> | boolean, label: string) {
     }
 }
 
-async function startCli(dataDir: string, comfy: string) {
+async function startCli(dataDir: string, comfy: string, telaUrl?: string) {
     const probe = createServer();
     const port = await listen(probe);
     await new Promise<void>(resolve => probe.close(() => resolve()));
@@ -35,7 +35,7 @@ async function startCli(dataDir: string, comfy: string) {
     const cli = spawn(process.execPath, [
         ...(entry.endsWith(".ts") ? ["--import", "tsx"] : []), fileURLToPath(new URL(entry, import.meta.url)),
         "serve", "--data-dir", dataDir, "--comfy", comfy, "--host", "127.0.0.1", "--port", String(port),
-    ], { env: { PATH: process.env.PATH, HOME: dataDir, NODE_OPTIONS: process.env.NODE_OPTIONS } });
+    ], { env: { PATH: process.env.PATH, HOME: dataDir, NODE_OPTIONS: process.env.NODE_OPTIONS, COMFYUI2API_TELA_URL: telaUrl } });
     let output = "";
     cli.stdout.on("data", chunk => { output += chunk; });
     cli.stderr.on("data", chunk => { output += chunk; });
@@ -213,6 +213,148 @@ test("CLI: RunningHub restart observes a saved receipt but does not resubmit an 
         await cli?.stop();
         upstream.closeAllConnections();
         await new Promise<void>(resolve => upstream.close(() => resolve()));
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("Tela CLI recovers a completed output after 503, restart and a truncated download without regenerating", { timeout: 60_000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tela-output-cli-"));
+    const sample = Buffer.from("000000186674797069736f6d0000020069736f6d69736f32", "hex");
+    let posts = 0, statusReads = 0, beforeRestart = 0, afterRestart = 0, restarted = false;
+    let release!: () => void;
+    const afterCancel = new Promise<void>(resolve => { release = resolve; });
+    const upstream = createServer(async (req, res) => {
+        const json = (status: number, body: unknown) => res.writeHead(status, {"content-type": "application/json"}).end(JSON.stringify(body));
+        if (req.method === "POST" && req.url === "/v1/videos") {
+            for await (const _ of req) { /* consume the real POST */ }
+            posts++; return json(202, { id: "known", status: "queued" });
+        }
+        if (req.method === "GET" && req.url === "/v1/videos/known") {
+            statusReads++;
+            if (!restarted && statusReads === 1) {
+                return res.writeHead(200, { "content-type": "application/json", "content-length": 64, connection: "close" })
+                    .end('{"status":');
+            }
+            // The status resource expires, but the previously completed content URL still works.
+            return restarted ? json(404, {}) : json(200, { id: "known", status: "completed" });
+        }
+        if (req.method === "GET" && req.url === "/v1/videos/known/content") {
+            if (!restarted) { beforeRestart++; return json(503, {}); }
+            await afterCancel;
+            afterRestart++;
+            if (afterRestart === 1) return json(429, {});
+            if (afterRestart === 2) {
+                return res.writeHead(200, { "content-type": "video/mp4", "content-length": sample.length, connection: "close" })
+                    .end(sample.subarray(0, 6));
+            }
+            return res.writeHead(200, { "content-type": "video/mp4" }).end(sample);
+        }
+        return json(404, {});
+    });
+    const tela = "http://127.0.0.1:" + await listen(upstream);
+    const requestId = "10000000-0000-4000-8000-000000000001";
+    const submit = (base: string) => fetch(base + "/v1/videos", { method: "POST", headers: {
+        "content-type": "application/json", "x-canvas-video-request-id": requestId,
+    }, body: JSON.stringify({ model: "tela-h3", prompt: "synthetic" }) });
+    let cli: Awaited<ReturnType<typeof startCli>> | undefined;
+    try {
+        cli = await startCli(dir, tela, tela);
+        const created = await submit(cli.base);
+        assert.equal(created.status, 200);
+        const { id } = await created.json() as { id: string };
+        await until(() => beforeRestart > 0, "first content GET");
+        await cli.stop(); cli = undefined;
+        restarted = true;
+        cli = await startCli(dir, tela, tela);
+        const { call, base } = cli;
+        const cancel = await call("/v1/tasks/" + id + "/cancel", {});
+        release();
+        assert.equal(cancel.status, "running"); // Already completed remotely; do not DELETE or re-poll it.
+        const replay = await submit(base);
+        assert.equal(replay.status, 202);
+        assert.equal((await replay.json()).id, id);
+        await until(async () => ["succeeded","failed"].includes((await call("/api/tasks/" + id)).status), "archive result");
+        const result = await call("/api/tasks/" + id);
+        assert.equal(result.status, "succeeded", result.error);
+        assert.equal((await call("/v1/video-submissions/" + requestId)).task_id, id);
+        assert.equal((await call("/v1/tasks/" + id)).media.length, 1);
+        const content = await fetch(base + "/v1/videos/" + id + "/content");
+        assert.equal(content.status, 200);
+        assert.deepEqual(Buffer.from(await content.arrayBuffer()), sample);
+        const files = readdirSync(join(dir, "runtime-media", "output"));
+        assert.equal(files.length, 1); assert.match(files[0], /\.mp4$/);
+        assert.deepEqual({ posts, statusReads, afterRestart }, { posts: 1, statusReads: 2, afterRestart: 3 });
+    } finally {
+        release();
+        if (cli) await cli.stop();
+        upstream.closeAllConnections(); await new Promise<void>(r => upstream.close(() => r()));
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("Tela CLI never repeats an ambiguous POST; definite rejection and invalid content stay terminal", { timeout: 60_000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tela-uncertain-cli-"));
+    const posts: string[] = [];
+    let contentReads = 0;
+    const upstream = createServer(async (req, res) => {
+        if (req.method === "POST" && req.url === "/v1/videos") {
+            let raw = "";
+            for await (const chunk of req) raw += chunk;
+            const { prompt } = JSON.parse(raw);
+            posts.push(prompt);
+            if (prompt === "lost") return res.destroy(); // POST consumed, no receipt.
+            if (prompt === "truncated") {
+                return res.writeHead(202, { "content-type": "application/json", "content-length": 80, connection: "close" }).end('{"id":');
+            }
+            if (prompt === "missing-id") return res.writeHead(202).end("{}");
+            if (prompt === "proxy") return res.writeHead(504).end("{}");
+            if (prompt === "rejected") return res.writeHead(400).end(JSON.stringify({ error: "unsupported field" }));
+            return res.writeHead(202).end(JSON.stringify({ id: prompt }));
+        }
+        if (req.url?.endsWith("/content")) {
+            contentReads++;
+            if (req.url === "/v1/videos/empty/content") return res.writeHead(200, { "content-type": "video/mp4" }).end();
+            if (req.url === "/v1/videos/partial/content") return res.writeHead(206,
+                { "content-type": "video/mp4", "content-range": "bytes 0-2/40" }).end("abc");
+            return res.writeHead(200, { "content-type": "text/html" }).end("not a video");
+        }
+        if (req.url?.startsWith("/v1/videos/")) return res.end(JSON.stringify({ status: "completed" }));
+        return res.writeHead(404).end();
+    });
+    const tela = "http://127.0.0.1:" + await listen(upstream);
+    let cli: Awaited<ReturnType<typeof startCli>> | undefined;
+    try {
+        cli = await startCli(dir, tela, tela);
+        const cases = [
+            ["lost", /提交结果未知/], ["truncated", /提交结果未知（HTTP 202）/], ["proxy", /提交结果未知（HTTP 504）/],
+            ["missing-id", /提交结果未知：未返回任务 ID/], ["rejected", /提交失败（HTTP 400）：unsupported field/],
+            ["bad-mime", /已生成.*需要 MP4/], ["empty", /成片响应为空/], ["partial", /已生成.*HTTP 206/],
+        ] as const;
+        const rows = [];
+        for (const [i, [prompt, message]] of cases.entries()) {
+            const key = "20000000-0000-4000-8000-" + String(i).padStart(12, "0");
+            const send = (base: string) => fetch(base + "/v1/videos", { method: "POST", headers: {
+                "content-type": "application/json", "x-canvas-video-request-id": key,
+            }, body: JSON.stringify({ model: "tela-h3", prompt }) });
+            const r = await send(cli.base);
+            assert.equal(r.status, 200);
+            const { id } = await r.json() as { id: string };
+            await until(async () => (await cli!.call("/api/tasks/" + id)).status === "failed", prompt);
+            assert.match((await cli.call("/api/tasks/" + id)).error, message);
+            rows.push({ id, key, send });
+        }
+        await cli.stop(); cli = undefined;
+        cli = await startCli(dir, tela, tela);
+        for (const { id, key, send } of rows) {
+            const replay = await send(cli.base);
+            assert.equal(replay.status, 202); assert.equal((await replay.json()).id, id);
+            assert.equal((await cli.call("/v1/video-submissions/" + key)).task_id, id);
+            assert.equal((await cli.call("/api/tasks/" + id)).status, "failed");
+        }
+        assert.deepEqual(posts, cases.map(([prompt]) => prompt)); assert.equal(contentReads, 3);
+    } finally {
+        if (cli) await cli.stop();
+        upstream.closeAllConnections(); await new Promise<void>(r => upstream.close(() => r()));
         rmSync(dir, { recursive: true, force: true });
     }
 });

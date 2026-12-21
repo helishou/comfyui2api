@@ -36,16 +36,9 @@ export function telaFrameSlots(graph: TelaGraph, h3: string[], view: Inspection,
 export function telaSampling(graph: TelaGraph, view: Inspection, native: Set<string>, warnings: string[]) {
     const {input, scalar, active} = view;
     const val = (id:string, k:string) => scalar(input(id,k));
-    const pin = (value:unknown) => {
-        const seen = new Set<string>();
-        let at = view.link(value);
-        while (at && at[1] === 0 && !seen.has(at[0])) {
-            const [id] = at;
-            seen.add(id);
-            const k = view.switchKey(id);
-            if (typeof k !== "string") return id;
-            at = view.link(input(id,k));
-        }
+    const pin = (value: unknown) => {
+        const at = view.source(value);
+        return at?.[1] === 0 ? at[0] : undefined;
     };
     const stages = [...active.keys()].filter(id => native.has(graph[id].class_type ?? "") || ["KSampler","KSamplerAdvanced","SamplerCustom","SamplerCustomAdvanced","SelfLiftH3Sampler"].includes(graph[id].class_type ?? ""));
     if (!stages.length) return {};

@@ -166,3 +166,38 @@ test("legacy snapshot status agrees with the newest snapshot if the runtime task
     assert.equal((await json("/api/logs?status=running")).total,0);
     assert.equal((await json("/api/logs?status=success&sort=status")).total,2);
 });
+
+test("Tela detail keeps task, selected logs and unreadable historical archives separate", async t => {
+    const { engine: e, json, log } = await boot(t);
+    const data = "data:image/png;base64,cmVhZC1ub25l";
+    e.tasks.create("source", "tela:video", {
+        prompt: "actual task prompt", unrelated: "X".repeat(150_000),
+        submittedReferences: [
+            { fieldId: "refs:2", type: "image", name: "untrusted", options: { size: "1mp", window: "w0..2,4", prompt_only: false, data } },
+            { fieldId: "audios:1", type: "audio", storageKey: "input:deleted", options: { size: data, window: data } }
+        ],
+        requestParameters: { prompt: "actual task prompt", "prompt-neg": "mist", seconds: 2.5, steps: 6, seed: 0, model: "chosen",
+            options: ["lora=none", "lora=hat.safetensors:0.4:branch"], headers: { token: "private-key" }, refs: [data] }
+    }, { cfg: 0, fps: 24 });
+    const own = log({ runtimeTaskId: "source", prompt: "historical log prompt", references: [{ file: "old.png" }] });
+    const detail = await json("/api/runs/task:source");
+    assert.equal(detail.prompt, "historical log prompt"); // existing summary contract
+    assert.equal(detail.taskPrompt, "actual task prompt");
+    assert.equal(detail.logs[0].id, own.id);
+    assert.deepEqual(detail.submittedReferences, [
+        { fieldId: "refs:2", type: "image", name: "参考图 2", options: { size: "1mp", window: "w0..2,4", prompt_only: false } },
+        { fieldId: "audios:1", type: "audio", name: "参考音频 1" }
+    ]);
+    assert.deepEqual(detail.requestParameters, { prompt: "actual task prompt", "prompt-neg": "mist", seconds: 2.5, steps: 6, seed: 0,
+        model: "chosen", options: ["lora=none", "lora=hat.safetensors:0.4:branch"] });
+    assert.doesNotMatch(JSON.stringify(detail), /private-key|cmVhZC1ub25l|XXXXX/);
+    e.tasks.create("broken", "tela:video", { submittedReferences: "corrupt", requestParameters: "bad" }, { cfg: 0 });
+    log({ runtimeTaskId: "broken", prompt: "never label this as the task input" });
+    const legacy = await json("/api/runs/task:broken");
+    assert.equal(legacy.taskPrompt, null);
+    assert.equal(legacy.submittedReferences, undefined);
+    assert.equal(legacy.requestParameters, undefined);
+    assert.deepEqual(legacy.taskParameters, { cfg: 0 });
+    const page = await json("/api/runs");
+    assert.ok(page.data.every((row: object) => !Object.hasOwn(row, "requestParameters") && !Object.hasOwn(row, "taskPrompt")));
+});

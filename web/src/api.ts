@@ -419,7 +419,7 @@ export type GenerationLog = {
     createdAt: string;
     durationMs?: number;
     /** 输入媒体：新版通过归档键播放，早期图片按已记录的文件名预览。 */
-    references?: Array<{ type?: string; name?: string; fieldId?: string; file?: string; storageKey?: string; url?: string }>;
+    references?: Array<{ type?: string; name?: string; fieldId?: string; file?: string; storageKey?: string; url?: string; options?: { size?: string; window?: string; prompt_only?: boolean } }>;
     outputs?: Array<{ url: string; mimeType?: string; storageKey?: string; name?: string }>;
     params?: Record<string, unknown>;
     /** 按标准角色归一化的关键参数（尺寸 size / 时长 seconds / 步数 steps 等），服务端现算，历史日志也有。 */
@@ -442,6 +442,10 @@ export type TaskDetail = TaskSummary & {
     preview?: { dataUrl: string; step?: number; total?: number; promptId?: string };
 };
 export type RunDetail = RunSummary & {
+    /** The task-owned prompt, never a fallback from a linked generation log. */
+    taskPrompt?: string | null;
+    /** Allowlisted final bridge JSON fields, with media payloads and secrets omitted. */
+    requestParameters?: Record<string, unknown>;
     taskParameters?: Record<string, unknown>;
     submittedReferences?: GenerationLog["references"];
     task: TaskDetail | null;

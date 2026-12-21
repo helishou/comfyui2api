@@ -4,8 +4,11 @@ import { inspectTelaGraph, type TelaGraph as Graph } from "./tela-graph.js";
 export type TelaLora = { file: string; strength: number };
 const bare = /^[^\\\/:\x00-\x1f\x7f=]+\.safetensors$/iu;
 const loaders = new Set(["LoraLoader", "LoraLoaderModelOnly"]);
-const baseModel = new Set(["UNETLoader", "UNETLoaderGGUF", "DiffusionModelLoader", "CheckpointLoader",
-    "CheckpointLoaderSimple", "UnetLoaderGGUF", "NanFengH3ReleaseAtStartV15"]);
+const modelFileInput = new Map([
+    ...["UNETLoader", "DiffusionModelLoader", "UnetLoaderGGUF", "UnetLoaderGGUFAdvanced",
+        "UNETLoaderGGUF"].map((type): [string, string] => [type, "unet_name"]),
+    ...["CheckpointLoader", "CheckpointLoaderSimple"].map((type): [string, string] => [type, "ckpt_name"]),
+]);
 const modelWrappers = new Set(["BasicGuider", "CFGGuider", "DualCFGGuider", "BasicScheduler", "ModelSamplingSD3",
     "NanFengH3KJPreviewBridgeV15", "NanFengH3ReleaseBeforeSamplingV15", "MiniMaxH3MemoryEfficientSageAttentionPatch",
     "MiniMaxH3SigmaShift", "ModelAttentionBackend", "BlockSparseAttention"]);
@@ -75,14 +78,31 @@ export function extractTelaLoras(graph: Graph, roots: string[], nativeTypes: Set
         return { file, strength };
     }
 
-    function modelStack(start: unknown, chain = new Set<string>()): TelaLora[] {
+    // Follow filename passthroughs on the MODEL loader's exact widget. In the
+    // expanded H3 presets the release signal is *also* connected to the graph,
+    // but isn't necessarily the filename selected by the consumer.
+    function checkpointFile(value: unknown, seen = new Set<string>()): unknown {
+        const ref = link(value);
+        if (!ref) return value;
+        const [id, port] = ref, key = id + ":" + port;
+        if (seen.has(key)) return;
+        seen.add(key);
+        const type = graph[id].class_type;
+        if (type === "ImpactExecutionOrderController" && port === 1) return checkpointFile(input(id, "value"), seen);
+        if (type === "NanFengH3ReleaseAtStartV15" && port === 0) return checkpointFile(input(id, "unet_name"), seen);
+        const branch = port === 0 && switchKey(id);
+        if (typeof branch === "string") return checkpointFile(input(id, branch), seen);
+        return scalar(value);
+    }
+    const checkpointValues: unknown[] = [];
+    function modelStack(start: unknown, stage: {checkpoint?: unknown}, chain = new Set<string>()): TelaLora[] {
         const ref = link(start);
         if (!ref) return [];
         const [id, port] = ref;
         if (chain.has(id)) return fail(id, "模型连线循环。");
         chain.add(id);
         const type = graph[id].class_type ?? "";
-        const next = (value: unknown) => modelStack(value, chain);
+        const next = (value: unknown) => modelStack(value, stage, chain);
         let result: TelaLora[] = [];
         if (loaders.has(type) && port === 0) {
             const parent = input(id, "model");
@@ -95,7 +115,11 @@ export function extractTelaLoras(graph: Graph, roots: string[], nativeTypes: Set
             result = next(input(id, "model"));
         } else if (port === 0 && typeof switchKey(id) === "string") {
             result = next(input(id, switchKey(id)!));
-        } else if (port !== 0 || !baseModel.has(type)) {
+        } else if (port === 1 && type === "ImpactExecutionOrderController") {
+            result = next(input(id, "value"));
+        } else if (port === 0 && modelFileInput.has(type)) {
+            stage.checkpoint = checkpointFile(input(id, modelFileInput.get(type)!));
+        } else {
             if ([...collect([start]).keys()].some(candidate)) fail(id, "包含 LoRA 的模型链经过无法等价解释的节点 " + type + "。");
         }
         chain.delete(id);
@@ -107,24 +131,28 @@ export function extractTelaLoras(graph: Graph, roots: string[], nativeTypes: Set
         const node = graph[id], type = node.class_type ?? "";
         if (type === "LoraLoader" && ports.has(1)) {
             const weight = scalar(input(id, "strength_clip"));
-            if (weight !== 0 && weight !== "0") fail(id, "Tela 不能等价迁移正在使用的 CLIP LoRA 强度；请关闭该 CLIP LoRA 或继续使用原工作流。");
+            const inactive = weight === 0 || (typeof weight === "string" && weight.trim() !== "" && Number(weight) === 0);
+            if (!inactive) fail(id, "Tela 不能等价迁移正在使用的 CLIP LoRA 强度；请关闭该 CLIP LoRA 或继续使用原工作流。");
         }
         if (samplers.has(type)) {
             // Advanced sampler consumes the guider; simpler samplers consume MODEL directly.
             const start = type === "SamplerCustomAdvanced" ? input(id, "guider") : input(id, "model");
-            paths.push([id, modelStack(start)]);
+            const stage: {checkpoint?: unknown} = {};
+            paths.push([id, modelStack(start, stage)]);
+            checkpointValues.push(stage.checkpoint);
         }
         if (nativeTypes.has(type)) {
             const gate = scalar(input(id, "启用LoRA"));
             const slotKeys = Object.keys(node.inputs ?? {}).filter(k => /^LoRA\d+$/.test(k));
             const hasSlots = slotKeys.length || fields.some(f => f.node.split(",").includes(id) && /^LoRA\d+$/.test(f.input));
             if (hasSlots && gate !== true && gate !== false) fail(id, "无法确定原生 H3 的启用 LoRA 开关。");
-            if (scalar(input(id, "全局修复")) === true || scalar(input(id, "启用H3潜空间放大二采")) === true) {
-                for (const k of ["全局修复", "启用H3潜空间放大二采"]) {
-                    const modeKey = k === "全局修复" ? "全局修复LoRA模式" : "H3二采LoRA模式";
-                    const mode = scalar(input(id, modeKey));
-                    if (scalar(input(id, k)) === true && mode !== "继承一采LoRA") fail(id, "存在原生 H3 二采或全局修复使用的独立 LoRA，Tela 不能无损迁移。");
-                }
+            for (const [gateKey, modeKey] of [["全局修复", "全局修复LoRA模式"], ["启用H3潜空间放大二采", "H3二采LoRA模式"]]) {
+                const binding = input(id, gateKey);
+                if (binding === undefined && !Object.hasOwn(node.inputs ?? {}, gateKey)) continue;
+                const enabled = scalar(binding);
+                if (enabled === false || scalar(input(id, modeKey)) === "继承一采LoRA") continue;
+                if (enabled !== true) fail(id, "原生 H3 二采或全局修复的开关不确定，不能忽略可能启用的独立 LoRA。");
+                fail(id, "存在原生 H3 二采或全局修复使用的独立 LoRA，Tela 不能无损迁移。");
             }
             const native: TelaLora[] = [];
             if (gate === true) {
@@ -141,6 +169,7 @@ export function extractTelaLoras(graph: Graph, roots: string[], nativeTypes: Set
                 if (slotKeys.some(k => !/^LoRA[1-8]$/.test(k))) fail(id, "存在不支持的原生 H3 LoRA 插槽。");
             }
             paths.push([id, native]);
+            checkpointValues.push(checkpointFile(input(id, "模型")));
         }
     }
     if (haveLora) for (const [id, ports] of active) {
@@ -154,5 +183,5 @@ export function extractTelaLoras(graph: Graph, roots: string[], nativeTypes: Set
     if (!readTelaLoraStack(stack)) fail(paths[0]?.[0] ?? "", "同一 LoRA 在原链重复叠加；Tela 对同一文件仅保留最后一项，请在原工作流合并后重转。");
     const warnings = stack.filter(({file}) => mapping.get(file.normalize("NFC").toLowerCase())?.includes("/"))
         .map(({file}) => "原工作流子目录中的 LoRA 将按 Tela 裸文件名「" + file + "」查找；请将同一文件放入 Tela 的 loras 模型搜索目录，勿使用同名异文件。");
-    return { stack, warnings };
+    return { stack, warnings, checkpointValues, sourceLoraPaths: [...mapping.values()] };
 }

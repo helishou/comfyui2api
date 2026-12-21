@@ -302,6 +302,7 @@ POST /v1/images/generations
 
 - `POST /v1/videos`：请求示例 `{"model":"tela-h3","prompt":"镜头缓慢推近一只猫","size":"1280x704","seconds":6}`。也支持同时传 `width` 和 `height`，两边均须为 32 的倍数；可用 `frames` 代替 `seconds`，帧率为 24。模型会将时长对齐到支持的帧数。支持 `seed`、`steps`、`negative_prompt` 和 `audio`（`generate` / `forced` / `none`）。
 - 参考：`images`、`videos`、`audios` 可传有序 data URI 数组，或用 multipart 上传；`first_frame`、`last_frame` 为单独的首尾帧，不占普通参考图的序号。素材合计不超过 32 MiB。不接受 URL 或上游文件路径。
+- 兼容 Tela 官方视频输入：`input_reference`（data URI 或 `{image_url: data URI}`）、`refs`、`first-frame`、`last-frame`。JSON 的普通图片按 `input_reference`、`refs`、`images` 的顺序编号；首尾帧不占号。`refs` 可交错放图片、视频和音频，根据 MIME 分到三类，各类内部保留原序。图和视频参考项可含 `size`、`window`、`prompt_only`；视频尺寸仅接受正数 Xmp，独立音频不能设尺寸、窗口或仅提示词。multipart 同一类素材可混用文件和 data URI，编号按表单原序。重复首尾帧、远程链接和 `file_id` 在提交前拒绝。见 [Tela HTTP 解析器](https://github.com/sfumato-ai/tela/blob/1e3c35d16d03945dd45a3a17facdb3b87eabf5b2/native/apps/tela/serve/routes.cpp) 与[官方 ComfyUI 节点](https://github.com/sfumato-ai/tela/blob/1e3c35d16d03945dd45a3a17facdb3b87eabf5b2/comfyui/tela_nodes.py)。
 - 转换后的 FL2VA / I2VA 预设会公布 `required_frame_inputs`：指定首尾帧或仅首帧。推荐直接按 `first_frame`、`last_frame` 上传；也接受不混用具名帧、张数恰好匹配的有序 `images`（先首后尾）。缺帧返回 400，未提交生成。素材文件不进入预设。旧版预设请从原工作流重新转换。
 - 只有已识别活动输出链上的同名采样器和单阶段完整手动 Sigma 序列会迁移。请求可用 `sampler`、`knots` 覆盖；`knots` 与 `steps` 二选一。ComfyUI 调度器名称、自定义或多阶段采样器不会冒充等价配置，转换预览会说明差异。来源：[Tela H3 选项](https://github.com/sfumato-ai/tela/blob/fccaaa5341ef57205527d1e80ca2568691437f28/native/src/models/h3/options.cpp)、[公共采样器与 HTTP 策略](https://github.com/sfumato-ai/tela/blob/fccaaa5341ef57205527d1e80ca2568691437f28/native/src/engine/options.cpp)。
 - 用 `dry_run=true` 本地检查请求，不联网也不入队。直接调用 Tela 不使用 ComfyUI 工作流，不支持 `/v1/videos/pinned`。
@@ -316,7 +317,7 @@ POST /v1/images/generations
 - 保存：`POST /api/workflows/{encoded_name}/tela-conversion`，请求体 `{"revision":"<预览返回的 revision>"}`。预览过期时返回 409，请重新预览。保存只查询 Tela 模型目录，不会生成视频。
 - 管理：`GET /api/tela-workflows`；`DELETE /api/tela-workflows/{preset_id}` 只删除预设。未配置 Tela 时仍可保存和管理。
 - 配置 Tela 后，预设以 `driver: "tela"` 出现在 `GET /v1/models`；模型详情包含 `source_workflow` 和 `defaults`。执行用普通 `POST /v1/videos`，`model` 填预设 ID，和直接调用 `tela-h3` 使用同一套接口。`prompt` 按次提供，`dry_run: true` 可验证生效参数而不调用上游。
-- 仅迁移 Tela 可验证的尺寸、时长或帧数、种子、步数和安全的音频模式。运行时显式的 `size` 或 `width`＋`height`，以及 `seconds` 或 `frames`，会覆盖预设相应默认值。Tela 固定 24 fps；提示词、参考素材、LoRA、文本编码器/VAE 路径和 ComfyUI 专用节点设置不会复制。此功能不将 ComfyUI 节点图转换成可逐节点运行的图。
+- 仅迁移 Tela 可验证的尺寸、时长或帧数、种子、步数和安全的音频模式。运行时显式的 `size` 或 `width`＋`height`，以及 `seconds` 或 `frames`，会覆盖预设相应默认值。Tela 固定 24 fps；提示词、参考素材、LoRA 权重文件、文本编码器/VAE 路径和 ComfyUI 专用节点设置不会复制。可等价表示的 LoRA 栈配置按下文迁移。此功能不将 ComfyUI 节点图转换成可逐节点运行的图。
 
 转换预览从 H3 模型加载器读取原模型名，并查询 Tela 的视频模型目录。唯一同名模型会自动选中；其余情况需显式选择。POST 可传 `checkpoint`（预览中的 Tela 模型 ID）。离线转换可保存原模型名，但未绑定的预设不会提交任务；配置服务后重新预览并绑定。保存的模型 ID 优先于实例默认配置，真实异步提交及 dry_run 使用同一选择。
 
@@ -366,4 +367,7 @@ POST /v1/images/generations
 
 控制台右上角的 ComfyUI、Tela 入口分别报告引擎状态。启动仍使用实例页的已保存设置和服务端固定启动配置。关闭与取消启动共用 `POST /api/local-engines/{comfyui|tela}/stop`，请求体为 `{"instanceId":"<状态接口返回的当前受管进程标识>"}`，遵循和启动相同的本机直连或 Bearer 授权规则。网关重启后不会接管仍存活的旧进程。
 
-只能关闭由当前网关启动、且仍匹配原地址和标识的子进程。正在准备、排队或执行任务时拒绝。启动预检阶段可取消；已创建子进程后，必须从 ComfyUI `/queue` 或 Tela `/health` 确认队列为空才能取消或关闭。状态未知时不发退出信号，不强制结束，也不按 PID、端口或进程名查找。接受退出请求后先显示“正在退出”，收到退出事件才允许重新启动。通过本服务提交的生成与关闭互斥；如有绕过网关直连上游的客户端，先暂停它们再关闭，因为这些客户端不受网关调度锁控制。
+只能关闭由当前网关启动、且仍匹配原地址和标识的子进程。正在准备、排队或执行任务时拒绝。启动预检阶段可取消；已创建子进程后，必须从 ComfyUI `/queue` 或 Tela `/health` 确认队列为空才能取消或关闭。状态未知时不发退出信号，也不按 PID、端口或进程名查找。确认空闲后，只对原子进程发一次退出请求；POSIX 使用 SIGTERM，[Windows 上 Node 会直接终止该进程](https://nodejs.org/api/child_process.html#subprocesskillsignal)，不保证优雅关机。接受退出请求后先显示“正在退出”，收到退出事件才允许重新启动。通过本服务提交的生成与关闭互斥；如有绕过网关直连上游的客户端，先暂停它们再关闭，因为这些客户端不受网关调度锁控制。
+
+
+自动资源协调也等受管子进程真正退出后再发 `after`。受管进程未退出、队列不可确认或仍有生成请求准备提交时不归还；若引擎是独立启动的，网关不终止它，资源是否足够仍由接收 `after` 的服务判断。并发提交共享正在执行的 `before` 调用。Tela 健康检查报告 `draining` 时，按需生成立即返回 HTTP 409（`local_engine_stopping`），不会等满预热超时或提交任务。
