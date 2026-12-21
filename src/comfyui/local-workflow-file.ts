@@ -4,6 +4,21 @@ import { createHash } from "node:crypto";
 
 import type { ComfyInstances } from "./instances.js";
 
+// Only a missing entry under an accessible workflow directory establishes that
+// the source file is missing. A stale/unmounted instance root is inconclusive.
+export class ComfySourceFileMissing extends Error {}
+
+async function resolveSourceFile<T>(read: () => Promise<T>, relativePath: string): Promise<T> {
+    try {
+        return await read();
+    } catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code === "ENOENT") {
+            throw new ComfySourceFileMissing(`在 ComfyUI 工作流目录中找不到原文件：${relativePath}`);
+        }
+        throw cause;
+    }
+}
+
 /**
  * 读「本机 ComfyUI 工作流目录」里的原图，并给出内容哈希。
  *
@@ -31,19 +46,15 @@ export async function readLocalComfyWorkflow(
     }
 
     // 真实路径再校验一次：目录里可能有指向外面的符号链接
-    let realDir: string;
-    let realFile: string;
-    try {
-        realDir = await fs.realpath(workflowsDir);
-        realFile = await fs.realpath(absolutePath);
-    } catch {
-        throw new Error(`工作流文件不存在：${clean}`);
-    }
+    const realDir = await fs.realpath(workflowsDir).catch(() => {
+        throw new Error(`无法访问实例 ${address} 的工作流目录，请检查根目录和读取权限`);
+    });
+    const realFile = await resolveSourceFile(() => fs.realpath(absolutePath), clean);
     const realRelative = path.relative(realDir, realFile);
     if (realRelative.startsWith("..") || path.isAbsolute(realRelative)) {
         throw new Error("工作流文件必须位于 ComfyUI 工作流目录内");
     }
 
-    const raw = await fs.readFile(realFile, "utf8");
+    const raw = await resolveSourceFile(() => fs.readFile(realFile, "utf8"), clean);
     return { raw, sha256: createHash("sha256").update(raw, "utf8").digest("hex"), absolutePath: realFile };
 }

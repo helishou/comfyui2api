@@ -7,7 +7,7 @@ import { detectRoles, roleCoverage } from "../workflows/standard-fields.js";
 import { fieldIdFor, suggestStandardFields } from "../workflows/standard-field-suggest.js";
 import { openInComfy } from "../comfyui/open-in-comfy.js";
 import { loadInstances } from "../comfyui/instances.js";
-import { readLocalComfyWorkflow } from "../comfyui/local-workflow-file.js";
+import { ComfySourceFileMissing, readLocalComfyWorkflow } from "../comfyui/local-workflow-file.js";
 import { findUiWorkflowFile } from "../workflows/ui-workflow-file.js";
 import { convertApiWorkflowToUi, loadObjectInfo } from "../workflows/api-to-ui.js";
 import nodePath from "node:path";
@@ -16,6 +16,7 @@ import { findLoraChain, listLoras, setLoraChain, type LoraSlot } from "../workfl
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import { clearCompileCache } from "./llm.js";
 import { listModelEntries, pruneWorkflowReferences, workflowCapability, type ModelCapability } from "../models/registry.js";
+import type { WorkflowSourceLink } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
 import { isH3VideoWorkflow, isTelaPresetId, listTelaPresets, matchTelaCheckpoint, previewTelaPreset, removeTelaPreset, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
 
@@ -54,6 +55,19 @@ function decode(name: string) {
 
 function error(status: number, message: string) {
     return { status, body: { error: { message } } };
+}
+
+const sourceLinkRequired = "没有可用的 ComfyUI 原文件关联记录，无法同步";
+const libraryReadFailed = "库内工作流读取失败，请检查 JSON 文件和读取权限";
+
+async function compareSource(instances: Awaited<ReturnType<typeof loadInstances>>, source: WorkflowSourceLink) {
+    try {
+        const read = await readLocalComfyWorkflow(instances, source.instance, source.relativePath);
+        return { state: read.sha256 === source.syncedSha256 ? "current" as const : "changed" as const, comfySha256: read.sha256 };
+    } catch (cause) {
+        return { state: cause instanceof ComfySourceFileMissing ? "missing" as const : "unavailable" as const,
+            error: cause instanceof Error ? cause.message : String(cause) };
+    }
 }
 
 export function taskSummary(task: ReturnType<Engine["tasks"]["get"]> & object) {
@@ -124,17 +138,12 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         const list = await engine.workflows.list();
         const instances = await loadInstances();
         const rows = await Promise.all(list.map(async (item) => {
+            const row = { name: item.name, title: item.title };
             const detail = await engine.workflows.get(item.name).catch(() => null);
-            const source = detail?.source;
-            if (!source) return { name: item.name, title: item.title, state: "no_source" as const };
-            if (source.ignoreSync) return { name: item.name, title: item.title, state: "ignored" as const, source };
-            try {
-                const read = await readLocalComfyWorkflow(instances, source.instance, source.relativePath);
-                const state = read.sha256 === source.syncedSha256 ? "current" as const : "changed" as const;
-                return { name: item.name, title: item.title, state, source, comfySha256: read.sha256 };
-            } catch (cause) {
-                return { name: item.name, title: item.title, state: "missing" as const, source, error: cause instanceof Error ? cause.message : String(cause) };
-            }
+            if (!detail) return { ...row, state: "workflow_error" as const, error: libraryReadFailed };
+            if (!detail.source) return { ...row, state: "no_source" as const };
+            if (detail.source.ignoreSync) return { ...row, state: "ignored" as const, source: detail.source };
+            return { ...row, source: detail.source, ...await compareSource(instances, detail.source) };
         }));
         const counts = rows.reduce<Record<string, number>>((acc, row) => { acc[row.state] = (acc[row.state] ?? 0) + 1; return acc; }, {});
         return { status: 200, body: { object: "list", data: rows, counts } };
@@ -148,7 +157,8 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         const results: Array<{ name: string; ok: boolean; error?: string }> = [];
         for (const name of names) {
             const detail = await engine.workflows.get(name).catch(() => null);
-            if (!detail?.source) { results.push({ name, ok: false, error: "没有 ComfyUI 原流来源" }); continue; }
+            if (!detail) { results.push({ name, ok: false, error: libraryReadFailed }); continue; }
+            if (!detail.source) { results.push({ name, ok: false, error: sourceLinkRequired }); continue; }
             if (detail.source.ignoreSync) { results.push({ name, ok: false, error: "已忽略同步" }); continue; }
             try {
                 const read = await readLocalComfyWorkflow(instances, detail.source.instance, detail.source.relativePath);
@@ -351,12 +361,8 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             // 与画布一致：有来源链接就现场比一次哈希，告诉前端 ComfyUI 里那份是否已改动
             let source = detail.source;
             if (source) {
-                try {
-                    const read = await readLocalComfyWorkflow(await loadInstances(), source.instance, source.relativePath);
-                    source = { ...source, syncState: read.sha256 === source.syncedSha256 ? "current" : "changed" };
-                } catch {
-                    source = { ...source, syncState: "missing" };
-                }
+                const { state } = await compareSource(await loadInstances(), source);
+                source = { ...source, syncState: state };
             }
             return {
                 status: 200,
@@ -543,7 +549,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         }
         if (suffix?.[1] === "sync-comfyui" && method === "POST") {
             const detail = await engine.workflows.get(name);
-            if (!detail.source) return error(409, "该工作流没有记录 ComfyUI 原流来源（只有「从 ComfyUI 导入」的才有）");
+            if (!detail.source) return error(409, sourceLinkRequired);
             try {
                 const read = await readLocalComfyWorkflow(await loadInstances(), detail.source.instance, detail.source.relativePath);
                 await engine.workflows.saveWorkflow(name, JSON.parse(read.raw) as Record<string, unknown>);

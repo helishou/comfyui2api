@@ -1,0 +1,14 @@
+.local-workflow-picker { display: grid; gap: 8px; min-width: 0; }
+.local-workflow-picker__toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.local-workflow-picker__files { list-style: none; margin: 0; padding: 0; }
+.local-workflow-picker__files li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--border-soft);
+}
+.local-workflow-picker__files .ant-btn { min-height: 44px; min-width: 44px; }
+.local-workflow-picker__file { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.local-workflow-picker__file .ant-typography { font-size: 12px; }

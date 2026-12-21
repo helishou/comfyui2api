@@ -236,13 +236,13 @@ export type WorkflowSourceLink = {
     relativePath: string;
     syncedSha256: string;
     syncedAt: string;
-    syncState?: "current" | "changed" | "missing";
+    syncState?: "current" | "changed" | "missing" | "unavailable";
     ignoreSync?: boolean;
 };
 export type SyncCheckRow = {
     name: string;
     title: string;
-    state: "current" | "changed" | "missing" | "no_source" | "ignored";
+    state: NonNullable<WorkflowSourceLink["syncState"]> | "no_source" | "workflow_error" | "ignored";
     source?: WorkflowSourceLink;
     error?: string;
 };

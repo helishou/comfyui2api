@@ -7,6 +7,7 @@ import { formatDuration } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
 import { runName, runStatusColor, runStatusLabel } from "../lib/run-history";
 import { diagnosticText, resolveRunLog, runAdvice } from "../lib/run-diagnostics";
+import { loraInstruction, parameterText, taskParameterView } from "../lib/task-parameter-view";
 import { runDetailPath } from "../lib/task-views";
 import { useRunResource } from "../hooks/use-run-resource";
 import { DiagnosticDisclosure, ExecutionTimeline } from "./RunDiagnostics";
@@ -17,27 +18,30 @@ import "./run-detail.css";
 
 const pending = (detail: RunDetail) => ["queued", "running", "awaiting_confirmation"].includes(detail.status);
 
-const parameterLabels: Record<string, string> = {
-    checkpoint: "视频模型", size: "分辨率", width: "宽度", height: "高度", seconds: "时长（秒）",
-    frames: "帧数", fps: "帧率", seed: "种子", steps: "步数", cfg: "CFG", sampler: "采样器",
-    knots: "Sigma 序列", audio_mode: "声音模式", loras: "LoRA", reference_count: "参考图数量",
-    video_reference_count: "参考视频数量", audio_reference_count: "参考音频数量", first_frame: "首帧", last_frame: "尾帧",
-};
-
 function TaskParameters({ detail }: { detail: RunDetail }) {
-    const { prompt: _prompt, negative_prompt: negative, ...values } = detail.taskParameters ?? {};
-    const rows = Object.entries(values);
+    const { groups, prompt, promptLabel, negative } = taskParameterView(detail.taskParameters, detail.prompt, detail.logs[0]?.prompt);
+    const hasPrompt = typeof prompt === "string";
+    const hasValues = groups.length > 0 || hasPrompt || negative !== undefined;
     return <section aria-label="任务参数" className="run-task-params">
-        {rows.length > 0 && <dl className="run-facts">{rows.map(([key, value]) =>
-            <div key={key} className="run-param-pair"><dt>{parameterLabels[key] ?? key}</dt>
-                <dd>{typeof value === "boolean" ? (value ? "已使用" : "未使用")
-                    : Array.isArray(value) ? (value.length ? value.join("、") : "无") : String(value)}</dd>
-            </div>)}</dl>}
-        {detail.prompt && <PromptBlock text={detail.prompt} label="任务提示词" />}
-        {typeof negative === "string" && <PromptBlock text={negative} label="负面提示词" />}
-        {!rows.length && !detail.prompt && !negative && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="此任务没有保存生成参数" />}
-        {detail.task?.kind === "tela:video" && !Object.hasOwn(values, "fps") && (rows.length > 0 || detail.prompt) &&
-            <p className="run-asset-note">此历史任务只显示当时保存的参数，未记录的值无法恢复。</p>}
+        {hasValues && detail.task?.kind === "tela:video" &&
+            <p className="run-asset-note">仅显示这次任务保存的记录。未列出的参数没有记录，无法确认服务端实际采用的值。</p>}
+        {groups.map(({ title, rows }) => <div className="run-param-group" key={title}>
+            <h5>{title}</h5>
+            <dl className="run-facts">{rows.map(({ key, label, value }) => <div key={key} className="run-param-pair">
+                <dt>{label}</dt><dd>{key === "loras" && Array.isArray(value)
+                    ? value.length ? <ol className="run-lora-list" aria-label="LoRA 指令顺序">{value.map((item, index) => {
+                        const instruction = loraInstruction(item);
+                        return <li key={index}><span>{instruction.name}</span>
+                            {instruction.detail && <small>{instruction.detail}</small>}</li>;
+                    })}</ol> : "未提交 LoRA 指令"
+                    : parameterText(key, value)}</dd>
+            </div>)}</dl>
+        </div>)}
+        {hasPrompt && <PromptBlock text={prompt} label={promptLabel} />}
+        {negative !== undefined && <PromptBlock text={negative} label="负面提示词" />}
+        {!hasValues && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="此任务没有保存生成参数" />}
+        {detail.taskParameters && Object.keys(detail.taskParameters).length > 0 &&
+            <DiagnosticDisclosure title="查看原始参数记录" value={detail.taskParameters} />}
     </section>;
 }
 

@@ -5,13 +5,7 @@ import { Link } from "react-router-dom";
 
 import { api, type SyncCheckRow } from "../api";
 
-const STATE_META: Record<SyncCheckRow["state"], { color: string; label: string }> = {
-    changed: { color: "orange", label: "ComfyUI 已改动" },
-    current: { color: "green", label: "已同步" },
-    missing: { color: "red", label: "原文件丢失" },
-    no_source: { color: "default", label: "无来源（非从 ComfyUI 导入）" },
-    ignored: { color: "default", label: "已忽略" },
-};
+import { syncStatusMeta } from "../lib/workflow-sync-status";
 
 /** 一键对比全部工作流与 ComfyUI 原流的差异，勾选后批量同步；可忽略某流以后默认不对比。 */
 export function WorkflowSyncPanel() {
@@ -83,16 +77,15 @@ export function WorkflowSyncPanel() {
             title: "状态", dataIndex: "state", key: "state",
             render: (s: SyncCheckRow["state"], row: SyncCheckRow) => (
                 <Space size={4}>
-                    <Tag color={STATE_META[s].color}>{STATE_META[s].label}</Tag>
-                    {row.error ? <Typography.Text type="danger" style={{ fontSize: 11 }}>{row.error.slice(0, 60)}</Typography.Text> : null}
+                    <Tag color={syncStatusMeta[s].color}>{syncStatusMeta[s].label}</Tag>
+                    {row.error ? <Typography.Text type="danger" style={{ fontSize: 11 }}>{row.error}</Typography.Text> : null}
                 </Space>
             ),
         },
         {
             title: "操作", key: "op", width: 160,
             render: (_: unknown, row: SyncCheckRow) => {
-                const hasSource = row.state !== "no_source";
-                return hasSource ? (
+                return row.source ? (
                     <Button size="small" onClick={() => toggleIgnore(row.name, row.state !== "ignored")}>
                         {row.state === "ignored" ? "取消忽略" : "忽略此流"}
                     </Button>
@@ -113,11 +106,17 @@ export function WorkflowSyncPanel() {
         >
             <Alert
                 type="info" showIcon style={{ marginBottom: 12 }}
-                message="对比每个工作流与 ComfyUI 原图的哈希差异，判断是否需要同步。勾选「已改动」的流可批量同步；「忽略此流」后该流以后默认不参与对比。"
+                message="检查已关联的 ComfyUI 原文件自上次导入或同步后是否改动。同步会用原文件更新库中的节点图。"
             />
+            {counts.no_source > 0 ? (
+                <Alert type="info" showIcon style={{ marginBottom: 12 }}
+                    message={`${counts.no_source} 个工作流没有可用的原文件关联记录`}
+                    description="这些工作流仍可使用，无需重新导入。现有记录不能判断它们最初从哪里导入；需要恢复同步时，请先核对原来的 ComfyUI 实例和文件，再从备份恢复对应的关联记录。"
+                />
+            ) : null}
             {Object.keys(counts).length ? (
                 <Space wrap style={{ marginBottom: 12 }}>
-                    {Object.entries(STATE_META).map(([key, meta]) => (
+                    {Object.entries(syncStatusMeta).map(([key, meta]) => (
                         <Tag key={key} color={meta.color}>{meta.label}：{counts[key] ?? 0}</Tag>
                     ))}
                 </Space>

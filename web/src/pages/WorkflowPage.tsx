@@ -43,6 +43,8 @@ import { groupRunFields } from "../lib/run-fields";
 import { standardRoleEdit, workflowDraftBlockReason } from "../lib/workflow-draft";
 import { readFieldOptions } from "../../../src/workflows/field-options";
 
+import { syncStatusMeta } from "../lib/workflow-sync-status";
+
 const FIELD_TYPES: WorkflowFieldCfg["type"][] = ["text", "number", "boolean", "image", "video", "audio", "dropdown"];
 const PROMPT_HINT = /prompt|text|description|instruction|台词|提示/i;
 const MEDIA_TYPES: Array<WorkflowFieldCfg["type"]> = ["image", "video", "audio"];
@@ -1011,12 +1013,8 @@ function WorkflowEditor({ name }: { name: string }) {
                         </Typography.Title>
                         {detail.source ? (
                             <Tooltip title={`${detail.source.instance} · ${detail.source.relativePath}`}>
-                                <Tag color={detail.source.syncState === "changed" ? "orange" : detail.source.syncState === "missing" ? "red" : undefined}>
-                                    {detail.source.syncState === "changed"
-                                        ? "ComfyUI 里已改动"
-                                        : detail.source.syncState === "missing"
-                                          ? "ComfyUI 原文件不在了"
-                                          : "与 ComfyUI 一致"}
+                                <Tag color={detail.source.syncState && syncStatusMeta[detail.source.syncState].color}>
+                                    {detail.source.syncState ? syncStatusMeta[detail.source.syncState].label : "未对比原文件"}
                                 </Tag>
                             </Tooltip>
                         ) : null}
@@ -1028,7 +1026,7 @@ function WorkflowEditor({ name }: { name: string }) {
                 </div>
                 <Space size={6} wrap>
                     {detail.source ? (
-                        <Button icon={<SyncOutlined />} onClick={syncFromComfy} disabled={Boolean(configBlocked) || detail.source.syncState === "missing"} title={configBlocked ?? "从本机 ComfyUI 的工作流文件重新读取节点图"}>
+                        <Button icon={<SyncOutlined />} onClick={syncFromComfy} disabled={Boolean(configBlocked) || detail.source.syncState === "missing" || detail.source.syncState === "unavailable"} title={configBlocked ?? "从本机 ComfyUI 的工作流文件重新读取节点图"}>
                             从 ComfyUI 同步
                         </Button>
                     ) : null}

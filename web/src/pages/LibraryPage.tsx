@@ -12,8 +12,9 @@ import {
     workflowLibraryTotals, type LibraryCapability, type LibraryEngine, type LibraryEntry, type SourceListState,
 } from "../lib/workflow-library";
 import { WorkflowSyncPanel } from "./SyncPage";
-
-type LocalFile = { instance: string; relativePath: string; name: string; bytes: number; modifiedAt: number; ui: boolean };
+import { LocalWorkflowPicker } from "./library-sections/LocalWorkflowPicker";
+import { localWorkflowKey, type LocalWorkflowFile } from "../lib/local-workflow-files";
+import "./library-sections/local-workflow-picker.css";
 
 const CAPS: Array<{ value: LibraryCapability; label: string }> = [
     { value: "all", label: "全部" },
@@ -95,9 +96,11 @@ export function LibraryPage() {
     const [importOpen, setImportOpen] = useState(false);
     const [uploadName, setUploadName] = useState("");
 
-    const [localFiles, setLocalFiles] = useState<LocalFile[]>([]);
+    const [localFiles, setLocalFiles] = useState<LocalWorkflowFile[]>([]);
     const [localLoading, setLocalLoading] = useState(false);
-    const [busy, setBusy] = useState(false);
+    const [localError, setLocalError] = useState<string>();
+    const localRequest = useRef(0);
+    const [importingLocalKey, setImportingLocalKey] = useState<string>();
     const [operation, setOperation] = useState<{
         open: boolean;
         title: string;
@@ -212,11 +215,15 @@ export function LibraryPage() {
     const originalDetailOmni = originalDetail ? omniIndex.get(originalDetail.name) ?? [] : [];
 
     const loadLocal = () => {
+        const request = ++localRequest.current;
         setLocalLoading(true);
+        setLocalError(undefined);
         api.localComfyWorkflows()
-            .then((value) => setLocalFiles(value.data))
-            .catch((error: Error) => message.error(error.message))
-            .finally(() => setLocalLoading(false));
+            .then(value => { if (request === localRequest.current) setLocalFiles(value.data); })
+            .catch((error: unknown) => {
+                if (request === localRequest.current) setLocalError(error instanceof Error ? error.message : String(error));
+            })
+            .finally(() => { if (request === localRequest.current) setLocalLoading(false); });
     };
 
     const uploadJson = (file: File) => {
@@ -609,50 +616,20 @@ export function LibraryPage() {
                             key: "local",
                             label: "本机 ComfyUI",
                             children: (
-                                <Space direction="vertical" size={8} style={{ width: "100%" }}>
-                                    <Space>
-                                        <Button size="small" icon={<ReloadOutlined />} loading={localLoading} onClick={loadLocal}>
-                                            刷新列表
-                                        </Button>
-                                        <Typography.Text type="secondary">读的是实例根目录下 user/default/workflows</Typography.Text>
-                                    </Space>
-                                    <PrefTable<LocalFile> tableKey="librarypage-2"
-                                        size="small"
-                                        rowKey={(file) => `${file.instance}::${file.relativePath}`}
-                                        loading={localLoading}
-                                        dataSource={localFiles}
-                                        scroll={{ x: "max-content" }}
-                                        pagination={{ pageSize: 8, hideOnSinglePage: true }}
-                                        columns={[
-                                            { title: "文件", dataIndex: "relativePath", render: (value: string, file) => <Space size={6}>{file.ui ? <Tag color="green">UI</Tag> : <Tag>API</Tag>}<Typography.Text>{value}</Typography.Text></Space> },
-                                            { title: "大小", dataIndex: "bytes", width: 90, render: (bytes: number) => `${Math.round(bytes / 1024)} KB` },
-                                            {
-                                                title: "",
-                                                width: 90,
-                                                render: (_, file) => (
-                                                    <Button
-                                                        size="small"
-                                                        type="link"
-                                                        loading={busy}
-                                                        onClick={() => {
-                                                            setBusy(true);
-                                                            api.importComfyui(file.instance, file.relativePath)
-                                                                .then((result) => {
-                                                                    message.success(`已导入 ${result.name}`);
-                                                                    setImportOpen(false);
-                                                                    load();
-                                                                })
-                                                                .catch((error: Error) => message.error(error.message))
-                                                                .finally(() => setBusy(false));
-                                                        }}
-                                                    >
-                                                        导入
-                                                    </Button>
-                                                ),
-                                            },
-                                        ]}
-                                    />
-                                </Space>
+                                importOpen ? <LocalWorkflowPicker files={localFiles} compact={!screens.md} loading={localLoading} error={localError}
+                                    importingKey={importingLocalKey} onRefresh={loadLocal} onImport={async file => {
+                                        setImportingLocalKey(localWorkflowKey(file));
+                                        try {
+                                            const result = await api.importComfyui(file.instance, file.relativePath);
+                                            message.success(`已导入 ${result.name}`);
+                                            setImportOpen(false);
+                                            load();
+                                        } catch (error) {
+                                            message.error(error instanceof Error ? error.message : String(error));
+                                        } finally {
+                                            setImportingLocalKey(undefined);
+                                        }
+                                    }} /> : null
                             ),
                         },
                     ]}

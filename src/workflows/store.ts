@@ -77,7 +77,7 @@ export type WorkflowSourceLink = {
     relativePath: string;
     syncedSha256: string;
     syncedAt: string;
-    syncState?: "current" | "changed" | "missing";
+    syncState?: "current" | "changed" | "missing" | "unavailable";
     /** 忽略同步：批量对比时跳过该流（用户主动选择永远不对比） */
     ignoreSync?: boolean;
 };
@@ -130,6 +130,21 @@ function layoutSidecarPath(name: string): string {
     return `${workflowFilePath(name)}.layout.json`;
 }
 
+// A layout is persisted as <workflow>.json.layout.json. Preserve real workflows
+// even if the user happened to pick that suffix; only coordinate maps are sidecars.
+async function isLibraryWorkflowFile(dir: string, filename: string): Promise<boolean> {
+    if (!filename.endsWith(".json") || filename.endsWith(".config.json")) return false;
+    if (!filename.endsWith(".json.layout.json")) return true;
+    try {
+        const layout: unknown = JSON.parse(await fs.readFile(path.join(dir, filename), "utf8"));
+        return !(layout !== null && typeof layout === "object" && !Array.isArray(layout)
+            && Object.values(layout).every(row => row && typeof row === "object" && !("class_type" in row)
+                && ["x", "y", "w", "h"].every(key => Number.isFinite(row[key]))));
+    } catch {
+        return true; // An unreadable workflow must remain visible for diagnosis.
+    }
+}
+
 function workflowSourcePath(name: string) {
     return `${workflowFilePath(name)}.source`;
 }
@@ -176,7 +191,7 @@ export class WorkflowStore {
         try {
             const rootFiles = await fs.readdir(dir);
             for (const fn of rootFiles) {
-                if (!fn.endsWith(".json") || fn.endsWith(".config.json")) continue;
+                if (!await isLibraryWorkflowFile(dir, fn)) continue;
                 const name = fn;
                 const config = this.getConfig(name);
                 items.push({
@@ -193,7 +208,7 @@ export class WorkflowStore {
         try {
             const files = await fs.readdir(customDir);
             for (const fn of files) {
-                if (!fn.endsWith(".json") || fn.endsWith(".config.json")) continue;
+                if (!await isLibraryWorkflowFile(customDir, fn)) continue;
                 if (seen.has(fn)) continue;
                 const name = `${CUSTOM_SUBDIR}/${fn}`;
                 const config = this.getConfig(name);

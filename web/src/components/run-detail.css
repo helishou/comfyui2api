@@ -37,3 +37,11 @@
 .run-task-params { display: grid; gap: 12px; min-width: 0; }
 .run-task-params .run-facts { margin: 0; gap: 7px 14px; }
 .run-param-pair { display: contents; }
+.run-task-params > .run-asset-note { margin: 0; }
+.run-param-group { min-width: 0; }
+.run-param-group h5 { margin: 0 0 6px; font-size: 13px; }
+.run-param-group .run-facts { grid-template-columns: minmax(0, min(9em, 35%)) minmax(0, 1fr); }
+.run-param-pair dd { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; font-variant-numeric: tabular-nums; }
+.run-lora-list { margin: 0; padding-inline-start: 1.6em; }
+.run-lora-list li + li { margin-top: 4px; }
+.run-lora-list small { display: block; color: var(--muted); font-size: 12px; }
