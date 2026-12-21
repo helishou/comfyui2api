@@ -13,6 +13,7 @@ import { readTaskDetailTab, type TaskDetailTab } from "../lib/task-history-locat
 import { useRunResource } from "../hooks/use-run-resource";
 import { DiagnosticDisclosure, ExecutionTimeline } from "./RunDiagnostics";
 import { RunInputLayout, RunInputSpecs, RunLogPanel, RunLogDiagnostics, RunPrompt } from "./RunLogPanel";
+import { TelaRunPreview } from "./TelaRunPreview";
 import { RunOutputs } from "./RunOutputs";
 
 import "./run-detail.css";
@@ -68,13 +69,13 @@ export function RunDetailDrawer({ id, close, auto, revision, telaPresets }: { id
         <Drawer open={Boolean(id)} size="min(880px, 100vw)" onClose={close} title="任务详情" className="run-detail-drawer" destroyOnHidden>
             {resource.error && <Alert type="error" showIcon message={resource.data ? "更新失败，以下是上次读取的详情" : "读取任务详情失败"}
                 description={diagnosticText(resource.error)} action={<Button size="small" icon={<ReloadOutlined />} onClick={() => setReload(n => n + 1)}>重试</Button>} />}
-            {resource.data ? <RunDetailBody key={resource.data.id} detail={resource.data} telaPresets={telaPresets} /> :
+            {resource.data ? <RunDetailBody key={resource.data.id} detail={resource.data} telaPresets={telaPresets} auto={auto && Boolean(id)} /> :
                 resource.loading ? <div className="run-loading" role="status" aria-label="正在读取任务详情"><Spin /></div> : null}
         </Drawer>
     );
 }
 
-function RunDetailBody({ detail, telaPresets }: { detail: RunDetail; telaPresets?: Map<string, TelaPresetName> }) {
+function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto: boolean; telaPresets?: Map<string, TelaPresetName> }) {
     const { message } = AntApp.useApp();
     const [manualLink, setManualLink] = useState("");
     const [params, setParams] = useSearchParams();
@@ -137,6 +138,8 @@ function RunDetailBody({ detail, telaPresets }: { detail: RunDetail; telaPresets
             description={<div>{errorText ? <Typography.Paragraph copyable className="run-error-text">{errorText}</Typography.Paragraph>
                 : failure && "没有记录具体错误。可在执行事件或生成日志中核对。"}
                 {advice && <div className="run-advice">{advice}</div>}</div>} />}
+        {detail.telaPreviewAvailable && detail.taskId &&
+            <TelaRunPreview key={detail.taskId} taskId={detail.taskId} auto={auto} />}
         {detail.task?.preview?.dataUrl && <figure className="run-live-preview">
             <figcaption>实时预览{detail.task.preview.step != null && detail.task.preview.total != null ? ` · ${detail.task.preview.step}/${detail.task.preview.total}` : ""}</figcaption>
             <img alt="执行中的预览帧" src={detail.task.preview.dataUrl} />

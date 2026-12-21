@@ -286,6 +286,10 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
         const detail = await (await get("/v1/videos/" + id)).json() as any;
         assert.equal(detail.preview_url, base + "/v1/videos/" + id + "/preview");
         assert.equal(detail.preview.source, "tela");
+        const run = async (taskId: string) => (await get("/api/runs/" + encodeURIComponent("task:" + taskId))).json() as Promise<any>;
+        assert.equal((await run(id)).telaPreviewAvailable, true);
+        assert.equal((await run(other)).telaPreviewAvailable, undefined);
+        assert.equal(previews.length, 0, "run polling does not request a frame itself");
         assert.equal(JSON.stringify(detail).includes("base64"), false);
         const preview = () => get("/v1/videos/" + id + "/preview?upstream_id=video-2");
         const pending = await preview();
@@ -305,6 +309,7 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
         }
         state = "completed";
         await eventually(() => engine.tasks.get(id)?.status === "succeeded");
+        assert.equal((await run(id)).telaPreviewAvailable, undefined);
         const before = previews.length;
         assert.equal((await preview()).status, 404);
         assert.equal(previews.length, before);

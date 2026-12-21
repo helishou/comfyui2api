@@ -444,6 +444,7 @@ export type TaskDetail = TaskSummary & {
 export type RunDetail = RunSummary & {
     /** The task-owned prompt, never a fallback from a linked generation log. */
     taskPrompt?: string | null;
+    telaPreviewAvailable?: true;
     /** Allowlisted final bridge JSON fields, with media payloads and secrets omitted. */
     requestParameters?: Record<string, unknown>;
     taskParameters?: Record<string, unknown>;
@@ -564,6 +565,20 @@ export const api = {
         return call<{ data: RunSummary[]; total: number; limit: number; offset: number }>(`/api/runs?${query}`, { signal });
     },
     runDetail: (id: string, signal?: AbortSignal) => call<RunDetail>(`/api/runs/${encodeURIComponent(id)}`, { signal }),
+    telaPreview: async (id: string, signal: AbortSignal) => {
+        const token = getToken();
+        const response = await fetch(`/v1/videos/${encodeURIComponent(id)}/preview`, {
+            signal, cache: "no-store",
+            headers: token ? { authorization: `Bearer ${token}` } : {},
+        });
+        if (response.status === 404) return null;
+        if (!response.ok || response.headers.get("content-type")?.split(";")[0].trim() !== "image/png") {
+            await response.body?.cancel().catch(() => {});
+            throw new Error("暂时读不到预览帧");
+        }
+        return { image: await response.blob(), step: response.headers.get("x-tela-preview-step"),
+            total: response.headers.get("x-tela-preview-steps") };
+    },
     runsSummary: (signal?: AbortSignal) => call<{ data: LogSummary[]; platforms: string[] }>("/api/runs/summary", { signal }),
     removeRunLogs: (ids: string[]) => call<{ removed: number }>("/api/runs/logs", { method: "DELETE", body: JSON.stringify({ ids }) }),
     reclaimTask: (id: string) => call<TaskSummary & { reclaim: { status: "running" | "noop" } }>(`/api/tasks/${encodeURIComponent(id)}/reclaim`, { method: "POST" }),

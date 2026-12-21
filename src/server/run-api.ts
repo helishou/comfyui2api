@@ -1,5 +1,5 @@
 import { parseRecord, safeSettings } from "../runtime/generation-settings.js";
-import { readTelaInputSnapshot, TELA_TASK_KIND } from "../runtime/tela-h3.js";
+import { readTelaInputSnapshot, telaPreviewEnabled, TELA_TASK_KIND } from "../runtime/tela-h3.js";
 import { telaRequestParameters } from "../runtime/tela-request-parameters.js";
 import { historicalInputRefs } from "../workflows/input-references.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
@@ -48,7 +48,7 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
     try { id=decodeURIComponent(match[1]); } catch { return error(400,"运行标识无效"); }
     const run = readRun(engine.db,id);
     if (!run) return error(404,"运行记录不存在");
-    const task = run.taskId ? engine.tasks.getSummary(run.taskId) : undefined;
+    const task = run.taskId ? engine.tasks.getSummary(run.taskId, run.kind === TELA_TASK_KIND) : undefined;
     const preview = run.taskId && (engine.bridge.getLivePreview(run.taskId) || readWorkflowLivePreview(run.taskId));
     // Tela persists its actual submission settings on the task, independently of generation logs.
     const settings = task?.kind === TELA_TASK_KIND
@@ -80,7 +80,8 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
         return typeof row?.file === "string" && /^workflow_[\w.-]+_[0-9]{10,}\.[\w.-]+$/i.test(row.file);
     });
     return { status: 200, body: {
-        ...run, ...(task?.kind === TELA_TASK_KIND ? { taskPrompt: typeof input?.prompt === "string" ? safeSettings({ prompt: input.prompt }).prompt : null } : {}),
+        ...run, ...(engine.tela && task && telaPreviewEnabled(task) ? { telaPreviewAvailable: true } : {}),
+        ...(task?.kind === TELA_TASK_KIND ? { taskPrompt: typeof input?.prompt === "string" ? safeSettings({ prompt: input.prompt }).prompt : null } : {}),
         ...(wire ? { requestParameters: wire } : {}), ...(taskParameters ? { taskParameters } : {}), ...(snapshot ? { submittedReferences: snapshot } : {}), task: task ? { ...taskSummary(task), events: engine.tasks.events(task.id), ...(preview ? { preview } : {}),
             ...(task.result?.longVideoRecovery ? { longVideoRecovery: task.result.longVideoRecovery } : {}) } : null,
         logs: run.logs.map(log => {
