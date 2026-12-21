@@ -99,7 +99,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             return { status: 200, body: taskSummary(cancelled) };
         }
         if (taskMatch[2] === "/reclaim" && method === "POST") {
-            // 引擎判失败但 ComfyUI 可能已经跑完：按 clientId 接回原执行，不重新提交。
+            // 引擎判失败但 ComfyUI 可能已经跑完：优先核对原 prompt 回执，不重新提交。
             try {
                 const reclaim = await engine.bridge.reclaim(id);
                 return { status: 200, body: { ...taskSummary(engine.tasks.getSummary(id) ?? task), reclaim } };

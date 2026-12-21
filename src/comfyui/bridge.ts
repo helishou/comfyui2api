@@ -1,4 +1,4 @@
-import { isLongVideoParent, pinnedChildReceipt } from "../workflows/long-video-recovery.js";
+import { isLongVideoParent, persistableComfyEndpoint, pinnedChildReceipt } from "../workflows/long-video-recovery.js";
 import { effectiveSubmitAttempts, effectiveSubmitRetryMs } from "./offline-recovery.js";
 import { effectiveProgressStallMs, resolveProgressStallMs } from "./progress-watchdog.js";
 import { resolveComfyTimeoutMs } from "./execution-clock.js";
@@ -420,18 +420,25 @@ export class ComfyUiBackend {
         if (task.status !== "failed" && task.status !== "cancelled") return { status: "noop" };
         if (isLongVideoParent(task)) throw Object.assign(new Error("长片父任务没有独立的 ComfyUI 提交，请核对分段回执。"), { code: "NOT_RECLAIMABLE" });
         const events = this.deps.tasks.events(id);
-        const { url: comfyUrl } = recoveryTarget(events, this.comfyExecutions.get(id)?.url || this.url);
-        let promptId: string | undefined;
+        const target = recoveryTarget(events, this.comfyExecutions.get(id)?.url || this.url);
+        const { url: comfyUrl } = target;
+        let found: ComfyPromptMatch | undefined;
         try {
-            promptId = await findComfyPromptByClientId(comfyUrl, id, AbortSignal.timeout(20_000));
+            const signal = AbortSignal.any([this.recoveryLifetime.signal, AbortSignal.timeout(20_000)]);
+            found = await lookupComfyPrompt(comfyUrl, id, signal, target.promptId
+                ? { promptId: target.promptId, requireExactHistoryForMiss: true } : undefined);
         } catch (error) {
-            throw Object.assign(new Error(`ComfyUI 不可用，暂时无法回捞：${error instanceof Error ? error.message : String(error)}`), { code: "COMFY_UNAVAILABLE" });
+            throw Object.assign(new Error(`ComfyUI 暂时无法核对原任务：${error instanceof Error ? error.message : String(error)}`), { code: "COMFY_UNAVAILABLE" });
         }
-        if (this.owns(id) || this.deps.tasks.get(id)?.status !== task.status) return { status: "noop" };
-        if (!promptId) throw Object.assign(new Error(`ComfyUI 的 /queue 与 /history 里都没有本任务（clientId=${id}）；这次执行没有产出，可直接重跑。`), { code: "NOT_RECLAIMABLE" });
+        if (this.recoveryLifetime.signal.aborted || this.owns(id) || this.deps.tasks.get(id)?.status !== task.status
+            || !this.matchesRecoveryTarget(id, comfyUrl, target.promptId)) return { status: "noop" };
+        if (!found) throw Object.assign(new Error(`ComfyUI 没有返回可核验的原任务回执（clientId=${id}）；不能据此认定任务未提交。`), { code: "NOT_RECLAIMABLE" });
+        const endpoint = persistableComfyEndpoint(comfyUrl);
+        if (!endpoint) throw Object.assign(new Error("该实例地址不能安全保存为恢复回执。"), { code: "NOT_RECLAIMABLE" });
+        const { promptId } = found;
+        this.deps.tasks.addEvent(id, "submitted", { promptId, comfyUrl: endpoint, reclaimed: true });
         this.updateTask(id, { status: "running", progress: 0.05, error: null });
-        this.deps.tasks.addEvent(id, "submitted", { promptId, reclaimed: true });
-        this.resume(id);
+        this.resumeFromProbe(id, { ...found, url: comfyUrl });
         return { status: "running", promptId };
     }
 
@@ -465,6 +472,11 @@ export class ComfyUiBackend {
             .finally(() => this.release(id));
         if (task.kind === "comfyui:minimax-h3" && this.deps.h3Queue) this.deps.h3Queue.recover(task, "local", work);
         else void work();
+    }
+
+    private matchesRecoveryTarget(id: string, url: string, promptId: string | undefined) {
+        const current = recoveryTarget(this.deps.tasks.events(id), this.url);
+        return current.url === url && current.promptId === promptId;
     }
 
     private currentChildReceipt(id: string, parentId: string, url: string, promptId: string) {
@@ -575,9 +587,8 @@ export class ComfyUiBackend {
             }
             // 探测期间用户可能已取消，或另一路已接回观察。
             if (this.recoveryLifetime.signal.aborted || this.owns(id) || !isActiveTask(tasks.get(task.id))) continue;
-            if (parentId && pinned) {
-                if (!this.currentChildReceipt(id, parentId, pinned.comfyUrl, pinned.promptId)) continue;
-            }
+            if (!this.matchesRecoveryTarget(id, url, promptId)
+                || (parentId && pinned && !this.currentChildReceipt(id, parentId, pinned.comfyUrl, pinned.promptId))) continue;
             if (found) {
                 this.resumeFromProbe(task.id, { ...found, url });
                 result.resumed++;

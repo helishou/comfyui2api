@@ -78,11 +78,10 @@ test("unknown 找回 client_id 后直接接回一次，按原 promptId 归档并
     assert.equal(app.tasks.events(taskId).filter((event) => event.type === "result").length, 1);
 });
 
-test("控制台回捞只观察本次找回的 prompt，不用旧 submitted 记录或重提", { timeout: 5000 }, async (t) => {
+test("控制台无提交回执时按任务 ID 找回执行，不重新提交", { timeout: 5000 }, async (t) => {
     const app = fixture(t, success);
     t.mock.timers.enable({ apis: ["setTimeout"] });
     app.tasks.create(taskId, "workflow", {}, {});
-    app.tasks.addEvent(taskId, "submitted", { promptId: "previous", actualSubmission: { seed: 9 } });
     app.tasks.update(taskId, { status: "failed" });
     assert.equal((await app.api("/reclaim"))?.status, 200);
     const task = await app.poll();
@@ -319,7 +318,13 @@ for (const replaced of [false, true]) test(`启动扫描：${replaced ? "核对�
     t.mock.timers.enable({ apis: ["setTimeout"] });
     app.tasks.create(taskId, "workflow", {}, {});
     app.tasks.addEvent(taskId, "submitted", { promptId: first });
-    assert.equal((await app.bridge.reapOrphanTasks()).resumed, 1);
+    assert.equal((await app.bridge.reapOrphanTasks()).resumed, replaced ? 0 : 1);
+    if (replaced) {
+        assert.equal(app.bridge.owns(taskId), false, "the old scan does not attach to a newer receipt");
+        assert.equal(app.tasks.get(taskId)?.status, "queued");
+        assert.deepEqual(app.requests, ["GET /queue", "GET /history/" + first]);
+        return;
+    }
     const task = await app.poll();
     assert.equal(task.status, "succeeded");
     assert.equal(task.result?.promptId, promptId);
@@ -349,4 +354,53 @@ test("回查列表期间取消，迟到的成功记录不能归档或恢复任�
     assert.deepEqual(app.events, ["task.updated"]);
     assert.ok(!app.requests.includes("GET /view"));
     assert.deepEqual(app.media.list(), []);
+});
+
+test("manual recovery prefers its saved prompt and endpoint over another attempt with the same client ID", { timeout: 5000 }, async t => {
+    const original = "http://original-comfy.test";
+    const app = fixture(t, url => {
+        assert.equal(url.origin, original);
+        if (url.pathname === "/queue") return Response.json({ queue_running: [[1, "older-prompt", {}, { client_id: taskId }]], queue_pending: [] });
+        if (url.pathname === "/history/" + promptId) return Response.json({
+            [promptId]: { ...output, status: { status_str: "success", completed: true },
+                prompt: [1, promptId, {}, { client_id: taskId }] },
+        });
+        return success(url);
+    });
+    app.tasks.create(taskId, "workflow", {}, {});
+    app.tasks.addEvent(taskId, "submitted", { promptId, comfyUrl: original, outputNodes: ["1"] });
+    app.tasks.update(taskId, { status: "failed" });
+    assert.equal((await app.api("/reclaim"))?.status, 200);
+    await app.done;
+    assert.equal(app.tasks.get(taskId)?.result?.promptId, promptId);
+    assert.equal(app.tasks.events(taskId).filter(e => e.type === "submitted").at(-1)?.payload.comfyUrl, original);
+    assert.deepEqual(app.requests, ["GET /queue", "GET /history/" + promptId, "GET /view"]);
+});
+
+for (const manual of [false, true]) test(`a stale ${manual ? "manual recovery" : "startup scan"} miss cannot fail a newer receipt`, async t => {
+    const pending = Promise.withResolvers<Response>();
+    const entered = Promise.withResolvers<void>();
+    const app = fixture(t, url => {
+        if (url.pathname === "/queue") return Response.json({ queue_running: [], queue_pending: [] });
+        entered.resolve();
+        return pending.promise;
+    });
+    app.tasks.create(taskId, "workflow", {}, {});
+    app.tasks.addEvent(taskId, "submitted", { promptId });
+    if (manual) app.tasks.update(taskId, { status: "failed" });
+    const recovery = manual ? app.api("/reclaim") : app.bridge.reapOrphanTasks();
+    await entered.promise;
+    app.tasks.addEvent(taskId, "submitted", { promptId: "new-attempt" });
+    pending.resolve(Response.json({}));
+    const result = await recovery;
+    if (manual) {
+        assert.equal(result && "status" in result && result.status, 200);
+    } else {
+        assert.equal(result && "failed" in result && result.failed, 0);
+    }
+    assert.equal(app.tasks.get(taskId)?.status, manual ? "failed" : "queued");
+    assert.equal(app.bridge.owns(taskId), false);
+    assert.deepEqual(app.requests, ["GET /queue", "GET /history/" + promptId]);
+    assert.equal(app.tasks.events(taskId).filter(e => e.type === "submitted").length, 2);
+    assert.deepEqual(app.events, []);
 });
