@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-    Alert, App as AntApp, Button, DatePicker, Dropdown, Empty, Input, Modal, Popconfirm, Progress,
+    Alert, App as AntApp, Button, DatePicker, Dropdown, Empty, Grid, Input, Modal, Popconfirm, Progress,
     Segmented, Select, Space, Switch, Tag, Tooltip, Typography,
 } from "antd";
 import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
 import { useSearchParams } from "react-router-dom";
 import dayjs from "dayjs";
+import "./tasks-page.css";
 import { api, type LogSummary, type RunDetail, type RunSummary } from "../api";
 import { PrefTable } from "../components/PrefTable";
 import { RunDetailDrawer } from "../components/RunDetailDrawer";
@@ -21,6 +22,9 @@ const DEFAULT_SORT: SortState = { key: "createdAt", order: "descend" };
 
 export function TasksPage() {
     const { message } = AntApp.useApp();
+    const viewport = Grid.useBreakpoint();
+    const compact = viewport.md === false;
+    const standard = !compact && viewport.xl === false;
     const [params, setParams] = useSearchParams();
     const [filters, setFilters] = useState<Filters>({});
     const [keyword, setKeyword] = useState("");
@@ -59,10 +63,14 @@ export function TasksPage() {
         setPage(1); setSelected([]);
         setFilters((old) => ({ ...old, ...patch }));
     }
-    function open(id: string | null) {
+    function runParams(id: string | null) {
         const next = new URLSearchParams(params);
+        if (id !== params.get("run") || !id) next.delete("log");
         if (id) next.set("run", id); else next.delete("run");
-        setParams(next, { replace: !id });
+        return next;
+    }
+    function open(id: string | null) {
+        setParams(runParams(id), { replace: !id });
     }
     const refresh = () => setRevision((n) => n + 1);
     async function action(row: RunSummary, mode: "cancel" | "reclaim") {
@@ -123,7 +131,7 @@ export function TasksPage() {
     }
 
     return <div className="engine-page run-history">
-        <div className="page-header">
+        <div className="page-header tasks-page-header">
             <div>
                 <Typography.Title level={4} style={{ margin: 0 }}>任务</Typography.Title>
                 <Typography.Text type="secondary">从排队到完成，每次执行一行。点「详情」查看生成日志和产物。</Typography.Text>
@@ -143,18 +151,18 @@ export function TasksPage() {
         <div className="toolbar-card run-filters">
             <div className="run-status-filters"><Segmented aria-label="按任务状态筛选" value={filters.status ?? ""} options={RUN_STATUS_OPTIONS}
                 onChange={(value) => applyFilter({ status: value || undefined })} /></div>
-            <Space wrap size={8}>
-                <Select allowClear showSearch aria-label="筛选工作流或模型" style={{ width: 180 }} placeholder="工作流 / 模型" value={filters.model}
+            <div className="tasks-page-filter-fields">
+                <Input.Search aria-label="搜索任务" allowClear value={keyword} className="tasks-page-search" placeholder="任务 ID / 提示词 / 错误" onChange={(e) => setKeyword(e.target.value)}
+                    onSearch={(q) => applyFilter({ q: q.trim() || undefined })} />
+                <Select allowClear showSearch aria-label="筛选工作流或模型" className="tasks-page-model" placeholder="工作流 / 模型" value={filters.model}
                     onChange={(model) => applyFilter({ model })} options={groups.map(({ workflow }) => ({ value: workflow, label: workflow }))} />
-                <Select allowClear aria-label="筛选平台" style={{ width: 115 }} placeholder="平台" value={filters.platform}
+                <Select allowClear aria-label="筛选平台" className="tasks-page-platform" placeholder="平台" value={filters.platform}
                     onChange={(platform) => applyFilter({ platform })} options={summary.data?.platforms.map((value) => ({ value, label: value }))} />
-                <DatePicker.RangePicker allowClear showTime style={{ width: 260 }}
+                <DatePicker.RangePicker allowClear showTime className="tasks-page-date"
                     value={filters.from && filters.to ? [dayjs(filters.from), dayjs(filters.to)] : null}
                     onChange={(range) => applyFilter({ from: range?.[0]?.toISOString(), to: range?.[1]?.toISOString() })} />
-                <Input.Search allowClear value={keyword} style={{ width: 220 }} placeholder="任务 ID / 提示词 / 错误" onChange={(e) => setKeyword(e.target.value)}
-                    onSearch={(q) => applyFilter({ q: q.trim() || undefined })} />
                 {Object.values(filters).some(Boolean) && <Button size="small" type="link" onClick={() => { setFilters({}); setKeyword(""); setPage(1); setSelected([]); }}>清除筛选</Button>}
-            </Space>
+            </div>
         </div>
         {list.error && <Alert type="error" showIcon message="读取任务失败" description={list.error} action={<Button size="small" onClick={refresh}>重试</Button>} />}
         {selectedRows.length > 0 && <Space>
@@ -166,43 +174,46 @@ export function TasksPage() {
                 </Popconfirm>
             </Tooltip>
         </Space>}
-        <PrefTable<RunSummary> tableKey="run-history-v1" size="small" rowKey="id" loading={list.loading} dataSource={rows}
+        <PrefTable<RunSummary> tableKey={compact ? "run-history-compact" : standard ? "run-history-standard" : "run-history-v1"} size="small" rowKey="id" loading={list.loading} dataSource={rows}
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={list.error ? "暂时无法显示任务" : "没有匹配的任务记录"} /> }}
             rowSelection={{ selectedRowKeys: selectedRows.map((row) => row.id), onChange: (keys) => setSelected(keys.map(String)) }}
             pagination={{ current: page, pageSize: size, total, showSizeChanger: true, pageSizeOptions: [20, 50, 100], showTotal: (n) => `共 ${n} 次执行`,
                 onChange: (n, perPage) => { setPage(perPage === size ? n : 1); setSize(perPage); setSelected([]); } }}
             onChange={(_p, _f, sorter, extra) => { if (extra.action === "sort") { setSort(sortStateFrom(sorter, DEFAULT_SORT)); setPage(1); setSelected([]); } }}
-            columns={[
-                { title: "任务 / 工作流", width: 224, ...sortableColumn("model", sort), render: (_, row) => {
+            columns={([
+                { title: "任务 / 工作流", width: compact ? 145 : 224, ...sortableColumn("model", sort), render: (_, row) => {
                     const name = runName(row); const id = row.taskId || row.runtimeTaskId || row.logId || row.id;
-                    return <div className="run-name"><a href={`?run=${encodeURIComponent(row.id)}`} title={name} onClick={(event) => {
+                    return <div className="run-name"><a href={`?${runParams(row.id).toString()}`} title={name} onClick={(event) => {
                         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                         event.preventDefault(); open(row.id);
-                    }}>{shortName(name)}</a><Typography.Text type="secondary" copyable={{ text: id }} title={id}>{id.slice(0, 12)}</Typography.Text></div>;
+                    }}>{shortName(name)}</a><Typography.Text type="secondary" copyable={{ text: id }} title={id}>{id.slice(0, 12)}</Typography.Text>
+                        <Typography.Text className="tasks-page-compact-time" type="secondary">{formatLocalTime(row.createdAt)}</Typography.Text></div>;
                 } },
-                { title: "状态 / 进度", width: 116, ...sortableColumn("status", sort), render: (_, row) => <div>
+                { title: "状态 / 进度", width: compact ? 90 : 116, ...sortableColumn("status", sort), render: (_, row) => <div>
                     <Tooltip title={row.error || undefined}><Tag color={runStatusColor(row.status)}>{runStatusLabel(row.status)}</Tag></Tooltip>
                     {(row.status === "running" || row.status === "queued") && row.progress != null &&
                         <Progress size="small" percent={Math.round(row.progress * 100)} />}
                 </div> },
                 { title: "提交时间", width: 165, ...sortableColumn("createdAt", sort), render: (_, row) => formatLocalTime(row.createdAt) },
                 { title: "平台", width: 98, dataIndex: "platform", ...sortableColumn("platform", sort), render: (value: string | null) => value || "—" },
-                { title: "提示词 / 错误", width: 202, ellipsis: true, render: (_, row) =>
+                { key: "text", title: "提示词 / 错误", width: 202, ellipsis: true, render: (_, row) =>
                     <Typography.Text ellipsis={{ tooltip: row.error || row.prompt }} type={row.error ? "danger" : undefined}>{row.error || row.prompt || "—"}</Typography.Text> },
-                { title: "产物", width: 146, render: (_, row) => <Space size={4} wrap>
+                { key: "outputs", title: "产物", width: 146, render: (_, row) => <Space size={4} wrap>
                     {row.previewOutputs.map((output, index) => <OutputPreview key={output.url} output={output} index={index} />)}
                     {row.outputCount > row.previewOutputs.length && <Button type="link" size="small" onClick={() => open(row.id)}>+{row.outputCount - row.previewOutputs.length}</Button>}
                     {!row.outputCount && "—"}
                 </Space> },
                 { title: "耗时", width: 86, ...sortableColumn("durationMs", sort), render: (_, row) => formatDuration(row.durationMs) },
-                { title: "操作", width: 146, render: (_, row) => <Space size={2} wrap>
+                { key: "actions", title: "操作", width: compact ? 94 : 146, render: (_, row) => <Space size={2} wrap>
                     <Button size="small" type="link" onClick={() => open(row.id)}>详情</Button>
                     {row.canCancel && row.taskId && <Popconfirm title="取消这次执行？" description={shortName(runName(row))} onConfirm={() => action(row, "cancel")} okText="取消执行" cancelText="保留">
                         <Button size="small" disabled={Boolean(pendingAction)} loading={pendingAction === row.id}>取消</Button></Popconfirm>}
                     {row.canReclaim && row.taskId && <Tooltip title="在 ComfyUI 中找回原执行，不重新提交">
                         <Button size="small" disabled={Boolean(pendingAction)} loading={pendingAction === row.id} onClick={() => void action(row, "reclaim")}>接回原任务</Button></Tooltip>}
                 </Space> },
-            ]} />
+            ] satisfies NonNullable<import("antd").TableProps<RunSummary>["columns"]>).filter(({ key }) => compact
+                ? key === "model" || key === "status" || key === "actions"
+                : !standard || (key !== "text" && key !== "durationMs" && key !== "platform"))} />
         <Modal open={summaryOpen} onCancel={() => setSummaryOpen(false)} footer={null} title="工作流汇总" width={740}>
             {summary.error && <Alert type="error" showIcon message={summary.error} action={<Button size="small" onClick={refresh}>重试</Button>} />}
             <PrefTable<LogSummary> tableKey="run-workflow-summary" size="small" rowKey="workflow" dataSource={groups} loading={summary.loading}

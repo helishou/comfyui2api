@@ -1,0 +1,35 @@
+.run-detail { display: grid; gap: 16px; min-width: 0; overflow-wrap: anywhere }
+.run-detail-head { border-bottom: 1px solid var(--border); padding-bottom: 14px; }
+.run-detail-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.run-detail-title h4.ant-typography { flex: 1; min-width: 9ch; margin: 0; font-size: 19px; line-height: 1.4 }
+.run-detail-title .ant-tag { margin: 0 }
+.run-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 14px; margin: 12px 0 0; font-size: 13px }
+.run-facts dt, .run-log-picker, .run-timeline time { color: var(--muted) }
+.run-facts dd, .run-live-preview { margin: 0 }
+.run-loading { display: grid; place-items: center; min-height: 130px }
+.run-detail .run-error-text { margin: 0; white-space: pre-wrap; max-height: 190px; overflow: auto; overflow-wrap: anywhere }
+.run-advice { margin-top: 6px; font-size: 13px }
+.run-live-preview img { max-width: 100%; max-height: 260px; margin-top: 6px; border-radius: 6px }
+.run-detail-tabs, .run-detail .ant-tabs-tabpane { min-width: 0 }
+.run-detail .ant-tabs-nav { margin-bottom: 12px }
+.run-detail .ant-tabs-tab+.ant-tabs-tab { margin-left: clamp(8px, 3vw, 24px) }
+.run-log-picker { display: grid; gap: 5px; margin: 0 0 12px; font-size: 12px }
+.run-log-picker .ant-select { width: 100%; min-width: 0 }
+.run-disclosure { min-width: 0; }
+.run-disclosure summary { cursor: pointer; color: var(--text-secondary); padding-block: 4px; width: fit-content; }
+.run-disclosure summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.run-disclosure .run-raw { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow: auto; }
+.run-output-list { list-style: none; padding: 0; margin: 0; align-items: start; }
+.run-output-list li { display: grid; gap: 4px; max-width: 100%; min-width: 0; }
+.run-output-list li span { font-size: 12px; color: var(--text-secondary); }
+.run-timeline ol { padding: 0; list-style: none; }
+.run-timeline li { display: grid; grid-template-columns: minmax(0, 145px) minmax(0,1fr); padding: 0 0 14px 16px; position: relative; border-left: 1px solid var(--border); margin-left: 5px; }
+.run-timeline li::before { content: ""; position: absolute; left: -4px; top: 7px; width: 7px; height: 7px; background: var(--accent); border-radius: 50%; }
+.run-timeline time { font-size: 12px; font-variant-numeric: tabular-nums; }
+@media (max-width: 520px) {
+    .run-timeline li { grid-template-columns: minmax(0, 1fr); gap: 3px }
+    .run-detail .ant-tabs-tab { font-size: 13px }
+}
+
+.run-manual-link { display: grid; gap: 4px; margin-top: 8px; color: var(--text-secondary); font-size: 12px }
+.run-manual-link input { min-width: 0; padding: 4px 6px; }

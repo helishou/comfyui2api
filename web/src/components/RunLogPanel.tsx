@@ -1,5 +1,6 @@
-import { App as AntApp, Button, Space, Tag, Typography } from "antd";
-import { CopyOutlined } from "@ant-design/icons";
+import { Alert, Space, Tag, Typography } from "antd";
+import { DiagnosticDisclosure } from "./RunDiagnostics";
+import { diagnosticText } from "../lib/run-diagnostics";
 import type { GenerationLog, RunOutput } from "../api";
 import { formatLocalTime } from "../lib/local-time";
 import { PromptBlock } from "../lib/prompt-display";
@@ -14,26 +15,7 @@ const STANDARD_LABEL: Record<string, string> = {
     style: "风格", language: "语言", voice: "音色",
 };
 
-/** 参数区只留运行字段：解析报告与耗时已有独立区块，长提示词截断避免整屏重复。 */
-function compactParams(params?: Record<string, unknown>) {
-    if (!params) return {};
-    const out = { ...params } as Record<string, unknown>;
-    delete out.llm;
-    delete out.timing;
-    const fields = out.fields;
-    if (fields && typeof fields === "object") {
-        out.fields = Object.fromEntries(
-            Object.entries(fields as Record<string, unknown>).map(([key, value]) => [
-                key,
-                typeof value === "string" && value.length > 120 ? `${value.slice(0, 80)}…（见提示词区块）` : value,
-            ]),
-        );
-    }
-    return out;
-}
-
-export function RunLogPanel({ opened, linkedOutputs }: { opened: GenerationLog; linkedOutputs?: RunOutput[] }) {
-    const { message } = AntApp.useApp();
+export function RunLogPanel({ opened, taskError, linkedOutputs }: { opened: GenerationLog; taskError: string | null; linkedOutputs?: RunOutput[] }) {
     const outputs = linkedOutputs ? outputsForLog(opened.outputs, linkedOutputs) : [];
     const references = Array.isArray(opened.references) ? opened.references.filter((ref) => ref && typeof ref === "object") : [];
     // 前置解析报告与耗时拆分由执行器写进日志 params（老日志没有这两块，自动隐藏）
@@ -52,37 +34,62 @@ export function RunLogPanel({ opened, linkedOutputs }: { opened: GenerationLog; 
         model?: string;
     } | null;
 
-    const copyError = async (text: string) => {
-        try {
-            await navigator.clipboard.writeText(text);
-            message.success("错误信息已复制");
-        } catch {
-            message.error("复制失败，请手动选择文本");
-        }
-    };
-
     return (
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
             <Space wrap size={6}>
-                <Tag color={runStatusColor(opened.status)}>{runStatusLabel(opened.status)}</Tag>
-                <Tag bordered={false}>{opened.platform}</Tag>
-                {opened.model ? <Tag>{opened.model}</Tag> : null}
-                {opened.workflow && opened.workflow !== opened.model ? <Tag>{opened.workflow}</Tag> : null}
+                <Typography.Text type="secondary">日志快照</Typography.Text><Tag color={runStatusColor(opened.status)}>{runStatusLabel(opened.status)}</Tag>
                 <Typography.Text type="secondary">{formatLocalTime(opened.createdAt)}</Typography.Text>
-                <Typography.Text type="secondary">耗时 {formatDuration(opened.durationMs)}</Typography.Text>
+                {opened.durationMs != null && <Typography.Text type="secondary">耗时 {formatDuration(opened.durationMs)}</Typography.Text>}
             </Space>
+            <Space wrap size={6}>
+                <Typography.Text type="secondary">日志 ID</Typography.Text><Typography.Text copyable>{opened.id}</Typography.Text>
+                {opened.platform && <Tag bordered={false}>{opened.platform}</Tag>}
+                {opened.model && <Tag>{opened.model}</Tag>}
+                {opened.workflow && opened.workflow !== opened.model && <Tag>{opened.workflow}</Tag>}
+            </Space>
+            {opened.error && opened.error !== taskError && <Alert type="error" showIcon message="这条日志记录的错误"
+                description={<Typography.Paragraph copyable className="run-error-text">{diagnosticText(opened.error)}</Typography.Paragraph>} />}
+            <div>
+                <Typography.Text type="secondary">关键参数</Typography.Text>
+                {(() => {
+                    const standard = opened.standard ?? {};
+                    const entries = Object.entries(standard)
+                        .filter(([, value]) => value !== undefined && value !== "")
+                        // 尺寸/时长/帧数等视觉参数排前，其余按协议顺序
+                        .sort(([a], [b]) => {
+                            const rank = (k: string) => ["size", "seconds", "fps", "frames", "steps", "seed"].indexOf(k);
+                            return (rank(a) < 0 ? 99 : rank(a)) - (rank(b) < 0 ? 99 : rank(b));
+                        });
+                    if (!entries.length) return (
+                        <Typography.Paragraph type="secondary" style={{ marginTop: 4, marginBottom: 0 }}>
+                            本条日志没有记录标准参数。
+                        </Typography.Paragraph>
+                    );
+                    return (
+                        <Space wrap size={6} style={{ marginTop: 4 }}>
+                            {entries.map(([key, value]) => (
+                                <Tag key={key} bordered={false} color={key === "size" || key === "seconds" ? "blue" : undefined}>
+                                    {STANDARD_LABEL[key] ?? key}：{diagnosticText(String(value))}
+                                </Tag>
+                            ))}
+                        </Space>
+                    );
+                })()}
+                {opened.params && Object.keys(opened.params).length > 0 &&
+                    <DiagnosticDisclosure title="查看完整生成参数" value={opened.params} />}
 
+            </div>
             {outputs.length > 0 ? (
-                <div className="drawer-outputs">
+                <div><Typography.Text type="secondary">本条日志的产物（{outputs.length}）</Typography.Text><div className="drawer-outputs">
                     {outputs.map((output, index) => (
                         <OutputPreview key={index} output={output} index={index} className="drawer-output" />
                     ))}
-                </div>
+                </div></div>
             ) : null}
 
             {references.length ? (
                 <div>
-                    <Typography.Text type="secondary">输入参考图（本地原件，文件已清理则标「丢失」）</Typography.Text>
+                    <Typography.Text type="secondary">输入参考素材（{references.length}）</Typography.Text>
                     <div className="drawer-outputs" style={{ marginTop: 4 }}>
                         {references.map((refItem, index) => (
                             <InputRefPreview key={index} refItem={refItem} index={index} />
@@ -100,7 +107,7 @@ export function RunLogPanel({ opened, linkedOutputs }: { opened: GenerationLog; 
                                 {omniRoute.match === "default" ? "场景默认" : omniRoute.match === "soft" ? "弱命中" : "字面命中"}
                             </Tag>
                         ) : null}
-                        {omniRoute.matchedTriggers?.length ? <Tag bordered={false}>命中：{omniRoute.matchedTriggers.join("、")}</Tag> : null}
+                        {Array.isArray(omniRoute.matchedTriggers) && omniRoute.matchedTriggers.length ? <Tag bordered={false}>命中：{omniRoute.matchedTriggers.filter(v => typeof v === "string").join("、")}</Tag> : null}
                         {typeof omniRoute.candidates === "number" ? <Tag bordered={false}>参与候选 {omniRoute.candidates}</Tag> : null}
                         {omniRoute.untrigged ? <Tag color="orange">{omniRoute.untrigged} 个候选没有触发词</Tag> : null}
                         {omniRoute.excludedByImages ? <Tag bordered={false}>{omniRoute.excludedByImages} 个因图片数不足排除</Tag> : null}
@@ -157,62 +164,13 @@ export function RunLogPanel({ opened, linkedOutputs }: { opened: GenerationLog; 
                     ) : null}
                     <div style={{ marginTop: 6 }}>
                         <Typography.Text type="secondary">解析写入的参数</Typography.Text>
-                        <pre className="engine-json">{JSON.stringify(llmReport.parsedParams ?? llmReport.params ?? {}, null, 2)}</pre>
+                        <DiagnosticDisclosure title="查看写入字段" value={llmReport.parsedParams ?? llmReport.params ?? {}} />
                     </div>
-                    {llmReport.error ? <pre className="engine-json engine-json-error">{String(llmReport.error)}</pre> : null}
+                    {llmReport.error ? <pre className="engine-json engine-json-error">{diagnosticText(String(llmReport.error))}</pre> : null}
                 </div>
             ) : null}
 
-            {opened.error ? (
-                <div>
-                    <Space size={6}>
-                        <Typography.Text type="danger">错误</Typography.Text>
-                        <Button size="small" type="link" icon={<CopyOutlined />} onClick={() => copyError(opened.error!)}>
-                            复制
-                        </Button>
-                    </Space>
-                    <pre className="engine-json engine-json-error">{opened.error}</pre>
-                </div>
-            ) : null}
 
-            <div>
-                <Typography.Text type="secondary">关键参数</Typography.Text>
-                {(() => {
-                    const standard = opened.standard ?? {};
-                    const entries = Object.entries(standard)
-                        .filter(([, value]) => value !== undefined && value !== "")
-                        // 尺寸/时长/帧数等视觉参数排前，其余按协议顺序
-                        .sort(([a], [b]) => {
-                            const rank = (k: string) => ["size", "seconds", "fps", "frames", "steps", "seed"].indexOf(k);
-                            return (rank(a) < 0 ? 99 : rank(a)) - (rank(b) < 0 ? 99 : rank(b));
-                        });
-                    if (!entries.length) return (
-                        <Typography.Paragraph type="secondary" style={{ marginTop: 4, marginBottom: 0 }}>
-                            该工作流未暴露标准参数（尺寸/时长等写入了生成字段，见下方原始参数）
-                        </Typography.Paragraph>
-                    );
-                    return (
-                        <Space wrap size={6} style={{ marginTop: 4 }}>
-                            {entries.map(([key, value]) => (
-                                <Tag key={key} bordered={false} color={key === "size" || key === "seconds" ? "blue" : undefined}>
-                                    {STANDARD_LABEL[key] ?? key}：{value}
-                                </Tag>
-                            ))}
-                        </Space>
-                    );
-                })()}
-                <details style={{ marginTop: 6 }}>
-                    <summary style={{ cursor: "pointer" }}>原始参数（含生成字段）</summary>
-                    <pre className="engine-json" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 220, overflow: "auto" }}>
-                        {JSON.stringify(compactParams(opened.params), null, 2)}
-                    </pre>
-                    {(llmReport || timing) ? (
-                        <pre className="engine-json" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 260, overflow: "auto" }}>
-                            {JSON.stringify(opened.params ?? {}, null, 2)}
-                        </pre>
-                    ) : null}
-                </details>
-            </div>
         </Space>
     );
 }
