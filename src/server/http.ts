@@ -13,6 +13,7 @@ import { effectiveStatsMaxScan } from "./log-stats.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
 import { TELA_H3_MODEL, telaH3Input } from "../runtime/tela-h3.js";
+import { isTelaPresetId, listTelaPresets, withTelaPresetDefaults, type TelaPreset } from "../workflows/tela-preset.js";
 import { absoluteMediaUrl, fieldValuesFor, fieldValuesForDetailed, standardAliasMap, type ParamReport, type UploadedMedia } from "./openai-mapping.js";
 import { roleCoverage } from "../workflows/standard-fields.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
@@ -120,6 +121,25 @@ const publicTelaModel = {
     media_inputs: ["images", "videos", "audios"], routing: {}, workflows: [],
     tags: ["video"], field_count: 0, duration: null,
 };
+
+const telaCatalogItem = (preset: TelaPreset) => ({
+    ...publicTelaModel, id: preset.id, title: preset.title, created: Math.floor(Date.parse(preset.createdAt) / 1000),
+});
+const telaRoles = [
+    ["prompt", "提示词"], ["negative_prompt", "负面提示词"], ["size", "尺寸"],
+    ["seconds", "时长"], ["frames", "帧数"], ["steps", "步数"], ["seed", "种子"], ["audio", "音频模式"],
+] as const;
+function telaModelDetail(preset?: TelaPreset) {
+    return {
+        ...(preset ? telaCatalogItem(preset) : publicTelaModel), workflow_revision: null,
+        media_inputs: { images: ["images"], videos: ["videos"], audios: ["audios"] },
+        standard_params: {
+            supported: telaRoles.map(([role]) => role), missing: [],
+            roles: telaRoles.map(([role, label]) => ({ role, label, openai_param: role, bound: true })),
+        },
+        ...(preset ? { source_workflow: preset.sourceWorkflow, defaults: preset.defaults } : {}),
+    };
+}
 
 type NamedUpload = UploadedMedia & { sourceField?: string };
 
@@ -796,9 +816,12 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 const capability = String(item.capability ?? "");
                 return capability ? { ...item, model_type: capability } : item;
             };
-            const data: unknown[] = models.filter(model => !engine.tela || (publicModel(model) as { id?: string }).id !== TELA_H3_MODEL)
-                .map((model) => withModelType(publicModel(model) as Record<string, unknown>));
-            if (engine.tela) data.push(publicTelaModel);
+            const presets = listTelaPresets(engine.settings);
+            const reserved = new Set(presets.map(preset => preset.id));
+            if (engine.tela) reserved.add(TELA_H3_MODEL);
+            const data: unknown[] = models.map(model => publicModel(model) as Record<string, unknown>)
+                .filter(model => !reserved.has(String(model.id))).map(withModelType);
+            if (engine.tela) data.push(publicTelaModel, ...presets.map(telaCatalogItem));
             // 文字模型默认不对外暴露（text.exposeModels 开关）：引擎对外的目录只有生图/视频/音频工作流。
             // 打开后只放一个固定别名的文本模型 default-text，实际指向 llm.settings.defaultModel：
             // 换模型只改引擎默认模型，画布和外部客户端的 model id 都不用动。
@@ -833,8 +856,10 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         const modelMatch = /^\/v1\/models\/(.+)$/.exec(path);
         if (modelMatch && method === "GET") {
             const id = decodeURIComponent(modelMatch[1]);
-            if (id === TELA_H3_MODEL && engine.tela) {
-                return send(res, 200, { ...publicTelaModel, workflow_revision: null });
+            const preset = isTelaPresetId(id) ? listTelaPresets(engine.settings).find(row => row.id === id) : undefined;
+            if (preset || id === TELA_H3_MODEL && engine.tela) {
+                if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
+                return send(res, 200, telaModelDetail(preset));
             }
             if (url.searchParams.get("video_workflow_plan") === "1") {
                 res.setHeader("cache-control", "no-store");
@@ -1019,22 +1044,25 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         if ((path === "/v1/videos" || path === "/v1/videos/pinned") && method === "POST") {
             const { json, uploads } = await parseRequest(req);
             const pinned = path === "/v1/videos/pinned";
-            if (json.model === TELA_H3_MODEL && engine.tela) {
+            const model = typeof json.model === "string" ? json.model : "";
+            const preset = isTelaPresetId(model) ? listTelaPresets(engine.settings).find(row => row.id === model) : undefined;
+            if (preset || model === TELA_H3_MODEL && engine.tela) {
+                if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
                 if (pinned) throw new HttpError(409, "Tela H3 不使用 ComfyUI 工作流版本", { code: "workflow_revision_unavailable" });
                 let input: ReturnType<typeof telaH3Input>;
-                try { input = telaH3Input(json, uploads); }
+                try { input = telaH3Input(withTelaPresetDefaults(json, preset?.defaults), uploads); }
                 catch (error) { throw new HttpError(400, error instanceof Error ? error.message : String(error)); }
                 const { refs, videos, audios } = input;
                 if (json.dry_run === true || json.dry_run === "true") {
-                    return send(res, 200, { object: "params_preview", model: TELA_H3_MODEL, workflow: null, values: {
+                    return send(res, 200, { object: "params_preview", model, workflow: null, values: {
                         size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, audio: input.audio,
                         references: Array.isArray(refs) ? refs.length : 0, videos: Array.isArray(videos) ? videos.length : 0,
                         audios: Array.isArray(audios) ? audios.length : 0, first_frame: !!input["first-frame"], last_frame: !!input["last-frame"],
                     } });
                 }
                 if (isMocked(engine)) throw new HttpError(409, "调试模式不提交真实 Tela 任务", { code: "mock_mode_enabled" });
-                const task = engine.tela.run(input);
-                return send(res, 200, { id: task.id, object: "video", status: "queued", model: TELA_H3_MODEL,
+                const task = engine.tela.run(input, model);
+                return send(res, 200, { id: task.id, object: "video", status: "queued", model,
                     seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });
             }
             if (pinned && (typeof json.expected_workflow_revision !== "string" || !/^v1:[a-f0-9]{64}$/.test(json.expected_workflow_revision))) {

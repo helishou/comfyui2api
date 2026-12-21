@@ -87,10 +87,10 @@ export class TelaH3 {
         this.base = url.href.replace(/\/+$/, "").replace(/\/v1$/, "") + "/v1/videos";
     }
 
-    run(input: Record<string, unknown>) {
+    run(input: Record<string, unknown>, model = TELA_H3_MODEL) {
         const { size, seconds } = input;
         const task = this.tasks.create(TELA_TASK_KIND, {}, { size, seconds: seconds === undefined ? undefined : String(seconds) });
-        this.update(task.id, { model: TELA_H3_MODEL, executor: "tela" });
+        this.update(task.id, { model, executor: "tela" });
         this.start(task.id, input);
         return task;
     }

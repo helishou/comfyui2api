@@ -92,6 +92,7 @@ export type ExposedModelDetail = {
     media_inputs?: { images: string[]; videos: string[]; audios: string[] };
     image_input?: { counts?: unknown[]; field_ids?: string[] };
     run_target?: string;
+    defaults?: Record<string, string | number>;
 };
 
 export type TextChannel = {
@@ -228,8 +229,12 @@ export type WorkflowDetail = {
     workflow: Record<string, unknown>;
     config: WorkflowConfig;
     imageInputCounts?: number[];
+    telaConvertible?: boolean;
     source?: WorkflowSourceLink;
 };
+export type TelaPresetDefaults = Partial<Record<"size" | "seconds" | "frames" | "seed" | "steps" | "audio", string | number>>;
+export type TelaPreset = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults; createdAt: string; updatedAt: string };
+export type TelaConversion = { preset: Omit<TelaPreset, "createdAt" | "updatedAt">; current?: TelaPreset; enabled: boolean; warnings: string[]; revision: string };
 export type FlatNode = { id: string; classType: string; title?: string; outputLike: boolean; inputs: Array<{ name: string; type: "text" | "number" | "boolean" | "link"; value?: string | number | boolean }> };
 /** 节点图上可直接改的标量 widget 输入（与后端 listGraphNodeValues 同形）。 */
 export type GraphNodeValueInput = { name: string; kind: "text" | "number" | "boolean" | "combo"; value: string | number | boolean; options?: string[] };
@@ -400,6 +405,13 @@ export const api = {
         call<{ ok: boolean; service?: string; comfyui: string; data_dir: string; media_dir?: string; started_at?: string; dist_mtime?: string | null; stale?: boolean; stats_max_scan_logs?: number }>("/health"),
     workflows: () => call<{ data: WorkflowSummary[] }>("/api/workflows"),
     workflow: (name: string) => call<WorkflowDetail>(`/api/workflows/${encodeURIComponent(name)}`),
+    telaWorkflows: () => call<{ data: TelaPreset[]; enabled: boolean }>("/api/tela-workflows"),
+    telaConversion: (name: string) => call<TelaConversion>(`/api/workflows/${encodeURIComponent(name)}/tela-conversion`),
+    saveTelaConversion: (name: string, revision: string) =>
+        call<{ preset: TelaPreset; enabled: boolean }>(`/api/workflows/${encodeURIComponent(name)}/tela-conversion`, {
+            method: "POST", body: JSON.stringify({ revision }),
+        }),
+    removeTelaWorkflow: (id: string) => call<{ ok: boolean }>(`/api/tela-workflows/${encodeURIComponent(id)}`, { method: "DELETE" }),
     /** 节点图布局（旁挂 .layout.json，不写 workflow 本体）。 */
     graphLayout: (name: string) => call<{ layout: Record<string, { x: number; y: number; w: number; h: number }> }>(`/api/workflows/${encodeURIComponent(name)}/layout`),
     saveGraphLayout: (name: string, layout: Record<string, { x: number; y: number; w: number; h: number }>) =>

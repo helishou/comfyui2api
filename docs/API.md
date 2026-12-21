@@ -292,3 +292,14 @@ POST /v1/images/generations
 - 参考：`images`、`videos`、`audios` 可传有序 data URI 数组，或用 multipart 上传；`first_frame`、`last_frame` 为单独的首尾帧，不占普通参考图的序号。素材合计不超过 32 MiB。不接受 URL 或上游文件路径。
 - 用 `dry_run=true` 本地检查请求，不联网也不入队。直接调用 Tela 不使用 ComfyUI 工作流，不支持 `/v1/videos/pinned`。
 - 从 `GET /v1/videos/{id}` 查询进度或错误，从 `GET /v1/videos/{id}/content` 下载本地归档的 MP4。重启时根据原 Tela 回执继续查询，不自动重发生成请求。Tela 仅支持删除排队任务；无法确认取消时，任务保留原状态。
+
+
+#### 从 H3 工作流保存 Tela 预设
+
+在控制台的已保存 H3 视频工作流详情点「转为 Tela 工作流」，预览可用参数后保存。原工作流和其执行设置不变。Tela 工作流单独列在工作流库，可以从那里进入试用页或删除该预设。每个源工作流有一个独立且稳定的模型 ID；源流修改后不会自动重写预设，同源再次转换会更新该 ID 的默认值。
+
+- 预览：`GET /api/workflows/{encoded_name}/tela-conversion`。
+- 保存：`POST /api/workflows/{encoded_name}/tela-conversion`，请求体 `{"revision":"<预览返回的 revision>"}`。预览过期时返回 409，请重新预览。保存不调用 Tela，也不会生成视频。
+- 管理：`GET /api/tela-workflows`；`DELETE /api/tela-workflows/{preset_id}` 只删除预设。未配置 Tela 时仍可保存和管理。
+- 配置 Tela 后，预设以 `driver: "tela"` 出现在 `GET /v1/models`；模型详情包含 `source_workflow` 和 `defaults`。执行用普通 `POST /v1/videos`，`model` 填预设 ID，和直接调用 `tela-h3` 使用同一套接口。`prompt` 按次提供，`dry_run: true` 可验证生效参数而不调用上游。
+- 仅迁移 Tela 可验证的尺寸、时长或帧数、种子、步数和安全的音频模式。运行时显式的 `size` 或 `width`＋`height`，以及 `seconds` 或 `frames`，会覆盖预设相应默认值。Tela 固定 24 fps；提示词、参考素材、LoRA、权重路径和 ComfyUI 专用节点设置不会复制。此功能不将 ComfyUI 节点图转换成可逐节点运行的图。

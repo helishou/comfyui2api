@@ -1,5 +1,6 @@
 import { readFieldOptions } from "../../../src/workflows/field-options";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
     Alert, App as AntApp, Button, Card, Collapse, Divider, Empty, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography,
 } from "antd";
@@ -53,6 +54,7 @@ const MEDIA_PARAM_LABEL: Record<string, { label: string; type: "number" | "text"
     language: { label: "语言 language", type: "text" },
     quality: { label: "quality", type: "text" },
     style: { label: "style", type: "text" },
+    audio: { label: "音频模式", type: "text" },
 };
 
 const SIZE_OPTIONS = ["", "1024x1024", "1536x1024", "1024x1536", "1792x1024", "1024x1792", "1280x720", "720x1280", "1920x1080", "1080x1920"];
@@ -79,6 +81,8 @@ const kindOfFile = (file: File): RefKind =>
  */
 export function PlaygroundPage() {
     const { message } = AntApp.useApp();
+    const [searchParams] = useSearchParams();
+    const linkedModelId = searchParams.get("model");
     const [models, setModels] = useState<ExposedModel[]>([]);
     const [loading, setLoading] = useState(false);
     const [cap, setCap] = useState<Cap>("text");
@@ -122,18 +126,21 @@ export function PlaygroundPage() {
         api.exposedModels()
             .then((value) => {
                 setModels(value.data);
+                const linked = value.data.find(item => item.id === linkedModelId && item.capability === "video");
+                if (linked) setCap("video");
                 setSelected((prev) => {
                     const next = { ...prev };
                     for (const key of ["text", "image", "video", "audio"] as Cap[]) {
                         const first = value.data.find((item) => (item.capability ?? "workflow") === key);
                         if (!next[key] || !value.data.some((item) => item.id === next[key])) next[key] = first?.id;
                     }
+                    if (linked) next.video = linked.id;
                     return next;
                 });
             })
             .catch((error: Error) => message.error(error.message))
             .finally(() => setLoading(false));
-    }, [message]);
+    }, [message, linkedModelId]);
 
     useEffect(() => { refresh(); }, [refresh]);
 
@@ -156,6 +163,7 @@ export function PlaygroundPage() {
 
     const caps = (["text", "image", "video", "audio"] as Cap[]).filter((key) => byCap[key].length > 0);
     const activeModel = selected[cap];
+    const tela = models.some(model => model.id === activeModel && model.driver === "tela");
 
     useEffect(() => {
         if (caps.length && !caps.includes(cap)) setCap(caps[0] as Cap);
@@ -178,11 +186,11 @@ export function PlaygroundPage() {
 
     // 风格配方按当前底模 id 拉取（跟 /v1/models 里的 id 同口径）
     const loadRecipes = useCallback(() => {
-        if (!activeModel || cap === "text") { setRecipes([]); return; }
+        if (!activeModel || cap === "text" || tela) { setRecipes([]); return; }
         api.styleRecipes(activeModel)
             .then((value) => setRecipes(value.data))
             .catch((error: Error) => message.error(`读风格配方失败：${error.message}`));
-    }, [activeModel, cap, message]);
+    }, [activeModel, cap, message, tela]);
     useEffect(() => { loadRecipes(); setSelectedRecipe(undefined); }, [loadRecipes]);
 
     // 应用 = 把配方的 loraSlots 回填到动态 LoRA 区；生成请求仍走既有 loras 通道
@@ -251,12 +259,12 @@ export function PlaygroundPage() {
         const usable = roles.filter((role) => {
             if (!role.openai_param || role.role === "prompt") return false;
             const param = String(role.openai_param);
-            if (MEDIA_PARAMS.has(param)) return false;
+            if (MEDIA_PARAMS.has(param) && !(tela && param === "audio")) return false;
             if (cap === "image" && IMAGE_IRRELEVANT_PARAMS.has(param)) return false;
             return showAllFields || Boolean(role.bound);
         });
         return Array.from(new Set(usable.map((role) => String(role.openai_param))));
-    }, [detail, roles, cap, showAllFields]);
+    }, [detail, roles, cap, showAllFields, tela]);
 
     /** 全表里跟能力相关、但没绑到字段上的参数个数 —— 用来解释「为什么少了几个」 */
     const unboundParamCount = useMemo(() => {
@@ -394,7 +402,7 @@ export function PlaygroundPage() {
         const fields = cleanFields();
         if (Object.keys(fields).length) base.params = fields;
         // 动态 LoRA（实验性）：图片/视频走独立 loras 通道，执行器现场补图
-        if (cap === "image" || cap === "video") {
+        if ((cap === "image" || cap === "video") && !tela) {
             const loras = loraRows
                 .map((row) => ({ name: row.name.trim(), strength: Number(row.strength ?? 0.8) }))
                 .filter((row) => row.name);
@@ -664,7 +672,16 @@ export function PlaygroundPage() {
         const disabled = Boolean(detail) && binding ? !binding.bound : false;
         const value = std[param];
         const setValue = (next: ParamValue) => setStd((prev) => ({ ...prev, [param]: next }));
-        const control = meta.type === "size"
+        const fallback = detail?.defaults?.[param];
+        const placeholder = fallback === undefined ? "默认" : String(fallback);
+        const control = tela && param === "size"
+            ? <Input size="small" value={value as string | undefined} onChange={(event) => setValue(event.target.value)}
+                placeholder={fallback === undefined ? "宽×高，均为 32 的倍数" : placeholder} />
+            : tela && param === "audio"
+                ? <Select size="small" style={{ width: "100%" }} value={value as string | undefined} allowClear
+                    options={[{ value: "generate", label: "生成音频" }, { value: "forced", label: "使用输入音频" }, { value: "none", label: "无音频" }]}
+                    placeholder={placeholder} onChange={setValue} />
+            : meta.type === "size"
             ? (
                 <Select
                     size="small"
@@ -676,8 +693,8 @@ export function PlaygroundPage() {
                 />
             )
             : meta.type === "number"
-                ? <InputNumber size="small" style={{ width: "100%" }} value={value as number | undefined} onChange={(next) => setValue(next ?? undefined)} placeholder="默认" />
-                : <Input size="small" value={value as string | undefined} onChange={(event) => setValue(event.target.value)} placeholder="默认" />;
+                ? <InputNumber size="small" style={{ width: "100%" }} value={value as number | undefined} onChange={(next) => setValue(next ?? undefined)} placeholder={placeholder} />
+                : <Input size="small" value={value as string | undefined} onChange={(event) => setValue(event.target.value)} placeholder={placeholder} />;
         return (
             <div key={param} className="param-field">
                 <div className="param-field__label">
@@ -948,7 +965,7 @@ export function PlaygroundPage() {
                                     </div>
                                 ) : null}
 
-                                <div>
+                                {!tela ? <div>
                                     <div className="form-section__title">
                                         动态 LoRA
                                         <small>实验性 · 每次请求现场追加到原有链尾（保留工作流自带 LoRA），强度 0–2</small>
@@ -1012,7 +1029,7 @@ export function PlaygroundPage() {
                                     <Typography.Text type="secondary" style={{ fontSize: 10, display: "block" }}>
                                         配方按底模隔离、最多 10 条 LoRA；应用只回填动态区（追加到工作流原链）。H3 LoRA 不走这条链路。
                                     </Typography.Text>
-                                </div>
+                                </div> : null}
 
                                 <div>
                                     <div className="form-section__title">

@@ -35,6 +35,7 @@ import { formatLocalTime } from "../lib/local-time";
 import { JsonBlock, PromptBlock } from "../lib/prompt-display";
 import { LlmSection } from "./workflow-sections/LlmSection";
 import { HistorySection } from "./workflow-sections/HistorySection";
+import { TelaConversionButton } from "./workflow-sections/TelaConversionButton";
 import { moveMediaId, reorderMediaFields } from "../lib/run-fields";
 import { ROLE_OPTIONS, coverageText } from "../lib/roles";
 import { groupRunFields } from "../lib/run-fields";
@@ -995,6 +996,7 @@ export function WorkflowPage() {
                             从 ComfyUI 同步
                         </Button>
                     ) : null}
+                    {detail.telaConvertible ? <TelaConversionButton key={name} name={name} dirty={dirty} /> : null}
                     <Button icon={<ExportOutlined />} onClick={openInComfy} title="把这份节点图写进 ComfyUI 并在浏览器里打开">
                         在 ComfyUI 打开
                     </Button>

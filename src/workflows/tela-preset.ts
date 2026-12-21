@@ -1,0 +1,184 @@
+import { createHash } from "node:crypto";
+import type { SettingStore, WorkflowField } from "../contracts.js";
+import { telaH3Input } from "../runtime/tela-h3.js";
+import { estimateH3Dimensions } from "../vendor/h3/runtime-params.js";
+import type { WorkflowDetail } from "./store.js";
+
+const SETTINGS_KEY = "tela.presets.v1";
+const PREFIX = "tela-h3-preset-";
+const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+export const telaPresetId = (workflow: string) => PREFIX + hash(workflow).slice(0, 24);
+export const isTelaPresetId = (id: string) => /^tela-h3-preset-[a-f0-9]{24}$/.test(id);
+
+type Param = "size" | "seconds" | "frames" | "seed" | "steps" | "audio";
+export type TelaPresetDefaults = Partial<Record<Param, string | number>>;
+type Snapshot = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults };
+export type TelaPreset = Snapshot & { createdAt: string; updatedAt: string };
+type GraphNode = { class_type?: string; inputs?: Record<string, unknown> };
+type Graph = Record<string, GraphNode>;
+const nativeTypes = new Set(["NanFengH3MultiReferenceGeneratorV15", "InfiniteCanvasH3ConfirmedGeneratorV15"]);
+const expandedTypes = new Set(["MiniMaxH3ReferenceToVideo", "MiniMaxH3ReferenceToVideo2", "MiniMaxH3ImageToVideo", "MiniMaxH3AudioConditioningT8", "JZL_MiniMaxH3ReferenceToVideo2"]);
+const videoOutput = /^(?:SaveVideo.*|PreviewVideo.*|CreateVideo|VHS_VideoCombine.*|.*VideoCombine)$/i;
+const literalTypes = /^(?:Primitive(?:Int|Float|String|StringMultiline|Boolean)|INTConstant|FloatConstant)$/i;
+const sameValues = (values: unknown[]) => {
+    const found = values.filter(value => value !== undefined && value !== null && value !== "");
+    return found.length && found.every(value => String(value) === String(found[0])) ? found[0] : undefined;
+};
+
+function ancestors(graph: Graph, roots: string[]) {
+    const seen = new Set<string>();
+    const todo = [...roots];
+    while (todo.length) {
+        const id = todo.pop()!;
+        if (seen.has(id) || !Object.hasOwn(graph, id)) continue;
+        seen.add(id);
+        for (const value of Object.values(graph[id]?.inputs ?? {})) {
+            if (Array.isArray(value) && value.length === 2 && Number.isInteger(value[1])) todo.push(String(value[0]));
+        }
+    }
+    return seen;
+}
+
+/** Detect an H3 video output by executable graph structure, not by workflow file name. */
+function videoChain(graph: Graph, declared?: string[]) {
+    const roots = (declared?.length ? declared.map(String) : Object.keys(graph))
+        .filter(id => videoOutput.test(graph[id]?.class_type ?? ""));
+    // A selected native output is also valid; save/output nodes are not required around it.
+    const direct = (declared?.length ? declared.map(String) : Object.keys(graph))
+        .filter(id => nativeTypes.has(graph[id]?.class_type ?? ""));
+    return ancestors(graph, [...roots, ...direct]);
+}
+
+export function isH3VideoWorkflow(graph: Record<string, unknown>, declared?: string[]) {
+    const api = graph as Graph;
+    return [...videoChain(api, declared)].some(id => expandedTypes.has(api[id]?.class_type ?? "") || nativeTypes.has(api[id]?.class_type ?? ""));
+}
+
+function validDefault(key: Param, value: unknown): string | number | undefined {
+    if (value === undefined || value === null || value === "") return;
+    try {
+        // One source of truth: presets go through the same validation as a video request.
+        const validated = telaH3Input({ prompt: "(validation)", [key]: value }, [])[key];
+        if (key === "audio" && validated === "forced") return; // A forced audio reference must be provided again on use.
+        if (typeof validated === "number" || typeof validated === "string") return validated;
+    } catch { /* Unsupported local settings never become a saved Tela default. */ }
+}
+
+const NEVER_COPIED = "提示词、参考图/视频/音频、首尾帧、LoRA、模型文件、采样器、二采、超分及其他 ComfyUI 节点设置不迁移；需要时在 Tela 请求中重选参考素材。";
+
+export function previewTelaPreset(detail: WorkflowDetail, workflow: Record<string, unknown>, current?: TelaPreset) {
+    const graph = workflow as Graph;
+    const active = videoChain(graph, detail.config.outputNodes);
+    const h3 = [...active].filter(id => expandedTypes.has(graph[id]?.class_type ?? "") || nativeTypes.has(graph[id]?.class_type ?? ""));
+    if (!h3.length) throw new Error("仅支持已保存的 H3 视频工作流。");
+    const literal = (value: unknown) => {
+        if (!Array.isArray(value)) return value;
+        const node = value[1] === 0 && Object.hasOwn(graph, String(value[0])) ? graph[String(value[0])] : undefined;
+        return node && literalTypes.test(node.class_type ?? "") && !Array.isArray(node.inputs?.value) ? node.inputs?.value : undefined;
+    };
+    const nodeValue = (id: string, input: string) => literal(graph[id]?.inputs?.[input]);
+    // Only scalar fields on the output path may supply defaults. No heuristics on
+    // unrelated/custom inputs and no execution of derived expressions.
+    const fields = detail.config.fields.filter(field => active.has(String(field.node))
+        && !!graph[String(field.node)]?.inputs && Object.hasOwn(graph[String(field.node)].inputs!, field.input)
+        && !field.derive && ["number", "slider", "dropdown"].includes(field.type));
+    const fieldValue = (field: WorkflowField) => field.default ?? nodeValue(String(field.node), field.input);
+    const role = (key: string) => sameValues(fields.filter(field => field.role === key).map(fieldValue));
+    const fromH3 = (...keys: string[]) => sameValues(h3.map(id => keys.map(key => nodeValue(id, key)).find(value => value !== undefined)));
+    const fromType = (classType: string, input: string) =>
+        sameValues([...active].filter(id => graph[id]?.class_type === classType).map(id => nodeValue(id, input)));
+    const nativeSize = estimateH3Dimensions({ aspectRatio: fromH3("画面比例"), megapixels: fromH3("百万像素") });
+    const width = role("width") ?? fromH3("width") ?? nativeSize?.width;
+    const height = role("height") ?? fromH3("height") ?? nativeSize?.height;
+    const chosenSize = role("size_option");
+    const size = typeof chosenSize === "string"
+        ? /^\s*(\d{2,4})\s*[x×]\s*(\d{2,4})(?!\d)/i.exec(chosenSize)?.slice(1, 3).join("x") ?? chosenSize
+        : width != null && height != null ? `${width}x${height}` : undefined;
+
+    const duration = detail.config.durationTarget;
+    const targetValue = duration && active.has(duration.nodeId)
+        ? fields.find(field => String(field.node) === duration.nodeId && field.input === duration.input)?.default
+            ?? nodeValue(duration.nodeId, duration.input)
+        : undefined;
+    // The built-in expanded graph wires a recognized H3 duration-to-frame widget into length.
+    const builtInSeconds = sameValues(h3.map(id => {
+        const link = graph[id]?.inputs?.length;
+        const node = Array.isArray(link) && Object.hasOwn(graph, String(link[0])) ? graph[String(link[0])] : undefined;
+        const expression = node?.inputs?.expression;
+        return node?.class_type === "ComfyMathExpression" && typeof expression === "string"
+            && /^max\(5,round\(a\*24\)\)\+\(5-\(max\(5,round\(a\*24\)\)%17\)\)%17$/.test(expression.replace(/\s/g, ""))
+            ? literal(node.inputs?.["values.a"]) : undefined;
+    }));
+    const seconds = duration?.unit === "seconds" && targetValue !== undefined ? targetValue
+        : duration?.unit === "frames" && targetValue !== undefined ? undefined
+        : role("duration") ?? fromH3("时长秒", "seconds", "duration") ?? builtInSeconds;
+    const frames = duration?.unit === "frames" && targetValue !== undefined ? targetValue : role("frames") ?? fromH3("length", "frames", "num_frames");
+    const nativeSeedMode = fromH3("固定随机种子");
+    const defaults: TelaPresetDefaults = {};
+    const warnings: string[] = [];
+    function add(key: Param, input: unknown, label: string) {
+        const value = validDefault(key, input);
+        if (value !== undefined) defaults[key] = value;
+        else if (input !== undefined && input !== null && input !== "") warnings.push(`${label}不符合 Tela 要求，使用 Tela 默认值。`);
+    }
+    add("size", size, "原尺寸");
+    if (size === undefined && (width !== undefined || height !== undefined || fromH3("画面比例") !== undefined)) {
+        warnings.push("原尺寸依赖输入素材或未完整指定，使用 Tela 默认尺寸。");
+    }
+    if (seconds !== undefined) add("seconds", seconds, "原时长");
+    if (defaults.seconds === undefined) add("frames", frames, "原帧数");
+    add("seed", role("seed") ?? (nativeSeedMode === false ? -1 : fromH3("随机种子", "seed") ?? fromType("RandomNoise", "noise_seed")), "原种子");
+    add("steps", role("steps") ?? fromH3("采样步数", "steps") ?? fromType("BasicScheduler", "steps"), "原采样步数");
+    add("audio", role("audio") ?? fromH3("audio", "音频模式"), "原音频模式");
+    const fps = role("fps") ?? fromType("CreateVideo", "fps") ?? fromType("VHS_VideoCombine", "frame_rate");
+    if (fps !== undefined && Number(fps) !== 24) warnings.push("Tela 固定使用 24 fps；原帧率未迁移。");
+    if (fromH3("启用锁音频") === true || fromH3("开启音频驱动模式") === true) warnings.push("锁音频/音频驱动不迁移；如需音频条件，请在生成请求中提供。");
+    warnings.push(NEVER_COPIED);
+    const preset: Snapshot = { id: telaPresetId(detail.name), title: `${detail.config.title || detail.name} · Tela`, sourceWorkflow: detail.name, defaults };
+    return { preset, warnings, current, revision: hash(JSON.stringify([preset, warnings, current ?? null])) };
+}
+
+/** Never merge preset parameters that conflict with a request's alternative form. */
+export function withTelaPresetDefaults(body: Record<string, unknown>, defaults: TelaPresetDefaults = {}) {
+    const merged = { ...defaults };
+    if (body.width !== undefined || body.height !== undefined) delete merged.size;
+    if (body.seconds !== undefined || body.frames !== undefined) {
+        delete merged.seconds;
+        delete merged.frames;
+    }
+    return { ...merged, ...body };
+}
+
+export function listTelaPresets(settings: SettingStore): TelaPreset[] {
+    const value = settings.get(SETTINGS_KEY);
+    if (!Array.isArray(value)) return [];
+    const keys: Param[] = ["size", "seconds", "frames", "seed", "steps", "audio"];
+    return value.flatMap((row): TelaPreset[] => {
+        if (!row || typeof row.id !== "string" || typeof row.sourceWorkflow !== "string" || row.id !== telaPresetId(row.sourceWorkflow)
+            || typeof row.title !== "string" || typeof row.createdAt !== "string" || typeof row.updatedAt !== "string"
+            || !row.defaults || typeof row.defaults !== "object" || Array.isArray(row.defaults)) return [];
+        const defaults: TelaPresetDefaults = {};
+        for (const key of keys) {
+            const normalized = validDefault(key, row.defaults[key]);
+            if (normalized !== undefined && (key !== "frames" || defaults.seconds === undefined)) defaults[key] = normalized;
+        }
+        return [{ id: row.id, title: row.title, sourceWorkflow: row.sourceWorkflow, defaults, createdAt: row.createdAt, updatedAt: row.updatedAt }];
+    });
+}
+
+export function saveTelaPreset(settings: SettingStore, snapshot: Snapshot, rows: TelaPreset[]) {
+    const existing = rows.find(row => row.id === snapshot.id);
+    if (existing && JSON.stringify({ id: existing.id, title: existing.title, sourceWorkflow: existing.sourceWorkflow, defaults: existing.defaults }) === JSON.stringify(snapshot)) return existing;
+    const now = new Date().toISOString();
+    const saved = { ...snapshot, createdAt: existing?.createdAt ?? now, updatedAt: now };
+    settings.set(SETTINGS_KEY, [...rows.filter(row => row.id !== snapshot.id), saved]);
+    return saved;
+}
+
+export function removeTelaPreset(settings: SettingStore, id: string) {
+    const rows = listTelaPresets(settings);
+    const next = rows.filter(preset => preset.id !== id);
+    if (next.length === rows.length) return false;
+    settings.set(SETTINGS_KEY, next);
+    return true;
+}

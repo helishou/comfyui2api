@@ -14,8 +14,9 @@ import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { findLoraChain, listLoras, setLoraChain, type LoraSlot } from "../workflows/lora-chain.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import { clearCompileCache } from "./llm.js";
-import { pruneWorkflowReferences, workflowCapability, type ModelCapability } from "../models/registry.js";
+import { listModelEntries, pruneWorkflowReferences, workflowCapability, type ModelCapability } from "../models/registry.js";
 import type { Engine } from "./engine.js";
+import { isH3VideoWorkflow, isTelaPresetId, listTelaPresets, previewTelaPreset, removeTelaPreset, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
 
 /**
  * 引擎自己的工作流管理面（`/api/*`）。
@@ -71,6 +72,15 @@ export function taskSummary(task: ReturnType<Engine["tasks"]["get"]> & object) {
 
 /** 返回 null 表示这个路径不归本模块管，交给 /v1 与静态页。 */
 export async function handleWorkflowApi(engine: Engine, method: string, path: string, url: URL, body: () => Promise<Record<string, unknown>>): Promise<ApiResult | null> {
+    if (path === "/api/tela-workflows" && method === "GET") {
+        return { status: 200, body: { data: listTelaPresets(engine.settings), enabled: Boolean(engine.tela) } };
+    }
+    if (method === "DELETE" && path.startsWith("/api/tela-workflows/")) {
+        const id = path.slice("/api/tela-workflows/".length);
+        if (!isTelaPresetId(id) || !removeTelaPreset(engine.settings, id)) return error(404, "Tela 工作流不存在");
+        return { status: 200, body: { ok: true } };
+    }
+
     if (path === "/api/tasks" && method === "GET") {
         const limit = Number(url.searchParams.get("limit") ?? 50);
         const status = url.searchParams.get("status") ?? undefined;
@@ -272,11 +282,31 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             return error(405, "只支持 GET / POST …/standard-fields/detect / PUT");
         }
 
-        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|loras|layout|graph-links|node-value|node-values|open-in-comfyui|sync-comfyui|source)$/.exec(rest);
+        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|loras|layout|graph-links|node-value|node-values|open-in-comfyui|sync-comfyui|source|tela-conversion)$/.exec(rest);
         const rawName = suffix ? rest.slice(0, -suffix[0].length) : rest;
         const name = decode(rawName);
         if (!name) return error(400, "缺少工作流名");
 
+        if (suffix?.[1] === "tela-conversion" && (method === "GET" || method === "POST")) {
+            const payload = method === "POST" ? await body() : {};
+            const detail = await engine.workflows.get(name).catch(() => null);
+            if (!detail) return error(404, "原工作流不存在");
+            const rows = listTelaPresets(engine.settings);
+            const id = telaPresetId(detail.name);
+            const current = rows.find(row => row.id === id);
+            let preview: ReturnType<typeof previewTelaPreset>;
+            try {
+                preview = previewTelaPreset(detail, convertComfyWorkflowToApi(detail.workflow), current);
+            } catch (cause) {
+                return error(400, cause instanceof Error ? cause.message : String(cause));
+            }
+            if (method === "GET") return { status: 200, body: { ...preview, enabled: Boolean(engine.tela) } };
+            if (payload.revision !== preview.revision) return error(409, "工作流或现有 Tela 预设已变化，请重新预览后再保存");
+            if (listModelEntries(engine).some(model => model.name === id || model.alias === id)) {
+                return error(409, "该 Tela 模型 ID 已被占用，请先调整原模型的名称或别名");
+            }
+            return { status: current ? 200 : 201, body: { preset: saveTelaPreset(engine.settings, preview.preset, rows), enabled: Boolean(engine.tela) } };
+        }
         if (!suffix && method === "GET") {
             const detail = await engine.workflows.get(name);
             // 前端按 imageInputCounts 过滤参考图选择，能力跟 /v1/models/{id} 同源。
@@ -301,6 +331,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
                     config: normalizeWorkflowConfig(detail.config),
                     imageInputCounts: media.imageCounts,
                     imageInputFieldIds: media.images,
+                    telaConvertible: isH3VideoWorkflow(workflow, detail.config.outputNodes),
                 },
             };
         }

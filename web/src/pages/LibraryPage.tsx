@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { OperationProgress, type OperationEvent } from "../components/OperationProgress";
 import { PrefTable } from "../components/PrefTable";
-import { App as AntApp, Button, Checkbox, Dropdown, Input, Modal, Popconfirm, Segmented, Space, Table, Tabs, Tag, Tooltip, Typography, Upload } from "antd";
+import { App as AntApp, Button, Card, Checkbox, Dropdown, Input, Modal, Popconfirm, Segmented, Space, Table, Tabs, Tag, Tooltip, Typography, Upload } from "antd";
 import { CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, MoreOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
 import { Link } from "react-router-dom";
 
-import { api, type WorkflowSummary, type ModelCapability, type EngineModel } from "../api";
+import { api, type WorkflowSummary, type ModelCapability, type EngineModel, type TelaPreset } from "../api";
 import { sortRows, sortStateFrom, sortableColumn, type SortState } from "../lib/table-sort";
 
 type LocalFile = { instance: string; relativePath: string; name: string; bytes: number; modifiedAt: number; ui: boolean };
@@ -39,6 +39,7 @@ export function LibraryPage() {
     const { message } = AntApp.useApp();
     const [rows, setRows] = useState<WorkflowSummary[]>([]);
     const [models, setModels] = useState<EngineModel[]>([]);
+    const [tela, setTela] = useState<{ data: TelaPreset[]; enabled: boolean }>({ data: [], enabled: false });
     const [loading, setLoading] = useState(false);
     const [keyword, setKeyword] = useState("");
     const [sort, setSort] = useState<SortState>(null);
@@ -94,6 +95,7 @@ export function LibraryPage() {
 
     const load = useCallback(() => {
         setLoading(true);
+        api.telaWorkflows().then(setTela).catch((error: Error) => message.error(error.message));
         Promise.all([api.workflows(), api.models().catch(() => ({ data: [] as EngineModel[] }))])
             .then(([workflows, modelResult]) => {
                 setRows(workflows.data);
@@ -241,6 +243,29 @@ export function LibraryPage() {
                     </Button>
                 </Space>
             </div>
+
+            {tela.data.length ? (
+                <Card title="Tela 工作流" size="small" extra={!tela.enabled ? <Tag color="orange">未配置 Tela 服务</Tag> : null}>
+                    <Space direction="vertical" style={{ width: "100%" }}>
+                        {tela.data.map(preset => (
+                            <Space key={preset.id} wrap>
+                                <Typography.Text strong>{preset.title}</Typography.Text>
+                                <Typography.Text type="secondary" copyable={{ text: preset.id }}>{preset.id}</Typography.Text>
+                                {rows.some(row => row.name === preset.sourceWorkflow)
+                                    ? <Link to={`/w/${encodeURIComponent(preset.sourceWorkflow)}`}>原工作流</Link>
+                                    : <Typography.Text type="secondary">原工作流已移除</Typography.Text>}
+                                {tela.enabled ? <Link to={`/try?model=${encodeURIComponent(preset.id)}`}>试用</Link> : null}
+                                <Popconfirm title={`删除「${preset.title}」？`} description="只删除 Tela 预设，保留原工作流。"
+                                    onConfirm={() => api.removeTelaWorkflow(preset.id)
+                                        .then(() => { setTela(current => ({ ...current, data: current.data.filter(row => row.id !== preset.id) })); message.success("Tela 工作流已删除"); })
+                                        .catch((error: Error) => message.error(error.message))}>
+                                    <Button danger type="text" size="small">删除</Button>
+                                </Popconfirm>
+                            </Space>
+                        ))}
+                    </Space>
+                </Card>
+            ) : null}
 
             <div className="list-toolbar">
                 <Segmented
