@@ -290,8 +290,23 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
 
         if (suffix?.[1] === "tela-conversion" && (method === "GET" || method === "POST")) {
             const payload = method === "POST" ? await body() : {};
-            const detail = await engine.workflows.get(name).catch(() => null);
+            const readSource = () => engine.workflows.get(name).catch(() => null);
+            let detail = await readSource();
             if (!detail) return error(404, "原工作流不存在");
+            let checkpoints: string[] = [];
+            let catalogError: string | undefined;
+            if (engine.tela) {
+                try { checkpoints = await engine.tela.videoCheckpoints(); }
+                catch { catalogError = "无法读取 Tela 模型目录，请检查服务与鉴权后重新预览。"; }
+                // The catalog is asynchronous. The source or stored conversions may
+                // have changed (or been deleted) while this request was waiting.
+                if (method === "POST") {
+                    detail = await readSource();
+                    if (!detail) return error(404, "原工作流不存在");
+                }
+            }
+            // Read, check the submitted revision, and write synchronously from here;
+            // never replace the library with an array captured before a network wait.
             const rows = listTelaPresets(engine.settings);
             const id = telaPresetId(detail.name);
             const current = rows.find(row => row.id === id);
@@ -300,12 +315,6 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
                 preview = previewTelaPreset(detail, convertComfyWorkflowToApi(detail.workflow), current);
             } catch (cause) {
                 return error(400, cause instanceof Error ? cause.message : String(cause));
-            }
-            let checkpoints: string[] = [];
-            let catalogError: string | undefined;
-            if (engine.tela) {
-                try { checkpoints = await engine.tela.videoCheckpoints(); }
-                catch { catalogError = "无法读取 Tela 模型目录，请检查服务与鉴权后重新预览。"; }
             }
             const autoCheckpoint = matchTelaCheckpoint(preview.preset.sourceCheckpoints ?? [], checkpoints);
             const unchangedSource = JSON.stringify(current?.sourceCheckpoints ?? []) === JSON.stringify(preview.preset.sourceCheckpoints ?? []);

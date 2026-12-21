@@ -2172,3 +2172,18 @@ body {
         overflow-wrap: anywhere;
     }
 }
+
+/* Use the list's actual width: an expanded sidebar can leave less than half
+   the phone viewport. A long availability action must not collapse the title. */
+.workflow-library__compact-list { container-type: inline-size; }
+@container (max-width: 400px) {
+    .workflow-library__compact-row { grid-template-columns: auto minmax(0, 1fr); }
+    .workflow-library__compact-info:first-child { grid-column: 1 / -1; }
+    .workflow-library__compact-meta { flex-wrap: wrap; }
+    .workflow-library__compact-row > .ant-space {
+        grid-column: 1 / -1;
+        min-width: 0;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+    }
+}

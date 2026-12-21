@@ -45,7 +45,7 @@ function librarySortValue(row: LibraryEntry, key: string): unknown {
         case "title": return row.kind === "preset" ? row.preset.title : row.source.title || row.source.name;
         case "name": return row.kind === "preset" ? row.preset.sourceWorkflow : row.source.name;
         case "capability": return CAP_META[row.kind === "preset" ? "video" : sourceCapability(row.source)]?.label;
-        case "runTarget": return row.kind === "source" ? row.source.config?.runTarget ?? "local" : undefined;
+        case "runTarget": return row.kind === "source" ? row.source.config?.runTarget ?? "local" : "Tela";
         case "fieldCount": return row.kind === "source" ? row.source.fieldCount : undefined;
         default: return undefined;
     }
@@ -78,10 +78,18 @@ export function LibraryPage() {
     const [presetDetailId, setPresetDetailId] = useState<string>();
     const [originalDetailName, setOriginalDetailName] = useState<string>();
     const latestLoad = useRef(0);
-    const [keyword, setKeyword] = useState("");
+    const keyword = searchParams.get("q") ?? "";
     const [sort, setSort] = useState<SortState>(null);
     const [cap, setCap] = useState<LibraryCapability>("all");
-    const [engine, setEngine] = useState<LibraryEngine>("all");
+    const engine = ENGINES.find(item => item.value === searchParams.get("engine"))?.value ?? "all";
+    const setQueryFilter = (key: "q" | "engine", value: string) => {
+        setSearchParams(current => {
+            const next = new URLSearchParams(current);
+            if (value) next.set(key, value);
+            else next.delete(key);
+            return next;
+        }, { replace: true });
+    };
     const [page, setPage] = useState(1);
     const [selected, setSelected] = useState<string[]>([]);
     const [importOpen, setImportOpen] = useState(false);
@@ -316,9 +324,6 @@ export function LibraryPage() {
     const availability = (preset: TelaPreset) =>
         presetState === "error" ? "暂无法核验 Tela 状态" : telaPresetAvailability(preset, tela.enabled);
 
-    const detailsButton = (preset: TelaPreset) =>
-        <Button className="workflow-library__badge" size="small" onClick={() => setPresetDetailId(preset.id)}>Tela 预设</Button>;
-
     const renderIdentity = (row: LibraryEntry) => (
         <div className="workflow-library__identity">
             {row.kind === "source" ? (
@@ -329,7 +334,6 @@ export function LibraryPage() {
                 <button className="workflow-library__name workflow-library__name-button" type="button"
                     onClick={() => setPresetDetailId(row.preset.id)} title={row.preset.title}>{row.preset.title}</button>
             )}
-            {row.kind === "source" && row.preset ? detailsButton(row.preset) : null}
             {row.kind === "preset" ? <Tag color="geekblue" className="workflow-library__badge">Tela</Tag> : null}
         </div>
     );
@@ -437,14 +441,14 @@ export function LibraryPage() {
                         }))} />
                 </div>
                 <Select<LibraryEngine> aria-label="执行引擎" className="workflow-library__engine"
-                    options={ENGINES} value={engine} onChange={value => changeFilters(() => setEngine(value))} />
+                    options={ENGINES} value={engine} onChange={value => changeFilters(() => setQueryFilter("engine", value === "all" ? "" : value))} />
                 <span className="grow" />
                 <Input.Search aria-label="搜索工作流" allowClear placeholder="搜索标题、文件名或模型 ID"
-                    value={keyword} onChange={event => changeFilters(() => setKeyword(event.target.value))} />
+                    value={keyword} onChange={event => changeFilters(() => setQueryFilter("q", event.target.value))} />
                 <span className="list-toolbar__count" aria-live="polite">
                     {sourceState === "ready" || totals.originals ? `${totals.originals} 个原工作流` : "原工作流待核验"}
                     {" · "}
-                    {presetState === "ready" || totals.presets ? `${totals.presets} 个 Tela 预设` : "Tela 预设待核验"}
+                    {presetState === "ready" || totals.presets ? `${totals.presets} 个 Tela 工作流` : "Tela 预设待核验"}
                 </span>
             </div>
 
@@ -516,7 +520,7 @@ export function LibraryPage() {
                         { title: "字段", width: 65, ...sortableColumn("fieldCount", sort), render: (_, row) => row.kind === "source" && row.source.fieldCount !== undefined ? `${row.source.fieldCount} 个` : "—" },
                         { title: "类型", width: 75, ...sortableColumn("capability", sort), render: (_, row) => renderCapability(row) },
                         { title: "全能触发词", width: 150, render: (_, row) => renderOmni(row) },
-                        { title: "运行位置", width: 90, ...sortableColumn("runTarget", sort), render: (_, row) => row.kind === "source" ? row.source.config?.runTarget ?? "local" : "—" },
+                        { title: "运行位置", width: 90, ...sortableColumn("runTarget", sort), render: (_, row) => row.kind === "source" ? row.source.config?.runTarget ?? "local" : "Tela" },
                         { title: "输出节点", width: 90, ellipsis: true, render: (_, row) => row.kind === "source" ? row.source.config?.outputNodes?.join(", ") || "叶子" : "—" },
                         { title: "操作", key: "actions", width: 148, fixed: "right", render: (_, row) => renderActions(row) },
                     ]}
@@ -539,7 +543,7 @@ export function LibraryPage() {
                 ) : null}
             </Modal>
 
-            <Modal open={showingWorkflows && !!presetDetail} title="Tela 预设" onCancel={() => setPresetDetailId(undefined)}
+            <Modal open={showingWorkflows && !!presetDetail} title="Tela 工作流详情" onCancel={() => setPresetDetailId(undefined)}
                 footer={presetDetail ? (
                     <Space wrap>
                         <Button onClick={() => setPresetDetailId(undefined)}>关闭</Button>
@@ -680,7 +684,7 @@ export function LibraryPage() {
                     <Typography.Title level={4} style={{ margin: 0 }}>
                         工作流库
                     </Typography.Title>
-                    <Typography.Text type="secondary">管理归档工作流和 ComfyUI 来源同步。</Typography.Text>
+                    <Typography.Text type="secondary">查看原工作流和已保存的 Tela 工作流，或对比 ComfyUI 来源。</Typography.Text>
                 </div>
                 {showingWorkflows ? (
                     <Space>

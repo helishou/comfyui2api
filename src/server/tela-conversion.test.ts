@@ -328,3 +328,66 @@ test("FL2VA converted model: rejects missing pins, multipart dry-run and fake up
         assert.deepEqual(body.options,["lora=none","lora=turbo.safetensors:0.75:branch"]);
     } finally {engine.close();await Promise.all([close(server),close(stub)]);fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test("pending Tela conversions cannot erase other saves, revive deleted presets, or publish a stale source", {timeout: 15000}, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tela-library-"));
+    const dirs = {dataDir: dir, workflowsDir: path.join(dir, "workflows"), mediaDir: path.join(dir, "media")};
+    const engine = createEngine({dirs, tela: {url: "http://127.0.0.1:1"}});
+    const server = createEngineServer(engine);
+    const base = await open(server);
+    let gate: (() => Promise<void>) | undefined;
+    // Pause only the next catalog read. A second save/delete can finish normally.
+    t.mock.method(engine.tela!, "videoCheckpoints", async () => {
+        const next = gate;
+        gate = undefined;
+        await next?.();
+        return [sourceCheckpoint, otherCheckpoint];
+    });
+    const pauseNextLookup = () => {
+        let reached!: () => void;
+        let resume!: () => void;
+        const entered = new Promise<void>(resolve => { reached = resolve; });
+        const wait = new Promise<void>(resolve => { resume = resolve; });
+        gate = async () => { reached(); await wait; };
+        return {entered, resume};
+    };
+    const endpoint = (name: string) => base + "/api/workflows/" + encodeURIComponent(name) + "/tela-conversion";
+    const preview = async (name: string) => (await fetch(endpoint(name))).json();
+    const save = (name: string, revision: string, checkpoint = sourceCheckpoint) =>
+        fetch(endpoint(name), {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({revision, checkpoint})});
+    const listed = async () => (await (await fetch(base + "/api/tela-workflows")).json()).data as Array<{id: string; sourceWorkflow: string}>;
+    try {
+        const {name: a} = await engine.workflows.upload("library-a.json", graph);
+        const {name: b} = await engine.workflows.upload("library-b.json", graph);
+        const [pa, pb] = await Promise.all([preview(a), preview(b)]);
+        const first = pauseNextLookup();
+        const pendingA = save(a, pa.revision);
+        await first.entered;
+        assert.equal((await save(b, pb.revision)).status, 201);
+        first.resume();
+        assert.equal((await pendingA).status, 201);
+        assert.deepEqual((await listed()).map(p => p.sourceWorkflow).sort(), [a, b].sort(), "both acknowledged saves remain in the library");
+
+        const update = await preview(a);
+        const second = pauseNextLookup();
+        const pendingUpdate = save(a, update.revision, otherCheckpoint);
+        await second.entered;
+        assert.equal((await fetch(base + "/api/tela-workflows/" + pa.preset.id, {method: "DELETE"})).status, 200);
+        second.resume();
+        assert.equal((await pendingUpdate).status, 409);
+        assert.deepEqual((await listed()).map(p => p.sourceWorkflow), [b]);
+
+        const next = await preview(a);
+        const third = pauseNextLookup();
+        const stale = save(a, next.revision);
+        await third.entered;
+        await engine.workflows.saveWorkflow(a, {...graph, "7": {class_type: "BasicScheduler", inputs: {steps: 34}}});
+        third.resume();
+        assert.equal((await stale).status, 409);
+        assert.deepEqual((await listed()).map(p => p.sourceWorkflow), [b]);
+    } finally {
+        await close(server);
+        engine.close();
+        fs.rmSync(dir, {recursive: true, force: true});
+    }
+});

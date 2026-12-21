@@ -69,7 +69,7 @@ export function TelaConversionButton({ name, dirty }: { name: string; dirty: boo
                 <Typography.Text>已保存为独立的 Tela 工作流，原工作流保留。</Typography.Text>
                 <Typography.Text copyable>{created.preset.id}</Typography.Text>
                 <Space>
-                    <Link to="/library">返回工作流库</Link>
+                    <Link to={`/library?engine=tela&q=${encodeURIComponent(created.preset.id)}`}>在工作流库查看</Link>
                     {created.enabled ? <Link to={`/try?model=${encodeURIComponent(created.preset.id)}`}>在试用页打开</Link> : <Typography.Text type="secondary">配置 Tela 服务后请回来绑定模型</Typography.Text>}
                 </Space>
             </Space> : preview ? <Space direction="vertical" style={{ width: "100%" }}>

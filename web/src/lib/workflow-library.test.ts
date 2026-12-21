@@ -16,10 +16,10 @@ const preset = makePreset("tela-h3-preset-001", first.name);
 const orphan = makePreset("tela-h3-preset-002", "deleted.json");
 const query = { engine: "all", capability: "all", keyword: "" } as const;
 
-test("default groups by exact archived name and retains orphaned presets", () => {
+test("default shows each saved preset as a separate row next to its exact source and retains orphans", () => {
     const rows = filterWorkflowLibrary([first, sameTitle], [preset, orphan], query);
-    assert.deepEqual(rows.map(row => [row.kind, row.source?.name, row.preset?.id]), [
-        ["source", first.name, preset.id], ["source", sameTitle.name, undefined], ["preset", undefined, orphan.id],
+    assert.deepEqual(rows.map(row => [row.kind, row.source?.name, row.kind === "preset" ? row.preset.id : undefined]), [
+        ["source", first.name, undefined], ["preset", first.name, preset.id], ["source", sameTitle.name, undefined], ["preset", undefined, orphan.id],
     ]);
     assert.deepEqual(workflowLibraryTotals(rows), { originals: 2, presets: 2 });
 });
@@ -40,8 +40,7 @@ test("engine and media capability are independent filters", () => {
 test("original names, current titles, preset titles and exact/partial model IDs can be found", () => {
     for (const word of ["a/shared", "同名", "旧标题", "PRESET-001", preset.id]) {
         const rows = filterWorkflowLibrary([first], [preset], { ...query, keyword: word });
-        assert.equal(rows.length, 1);
-        assert.equal(rows[0]?.preset?.id, preset.id);
+        assert.equal(rows.filter(row => row.kind === "preset" && row.preset.id === preset.id).length, 1);
     }
     const rows = filterWorkflowLibrary([first, sameTitle], [preset, orphan], { ...query, keyword: "preset-001" });
     assert.deepEqual(rows.map(row => row.kind), ["preset"]);

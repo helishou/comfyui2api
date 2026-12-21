@@ -4,7 +4,7 @@ export type LibraryEngine = "all" | "comfyui" | "tela";
 export type LibraryCapability = "all" | ModelCapability;
 export type SourceListState = "pending" | "ready" | "error";
 export type LibraryEntry =
-    | { kind: "source"; key: string; source: WorkflowSummary; preset?: TelaPreset }
+    | { kind: "source"; key: string; source: WorkflowSummary }
     | { kind: "preset"; key: string; preset: TelaPreset; source?: WorkflowSummary };
 
 export function sourceCapability(source: WorkflowSummary): ModelCapability {
@@ -23,27 +23,27 @@ export function filterWorkflowLibrary(
     const matchesPreset = (preset: TelaPreset, source?: WorkflowSummary) =>
         engine !== "comfyui" && matchesCap("video") && matches(preset.id, preset.title, preset.sourceWorkflow, source?.title);
     const sourceByName = new Map(sources.map(source => [source.name, source]));
-    // The existing API guarantees one snapshot per exact source name. Never join on the display title.
-    const presetBySource = new Map(presets.map(preset => [preset.sourceWorkflow, preset]));
-    const folded = new Set<string>();
-    const entries: LibraryEntry[] = [];
-
-    if (engine !== "tela") {
-        for (const source of sources) {
-            if (!matchesCap(sourceCapability(source)) || !matchesSource(source)) continue;
-            const preset = presetBySource.get(source.name);
-            const attached = preset && matchesPreset(preset, source) ? preset : undefined;
-            if (attached) folded.add(attached.id);
-            entries.push({ kind: "source", key: `source:${source.name}`, source, preset: attached });
-        }
-    }
-
+    // A conversion creates a separately addressable workflow. Keep its row next to its
+    // source when possible, but neither filtering nor deleting the source hides the preset.
+    const bySource = new Map<string, TelaPreset[]>();
     for (const preset of presets) {
-        if (folded.has(preset.id)) continue;
-        const source = sourceByName.get(preset.sourceWorkflow);
-        if (matchesPreset(preset, source)) entries.push({ kind: "preset", key: `preset:${preset.id}`, preset, source });
+        const siblings = bySource.get(preset.sourceWorkflow) ?? [];
+        siblings.push(preset);
+        bySource.set(preset.sourceWorkflow, siblings);
     }
-
+    const entries: LibraryEntry[] = [];
+    const appendPreset = (preset: TelaPreset, source?: WorkflowSummary) => {
+        if (matchesPreset(preset, source)) entries.push({ kind: "preset", key: `preset:${preset.id}`, preset, source });
+    };
+    for (const source of sources) {
+        if (engine !== "tela" && matchesCap(sourceCapability(source)) && matchesSource(source)) {
+            entries.push({ kind: "source", key: `source:${source.name}`, source });
+        }
+        for (const preset of bySource.get(source.name) ?? []) appendPreset(preset, source);
+    }
+    for (const preset of presets) {
+        if (!sourceByName.has(preset.sourceWorkflow)) appendPreset(preset);
+    }
     return entries;
 }
 
@@ -52,7 +52,7 @@ export function workflowLibraryTotals(entries: LibraryEntry[]) {
     let presets = 0;
     for (const row of entries) {
         if (row.kind === "source") originals += 1;
-        if (row.preset) presets += 1;
+        else presets += 1;
     }
     return { originals, presets };
 }
