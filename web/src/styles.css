@@ -2187,3 +2187,55 @@ body {
         justify-content: flex-end;
     }
 }
+
+/* Shared workbench chrome: quiet surfaces and stable navigation on small screens. */
+.engine-header {
+    position: sticky;
+    background: var(--panel) !important;
+    backdrop-filter: none;
+}
+.engine-header::after { display: none; }
+.engine-header .brand-name { background: none; color: var(--text); letter-spacing: 0; }
+.engine-header .brand-sub { letter-spacing: 0; }
+.engine-header .brand-mark { background: var(--brand); box-shadow: none; }
+.engine-sider { background: var(--panel) !important; }
+.engine-sider .ant-menu-item-group-title { letter-spacing: 0; }
+.engine-sider .ant-menu-item-selected { background: var(--brand-soft) !important; box-shadow: none; }
+.engine-sider .ant-menu-item-selected::before { background: var(--brand); box-shadow: none; }
+.engine-content { min-width: 0; }
+.engine-mobile-nav-toggle.ant-btn, .engine-nav-scrim { display: none; }
+@media (max-width: 767px) {
+    .engine-header { height: 52px; gap: 6px; padding-inline: 8px; }
+    .engine-header .grow { min-width: 0; }
+    .engine-desktop-nav-toggle.ant-btn { display: none; }
+    .engine-mobile-nav-toggle.ant-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; }
+    .engine-sider { display: none; }
+    .engine-sider[data-mobile-open="true"] {
+        display: block;
+        position: fixed;
+        inset: 52px auto 0 0;
+        z-index: 19;
+        width: min(248px, 82vw) !important;
+        min-width: 0 !important;
+        max-width: none !important;
+        overflow: auto;
+        overscroll-behavior: contain;
+    }
+    .engine-nav-scrim { display: block; position: fixed; inset: 52px 0 0; border: 0; background: rgb(0 0 0 / 55%); z-index: 18; }
+    .engine-content, html[data-density="compact"] .engine-content { padding: 14px 10px 24px; }
+    .engine-header .engine-quick-controls { gap: 4px; }
+    .engine-header .engine-quick-button.ant-btn { padding-inline: 5px; }
+}
+@media (max-width: 359px) {
+    .engine-header .brand { display: none; }
+}
+.output-gallery-header { align-items: center; }
+.output-gallery-card { background: var(--panel); border-color: var(--border); }
+.output-gallery-thumb { background: var(--panel-2); }
+.output-gallery-name { margin: 11px 12px 4px; }
+.output-gallery-meta { margin: 0 12px 11px; color: var(--text-secondary); opacity: 1; }
+@media (max-width: 767px) {
+    .output-gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .output-gallery-name { margin-inline: 8px; }
+    .output-gallery-meta { margin-inline: 8px; }
+}

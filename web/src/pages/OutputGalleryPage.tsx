@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, App as AntApp, Button, Card, Descriptions, Empty, Modal, Segmented, Select, Space, Spin, Switch, Tag, Typography } from "antd";
 import { DeleteOutlined, DownloadOutlined, InfoCircleOutlined, PictureOutlined, PlayCircleOutlined, ReloadOutlined } from "@ant-design/icons";
+import { Link } from "react-router-dom";
+import { runDetailPath } from "../lib/task-views";
 import { api, mediaUrl, type GalleryOutput, type GalleryOutputParameters } from "../api";
 
 type Filter = "all" | GalleryOutput["kind"];
@@ -113,7 +115,10 @@ function OutputParameters({ id }: { id: string }) {
                 : details.source === "unavailable" ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="找不到与这份产物关联的生成记录" />
                     : <>
                         <Descriptions size="small" column={1} items={[
-                            { key: "source", label: "记录来源", children: details.source === "generation_log" ? "生成日志" : "运行任务" },
+                            { key: "source", label: "记录来源", children: details.runId
+                                ? <Link target="_blank" rel="noreferrer" to={runDetailPath(details.runId, details.logId)}
+                                    aria-label="查看来源任务（新窗口）">查看来源任务 ↗</Link>
+                                : details.source === "generation_log" ? "生成日志" : "运行任务" },
                             ...(details.taskId ? [{ key: "task", label: "任务 ID", children: details.taskId }] : []),
                             ...(details.workflow ? [{ key: "workflow", label: "工作流", children: details.workflow }] : []),
                             ...(details.model ? [{ key: "model", label: "模型", children: details.model }] : []),
@@ -161,6 +166,7 @@ export default function OutputGalleryPage() {
                 ? [...previous, ...page.data.filter(item => !previous.some(old => old.id === item.id))]
                 : page.data);
             setNext(page.next);
+            return page.data;
         } catch (cause) {
             if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
         } finally {
@@ -172,6 +178,26 @@ export default function OutputGalleryPage() {
         void load(kind);
         return () => request.current?.abort();
     }, [kind]);
+
+    const activeIndex = active ? items.findIndex(item => item.id === active.id) : -1;
+    const advanceLock = useRef(false);
+    async function step(direction: -1 | 1) {
+        if (!active || activeIndex < 0 || busy || advanceLock.current) return;
+        const origin = active.id;
+        let neighbor: GalleryOutput | undefined = items[activeIndex + direction];
+        if (!neighbor && direction === 1 && next && !busy) {
+            advanceLock.current = true;
+            try {
+                const page = await load(kind, next);
+                neighbor = page?.find(item => !items.some(old => old.id === item.id));
+            } finally { advanceLock.current = false; }
+        }
+        const target = neighbor;
+        if (!target) return;
+        setPreviewError(false);
+        // Closing the preview while the next page is loading must not reopen it.
+        setActive(current => current?.id === origin ? target : current);
+    }
 
     async function deleteOutput() {
         if (!deleteTarget || deleteInFlight.current) return;
@@ -196,9 +222,15 @@ export default function OutputGalleryPage() {
     }
 
     return <section className="output-gallery" aria-label="输出图库">
-        <div className="output-gallery-toolbar">
-            <Segmented options={filters} value={kind} onChange={value => { setItems([]); setNext(null); setBusy(true); setKind(value); }} />
+        <header className="page-header output-gallery-header">
+            <div>
+                <Typography.Title level={4} style={{ margin: 0 }}>输出图库</Typography.Title>
+                <Typography.Text type="secondary">已归档的图片和视频</Typography.Text>
+            </div>
             <Button icon={<ReloadOutlined />} disabled={busy} onClick={() => void load(kind)}>刷新</Button>
+        </header>
+        <div className="output-gallery-toolbar">
+            <Segmented aria-label="筛选产物类型" options={filters} value={kind} onChange={value => { setItems([]); setNext(null); setBusy(true); setKind(value); }} />
         </div>
         {error && <Alert type="error" showIcon message={error} />}
         {items.length > 0 && <div className="output-gallery-grid">
@@ -214,6 +246,12 @@ export default function OutputGalleryPage() {
                 <Button icon={<DownloadOutlined />} href={mediaUrl(active.url)} download={active.name}>下载原件</Button>
                 <Button danger icon={<DeleteOutlined />} onClick={() => { setDeleteError(""); setDeleteTarget(active); }}>删除</Button>
             </Space> : null}>
+            {active && activeIndex >= 0 && (items.length > 1 || next) && <Space size={8} wrap role="group" aria-label="浏览产物">
+                <Button size="small" disabled={activeIndex === 0 || busy} onClick={() => void step(-1)}>上一份</Button>
+                <Typography.Text type="secondary" aria-live="polite">第 {activeIndex + 1} 份</Typography.Text>
+                <Button size="small" disabled={busy || (activeIndex === items.length - 1 && !next)} onClick={() => void step(1)}>下一份</Button>
+            </Space>}
+            {error && active && <Alert type="error" showIcon message="读取其他产物失败" description={error} />}
             {previewError && <Alert type="warning" showIcon message="当前浏览器无法预览这份产物，可尝试下载原件" />}
             {active && (active.kind === "video"
                 ? <VideoPreview key={active.id} item={active} />
@@ -227,6 +265,6 @@ export default function OutputGalleryPage() {
             <p>这会移除图库中的归档文件，无法恢复。指向这份归档的链接将失效，任务记录和其他产物会保留。</p>
             {deleteError && <Alert type="error" showIcon message="删除失败" description={deleteError} />}
         </Modal>
-        <Typography.Text type="secondary">浏览 comfyui2api 已归档的产物。电脑上未归档的 ComfyUI 文件不会列在这里。</Typography.Text>
+
     </section>;
 }

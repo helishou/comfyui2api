@@ -74,6 +74,7 @@ export function App() {
     const [health, setHealth] = useState<{ comfyui: string; data_dir: string; stale?: boolean } | null>(null);
     const [healthError, setHealthError] = useState("");
     const [nonce, setNonce] = useState(0);
+    const [mobileNavOpen, setMobileNavOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [paletteOpen, setPaletteOpen] = useState(false);
     const [compact, setCompact] = useState(() => localStorage.getItem("comfyui2api.ui.density") === "compact");
@@ -113,6 +114,15 @@ export function App() {
         localStorage.setItem("comfyui2api.ui.sidebarCollapsed", collapsed ? "1" : "0");
     }, [collapsed]);
 
+    useEffect(() => { setMobileNavOpen(false); }, [location.pathname]);
+
+    useEffect(() => {
+        if (!mobileNavOpen) return;
+        const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setMobileNavOpen(false); };
+        window.addEventListener("keydown", closeOnEscape);
+        return () => window.removeEventListener("keydown", closeOnEscape);
+    }, [mobileNavOpen]);
+
     const active = isOutputGalleryPath(location.pathname)
         ? "output-gallery"
         : isTaskHistoryPath(location.pathname)
@@ -128,12 +138,14 @@ export function App() {
     return (
         <Layout className="engine-shell">
             <Layout.Header className="engine-header">
-                <Button
+                <Button className="engine-desktop-nav-toggle" aria-label={collapsed ? "展开侧边栏" : "收起侧边栏"}
                     type="text"
                     icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
                     title={collapsed ? "展开侧边栏" : "收起侧边栏"}
                     onClick={() => setCollapsed((value) => !value)}
                 />
+                <Button className="engine-mobile-nav-toggle" type="text" icon={<MenuUnfoldOutlined />} aria-label="打开菜单"
+                    aria-expanded={mobileNavOpen} aria-controls="engine-navigation" onClick={() => setMobileNavOpen((value) => !value)} />
                 <div className="brand">
                     <span className="brand-mark" aria-hidden />
                     <span className="brand-text">
@@ -148,15 +160,15 @@ export function App() {
                 <span className="grow" />
                 <LocalEngineQuickControls revision={nonce} onOpenTokenSettings={() => setSettingsOpen(true)} />
                 <div className="header-actions">
-                    <Button type="text" icon={<SearchOutlined />} title="全局搜索（Ctrl/⌘+K）" onClick={() => setPaletteOpen(true)} />
+                    <Button type="text" icon={<SearchOutlined />} aria-label="全局搜索" title="全局搜索（Ctrl/⌘+K）" onClick={() => setPaletteOpen(true)} />
                     <Popover
                         trigger="click"
                         open={settingsOpen}
                         onOpenChange={setSettingsOpen}
                         placement="bottomRight"
-                        title="接 口 设 置"
+                        title="接口设置"
                         content={
-                            <div style={{ width: 340, display: "flex", flexDirection: "column", gap: 10 }}>
+                            <div style={{ width: "min(340px, calc(100vw - 56px))", display: "flex", flexDirection: "column", gap: 10 }}>
                                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                                     此处仅保存浏览器调用接口时使用的令牌。启动本机引擎还需要在 comfyui2api 服务端配置同一令牌。
                                 </Typography.Text>
@@ -187,11 +199,12 @@ export function App() {
                             </div>
                         }
                     >
-                        <Button type="text" icon={<SettingOutlined />} />
+                        <Button type="text" icon={<SettingOutlined />} aria-label="接口设置" />
                     </Popover>
                     <Button
                         type="text"
                         icon={<ReloadOutlined />}
+                        aria-label="刷新页面"
                         title="刷新"
                         onClick={() => {
                             applyToken();
@@ -201,7 +214,8 @@ export function App() {
                 </div>
             </Layout.Header>
             <Layout>
-                <Layout.Sider className="engine-sider" width={196} collapsedWidth={56} collapsed={collapsed} theme="dark">
+                {mobileNavOpen && <button type="button" className="engine-nav-scrim" onClick={() => setMobileNavOpen(false)} aria-label="关闭菜单" tabIndex={-1} />}
+                <Layout.Sider id="engine-navigation" className="engine-sider" data-mobile-open={mobileNavOpen} width={196} collapsedWidth={56} collapsed={collapsed && !mobileNavOpen} theme="dark">
                     <Menu
                         mode="inline"
                         selectedKeys={[active]}
@@ -211,7 +225,7 @@ export function App() {
                             children: NAV.filter((item) => item.group === group).map((item) => ({
                                 key: item.key,
                                 icon: item.icon,
-                                label: <Link to={item.path}>{item.label}</Link>,
+                                label: <Link to={item.path} aria-current={active === item.key ? "page" : undefined} onClick={() => setMobileNavOpen(false)}>{item.label}</Link>,
                             })),
                         }))}
                         onClick={({ key, domEvent }) => {

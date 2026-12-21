@@ -81,6 +81,10 @@ test("gallery parameters resolve exact output references and omit credentials; d
         const info = await (await getParameters(video.storageKey)).json();
         assert.equal(info.source, "generation_log");
         assert.equal(info.taskId, workflow.id);
+        assert.equal(info.runId, "task:" + workflow.id);
+        assert.equal(info.logId, log.id);
+        const originalRun = await (await fetch(base + "/api/runs/" + encodeURIComponent(info.runId), { headers })).json();
+        assert(originalRun.logs.some((snapshot: { id: string }) => snapshot.id === info.logId));
         assert.equal(info.workflow, "example.json");
         assert.deepEqual(info.parameters, {
             prompt: "recorded poster prompt [已隐藏]", steps: 18, seed: 71, workflowParameters: { denoise: 0.75, "运动强度": 0.6 },
@@ -89,8 +93,17 @@ test("gallery parameters resolve exact output references and omit credentials; d
         assert(!JSON.stringify(info).includes("credential"));
         const onlyTask = await (await getParameters(image.storageKey)).json();
         assert.equal(onlyTask.source, "task");
+        assert.equal(onlyTask.runId, "task:" + direct.id);
+        assert.equal(onlyTask.logId, undefined);
         assert.deepEqual(onlyTask.parameters, { prompt: "direct image prompt", size: "1024x1024", quality: "high" });
         assert.deepEqual(await (await getParameters(orphan.storageKey)).json(), { source: "unavailable", parameters: {} });
+        // A historical file can outlive the executable task or have no runtime ID at all.
+        engine.db.prepare("UPDATE generation_logs SET runtime_task_id = NULL WHERE id = ?").run(log.id);
+        const historical = await (await getParameters(video.storageKey)).json();
+        assert.equal(historical.runId, "log:" + log.id);
+        assert.equal(historical.logId, log.id);
+        const historicalRun = await (await fetch(base + "/api/runs/" + encodeURIComponent(historical.runId), { headers })).json();
+        assert.equal(historicalRun.logs[0].id, log.id);
         assert.equal((await getParameters(input.storageKey)).status, 400);
         assert.equal((await getParameters(audio.storageKey)).status, 404);
         assert.equal((await remove(video.storageKey, orphan.storageKey)).status, 400);

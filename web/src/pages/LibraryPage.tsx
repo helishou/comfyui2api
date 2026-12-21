@@ -396,7 +396,7 @@ export function LibraryPage() {
         const { source } = row;
         return (
             <Space size={2}>
-                <Button size="small" type="link" href={workflowUrl(source.name)}>打开</Button>
+                <Button size="small" type="link" href={workflowUrl(source.name) + "?tab=run"}>运行</Button>
                 <Dropdown trigger={["click"]} menu={{
                     items: [
                         { key: "info", label: "工作流信息" },

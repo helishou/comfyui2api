@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     Alert, App as AntApp, Button, DatePicker, Dropdown, Empty, Grid, Input, Modal, Popconfirm, Progress,
-    Segmented, Select, Space, Switch, Tag, Tooltip, Typography,
+    Segmented, Select, Space, Tag, Tooltip, Typography,
 } from "antd";
-import { DownloadOutlined, LinkOutlined, ReloadOutlined } from "@ant-design/icons";
+import { DownloadOutlined, EllipsisOutlined, FilterOutlined, LinkOutlined, ReloadOutlined } from "@ant-design/icons";
 import { useSearchParams } from "react-router-dom";
 import dayjs from "dayjs";
 import "./tasks-page.css";
@@ -35,6 +35,7 @@ export function TasksPage() {
     const shareUrl = new URL(taskListPath(view), window.location.origin).href;
     const [manualLink, setManualLink] = useState("");
     const [selected, setSelected] = useState<string[]>([]);
+    const [filtersOpen, setFiltersOpen] = useState(false);
     const [auto, setAuto] = useState(true);
     const [revision, setRevision] = useState(0);
     const [summaryOpen, setSummaryOpen] = useState(false);
@@ -53,6 +54,7 @@ export function TasksPage() {
     const rows = list.data?.data ?? [];
     const total = list.data?.total ?? 0;
     const selectedRows = rows.filter((row) => selected.includes(row.id));
+    const advancedFilterCount = Number(Boolean(filters.model)) + Number(Boolean(filters.platform)) + Number(Boolean(filters.from || filters.to));
     const removable = selectedRows.length > 0 && selectedRows.every(canClearRunLogs);
     const summaryGroups = summary.data?.data;
     const groups = useMemo(() => sortRows(summaryGroups ?? [], summarySort, (row, key) => row[key as keyof LogSummary]), [summaryGroups, summarySort]);
@@ -150,21 +152,26 @@ export function TasksPage() {
 
     return <div className="engine-page run-history">
         <div className="page-header tasks-page-header">
-            <div>
+            <div className="task-page-title">
                 <Typography.Title level={4} style={{ margin: 0 }}>任务</Typography.Title>
-                <Typography.Text type="secondary">从排队到完成，每次执行一行。点「详情」查看生成日志和产物。</Typography.Text>
+                <Typography.Text type="secondary">{list.data ? `${total} 次执行` : "队列与生成记录"}</Typography.Text>
             </div>
-            <Space wrap>
-                <Space size={6}><Typography.Text type="secondary">自动刷新</Typography.Text><Switch aria-label="每 5 秒自动刷新任务" size="small" checked={auto} onChange={setAuto} /></Space>
-                <Button onClick={() => setSummaryOpen(true)}>工作流汇总</Button>
-                <Tooltip title="链接包含已提交的搜索词、筛选、排序和页码"><Button icon={<LinkOutlined />} onClick={copyListLink}>复制列表链接</Button></Tooltip>
-                <Dropdown disabled={!rows.length || exporting} menu={{ items: [
-                    { key: "page", label: selectedRows.length ? `导出选中 ${selectedRows.length} 条` : "导出本页" },
-                    { key: "all", label: `导出全部筛选结果（${total} 条）` },
-                ], onClick: ({ key }) => void exportRuns(key === "all") }}>
-                    <Button icon={<DownloadOutlined />} disabled={!rows.length} loading={exporting}>导出</Button>
-                </Dropdown>
+            <Space size={8}>
                 <Button icon={<ReloadOutlined />} onClick={refresh} loading={list.loading}>刷新</Button>
+                <Dropdown trigger={["click"]} menu={{ items: [
+                    { key: "auto", label: auto ? "暂停自动刷新" : "开启自动刷新" },
+                    { key: "summary", label: "工作流汇总" },
+                    { key: "share", icon: <LinkOutlined />, label: "复制列表链接" },
+                    { key: "page", icon: <DownloadOutlined />, label: selectedRows.length ? `导出选中 ${selectedRows.length} 条` : "导出本页", disabled: !rows.length || exporting },
+                    { key: "all", label: `导出全部筛选结果（${total} 条）`, disabled: !rows.length || exporting },
+                ], onClick: ({ key }) => {
+                    if (key === "auto") setAuto(value => !value);
+                    else if (key === "summary") setSummaryOpen(true);
+                    else if (key === "share") void copyListLink();
+                    else void exportRuns(key === "all");
+                } }}>
+                    <Button icon={<EllipsisOutlined />} aria-label="更多任务操作" title="更多任务操作" />
+                </Dropdown>
             </Space>
         </div>
         {manualLink === shareUrl && <label className="tasks-page-share-link">请手动复制列表链接
@@ -175,6 +182,12 @@ export function TasksPage() {
             <div className="tasks-page-filter-fields">
                 <Input.Search aria-label="搜索任务" allowClear value={keyword} className="tasks-page-search" placeholder="任务 ID / 提示词 / 错误" onChange={(e) => setKeyword(e.target.value)}
                     onSearch={(q) => { setKeyword(q.trim()); applyFilter({ q: q.trim() || undefined }); }} />
+                <Button icon={<FilterOutlined />} aria-expanded={filtersOpen} aria-controls="task-advanced-filters" onClick={() => setFiltersOpen(open => !open)}>
+                    筛选{advancedFilterCount ? ` · ${advancedFilterCount}` : ""}
+                </Button>
+                {Object.values(filters).some(Boolean) && <Button size="small" type="link" onClick={() => { setKeyword(""); updateView({ ...view, filters: {}, page: 1 }); }}>清除筛选</Button>}
+            </div>
+            <div className="tasks-page-advanced" id="task-advanced-filters" hidden={!filtersOpen}>
                 <Select allowClear showSearch aria-label="筛选工作流或模型" className="tasks-page-model" placeholder="工作流 / 模型" value={filters.model}
                     onChange={(model) => applyFilter({ model })} options={groups.map(({ workflow }) => ({ value: workflow, label: telaPresetLabel(telaPresets, workflow) }))} />
                 <Select allowClear aria-label="筛选平台" className="tasks-page-platform" placeholder="平台" value={filters.platform}
@@ -182,7 +195,6 @@ export function TasksPage() {
                 <DatePicker.RangePicker allowClear showTime className="tasks-page-date"
                     value={filters.from && filters.to ? [dayjs(filters.from), dayjs(filters.to)] : null}
                     onChange={(range) => applyFilter({ from: range?.[0]?.toISOString(), to: range?.[1]?.toISOString() })} />
-                {Object.values(filters).some(Boolean) && <Button size="small" type="link" onClick={() => { setKeyword(""); updateView({ ...view, filters: {}, page: 1 }); }}>清除筛选</Button>}
             </div>
         </div>
         {list.error && <Alert type="error" showIcon message="读取任务失败" description={list.error} action={<Button size="small" onClick={refresh}>重试</Button>} />}
@@ -208,7 +220,11 @@ export function TasksPage() {
                         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                         event.preventDefault(); open(row.id);
                     }}>{shortName(name)}</a><Typography.Text type="secondary" copyable={{ text: id }} title={id}>{id.slice(0, 12)}</Typography.Text>
-                        <Typography.Text className="tasks-page-compact-time" type="secondary">{formatLocalTime(row.createdAt)}</Typography.Text></div>;
+                        <Typography.Text className="tasks-page-compact-time" type="secondary">{formatLocalTime(row.createdAt)}</Typography.Text>
+                        {(compact || standard) && row.error && <Typography.Text className="task-inline-error" type="danger" ellipsis={{ tooltip: row.error }}>{row.error}</Typography.Text>}
+                        {compact && row.outputCount > 0 && <div className="task-inline-output">
+                            <Button size="small" type="link" onClick={() => open(row.id)}>查看产物（{row.outputCount}）</Button>
+                        </div>}</div>;
                 } },
                 { title: "状态 / 进度", width: compact ? 90 : 116, ...sortableColumn("status", sort), render: (_, row) => <div>
                     <Tooltip title={row.error || undefined}><Tag color={runStatusColor(row.status)}>{runStatusLabel(row.status)}</Tag></Tooltip>

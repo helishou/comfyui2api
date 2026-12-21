@@ -16,7 +16,7 @@ type Row = {
 
 
 type ReadBody = () => Promise<Record<string, unknown>>;
-type LogRow = { runtime_task_id: string | null; workflow: string | null; model: string | null; prompt: string | null; params_json: string };
+type LogRow = { id: string; runtime_task_id: string | null; workflow: string | null; model: string | null; prompt: string | null; params_json: string };
 type TaskRow = { id: string; model: string | null; input_json: string; params_json: string };
 
 // Only expose recorded generation inputs; never return a raw task, submission graph or provider config.
@@ -26,7 +26,7 @@ function metadataFor(engine: Engine, storageKey: string) {
     // Exact archive key, never size/title matching. Unrelated or malformed historical JSON is skipped.
     // instr cheaply rejects most records before opening each JSON array.
     const log = engine.db.prepare(
-        "SELECT runtime_task_id, workflow, model, prompt, params_json FROM generation_logs " +
+        "SELECT id, runtime_task_id, workflow, model, prompt, params_json FROM generation_logs " +
         "WHERE instr(outputs_json, ?) > 0 AND EXISTS (SELECT 1 FROM json_each(" +
         "CASE WHEN json_valid(outputs_json) THEN outputs_json ELSE '[]' END) AS media " +
         "WHERE CASE WHEN media.type = 'object' THEN COALESCE(json_extract(media.value, '$.storageKey'), " +
@@ -59,12 +59,21 @@ function metadataFor(engine: Engine, storageKey: string) {
         ...(Object.keys(fields).length ? { workflowParameters: fields } : {}),
         ...(log?.prompt ? { prompt: cleanText(log.prompt) } : {}),
     };
+    // A run can consist entirely of a legacy log. Resolve the real indexed owner,
+    // rather than guessing a route from a display ID or linking a different snapshot.
+    const owner = log?.id ?? task?.id;
+    const indexed = owner ? engine.db.prepare("SELECT run_id FROM run_sources WHERE source=? AND owner=?")
+        .get(log ? "log" : "task", owner) as { run_id: string } | undefined : undefined;
+    const shareable = (id: string) => id.length > 0 && id.length <= 512 && !/[\u0000-\u001f\u007f]/.test(id) && cleanText(id) === id;
+    const runId = indexed?.run_id;
+    const canLink = runId && shareable(runId.slice(runId.indexOf(":") + 1)) && (!log || shareable(log.id));
     const source = log ? "generation_log" : task ? "task" : "unavailable";
     const taskId = log?.runtime_task_id ?? task?.id;
     const workflow = log?.workflow ?? (typeof input.workflow === "string" ? input.workflow : undefined);
     const model = log?.model ?? task?.model;
     return {
         source,
+        ...(canLink ? { runId, ...(log ? { logId: log.id } : {}) } : {}),
         ...(taskId ? { taskId: cleanText(taskId) } : {}),
         ...(workflow ? { workflow: cleanText(workflow) } : {}),
         ...(model ? { model: cleanText(model) } : {}),

@@ -1,9 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert, App as AntApp, Button, Card, Descriptions, Input, InputNumber, Space, Switch, Tag, Typography } from "antd";
 import { api } from "../api";
 import { TextModelDefaultsCard } from "./settings-sections/TextModelDefaultsCard";
 
 type SettingsState = Awaited<ReturnType<typeof api.settingsState>>;
+type Values = SettingsState["values"];
+const SECTIONS = {
+    root: ["comfyui.localRootDir"],
+    timing: ["comfy.offlineGraceMs", "comfy.offlinePollMs", "comfy.submitAttempts", "comfy.submitRetryMs", "comfy.stallTimeoutMs"],
+    stats: ["stats.maxScanLogs"],
+    retention: ["data.retention.logDays", "data.retention.eventDays"],
+} as const;
+type Section = keyof typeof SECTIONS;
+type TimingKey = typeof SECTIONS.timing[number];
 
 /**
  * 杂项设置：集中管理引擎级默认值与开关。
@@ -14,7 +23,6 @@ export function SettingsPage() {
     const [loading, setLoading] = useState(false);
     const [rootDir, setRootDir] = useState("");
     const [savingRoot, setSavingRoot] = useState(false);
-    type TimingKey = "comfy.offlineGraceMs" | "comfy.offlinePollMs" | "comfy.submitAttempts" | "comfy.submitRetryMs" | "comfy.stallTimeoutMs";
     const [timingDraft, setTimingDraft] = useState<Record<TimingKey, number | null>>({
         "comfy.offlineGraceMs": null, "comfy.offlinePollMs": null, "comfy.submitAttempts": null, "comfy.submitRetryMs": null, "comfy.stallTimeoutMs": null,
     });
@@ -24,114 +32,96 @@ export function SettingsPage() {
     const [savingRetention, setSavingRetention] = useState(false);
     const [savingStatsScan, setSavingStatsScan] = useState(false);
 
-    const refresh = useCallback(() => {
+    function hydrate(section: Section, values: Values) {
+        switch (section) {
+            case "root": setRootDir(values["comfyui.localRootDir"] || ""); break;
+            case "timing":
+                setTimingDraft({
+                    "comfy.offlineGraceMs": values["comfy.offlineGraceMs"],
+                    "comfy.offlinePollMs": values["comfy.offlinePollMs"],
+                    "comfy.submitAttempts": values["comfy.submitAttempts"],
+                    "comfy.submitRetryMs": values["comfy.submitRetryMs"],
+                    "comfy.stallTimeoutMs": values["comfy.stallTimeoutMs"],
+                });
+                break;
+            case "stats": setStatsScanDraft(values["stats.maxScanLogs"]); break;
+            case "retention": setRetentionDraft({
+                logDays: values["data.retention.logDays"] ?? 0,
+                eventDays: values["data.retention.eventDays"] ?? 0,
+            }); break;
+        }
+    }
+
+    useEffect(() => {
+        let active = true;
         setLoading(true);
         api.settingsState()
             .then((value) => {
+                if (!active) return;
                 setState(value);
-                setRootDir(value.values["comfyui.localRootDir"] || "");
-                setTimingDraft({
-                    "comfy.offlineGraceMs": value.values["comfy.offlineGraceMs"],
-                    "comfy.offlinePollMs": value.values["comfy.offlinePollMs"],
-                    "comfy.submitAttempts": value.values["comfy.submitAttempts"],
-                    "comfy.submitRetryMs": value.values["comfy.submitRetryMs"],
-            "comfy.stallTimeoutMs": value.values["comfy.stallTimeoutMs"],
-                });
-                setStatsScanDraft(value.values["stats.maxScanLogs"]);
-                setRetentionDraft({
-                    logDays: value.values["data.retention.logDays"] ?? 0,
-                    eventDays: value.values["data.retention.eventDays"] ?? 0,
-                });
+                for (const key of Object.keys(SECTIONS) as Section[]) hydrate(key, value.values);
             })
-            .catch((error: Error) => message.error(error.message))
-            .finally(() => setLoading(false));
+            .catch((error: Error) => { if (active) message.error(error.message); })
+            .finally(() => { if (active) setLoading(false); });
+        return () => { active = false; };
     }, [message]);
 
-    useEffect(() => { refresh(); }, [refresh]);
-
-    const saveRoot = () => {
-        setSavingRoot(true);
-        api.saveSettings({ "comfyui.localRootDir": rootDir.trim() })
-            .then((next) => { setState((prev) => prev ? { ...prev, values: next.values } : prev); message.success("ComfyUI 根目录已保存，本地落盘状态已刷新"); refresh(); })
-            .catch((error: Error) => message.error(error.message))
-            .finally(() => setSavingRoot(false));
+    // A save response contains every setting. Only commit the keys owned by this
+    // request, so concurrent writes and drafts on other cards stay independent.
+    const mergeValues = (keys: readonly (keyof Values)[], values: Values) => {
+        const part = Object.fromEntries(keys.map(key => [key, values[key]]));
+        setState(prev => prev && { ...prev, values: { ...prev.values, ...part } });
     };
-
+    const commit = async (section: Section, patch: Record<string, string | number>, done: string) => {
+        const busy = { root: setSavingRoot, timing: setSavingTiming, stats: setSavingStatsScan, retention: setSavingRetention }[section];
+        busy(true);
+        try {
+            const next = await api.saveSettings(patch);
+            mergeValues(SECTIONS[section], next.values);
+            hydrate(section, next.values);
+            message.success(done);
+            if (section === "root") {
+                try {
+                    const { diagnostics } = await api.settingsState();
+                    setState(prev => prev && { ...prev, diagnostics });
+                } catch { message.warning("根目录已保存，未能刷新本地落盘状态"); }
+            }
+        } catch (error) { message.error((error as Error).message); }
+        finally { busy(false); }
+    };
     const diag = state?.diagnostics;
     const values = state?.values;
-    const rootDirty = values ? rootDir.trim() !== (values["comfyui.localRootDir"] || "") : false;
+    const rootDirty = !!values && rootDir.trim() !== (values["comfyui.localRootDir"] || "");
+    const saveRoot = () => commit("root", { "comfyui.localRootDir": rootDir.trim() }, "ComfyUI 根目录已保存");
 
     const toggle = (key: "comfyui.releaseBeforeRepeat" | "text.exposeModels", value: boolean) => {
         api.saveSettings({ [key]: value })
-            .then((next) => { setState((prev) => prev ? { ...prev, values: next.values } : prev); message.success("已保存"); })
+            .then((next) => { mergeValues([key], next.values); message.success("已保存"); })
             .catch((error: Error) => message.error(error.message));
     };
 
-    const timingDirty = values
-        ? (Object.keys(timingDraft) as TimingKey[]).some((k) => timingDraft[k] !== values[k])
-        : false;
-    const saveTiming = () => {
-        setSavingTiming(true);
-        const payload: Record<string, number> = {};
-        for (const k of Object.keys(timingDraft) as TimingKey[]) {
-            if (timingDraft[k] !== null) payload[k] = timingDraft[k] as number;
-        }
-        api.saveSettings(payload)
-            .then((next) => { setState((prev) => prev ? { ...prev, values: next.values } : prev); message.success("时延设置已保存，立即生效（无需重启）"); refresh(); })
-            .catch((error: Error) => message.error(error.message))
-            .finally(() => setSavingTiming(false));
-    };
-    const resetTiming = () => {
-        // 传空串走后端 resolve 的默认值分支。
-        setSavingTiming(true);
-        const payload: Record<string, string> = {};
-        for (const k of Object.keys(timingDraft) as TimingKey[]) payload[k] = "";
-        api.saveSettings(payload as never)
-            .then(() => { message.success("已恢复默认"); refresh(); })
-            .catch((error: Error) => message.error(error.message))
-            .finally(() => setSavingTiming(false));
-    };
-
-    const retentionDirty = values
-        ? retentionDraft.logDays !== values["data.retention.logDays"] || retentionDraft.eventDays !== values["data.retention.eventDays"]
-        : false;
-    const saveRetention = () => {
-        setSavingRetention(true);
-        api.saveSettings({ "data.retention.logDays": retentionDraft.logDays, "data.retention.eventDays": retentionDraft.eventDays } as never)
-            .then((next) => { setState((prev) => prev ? { ...prev, values: next.values } : prev); message.success("保留期已保存，下次清理时生效"); refresh(); })
-            .catch((error: Error) => message.error(error.message))
-            .finally(() => setSavingRetention(false));
-    };
-    const resetRetention = () => {
-        setSavingRetention(true);
-        api.saveSettings({ "data.retention.logDays": "", "data.retention.eventDays": "" } as never)
-            .then(() => { message.success("已恢复默认（不清理）"); refresh(); })
-            .catch((error: Error) => message.error(error.message))
-            .finally(() => setSavingRetention(false));
-    };
-
-    const statsScanDirty = values ? statsScanDraft !== values["stats.maxScanLogs"] : false;
-    const saveStatsScan = () => {
-        setSavingStatsScan(true);
-        api.saveSettings({ "stats.maxScanLogs": statsScanDraft ?? 20_000 })
-            .then((next) => { setState((prev) => prev ? { ...prev, values: next.values } : prev); message.success("统计扫描上限已保存，立即生效"); refresh(); })
-            .catch((error: Error) => message.error(error.message))
-            .finally(() => setSavingStatsScan(false));
-    };
-    const resetStatsScan = () => {
-        setSavingStatsScan(true);
-        api.saveSettings({ "stats.maxScanLogs": "" } as never)
-            .then(() => { message.success("已恢复默认"); refresh(); })
-            .catch((error: Error) => message.error(error.message))
-            .finally(() => setSavingStatsScan(false));
-    };
+    const timingDirty = !!values && SECTIONS.timing.some(k => timingDraft[k] !== values[k]);
+    const saveTiming = () => commit("timing",
+        Object.fromEntries(SECTIONS.timing.flatMap(k => timingDraft[k] === null ? [] : [[k, timingDraft[k]]])),
+        "时延设置已保存，立即生效（无需重启）");
+    const resetTiming = () => commit("timing", Object.fromEntries(SECTIONS.timing.map(k => [k, ""])), "已恢复默认");
+    const retentionDirty = !!values && (retentionDraft.logDays !== values["data.retention.logDays"] || retentionDraft.eventDays !== values["data.retention.eventDays"]);
+    const saveRetention = () => commit("retention", {
+        "data.retention.logDays": retentionDraft.logDays, "data.retention.eventDays": retentionDraft.eventDays,
+    }, "保留期已保存，下次清理时生效");
+    const resetRetention = () => commit("retention", {
+        "data.retention.logDays": "", "data.retention.eventDays": "",
+    }, "已恢复默认（不清理）");
+    const statsScanDirty = !!values && statsScanDraft !== values["stats.maxScanLogs"];
+    const saveStatsScan = () => commit("stats", { "stats.maxScanLogs": statsScanDraft ?? 20_000 }, "统计扫描上限已保存，立即生效");
+    const resetStatsScan = () => commit("stats", { "stats.maxScanLogs": "" }, "已恢复默认");
 
     const timingFields: Array<{ key: TimingKey; label: string; hint: string; min: number; max: number; step: number }> = [
         { key: "comfy.offlineGraceMs", label: "掉线观察窗口", hint: "ComfyUI 掉线后判失败前的等待。太小会在重启加载模型时误杀任务（10s~10min）。", min: 10_000, max: 600_000, step: 1_000 },
         { key: "comfy.offlinePollMs", label: "掉线探活间隔", hint: "观察期内多久按 clientId 复查一次。调小几乎无代价（1s~30s）。", min: 1_000, max: 30_000, step: 500 },
         { key: "comfy.submitAttempts", label: "提交重试次数", hint: "连接被拒时的最多重试次数（请求未发出，安全）。1~60。", min: 1, max: 60, step: 1 },
         { key: "comfy.submitRetryMs", label: "提交重试间隔", hint: "每次重试之间的等待（100ms~30s）。", min: 100, max: 30_000, step: 100 },
-        { key: "comfy.stallTimeoutMs", label: "无进展超时", hint: "任务开始执行后多久没有任何进度/预览/节点事件就判卡住并停止。默认 30 分钟（1min~4h，0=关闭）。", min: 60_000, max: 14_400_000, step: 60_000 },
+        { key: "comfy.stallTimeoutMs", label: "无进展超时", hint: "任务开始执行后多久没有任何进度/预览/节点事件就判卡住并停止。默认 30 分钟（1min~4h，0=关闭）。", min: 0, max: 14_400_000, step: 60_000 },
     ];
 
     return (
@@ -175,6 +165,7 @@ export function SettingsPage() {
                         <Space.Compact style={{ width: "100%" }}>
                             <Input
                                 placeholder="D:\ComfyUIV16\ComfyUI"
+                                disabled={!state || savingRoot}
                                 value={rootDir}
                                 onChange={(e) => setRootDir(e.target.value)}
                                 onPressEnter={saveRoot}
@@ -224,7 +215,7 @@ export function SettingsPage() {
                 title="时延与容错"
                 size="small"
                 loading={loading && !state}
-                extra={<Space><Button size="small" onClick={resetTiming} loading={savingTiming}>恢复默认</Button><Button size="small" type="primary" onClick={saveTiming} loading={savingTiming} disabled={!timingDirty}>保存</Button></Space>}
+                extra={<Space><Button size="small" onClick={resetTiming} disabled={!state} loading={savingTiming}>恢复默认</Button><Button size="small" type="primary" onClick={saveTiming} loading={savingTiming} disabled={!timingDirty}>保存</Button></Space>}
             >
                 <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 0 }}>
                     改动立即生效，无需重启。优先级：这里的值 &gt; 进程环境变量 &gt; 内置默认。改小掉线窗口＝更快报错，但 ComfyUI 重启加载大模型时任务可能被误判失败。
@@ -240,6 +231,8 @@ export function SettingsPage() {
                                 min={field.min}
                                 max={field.max}
                                 step={field.step}
+                                disabled={!state || savingTiming}
+                                aria-label={field.label}
                                 value={timingDraft[field.key]}
                                 onChange={(v) => setTimingDraft((prev) => ({ ...prev, [field.key]: v }))}
                                 style={{ width: 130 }}
@@ -254,7 +247,7 @@ export function SettingsPage() {
                 title="统计扫描上限"
                 size="small"
                 loading={loading && !state}
-                extra={<Space><Button size="small" onClick={resetStatsScan} loading={savingStatsScan}>恢复默认</Button><Button size="small" type="primary" onClick={saveStatsScan} loading={savingStatsScan} disabled={!statsScanDirty}>保存</Button></Space>}
+                extra={<Space><Button size="small" onClick={resetStatsScan} disabled={!state} loading={savingStatsScan}>恢复默认</Button><Button size="small" type="primary" onClick={saveStatsScan} loading={savingStatsScan} disabled={!statsScanDirty}>保存</Button></Space>}
             >
                 <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 0 }}>
                     「统计」页一次最多读取的生成日志条数（100~100000，默认 20000）。改大能覆盖更久的历史，但一次读取更多日志会更慢；改动立即生效，无需重启。优先级：这里的值 &gt; 环境变量 &gt; 内置默认。
@@ -268,6 +261,8 @@ export function SettingsPage() {
                         min={100}
                         max={100_000}
                         step={1000}
+                        disabled={!state || savingStatsScan}
+                        aria-label="最大扫描日志数"
                         value={statsScanDraft}
                         onChange={setStatsScanDraft}
                         style={{ width: 130 }}
@@ -281,7 +276,7 @@ export function SettingsPage() {
                 title="数据保留期"
                 size="small"
                 loading={loading && !state}
-                extra={<Space><Button size="small" onClick={resetRetention} loading={savingRetention}>恢复默认</Button><Button size="small" type="primary" onClick={saveRetention} loading={savingRetention} disabled={!retentionDirty}>保存</Button></Space>}
+                extra={<Space><Button size="small" onClick={resetRetention} disabled={!state} loading={savingRetention}>恢复默认</Button><Button size="small" type="primary" onClick={saveRetention} loading={savingRetention} disabled={!retentionDirty}>保存</Button></Space>}
             >
                 <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 0 }}>
                     按天数自动删除旧的生成日志与任务事件，0 表示不清理（默认，保持现状）。任务记录与媒体文件不会被删除——产物可能已被画布或外部客户端引用，删掉文件会让已有链接变成 404。清理在启动时执行一次，之后每 6 小时一次。
@@ -293,6 +288,8 @@ export function SettingsPage() {
                             <InputNumber
                                 min={0}
                                 max={3650}
+                                disabled={!state || savingRetention}
+                                aria-label="生成日志保留天数"
                                 value={retentionDraft.logDays}
                                 onChange={(v) => setRetentionDraft((prev) => ({ ...prev, logDays: v ?? 0 }))}
                                 addonAfter="天前"
@@ -306,6 +303,8 @@ export function SettingsPage() {
                             <InputNumber
                                 min={0}
                                 max={3650}
+                                disabled={!state || savingRetention}
+                                aria-label="任务事件保留天数"
                                 value={retentionDraft.eventDays}
                                 onChange={(v) => setRetentionDraft((prev) => ({ ...prev, eventDays: v ?? 0 }))}
                                 addonAfter="天前"

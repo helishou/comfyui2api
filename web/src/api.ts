@@ -446,6 +446,8 @@ export type RunQuery = Record<string, string | number | undefined>;
 
 export type GalleryOutputParameters = {
     source: "generation_log" | "task" | "unavailable";
+    runId?: string;
+    logId?: string;
     taskId?: string;
     workflow?: string;
     model?: string;

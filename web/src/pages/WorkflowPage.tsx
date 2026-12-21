@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PrefTable } from "../components/PrefTable";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
     App as AntApp,
     Alert,
@@ -117,7 +117,15 @@ function WorkflowEditor({ name }: { name: string }) {
     const storing = useRef(false);
     const loadSequence = useRef(0);
     const [saving, setSaving] = useState(false);
-    const [tab, setTab] = useState("fields");
+    const [search, setSearch] = useSearchParams();
+    const requestedTab = search.get("tab");
+    const tab = requestedTab === "graph" || requestedTab === "run" || requestedTab === "history" ? requestedTab : "fields";
+    const setTab = (next: string) => setSearch(current => {
+        const updated = new URLSearchParams(current);
+        if (next === "fields") updated.delete("tab");
+        else updated.set("tab", next);
+        return updated;
+    });
     const [grouped, setGrouped] = useState(false);
     const [selectedNode, setSelectedNode] = useState<string | null>(null);
     const [profiles, setProfiles] = useState<RunningHubProfile[]>([]);
@@ -1043,6 +1051,7 @@ function WorkflowEditor({ name }: { name: string }) {
                 </Space>
             </div>
 
+            {tab !== "run" && <>
             <Card size="small" title="基本配置" extra={<Typography.Text type="secondary" style={{ fontSize: 11 }}>改动后点右上「保存配置」生效</Typography.Text>}>
                 <div className="config-grid">
                     <div className="field">
@@ -1163,6 +1172,7 @@ function WorkflowEditor({ name }: { name: string }) {
                 runLlmPreview={runLlmPreview}
                 llmPreview={llmPreview}
             />
+            </>}
             <Card size="small" styles={{ body: { paddingTop: 8 } }}>
                 <Tabs
                     activeKey={tab}

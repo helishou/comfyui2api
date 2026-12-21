@@ -18,6 +18,10 @@ test("navigation uses the opaque server identity without dropping punctuation or
         const url = new URL(runDetailPath(id), "https://example.net");
         assert.equal(url.pathname, "/tasks");
         assert.equal(url.searchParams.get("run"), id);
+        assert.equal(url.searchParams.has("log"), false);
+        const source = new URL(runDetailPath(id, "log#? &来源"), url);
+        assert.equal(source.searchParams.get("run"), id);
+        assert.equal(source.searchParams.get("log"), "log#? &来源");
     }
 });
 

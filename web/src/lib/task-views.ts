@@ -12,8 +12,8 @@ export function isOutputGalleryPath(pathname: string) {
     return matchPath(OUTPUT_GALLERY_PATH, pathname) !== null;
 }
 
-export function runDetailPath(id: string) {
-    return `${TASKS_PATH}?${new URLSearchParams({ run: id })}`;
+export function runDetailPath(id: string, logId?: string) {
+    return `${TASKS_PATH}?${new URLSearchParams({ run: id, ...(logId ? { log: logId } : {}) })}`;
 }
 
 /** Canonicalize the old URL without dropping a shared row link, query, or anchor. */
