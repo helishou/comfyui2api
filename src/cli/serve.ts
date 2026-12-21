@@ -64,6 +64,7 @@ function main() {
     });
 
     const shutdown = () => {
+        engine.bridge.closeRecovery();
         server.close(() => { engine.close(); process.exit(0); });
         setTimeout(() => process.exit(0), 3000).unref?.();
     };

@@ -45,7 +45,7 @@ export function pinnedChildReceipt(events: RuntimeTaskEvent[]) {
     const latest = events.findLast(e => e.type === "submitted");
     // Never pair the latest prompt with an older attempt's URL.
     const { promptId, comfyUrl } = latest?.payload ?? {};
-    return typeof promptId === "string" && !!promptId && persistableComfyEndpoint(comfyUrl) ? { promptId, comfyUrl } : null;
+    return typeof promptId === "string" && !!promptId && typeof comfyUrl === "string" && persistableComfyEndpoint(comfyUrl) ? { promptId, comfyUrl } : null;
 }
 
 type Video = { storageKey: string; mimeType: string; url?: string; filename?: string };

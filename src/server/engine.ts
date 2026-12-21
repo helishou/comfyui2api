@@ -123,6 +123,7 @@ export function createEngine(options: EngineBuildOptions = {}) {
             return cancelled;
         },
         close() {
+            bridge.closeRecovery();
             longVideos.close();
             tela?.close();
             try { db.close(); } catch { /* 已关闭 */ }

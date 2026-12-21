@@ -339,7 +339,7 @@ export type ComfyPromptMatch = { promptId: string; item?: Record<string, any> };
 /** 恢复轮询可以直接消费核对到的那一条历史，不能只返回 ID 再等一个永远 404 的详情端点。 */
 export async function lookupComfyPrompt(
     comfyUrl: string, clientId: string, signal: AbortSignal,
-    target?: { promptId: string; detailMissing?: boolean },
+    target?: { promptId: string; detailMissing?: boolean; requireExactHistoryForMiss?: boolean },
 ): Promise<ComfyPromptMatch | undefined> {
     const expected = target?.promptId;
     const base = comfyUrl.replace(/\/+$/, "");
@@ -357,10 +357,12 @@ export async function lookupComfyPrompt(
     // 已有回执的重启/离线恢复必须直查该次提交。最近 200 条不含它，不能证明没有结果。
     const recent = `${base}/history?max_items=200`;
     const detail = expected && !target?.detailMissing;
+    let readExactHistory = !!detail;
     let historyResponse = await fetch(detail ? `${base}/history/${encodeURIComponent(expected)}` : recent, { signal });
     if (detail && historyResponse.status === 404) {
         // 兼容只实现列表端点的实例，仍然必须同时匹配任务和该段回执。
         await historyResponse.body?.cancel().catch(() => {});
+        readExactHistory = false;
         historyResponse = await fetch(recent, { signal });
     }
     if (!historyResponse.ok) {
@@ -376,6 +378,9 @@ export async function lookupComfyPrompt(
         if (expected && (identity.promptId !== expected || (item.prompt_id != null && item.prompt_id !== expected))) continue;
         // 不让整个工作流、输入和历史列表驻留在长期观察器中。
         return { promptId, item: { status: item.status, outputs: item.outputs } };
+    }
+    if (target?.requireExactHistoryForMiss && !readExactHistory) {
+        throw new Error("ComfyUI recent history cannot establish the result of this exact submission");
     }
     // 不完整的队列或异常响应不能证明已提交任务不存在。
     if (expected && (!Array.isArray(queue.queue_running) || !Array.isArray(queue.queue_pending)

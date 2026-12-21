@@ -205,3 +205,100 @@ test("console run plans the UI source graph, submits each window once and checkp
     }
     assert.deepEqual((await f.engine.workflows.get(name)).workflow, source);
 });
+
+test("an offline restart retries the original segment and assembles without another submission", { skip: !ffmpegAvailable }, async t => {
+    const f = fixture(t), id = "late-engine", childId = id + "-seg2";
+    const endpoint = "http://original.invalid", promptId = "accepted-before-restart";
+    parent(f.engine, id);
+    segment(f.engine, id, 1, clip(f.dataDir, "red"));
+    segment(f.engine, id, 2);
+    f.engine.tasks.addEvent(childId, "submitted", { promptId, comfyUrl: endpoint, outputNodes: ["1"] });
+    const bytes = clip(f.dataDir, "blue");
+    const paths: string[] = [];
+    let online = false;
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+        const u = new URL(input); paths.push(u.pathname);
+        assert.equal(u.origin, endpoint);
+        assert.equal(init?.method ?? "GET", "GET", "recovery cannot re-submit");
+        if (u.pathname === "/queue") return online
+            ? Response.json({ queue_running: [], queue_pending: [] }) : new Response(null, { status: 503 });
+        if (u.pathname === "/history/" + promptId) return Response.json({ [promptId]: {
+            prompt: [1, promptId, {}, { client_id: childId }], status: { status_str: "success", completed: true },
+            outputs: { "1": { videos: [{ filename: "seg.mp4", type: "output" }] } },
+        } });
+        if (u.pathname === "/view") return new Response(bytes, { headers: { "content-type": "video/mp4" } });
+        throw Error(u.pathname);
+    });
+
+    f.restart();
+    assert.equal((await f.engine.bridge.reapOrphanTasks()).unreachable, 1);
+    assert.equal((await f.engine.bridge.reapOrphanTasks()).scanned, 0, "a retry is already scheduled");
+    online = true;
+    t.mock.timers.tick(5000);
+    t.mock.timers.reset();
+    const done = await terminal(f.engine, id);
+    assert.equal(done.status, "succeeded", done.error);
+    assert.equal(done.media.length, 3);
+    assert.deepEqual(paths, ["/queue", "/queue", "/history/" + promptId, "/view"]);
+});
+
+for (const change of ["cancel", "replace", "close"] as const) test(`deferred recovery discards a late response after ${change}`, async t => {
+    const f = fixture(t), id = "race-" + change, childId = id + "-seg2";
+    const endpoint = "http://original.invalid", promptId = "stale-accepted";
+    parent(f.engine, id);
+    segment(f.engine, id, 1, Buffer.from("archive"));
+    segment(f.engine, id, 2);
+    f.engine.tasks.addEvent(childId, "submitted", { promptId, comfyUrl: endpoint });
+    let attempts = 0;
+    let finish!: (r: Response) => void;
+    const wait = new Promise<Response>(resolve => { finish = resolve; });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(globalThis, "fetch", async (input: string) => {
+        attempts++;
+        assert.equal(new URL(input).pathname, "/queue");
+        return attempts === 1 ? new Response(null, { status: 503 }) : wait;
+    });
+    f.restart();
+    assert.equal((await f.engine.bridge.reapOrphanTasks()).unreachable, 1);
+    t.mock.timers.tick(5000);
+    assert.equal(attempts, 2);
+    if (change === "cancel") f.engine.cancelTask(id);
+    if (change === "replace") f.engine.tasks.addEvent(childId, "submitted", { promptId: "latest-prompt", comfyUrl: endpoint });
+    if (change === "close") f.engine.bridge.closeRecovery();
+    finish(Response.json({ queue_running: [[1, promptId, {}, { client_id: childId }]], queue_pending: [] }));
+    await delay(10);
+    assert.equal(f.engine.bridge.owns(childId), false);
+    assert.equal(attempts, 2);
+    assert.equal(f.engine.tasks.get(childId)?.status, change === "cancel" ? "cancelled" : "queued");
+});
+
+test("absence from the recent history list does not settle an accepted long-video child", async t => {
+    const f = fixture(t), id = "limited-history", childId = id + "-seg2";
+    parent(f.engine, id);
+    segment(f.engine, id, 1, Buffer.from("archive"));
+    segment(f.engine, id, 2);
+    f.engine.tasks.addEvent(childId, "submitted", { promptId: "old-submission", comfyUrl: "http://original.invalid" });
+    let providerHasExactHistory = false;
+    const paths: string[] = [];
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+        assert.equal(init?.method ?? "GET", "GET");
+        const u = new URL(input); paths.push(u.pathname);
+        if (u.pathname === "/queue") return Response.json({ queue_running: [], queue_pending: [] });
+        if (u.pathname === "/history") return Response.json({});
+        return providerHasExactHistory ? Response.json({}) : new Response(null, { status: 404 });
+    });
+    f.restart();
+    assert.equal((await f.engine.bridge.reapOrphanTasks()).unreachable, 1);
+    assert.equal(f.engine.tasks.get(id)?.status, "running");
+    assert.equal(f.engine.tasks.get(childId)?.status, "queued");
+    providerHasExactHistory = true;
+    t.mock.timers.tick(5000);
+    t.mock.timers.reset();
+    const done = await terminal(f.engine, id);
+    assert.equal(done.status, "failed");
+    assert.equal(done.longVideoRecovery?.state, "needs_review");
+    assert.match(f.engine.tasks.get(childId)?.error ?? "", /请先确认原实例和产物/);
+    assert.deepEqual(paths, ["/queue", "/history/old-submission", "/history", "/queue", "/history/old-submission"]);
+});

@@ -176,12 +176,18 @@ function recoveryTarget(events: RuntimeTaskEvent[], fallbackUrl: string) {
     return { url: String(latest?.payload.comfyUrl || queuedUrl || fallbackUrl), promptId, actualSubmission, outputNodes };
 }
 
+type DeferredChildRecovery = {
+    parentId: string; url: string; promptId: string; attempt: number; timer?: ReturnType<typeof setTimeout>;
+};
+
 /** 总后台侧 ComfyUI Bridge：任务持久化统一走总后台 SQLite。 */
 export class ComfyUiBackend {
     private url: string;
     private readonly deps: ComfyUiDeps;
     private readonly comfyExecutions = new Map<string, ComfyExecution>();
     private readonly livePreviews = new Map<string, H3LivePreview>();
+    private readonly deferredRecovery = new Map<string, DeferredChildRecovery>();
+    private readonly recoveryLifetime = new AbortController();
 
     constructor(deps: ComfyUiDeps, baseUrl?: string) {
         this.deps = deps;
@@ -461,6 +467,62 @@ export class ComfyUiBackend {
         else void work();
     }
 
+    private currentChildReceipt(id: string, parentId: string, url: string, promptId: string) {
+        if (this.recoveryLifetime.signal.aborted || this.owns(id)) return false;
+        const child = this.deps.tasks.get(id), parent = this.deps.tasks.get(parentId);
+        if (!isActiveTask(child) || child.kind !== "workflow" || child.params.parentTaskId !== parentId
+            || !isActiveTask(parent) || !isLongVideoParent(parent)) return false;
+        const receipt = pinnedChildReceipt(this.deps.tasks.events(id));
+        return receipt?.comfyUrl === url && receipt.promptId === promptId;
+    }
+
+    /** Only retry the exact persisted child receipt after a temporary startup outage. */
+    private deferChildRecovery(id: string, parentId: string, url: string, promptId: string) {
+        if (this.recoveryLifetime.signal.aborted || this.deferredRecovery.has(id)) return;
+        const entry: DeferredChildRecovery = { parentId, url, promptId, attempt: 0 };
+        this.deferredRecovery.set(id, entry);
+        const current = () => this.currentChildReceipt(id, parentId, url, promptId);
+        const finish = () => { this.deferredRecovery.delete(id); };
+        const schedule = () => {
+            if (!current()) { finish(); return; }
+            const waitMs = Math.min(60_000, 5_000 * 2 ** Math.min(entry.attempt++, 4));
+            entry.timer = setTimeout(() => void probe(), waitMs);
+            entry.timer.unref?.();
+        };
+        const probe = async () => {
+            try {
+                if (!current()) { finish(); return; }
+                let found: ComfyPromptMatch | undefined;
+                try {
+                    found = await lookupComfyPrompt(url, id, AbortSignal.any([this.recoveryLifetime.signal, AbortSignal.timeout(20_000)]), { promptId, requireExactHistoryForMiss: true });
+                } catch {
+                    schedule();
+                    return;
+                }
+                finish();
+                if (!current()) return;
+                if (found) this.resumeFromProbe(id, { ...found, url });
+                else this.finishMissingOrphan(id, promptId, true);
+            } catch (error) {
+                finish();
+                console.warn("[workflows:recover] 分段核对失败", error instanceof Error ? error.message : String(error));
+            }
+        };
+        schedule();
+    }
+
+    closeRecovery() {
+        this.recoveryLifetime.abort();
+        for (const entry of this.deferredRecovery.values()) clearTimeout(entry.timer);
+        this.deferredRecovery.clear();
+    }
+
+    private finishMissingOrphan(id: string, promptId: string, longVideoChild = false) {
+        const message = `引擎进程重启后本任务仍停留在执行中，但 ComfyUI 的 /queue 与 /history 都没有 clientId=${id}、promptId=${promptId} 的对应记录；${longVideoChild ? "无法核对已提交分段的结果，请先确认原实例和产物。" : "本次没有产出任何媒体，可直接重跑。"}`;
+        this.updateTask(id, { status: "failed", error: message });
+        this.deps.tasks.addEvent(id, "error", { error: message, orphanReaped: true });
+    }
+
     /** 重启时只查询在途任务。无提交回执的排队/准备阶段沿用 24 小时过期规则。 */
     async reapOrphanTasks(): Promise<{ scanned: number; resumed: number; failed: number; unreachable: number }> {
         const result = { scanned: 0, resumed: 0, failed: 0, unreachable: 0 };
@@ -480,12 +542,15 @@ export class ComfyUiBackend {
         const staleCutoff = Date.now() - 24 * 3600_000;
         for (const id of candidates) {
             const task = tasks.get(id);
-            if (this.owns(id) || !isActiveTask(task) || task.kind.startsWith("runninghub:") || task.kind === "tela:video") continue;
+            if (this.recoveryLifetime.signal.aborted) break;
+            if (this.owns(id) || this.deferredRecovery.has(id) || !isActiveTask(task) || task.kind.startsWith("runninghub:") || task.kind === "tela:video") continue;
             // Composite parents have no provider prompt of their own. Older
             // segment receipts without an endpoint cannot be probed on a guessed server.
             if (isLongVideoParent(task)) continue;
             const events = tasks.events(id);
-            if (typeof task.params.parentTaskId === "string" && isLongVideoParent(tasks.get(task.params.parentTaskId)) && !pinnedChildReceipt(events)) continue;
+            const parentId = typeof task.params.parentTaskId === "string" && isLongVideoParent(tasks.get(task.params.parentTaskId)) ? task.params.parentTaskId : undefined;
+            const pinned = parentId ? pinnedChildReceipt(events) : null;
+            if (parentId && (!pinned || !this.currentChildReceipt(id, parentId, pinned.comfyUrl, pinned.promptId))) continue;
             const { url, promptId } = recoveryTarget(events, this.url);
             if (!promptId) {
                 // 已获云端回执或提交状态不明，不能拿本地 promptId 缺失证明“从未提交”。
@@ -502,20 +567,22 @@ export class ComfyUiBackend {
             result.scanned++;
             let found: ComfyPromptMatch | undefined;
             try {
-                found = await lookupComfyPrompt(url, task.id, AbortSignal.timeout(20_000), { promptId });
+                found = await lookupComfyPrompt(url, task.id, AbortSignal.any([this.recoveryLifetime.signal, AbortSignal.timeout(20_000)]), { promptId, requireExactHistoryForMiss: !!parentId });
             } catch {
                 result.unreachable++;
+                if (parentId && pinned) this.deferChildRecovery(id, parentId, pinned.comfyUrl, pinned.promptId);
                 continue;
             }
             // 探测期间用户可能已取消，或另一路已接回观察。
-            if (this.owns(id) || !isActiveTask(tasks.get(task.id))) continue;
+            if (this.recoveryLifetime.signal.aborted || this.owns(id) || !isActiveTask(tasks.get(task.id))) continue;
+            if (parentId && pinned) {
+                if (!this.currentChildReceipt(id, parentId, pinned.comfyUrl, pinned.promptId)) continue;
+            }
             if (found) {
                 this.resumeFromProbe(task.id, { ...found, url });
                 result.resumed++;
             } else {
-                const message = `引擎进程重启后本任务仍停留在执行中，但 ComfyUI 的 /queue 与 /history 都没有 clientId=${task.id}、promptId=${promptId} 的对应记录；本次没有产出任何媒体，可直接重跑。`;
-                this.updateTask(task.id, { status: "failed", error: message });
-                this.deps.tasks.addEvent(task.id, "error", { error: message, orphanReaped: true });
+                this.finishMissingOrphan(task.id, promptId, !!parentId);
                 result.failed++;
             }
         }
