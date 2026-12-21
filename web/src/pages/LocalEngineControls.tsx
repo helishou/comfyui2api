@@ -10,6 +10,8 @@ const phases = {
     offline: { text: "离线", color: "default" },
     starting: { text: "启动中", color: "processing" },
     online: { text: "在线", color: "success" },
+    stopping: { text: "正在退出", color: "processing" },
+    unreachable: { text: "暂不可达", color: "warning" },
     failed: { text: "启动失败", color: "error" },
 } as const;
 
@@ -44,7 +46,7 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
     return (
         <Card size="small" title={<Space>{labels[row.driver]}<Tag color={color}>{text}</Tag></Space>}
             extra={<Button type="primary" onClick={() => void start()} loading={busy === "start"}
-                disabled={!row.configured || row.phase === "online" || row.phase === "starting" || Boolean(draft || busy)}>启动 {labels[row.driver]}</Button>}>
+                disabled={!row.configured || ["online", "starting", "stopping", "unreachable"].includes(row.phase) || Boolean(draft || busy)}>启动 {labels[row.driver]}</Button>}>
             <Space wrap size={12}>
                 <Space size={4}>
                     <label htmlFor={row.driver + "-gpu"}>GPU 编号</label>
@@ -103,7 +105,7 @@ export function LocalEngineControls({ onOpenTokenSettings }: { onOpenTokenSettin
             if (ticket === sequence.current) setView({ rows: [], issue: localEngineAccessIssue(cause, sentToken) });
         }
     }, []);
-    const starting = view.rows.some(row => row.phase === "starting");
+    const starting = view.rows.some(row => row.phase === "starting" || row.phase === "stopping");
     useEffect(() => { void refresh(); return () => { sequence.current++; }; }, [refresh]);
     useEffect(() => {
         if (!starting) return;

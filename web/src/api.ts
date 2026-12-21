@@ -58,7 +58,11 @@ export type LocalEngineName = "comfyui" | "tela";
 export type LocalEngineProfile = { device: number | null; vram?: "auto" | "low" | "high" | "none"; idleUnload?: number | null };
 export type LocalEngineStatus = {
     driver: LocalEngineName;
-    phase: "disabled" | "offline" | "starting" | "online" | "failed";
+    phase: "disabled" | "offline" | "starting" | "online" | "stopping" | "unreachable" | "failed";
+    managed?: boolean;
+    instanceId?: string;
+    canStop?: boolean;
+    stopReason?: string;
     configured: boolean;
     url?: string;
     reason?: string;
@@ -517,6 +521,8 @@ export const api = {
     localEngines: () => call<{ data: LocalEngineStatus[] }>("/api/local-engines"),
     saveLocalEngineSettings: (name: LocalEngineName, profile: LocalEngineProfile) =>
         call<LocalEngineStatus>(`/api/local-engines/${name}/settings`, { method: "PUT", body: JSON.stringify(profile) }),
+    stopLocalEngine: (name: LocalEngineName, instanceId: string) =>
+        call<LocalEngineStatus>(`/api/local-engines/${name}/stop`, { method: "POST", body: JSON.stringify({ instanceId }) }),
     startLocalEngine: (name: LocalEngineName) =>
         call<LocalEngineStatus>(`/api/local-engines/${name}/start`, { method: "POST" }),
     instances: (probe = false) => call<{ data: ComfyInstance[]; comfyUrl: string }>(`/api/instances?probe=${probe ? "1" : "0"}`),

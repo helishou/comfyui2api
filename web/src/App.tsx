@@ -23,6 +23,7 @@ import {
 } from "@ant-design/icons";
 
 import { api, getToken, setToken } from "./api";
+import { LocalEngineQuickControls } from "./components/LocalEngineQuickControls";
 import { CommandPalette } from "./components/CommandPalette";
 import { resetAllTableWidths } from "./hooks/use-table-preferences";
 import { DashboardPage } from "./pages/DashboardPage";
@@ -143,9 +144,10 @@ export function App() {
                 </div>
                 <span className={`status-pill ${health ? "" : "off"}`} title={healthError || undefined}>
                     <span className="dot" />
-                    {health ? <>ComfyUI <code>{health.comfyui.replace(/^https?:\/\//, "")}</code></> : healthError ? `连接失败` : "连接中…"}
+                    {health ? <>网关在线</> : healthError ? `连接失败` : "连接中…"}
                 </span>
                 <span className="grow" />
+                <LocalEngineQuickControls revision={nonce} onOpenTokenSettings={() => setSettingsOpen(true)} />
                 <div className="header-actions">
                     <Button type="text" icon={<SearchOutlined />} title="全局搜索（Ctrl/⌘+K）" onClick={() => setPaletteOpen(true)} />
                     <Popover

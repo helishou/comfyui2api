@@ -707,7 +707,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
     // 幂等窗口：同参数的请求在这个时间内重投，接回原任务；超出就当新请求重跑。
     // 不能无限期复用——同参数隔久了再要一张是新的意图，不该拿到旧图。
     const imageIdempotencyWindowMs = options.imageIdempotencyWindowMs ?? 10 * 60_000;
-    async function route(req: http.IncomingMessage, res: http.ServerResponse) {
+    async function route(req: http.IncomingMessage, res: http.ServerResponse, releases: Array<() => void>) {
         const url = new URL(req.url ?? "/", baseUrlOf(req));
         const path = url.pathname.replace(/\/+$/, "") || "/";
         const method = (req.method ?? "GET").toUpperCase();
@@ -792,11 +792,12 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         }
         const auth = String(req.headers.authorization ?? "");
         const bearer = !!options.token && /^bearer /i.test(auth) && auth.slice(7).trim() === options.token;
-        const prepareComfy = onDemand ? async () => {
+        const prepareComfy = async () => {
             const target = engine.bridge.getUrl();
-            await localEngines.ensureReady("comfyui", target, bearer);
+            releases.push(localEngines.beginUse("comfyui", target));
+            if (onDemand) await localEngines.ensureReady("comfyui", target, bearer);
             return target;
-        } : undefined;
+        };
         const apiResult = await handleControlApi(engine, method, path, url, readJsonBody, prepareComfy);
         if (apiResult) {
             if ("body" in apiResult) return send(res, apiResult.status, apiResult.body);
@@ -1096,7 +1097,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     } });
                 }
                 if (isMocked(engine)) throw new HttpError(409, "调试模式不提交真实 Tela 任务", { code: "mock_mode_enabled" });
-                if (onDemand) await localEngines.ensureReady("tela", engine.tela.serviceUrl(), bearer);
+                const target = engine.tela.serviceUrl();
+                releases.push(localEngines.beginUse("tela", target));
+                if (onDemand) await localEngines.ensureReady("tela", target, bearer);
                 const task = engine.tela.run(input, model, preset?.checkpoint);
                 return send(res, 200, { id: task.id, object: "video", status: "queued", model,
                     seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });
@@ -1493,7 +1496,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
     }
 
     const server = http.createServer((req, res) => {
-        route(req, res).catch((error) => {
+        const releases: Array<() => void> = [];
+        route(req, res, releases).finally(() => { for (const release of releases) release(); }).catch((error) => {
             const status = error instanceof HttpError || error instanceof LaunchError ? error.status : 500;
             // 传输层原因（ECONNRESET / ECONNREFUSED / 头超时）藏在 error.cause 里，
             // 只回 error.message 会得到一句无从下手的「fetch failed」。

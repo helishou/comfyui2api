@@ -1,0 +1,103 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert, App, Badge, Button, Popover, Space, Typography } from "antd";
+import { Link } from "react-router-dom";
+import { api, getToken, type LocalEngineName, type LocalEngineStatus } from "../api";
+import { localEngineAccessIssue } from "../lib/local-engine-access";
+
+const names = { comfyui: "ComfyUI", tela: "Tela" };
+const phases = {
+    disabled: ["未配置", "default"], offline: ["离线", "default"], starting: ["启动中", "processing"],
+    online: ["在线", "success"], stopping: ["正在退出", "processing"], unreachable: ["暂不可达", "warning"],
+    failed: ["启动失败", "error"],
+} as const;
+
+export function LocalEngineQuickControls({ revision, onOpenTokenSettings }: { revision: number; onOpenTokenSettings: () => void }) {
+    const { message, modal } = App.useApp();
+    const [rows, setRows] = useState<LocalEngineStatus[]>([]);
+    const [issue, setIssue] = useState<ReturnType<typeof localEngineAccessIssue>>();
+    const [pending, setPending] = useState(true);
+    const [open, setOpen] = useState<LocalEngineName>();
+    const [busy, setBusy] = useState<LocalEngineName>();
+    const sequence = useRef(0);
+
+    const refresh = useCallback(async () => {
+        const request = ++sequence.current;
+        const sentToken = Boolean(getToken());
+        try {
+            const { data } = await api.localEngines();
+            if (request !== sequence.current) return;
+            setRows(data); setIssue(undefined);
+        } catch (error) {
+            if (request !== sequence.current) return;
+            setRows([]); setIssue(localEngineAccessIssue(error, sentToken));
+        } finally {
+            if (request === sequence.current) setPending(false);
+        }
+    }, []);
+    useEffect(() => {
+        setRows([]); setIssue(undefined); setPending(true);
+        void refresh();
+        return () => { sequence.current++; };
+    }, [refresh, revision]);
+    const transitioning = rows.some(row => row.phase === "starting" || row.phase === "stopping");
+    useEffect(() => {
+        if (!open && !transitioning) return;
+        const timer = setInterval(() => void refresh(), 2500);
+        return () => clearInterval(timer);
+    }, [open, refresh, transitioning]);
+
+    async function change(driver: LocalEngineName, instanceId?: string) {
+        setBusy(driver);
+        try {
+            if (instanceId) await api.stopLocalEngine(driver, instanceId);
+            else await api.startLocalEngine(driver);
+        } catch (error) { message.error((error as Error).message); }
+        finally { await refresh(); setBusy(undefined); }
+    }
+
+    return <div className="engine-quick-controls" aria-label="本机引擎">
+        {(["comfyui", "tela"] as const).map(driver => {
+            const row = rows.find(item => item.driver === driver);
+            const locked = issue && issue !== "unavailable";
+            const [label, badge] = row ? phases[row.phase] : [pending ? "检查中" : locked ? "已锁定" : "状态未知", "default"] as const;
+            const running = row && ["starting", "online", "stopping", "unreachable"].includes(row.phase);
+            const stopLabel = row?.phase === "starting" ? "取消启动" : "关闭";
+            const description = row?.stopReason ?? row?.error ?? row?.reason ?? row?.notice;
+            const confirmStop = () => {
+                if (!row?.instanceId || !row.canStop) return;
+                const id = row.instanceId;
+                modal.confirm({
+                    title: stopLabel + " " + names[driver] + "？",
+                    content: "确认后会重新检查该进程和队列。仅本服务启动且无任务时才会退出。",
+                    okText: stopLabel,
+                    cancelText: "返回",
+                    okButtonProps: { danger: true },
+                    onOk: () => change(driver, id),
+                });
+            };
+            return <Popover key={driver} trigger="click" placement="bottomRight" title={names[driver]}
+                open={open === driver} onOpenChange={show => { setOpen(current => show ? driver : current === driver ? undefined : current); if (show) void refresh(); }}
+                content={<Space direction="vertical" className="engine-quick-panel" size={8}>
+                    <Typography.Text><Badge status={badge} text={label} /></Typography.Text>
+                    {row?.url ? <Typography.Text type="secondary" className="engine-quick-address">{row.url}</Typography.Text> : null}
+                    {description ? <Alert type={row?.error ? "error" : "info"} message={description} showIcon /> : null}
+                    {issue === "server-token" && <Alert type="warning" message="服务端未配置控制台令牌，请在启动服务时配置后重启。" showIcon />}
+                    {(issue === "browser-token" || issue === "wrong-token") &&
+                        <Button size="small" onClick={() => { setOpen(undefined); onOpenTokenSettings(); }}>打开接口设置</Button>}
+                    {issue === "unavailable" && <Alert type="warning" message="无法读取引擎状态" showIcon />}
+                    <Space wrap>
+                        {running ? <Button size="small" danger disabled={!row.canStop || busy !== undefined} loading={busy === driver}
+                            onClick={confirmStop}>{row.phase === "stopping" ? "正在退出" : stopLabel}</Button> :
+                            <Button size="small" type="primary" disabled={!row?.configured || busy !== undefined} loading={busy === driver}
+                                onClick={() => void change(driver)}>启动 {names[driver]}</Button>}
+                        <Button size="small" onClick={() => void refresh()}>刷新</Button>
+                        <Link to="/instances" onClick={() => setOpen(undefined)}>实例设置</Link>
+                    </Space>
+                </Space>}>
+                <Button size="small" aria-label={names[driver] + " · " + label} aria-expanded={open === driver} className="engine-quick-button">
+                    <Badge status={badge} /><span>{names[driver]}</span>
+                </Button>
+            </Popover>;
+        })}
+    </div>;
+}

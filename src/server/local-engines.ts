@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
@@ -10,15 +11,17 @@ type JsonResult = Extract<ApiResult, { body: unknown }>;
 
 type Driver = "comfyui" | "tela";
 type Profile = { device: number | null; vram: "auto" | "low" | "high" | "none"; idleUnload: number | null };
-type Phase = "disabled" | "offline" | "starting" | "online" | "failed";
+type Phase = "disabled" | "offline" | "starting" | "online" | "stopping" | "unreachable" | "failed";
 type Destination = { base: string; port: number };
-type State = { port?: number; child?: ChildProcess; pending?: Promise<void>; startedAt?: number; error?: string };
+type State = { port?: number; base?: string; instanceId?: string; child?: ChildProcess; pending?: Promise<void>;
+    startedAt?: number; error?: string; uses: number; stopping?: boolean; stopLock?: boolean; seenOnline?: boolean; cancelled?: boolean; stoppingSince?: number };
+const engineSlots = new WeakMap<Engine, Record<Driver, State>>();
 const defaults: Profile = { device: null, vram: "auto", idleUnload: null };
 
 export class LaunchError extends Error {
     constructor(readonly status: number, message: string, readonly code = "local_engine_start_failed") { super(message); }
 }
-const errorResult = (status: number, message: string): JsonResult => ({ status, body: { error: { message } } });
+const errorResult = (status: number, message: string, code?: string): JsonResult => ({ status, body: { error: { message, ...(code ? { code } : {}) } } });
 
 function parseProfile(driver: Driver, input: Record<string, unknown>): Profile {
     const { device = null, vram = "auto", idleUnload = null } = input;
@@ -50,6 +53,25 @@ async function probe(base: string, driver: Driver, signal?: AbortSignal): Promis
         const body = await response.json();
         if (driver === "tela") return body?.ok === true && typeof body?.ready === "boolean" ? body.ready ? "online" : "starting" : null;
         return body?.system && Array.isArray(body.devices) ? "online" : null;
+    } catch { return null; }
+}
+
+/** Queue observations are conservative: missing/ill-typed data never authorizes exit. */
+async function idleQueue(destination: Destination, driver: Driver): Promise<boolean | null> {
+    try {
+        const response = await fetch(destination.base + (driver === "comfyui" ? "/queue" : "/health"), {
+            signal: AbortSignal.timeout(1000), redirect: "error",
+        });
+        if (!response.ok) { await response.body?.cancel(); return null; }
+        const body = await response.json();
+        if (driver === "comfyui") {
+            return Array.isArray(body?.queue_running) && Array.isArray(body?.queue_pending)
+                ? body.queue_running.length === 0 && body.queue_pending.length === 0 : null;
+        }
+        const queued = body?.jobs_queued, running = body?.jobs_in_progress;
+        return body?.ok === true && typeof body?.ready === "boolean"
+            && Number.isSafeInteger(queued) && queued >= 0 && Number.isSafeInteger(running) && running >= 0
+            ? queued === 0 && running === 0 : null;
     } catch { return null; }
 }
 
@@ -103,7 +125,9 @@ async function requireFile(file: string, mode: number, hint: string) {
 }
 
 export function localEngineApi(engine: Engine, env = process.env) {
-    const slots: Record<Driver, State> = { comfyui: {}, tela: {} };
+    let shared = engineSlots.get(engine);
+    if (!shared) { shared = { comfyui: { uses: 0 }, tela: { uses: 0 } }; engineSlots.set(engine, shared); }
+    const slots = shared;
     const target = (driver: Driver) => targetOf(driver === "comfyui" ? engine.bridge.getUrl() : engine.tela?.serviceUrl(), driver);
     // ComfyUI considers itself ready only when the actual system-stats endpoint responds.
     const profileOf = (driver: Driver): Profile => ({ ...defaults, ...(engine.settings.get(`local-engines.${driver}`) as Partial<Profile> ?? {}) });
@@ -123,16 +147,64 @@ export function localEngineApi(engine: Engine, env = process.env) {
             return { destination, reason: error.message };
         }
     }
+    function hasWork(driver: Driver) {
+        for (const status of ["queued", "running"] as const) {
+            for (let offset = 0;; offset += 100) {
+                const rows = engine.tasks.listSummaries({ status, offset, limit: 100 });
+                const match = rows.some(row => driver === "tela" ? row.executor === "tela" || row.kind === "tela:video"
+                    : row.executor === "comfyui" || row.kind === "workflow" || row.kind.startsWith("comfyui:"));
+                if (match) return true;
+                if (rows.length < 100) break;
+            }
+        }
+        return false;
+    }
+
+    function unavailableStop(reason: "busy" | "unknown" | "identity" | "external" | "checking" | "stopping") {
+        return {
+            busy: "引擎还有正在准备、排队或执行的任务，暂不能关闭。",
+            unknown: "无法确认引擎队列为空，暂不能关闭。",
+            identity: "当前引擎地址已变更，请在原启动器管理旧进程。",
+            external: "这个进程不是本服务启动的，请用原启动器管理。",
+            checking: "正在核对当前进程和引擎队列。",
+            stopping: "正在等待进程退出。",
+        }[reason];
+    }
+
+    const stopProblem = (driver: Driver): "busy" | "unknown" | undefined => {
+        try { return slots[driver].uses || hasWork(driver) ? "busy" : undefined; }
+        catch { return "unknown"; }
+    };
+
     async function status(driver: Driver) {
         const slot = slots[driver];
         const { destination, reason } = await config(driver);
         const actual = destination ? await probe(destination.base, driver) : null;
-        const same = destination?.port === slot.port;
-        const phase: Phase = actual ?? (same && (slot.child || slot.pending) ? "starting" : reason ? "disabled" : same && slot.error ? "failed" : "offline");
+        const same = destination?.base === slot.base;
+        const owns = same && !!(slot.child || slot.pending);
+        const instanceId = slot.instanceId;
+        if (owns && actual === "online") slot.seenOnline = true;
+        const phase: Phase = owns && slot.stopping ? "stopping"
+            : actual ?? (owns ? slot.seenOnline ? "unreachable" : "starting" : reason ? "disabled" : same && slot.error ? "failed" : "offline");
+        let blocked: Parameters<typeof unavailableStop>[0] | undefined;
+        if (!same && (slot.child || slot.pending)) blocked = "identity";
+        else if (!owns && (phase === "online" || phase === "starting")) blocked = "external";
+        else if (owns) {
+            blocked = slot.stopping ? "stopping" : slot.stopLock ? "checking" : stopProblem(driver);
+            if (!blocked && slot.child && destination) {
+                const idle = await idleQueue(destination, driver);
+                if (idle !== true) blocked = idle === false ? "busy" : "unknown";
+            }
+        }
         const profile = profileOf(driver);
-        const notice = phase === "starting" && same && slot.startedAt !== undefined && Date.now() - slot.startedAt >= 120_000
-            ? `进程启动已超过 2 分钟，健康检查仍未就绪。请查看数据目录的 engine-logs/${driver}.log；不会重复启动。` : undefined;
+        const notice = phase === "starting" && owns && slot.startedAt !== undefined && Date.now() - slot.startedAt >= 120_000
+            ? "进程启动已超过 2 分钟，健康检查仍未就绪。请查看引擎日志。" : undefined;
+        const managed = owns && (slot.child || slot.pending) !== undefined && slot.instanceId === instanceId
+            && destination?.base === target(driver)?.base;
+        const slowExit = phase === "stopping" && slot.stoppingSince !== undefined && Date.now() - slot.stoppingSince >= 10_000;
         return { driver, phase, configured: !reason, reason, notice, error: phase === "failed" ? slot.error : undefined,
+            managed, instanceId: managed ? slot.instanceId : undefined, canStop: managed && !blocked,
+            stopReason: slowExit ? "进程还未退出，未强制结束；请检查引擎或原启动器。" : blocked ? unavailableStop(blocked) : undefined,
             url: destination?.base, profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram } : { device: profile.device, idleUnload: profile.idleUnload } };
     }
     function checkTarget(driver: Driver, expected: Destination) {
@@ -143,14 +215,19 @@ export function localEngineApi(engine: Engine, env = process.env) {
         if (!destination) throw new LaunchError(409, "只能启动已配置的同机回环 HTTP 引擎");
         checkTarget(driver, destination);
         const slot = slots[driver];
+        if (slot.stopping || slot.stopLock) throw new LaunchError(409, unavailableStop(slot.stopping ? "stopping" : "checking"), "local_engine_stopping");
         if (slot.pending || slot.child) {
-            if (slot.port !== destination.port) throw new LaunchError(409, "原地址的引擎仍在启动或运行，未启动其他端口");
+            if (slot.base !== destination.base) throw new LaunchError(409, "原地址的引擎仍在启动或运行，未启动其他端口");
             return slot.pending ?? Promise.resolve();
         }
         const other = slots[driver === "comfyui" ? "tela" : "comfyui"];
         if ((other.pending || other.child) && other.port === destination.port) throw new LaunchError(409, "另一个引擎正在使用该端口");
         // Reserve before the first await, including against the other driver and manual starts.
         slot.port = destination.port;
+        slot.base = destination.base;
+        slot.instanceId = randomUUID();
+        slot.cancelled = false;
+        slot.seenOnline = false;
         slot.error = undefined;
         const launching = Promise.resolve().then(async () => {
             const { command, reason } = await config(driver, destination);
@@ -163,14 +240,19 @@ export function localEngineApi(engine: Engine, env = process.env) {
             const log = await fs.open(path.join(logDir, `${driver}.log`), "a", 0o600);
             try {
                 checkTarget(driver, destination);
+                if (slot.cancelled) return;
                 signal?.throwIfAborted();
                 const child = spawn(command.executable, command.args, { cwd: command.cwd, env: command.env, shell: false,
                     detached: true, windowsHide: true, stdio: ["ignore", log.fd, log.fd] });
                 slot.child = child;
                 slot.startedAt = Date.now();
-                const ended = (message: string) => { if (slot.child === child) { slot.child = undefined; slot.startedAt = undefined; slot.error = message; } };
+                const ended = (message: string) => {
+                    if (slot.child !== child) return;
+                    slot.child = undefined; slot.startedAt = undefined;
+                    slot.error = slot.stopping ? undefined : message; slot.stopping = false;
+                };
                 child.once("exit", (code, signal) => ended(`引擎已退出（${code ?? signal}）；请查看 engine-logs/${driver}.log`));
-                child.once("error", () => ended(`无法启动引擎；请查看 engine-logs/${driver}.log`));
+                child.on("error", () => { if (slot.startedAt && child.pid === undefined) ended(`无法启动引擎；请查看 engine-logs/${driver}.log`); });
                 await new Promise<void>((resolve, reject) => {
                     child.once("spawn", resolve);
                     child.once("error", () => reject(new LaunchError(409, "无法启动已配置的引擎，请检查运行权限")));
@@ -178,11 +260,70 @@ export function localEngineApi(engine: Engine, env = process.env) {
                 child.unref();
             } finally { await log.close(); }
         }).catch(error => {
+            if (slot.cancelled) return;
             if (error instanceof LaunchError) slot.error = error.message;
             throw error;
-        }).finally(() => { slot.pending = undefined; });
+        }).finally(() => {
+            slot.pending = undefined;
+            if (!slot.child) slot.stopping = false;
+        });
         slot.pending = launching;
         return launching;
+    }
+
+    function beginUse(driver: Driver, url: string): () => void {
+        const destination = targetOf(url, driver);
+        if (!destination) return () => {};
+        const slot = slots[driver];
+        if (slot.stopping || slot.stopLock) throw new LaunchError(409, unavailableStop(slot.stopping ? "stopping" : "checking"), "local_engine_stopping");
+        slot.uses++;
+        return () => { slot.uses--; };
+    }
+
+    async function stop(driver: Driver, expected: string) {
+        const slot = slots[driver];
+        const destination = target(driver);
+        const checkIdentity = () => {
+            if (!destination || slot.base !== destination.base || target(driver)?.base !== slot.base
+                || slot.instanceId !== expected || (!slot.child && !slot.pending)) {
+                throw new LaunchError(409, "本服务未管理这个确切进程；请刷新后确认，或使用原启动器。", "local_engine_not_owned");
+            }
+        };
+        const rejectBusy = () => {
+            const problem = stopProblem(driver);
+            if (problem) throw new LaunchError(409, unavailableStop(problem), "local_engine_stop_" + problem);
+        };
+        checkIdentity();
+        if (slot.stopping) return;
+        if (slot.stopLock) throw new LaunchError(409, unavailableStop("checking"), "local_engine_stopping");
+        rejectBusy();
+        const child = slot.child;
+        // Reserve before the first await: no new gateway submission or launch can
+        // enter while queue state and ownership are rechecked.
+        slot.stopLock = true;
+        try {
+            if (!child) {
+                // In preflight no process has been spawned. Cancellation is safe
+                // even without an upstream queue, provided no generation owns it.
+                slot.cancelled = true;
+                slot.stopping = true;
+                slot.stoppingSince = Date.now();
+                return;
+            }
+            const idle = await idleQueue(destination!, driver);
+            checkIdentity();
+            rejectBusy();
+            if (slot.child !== child || child.exitCode !== null || child.signalCode !== null || child.killed) {
+                throw new LaunchError(409, "原引擎进程已更换，未执行关闭。", "local_engine_not_owned");
+            }
+            if (idle !== true) throw new LaunchError(409, unavailableStop(idle === false ? "busy" : "unknown"),
+                idle === false ? "local_engine_stop_busy" : "local_engine_stop_unknown");
+            if (!child.kill("SIGTERM")) throw new LaunchError(409, "系统未接受退出请求，未强制关闭。", "local_engine_stop_failed");
+            slot.stopping = true;
+            slot.stoppingSince = Date.now();
+        } finally {
+            slot.stopLock = false;
+        }
     }
 
     const flights = new Map<string, Promise<void>>();
@@ -238,7 +379,7 @@ export function localEngineApi(engine: Engine, env = process.env) {
             if (method === "GET" && pathname === "/api/local-engines") {
                 return { status: 200, body: { data: await Promise.all((["comfyui", "tela"] as const).map(status)) } };
             }
-            const match = /^\/api\/local-engines\/(comfyui|tela)\/(settings|start)$/.exec(pathname);
+            const match = /^\/api\/local-engines\/(comfyui|tela)\/(settings|start|stop)$/.exec(pathname);
             if (!match) return errorResult(404, "启动入口不存在");
             const driver = match[1] as Driver;
             if (match[2] === "settings" && method === "PUT") {
@@ -251,11 +392,18 @@ export function localEngineApi(engine: Engine, env = process.env) {
                 await start(driver, target(driver));
                 return { status: 200, body: await status(driver) };
             }
+            if (match[2] === "stop" && method === "POST") {
+                const input = await body();
+                if (Object.keys(input).length !== 1 || typeof input.instanceId !== "string")
+                    return errorResult(400, "关闭请求必须携带当前进程标识");
+                await stop(driver, input.instanceId);
+                return { status: 200, body: await status(driver) };
+            }
             return errorResult(405, "不支持的操作");
         } catch (error) {
-            if (error instanceof LaunchError) return errorResult(error.status, error.message);
+            if (error instanceof LaunchError) return errorResult(error.status, error.message, error.code);
             throw error;
         }
     }
-    return Object.assign(handle, { ensureReady });
+    return Object.assign(handle, { ensureReady, beginUse });
 }
