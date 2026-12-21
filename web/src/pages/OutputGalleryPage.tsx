@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, App as AntApp, Button, Card, Descriptions, Empty, Modal, Segmented, Select, Space, Spin, Switch, Tag, Typography } from "antd";
+import { Alert, App as AntApp, Button, Card, Descriptions, Empty, Input, Modal, Segmented, Select, Space, Spin, Switch, Tag, Typography } from "antd";
 import { DeleteOutlined, DownloadOutlined, InfoCircleOutlined, PictureOutlined, PlayCircleOutlined, ReloadOutlined } from "@ant-design/icons";
 import { Link } from "react-router-dom";
 import { runDetailPath } from "../lib/task-views";
 import { api, mediaUrl, type GalleryOutput, type GalleryOutputParameters } from "../api";
+import "./output-gallery.css";
 
 type Filter = "all" | GalleryOutput["kind"];
 const filters: Array<{ label: string; value: Filter }> = [
@@ -140,10 +141,12 @@ function OutputParameters({ id }: { id: string }) {
 export default function OutputGalleryPage() {
     const { message } = AntApp.useApp();
     const [kind, setKind] = useState<Filter>("all");
+    const [draft, setDraft] = useState("");
+    const [query, setQuery] = useState("");
     const [items, setItems] = useState<GalleryOutput[]>([]);
     const [next, setNext] = useState<string | null>(null);
     const [busy, setBusy] = useState(true);
-    const [error, setError] = useState("");
+    const [error, setError] = useState<{ message: string; after?: string | null } | null>(null);
     const [active, setActive] = useState<GalleryOutput | null>(null);
     const [previewError, setPreviewError] = useState(false);
     const [parametersOpen, setParametersOpen] = useState(false);
@@ -153,14 +156,14 @@ export default function OutputGalleryPage() {
     const deleteInFlight = useRef(false);
     const request = useRef<AbortController | null>(null);
 
-    async function load(filter: Filter, after?: string | null) {
+    async function load(filter: Filter, q: string, after?: string | null) {
         request.current?.abort();
         const controller = new AbortController();
         request.current = controller;
         setBusy(true);
-        setError("");
+        setError(null);
         try {
-            const page = await api.outputGallery(filter, after, controller.signal);
+            const page = await api.outputGallery({ kind: filter, q, after }, controller.signal);
             if (controller.signal.aborted) return;
             setItems(previous => after
                 ? [...previous, ...page.data.filter(item => !previous.some(old => old.id === item.id))]
@@ -168,16 +171,28 @@ export default function OutputGalleryPage() {
             setNext(page.next);
             return page.data;
         } catch (cause) {
-            if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
+            if (!controller.signal.aborted) setError({ message: cause instanceof Error ? cause.message : String(cause), after });
         } finally {
             if (!controller.signal.aborted) setBusy(false);
         }
     }
 
     useEffect(() => {
-        void load(kind);
+        void load(kind, query);
         return () => request.current?.abort();
-    }, [kind]);
+    }, [kind, query]);
+
+    function updateFilters(nextKind: Filter, nextQuery: string) {
+        if (nextKind === kind && nextQuery === query) return;
+        request.current?.abort();
+        setItems([]);
+        setNext(null);
+        setError(null);
+        setBusy(true);
+        setKind(nextKind);
+        setQuery(nextQuery);
+    }
+    const retry = () => void load(kind, query, error?.after);
 
     const activeIndex = active ? items.findIndex(item => item.id === active.id) : -1;
     const advanceLock = useRef(false);
@@ -188,7 +203,7 @@ export default function OutputGalleryPage() {
         if (!neighbor && direction === 1 && next && !busy) {
             advanceLock.current = true;
             try {
-                const page = await load(kind, next);
+                const page = await load(kind, query, next);
                 neighbor = page?.find(item => !items.some(old => old.id === item.id));
             } finally { advanceLock.current = false; }
         }
@@ -227,18 +242,24 @@ export default function OutputGalleryPage() {
                 <Typography.Title level={4} style={{ margin: 0 }}>输出图库</Typography.Title>
                 <Typography.Text type="secondary">已归档的图片和视频</Typography.Text>
             </div>
-            <Button icon={<ReloadOutlined />} disabled={busy} onClick={() => void load(kind)}>刷新</Button>
+            <Button icon={<ReloadOutlined />} disabled={busy} onClick={() => void load(kind, query)}>刷新</Button>
         </header>
         <div className="output-gallery-toolbar">
-            <Segmented aria-label="筛选产物类型" options={filters} value={kind} onChange={value => { setItems([]); setNext(null); setBusy(true); setKind(value); }} />
+            <Segmented aria-label="筛选产物类型" options={filters} value={kind} onChange={value => updateFilters(value, query)} />
+            <Input.Search className="output-gallery-search" aria-label="按文件名查找产物" placeholder="按文件名查找" enterButton="搜索"
+                allowClear maxLength={200} value={draft} onChange={e => setDraft(e.target.value)}
+                onSearch={value => { const q = value.trim(); setDraft(q); updateFilters(kind, q); }} />
         </div>
-        {error && <Alert type="error" showIcon message={error} />}
+        {error && <Alert type="error" showIcon message="读取产物失败" description={error.message}
+            action={<Button size="small" onClick={retry}>重试</Button>} />}
         {items.length > 0 && <div className="output-gallery-grid">
             {items.map(item => <GalleryCard key={item.id} item={item} open={() => { setPreviewError(false); setParametersOpen(false); setActive(item); }} />)}
         </div>}
         {busy && items.length === 0 && <div className="output-gallery-loading"><Spin tip="正在读取产物"><div style={{ height: 68 }} /></Spin></div>}
-        {!busy && !error && items.length === 0 && <Empty description="暂无已归档的图片或视频" />}
-        {next && <div className="output-gallery-more"><Button loading={busy} onClick={() => void load(kind, next)}>加载更多</Button></div>}
+        {!busy && !error && items.length === 0 && (kind !== "all" || query
+            ? <Empty description="当前筛选条件下没有匹配的产物"><Button onClick={() => { setDraft(""); updateFilters("all", ""); }}>清除筛选</Button></Empty>
+            : <Empty description={<><strong>暂无已归档的图片或视频</strong><br />通过本服务生成并归档的产物会显示在这里</>} />)}
+        {next && !error && <div className="output-gallery-more"><Button loading={busy} onClick={() => void load(kind, query, next)}>加载更多</Button></div>}
         <Modal title={active?.name} open={active !== null} onCancel={() => setActive(null)} destroyOnHidden width={920}
             footer={active ? <Space wrap>
                 <Button icon={<InfoCircleOutlined />} aria-expanded={parametersOpen} aria-controls={parametersOpen ? "output-gallery-parameters" : undefined}
@@ -251,7 +272,7 @@ export default function OutputGalleryPage() {
                 <Typography.Text type="secondary" aria-live="polite">第 {activeIndex + 1} 份</Typography.Text>
                 <Button size="small" disabled={busy || (activeIndex === items.length - 1 && !next)} onClick={() => void step(1)}>下一份</Button>
             </Space>}
-            {error && active && <Alert type="error" showIcon message="读取其他产物失败" description={error} />}
+            {error && active && <Alert type="error" showIcon message="读取其他产物失败" description={error.message} />}
             {previewError && <Alert type="warning" showIcon message="当前浏览器无法预览这份产物，可尝试下载原件" />}
             {active && (active.kind === "video"
                 ? <VideoPreview key={active.id} item={active} />

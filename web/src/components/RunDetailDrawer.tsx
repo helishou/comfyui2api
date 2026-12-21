@@ -9,6 +9,7 @@ import { runStatusColor, runStatusLabel, runTitle, type TelaPresetName } from ".
 import { diagnosticJson, diagnosticText, resolveRunLog, runAdvice } from "../lib/run-diagnostics";
 import { loraInstruction, parameterText, taskParameterView } from "../lib/task-parameter-view";
 import { runDetailPath } from "../lib/task-views";
+import { readTaskDetailTab, type TaskDetailTab } from "../lib/task-history-location";
 import { useRunResource } from "../hooks/use-run-resource";
 import { DiagnosticDisclosure, ExecutionTimeline } from "./RunDiagnostics";
 import { RunLogPanel, RunLogDiagnostics, RunPrompt } from "./RunLogPanel";
@@ -79,7 +80,12 @@ function RunDetailBody({ detail, telaPresets }: { detail: RunDetail; telaPresets
     const [params, setParams] = useSearchParams();
     const { log, missing } = resolveRunLog(detail.logs, params.get("log"));
     const showTaskParameters = detail.taskParameters !== undefined || (!detail.logs.length && !!detail.prompt);
-    const [tab, setTab] = useState(() => params.get("log") || !detail.outputs.length || detail.status !== "succeeded" ? "content" : "outputs");
+    const [defaultTab] = useState<TaskDetailTab>(() => params.get("log") || !detail.outputs.length || detail.status !== "succeeded" ? "content" : "outputs");
+    const tab = readTaskDetailTab(params) ?? defaultTab;
+    const setTab = (value: string) => {
+        setManualLink("");
+        setParams(old => { const next = new URLSearchParams(old); next.set("detail", value); return next; }, { replace: true });
+    };
     const events = detail.task?.events ?? [];
     const id = detail.taskId || detail.runtimeTaskId;
     const failure = detail.status === "failed";
@@ -94,6 +100,7 @@ function RunDetailBody({ detail, telaPresets }: { detail: RunDetail; telaPresets
     const copyLink = async () => {
         // Only include navigation IDs; never carry across a token or unrelated search parameters.
         const url = new URL(runDetailPath(detail.id), window.location.origin);
+        url.searchParams.set("detail", tab);
         if (log && (tab !== "outputs" || params.has("log"))) url.searchParams.set("log", log.id);
         try { await navigator.clipboard.writeText(url.href); setManualLink(""); message.success("详情链接已复制"); }
         catch { setManualLink(url.href); }
@@ -124,7 +131,7 @@ function RunDetailBody({ detail, telaPresets }: { detail: RunDetail; telaPresets
             <figcaption>实时预览{detail.task.preview.step != null && detail.task.preview.total != null ? ` · ${detail.task.preview.step}/${detail.task.preview.total}` : ""}</figcaption>
             <img alt="执行中的预览帧" src={detail.task.preview.dataUrl} />
         </figure>}
-        <Tabs activeKey={tab} onChange={key => { setTab(key); setManualLink(""); }} className="run-detail-tabs" items={[
+        <Tabs activeKey={tab} onChange={setTab} className="run-detail-tabs" items={[
             { key: "content", label: "生成内容", children: <div className="run-content">
                 {missing && <Alert type="warning" showIcon message={log ? "链接指定的日志已不存在，以下显示最近一条。" : "链接指定的日志已不存在。"} />}
                 {detail.logs.length > 1 && <label className="run-log-picker">提交记录<Select aria-label="选择生成日志" value={log?.id} onChange={changeLog}

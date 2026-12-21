@@ -42,6 +42,46 @@ test("output gallery pages archived images and videos without including inputs, 
     }
 });
 
+test("gallery searches the full archive by literal filename while preserving type and cursor", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "c2-gallery-filename-"));
+    const engine = createEngine({ dirs: { dataDir: dir }, databaseFile: ":memory:" });
+    const bytes = Buffer.from("fixture");
+    const store = (storageKey: string, name: string, mimeType = "image/png") =>
+        engine.media.store(bytes, { storageKey, name, mimeType });
+    const first = store("output:x-image", "澜河_A%+&版本.png");
+    const second = store("output:w-image", "澜河_a%+&初稿.png");
+    store("output:v-video", "澜河_A%+&成片.mp4", "video/mp4");
+    store("output:u-no-match", "澜河XAxx版本.png");
+    store("input:search-input", "澜河_A%+&输入.png");
+    for (let i = 0; i < 25; i++) store("output:z-new-" + i, "无关-" + i + ".png");
+    const fallback = store("output:fallback", "ignored.png");
+    engine.db.prepare("UPDATE media_files SET original_name = '' WHERE storage_key = ?").run(fallback.storageKey);
+    engine.db.prepare("UPDATE media_files SET created_at = ?").run("2026-01-01T01:02:03.456Z");
+    const server = createEngineServer(engine, { token: "fixture" });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/output-gallery`;
+    const get = (params: Record<string, string> = {}) => fetch(url + "?" + new URLSearchParams(params), { headers: { authorization: "Bearer fixture" } });
+    try {
+        const latest = await (await get()).json();
+        assert(!latest.data.some((row: { id: string }) => row.id === first.storageKey));
+        const filters = { kind: "image", q: "  澜河_a%+&  ", limit: "1" };
+        const matching = await (await get(filters)).json();
+        assert.deepEqual(matching.data.map((row: { id: string }) => row.id), [first.storageKey]);
+        assert(matching.next);
+        const more = await (await get({ ...filters, after: matching.next })).json();
+        assert.deepEqual(more.data.map((row: { id: string }) => row.id), [second.storageKey]);
+        assert.equal(more.next, null);
+        const unnamed = await (await get({ q: "fallback.png" })).json();
+        assert.equal(unnamed.data[0].name, "fallback.png");
+        assert.deepEqual(await (await get({ q: "无此文件" })).json(), { data: [], next: null });
+        assert.equal((await get({ q: "x".repeat(201) })).status, 400);
+    } finally {
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        engine.close();
+        await fs.rm(dir, { recursive: true, force: true });
+    }
+});
+
 test("gallery parameters resolve exact output references and omit credentials; deletion requires confirmation", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "c2-gallery-actions-"));
     const engine = createEngine({ dirs: { dataDir: dir }, databaseFile: ":memory:" });

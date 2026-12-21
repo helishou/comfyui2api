@@ -77,12 +77,23 @@ export function taskListPath(view: TaskListView) {
     return query ? TASKS_PATH + "?" + query : TASKS_PATH;
 }
 
-export function taskRowParams(view: TaskListView, id: string | null, current: URLSearchParams) {
+const DETAIL_TABS = ["content", "outputs", "events"] as const;
+export type TaskDetailTab = typeof DETAIL_TABS[number];
+
+export function readTaskDetailTab(params: URLSearchParams): TaskDetailTab | undefined {
+    const tab = params.get("detail");
+    return DETAIL_TABS.find(item => item === tab);
+}
+
+export function taskRowParams(view: TaskListView, id: string | null, current: URLSearchParams, tab?: TaskDetailTab) {
     const next = taskListParams(view);
     if (id) {
         next.set("run", id);
         const log = current.get("log");
-        if (id === current.get("run") && log) next.set("log", log);
+        const sameRun = id === current.get("run");
+        if (sameRun && log) next.set("log", log);
+        const selectedTab = tab ?? (sameRun ? readTaskDetailTab(current) : undefined);
+        if (selectedTab) next.set("detail", selectedTab);
     }
     return next;
 }

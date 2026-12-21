@@ -39,7 +39,8 @@ import { HistorySection } from "./workflow-sections/HistorySection";
 import { TelaConversionButton } from "./workflow-sections/TelaConversionButton";
 import { moveMediaId, reorderMediaFields } from "../lib/run-fields";
 import { ROLE_OPTIONS, coverageText } from "../lib/roles";
-import { groupRunFields } from "../lib/run-fields";
+import { groupRunFields, workflowRunChoices, workflowRunValues, type RunInput, type RunInputs } from "../lib/run-fields";
+import "./workflow-run.css";
 import { standardRoleEdit, workflowDraftBlockReason } from "../lib/workflow-draft";
 import { readFieldOptions } from "../../../src/workflows/field-options";
 
@@ -57,33 +58,88 @@ const DERIVE_EXAMPLES: Array<{ label: string; from: string[]; expr: string }> = 
     { label: "高=分辨率", from: ["size"], expr: "size.height" },
 ];
 
-/** 媒体字段：选本地文件 → 上传进引擎媒体库 → 用 /media/<key> 作为字段值。 */
-function MediaPicker({ kind, value, onChange }: { kind: "image" | "video" | "audio"; value?: string; onChange: (url?: string) => void }) {
-    const accept = kind === "image" ? "image/*" : kind === "video" ? "video/*" : "audio/*";
+/** 媒体字段只提交已经上传成功的引擎媒体地址。 */
+function MediaPicker({ name, kind, value, onLoading, onChange }: {
+    name?: string;
+    kind: "image" | "video" | "audio";
+    value?: string;
+    onLoading?: (loading: boolean) => void;
+    onChange: (url?: string) => void;
+}) {
+    const { message } = AntApp.useApp();
+    const [fileName, setFileName] = useState("");
+    const [loading, setLoading] = useState(false);
+    const mediaLabel = { image: "图片", video: "视频", audio: "音频" }[kind];
+    const label = name ?? mediaLabel;
+    const updateLoading = (active: boolean) => { setLoading(active); onLoading?.(active); };
     return (
-        <Space size={4}>
+        <Space size={6} wrap>
             <Upload
-                accept={accept}
+                accept={`${kind}/*`}
+                disabled={loading}
                 showUploadList={false}
                 beforeUpload={(file) => {
-                    api.uploadMedia(file as File)
-                        .then((stored) => onChange(stored.url))
-                        .catch((error: Error) => console.error(error));
-                    return false;
+                    if (loading) return Upload.LIST_IGNORE;
+                    updateLoading(true);
+                    api.uploadMedia(file)
+                        .then((stored) => {
+                            setFileName(file.name);
+                            onChange(stored.url);
+                        })
+                        .catch((error: unknown) => message.error(`${label}上传失败：${error instanceof Error ? error.message : String(error)}`))
+                        .finally(() => updateLoading(false));
+                    return Upload.LIST_IGNORE;
                 }}
             >
-                <Button size="small">{value ? "换一个" : `选择${kind === "image" ? "图片" : kind === "video" ? "视频" : "音频"}`}</Button>
+                <Button size="small" loading={loading} aria-label={`${value ? "替换" : "选择"}${label}`}>
+                    {loading ? "正在上传" : value ? "换一个" : `选择${mediaLabel}`}
+                </Button>
             </Upload>
             {value ? (
-                <Space size={4}>
-                    <Tag color="green">已选</Tag>
-                    <Button size="small" type="link" onClick={() => onChange("")}>
+                <>
+                    <Tag color="green" className="workflow-run__chosen-file" title={fileName || undefined}>{fileName || "已选"}</Tag>
+                    <Button size="small" type="link" disabled={loading} onClick={() => { setFileName(""); onChange(undefined); }} aria-label={`清除${label}`}>
                         清除
                     </Button>
-                </Space>
+                </>
             ) : null}
         </Space>
     );
+}
+
+function RunFieldControl({ field, value, onChange }: { field: WorkflowFieldCfg; value?: RunInput; onChange: (value?: RunInput) => void }) {
+    const name = field.name || field.id;
+    const base = { "aria-label": name, "aria-required": field.required || undefined, size: "small" as const };
+    const hasDefault = field.default !== undefined && field.default !== null && field.default !== "";
+    const fallback = hasDefault ? `默认：${String(field.default)}` : undefined;
+    if (field.type === "boolean") {
+        return <Select {...base} className="workflow-run__choice" allowClear
+            placeholder={hasDefault ? `使用默认：${Boolean(field.default) ? "开" : "关"}` : "选择开或关"}
+            options={[{ value: "true", label: "开" }, { value: "false", label: "关" }]}
+            value={typeof value === "boolean" ? String(value) : undefined}
+            onChange={next => onChange(next === undefined ? undefined : next === "true")} />;
+    }
+    if (field.type === "number") {
+        return <InputNumber {...base} className="workflow-run__number" placeholder={fallback}
+            value={typeof value === "number" && Number.isFinite(value) ? value : null}
+            step={field.step && field.step > 0 ? field.step : undefined} onChange={next => onChange(next ?? undefined)} />;
+    }
+    if (field.type === "dropdown") {
+        const choices = workflowRunChoices(field.options);
+        if (choices.length) {
+            const defaultChoice = hasDefault ? choices.find(choice => String(choice.value) === String(field.default)) ?? choices[0] : undefined;
+            return <Select {...base} className="workflow-run__choice" allowClear
+                placeholder={defaultChoice ? `使用默认：${defaultChoice.label}` : "选择一项"}
+                options={choices} value={choices.find(choice => choice.value === value)?.value} onChange={onChange} />;
+        }
+    }
+    const textValue = typeof value === "string" ? value : "";
+    if (field.type === "text") {
+        return <Input.TextArea {...base} autoSize={{ minRows: 2, maxRows: 6 }}
+            placeholder={hasDefault ? String(field.default) : undefined} value={textValue} onChange={event => onChange(event.target.value || undefined)} />;
+    }
+    // Old imported dropdown definitions may not include an option list.
+    return <Input {...base} placeholder={fallback} value={textValue} onChange={event => onChange(event.target.value || undefined)} />;
 }
 
 function guessType(node: FlatNode, input: FlatNode["inputs"][number]): WorkflowFieldCfg["type"] {
@@ -129,7 +185,15 @@ function WorkflowEditor({ name }: { name: string }) {
     const [grouped, setGrouped] = useState(false);
     const [selectedNode, setSelectedNode] = useState<string | null>(null);
     const [profiles, setProfiles] = useState<RunningHubProfile[]>([]);
-    const [values, setValues] = useState<Record<string, string>>({});
+    const [values, setValues] = useState<RunInputs>({});
+    const [pendingUploads, setPendingUploads] = useState<Set<string>>(() => new Set());
+    const setRunValue = (id: string, value?: RunInput) => setValues(current => ({ ...current, [id]: value }));
+    const setUploading = (id: string, uploading: boolean) => setPendingUploads(current => {
+        const next = new Set(current);
+        if (uploading) next.add(id);
+        else next.delete(id);
+        return next;
+    });
     const [task, setTask] = useState<TaskSummary | null>(null);
     const [running, setRunning] = useState(false);
     const [history, setHistory] = useState<RunSummary[]>([]);
@@ -451,15 +515,10 @@ function WorkflowEditor({ name }: { name: string }) {
     };
 
     const run = () => {
-        if (!config || running) return;
+        if (!config || running || pendingUploads.size) return;
         const blocked = workflowDraftBlockReason(draftDirty.current, storing.current);
         if (blocked) { message.warning(blocked); return; }
-        const fields: Record<string, unknown> = {};
-        for (const field of config.fields) {
-            const raw = values[field.id];
-            if (raw === undefined || raw === "") continue;
-            fields[field.id] = field.type === "number" ? Number(raw) : field.type === "boolean" ? raw === "true" : raw;
-        }
+        const { values: fields } = workflowRunValues(config.fields, values);
         setRunning(true);
         api.run(name, fields)
             .then((started) => {
@@ -831,20 +890,19 @@ function WorkflowEditor({ name }: { name: string }) {
         />
     );
 
-    const requiredMissingCount = config.fields.filter(
-        (field) => field.required && field.default === undefined && !String(values[field.id] ?? "").trim(),
-    ).length;
-
+    const { missingFields } = workflowRunValues(config.fields, values);
+    const requiredMissingCount = missingFields.length;
     const configBlocked = workflowDraftBlockReason(dirty, saving || refreshing);
 
     const runPanel = (
         <Space direction="vertical" size={10} style={{ width: "100%" }}>
             <div className="run-toolbar">
-                <span className="list-toolbar__count">
+                <span className="list-toolbar__count" role="status">
                     {config.fields.length} 个字段{requiredMissingCount ? ` · ${requiredMissingCount} 个必填未填` : " · 必填已填齐"}
+                    {pendingUploads.size ? ` · 上传中：${pendingUploads.size}` : ""}
                 </span>
                 <span className="grow" />
-                <Button type="primary" icon={<PlayCircleOutlined />} loading={running} disabled={Boolean(configBlocked)} onClick={run}>
+                <Button type="primary" icon={<PlayCircleOutlined />} loading={running} disabled={Boolean(configBlocked) || pendingUploads.size > 0} onClick={run}>
                     执行
                 </Button>
             </div>
@@ -867,7 +925,7 @@ function WorkflowEditor({ name }: { name: string }) {
                 <div key={group.key} className="run-group">
                     <div className="run-group-title">{group.label}</div>
                     <Space direction="vertical" size={6} style={{ width: "100%" }}>
-                        {(group.key === "media" ? group.fields : group.fields).map((field) =>
+                        {group.fields.map((field) =>
                             group.key === "media" ? (
                                 <div
                                     key={field.id}
@@ -898,44 +956,26 @@ function WorkflowEditor({ name }: { name: string }) {
                                         setDragOverId(null);
                                     }}
                                 >
-                                    <span className="run-media-grip">⋮⋮</span>
+                                    <span className="run-media-grip" aria-hidden="true">⋮⋮</span>
                                     <Space size={6} wrap>
                                         <Typography.Text type="secondary">{field.name || field.id}</Typography.Text>
                                         {field.required ? <span className="req">*</span> : null}
                                         <MediaPicker
+                                            name={field.name || field.id}
                                             kind={field.type as "image" | "video" | "audio"}
-                                            value={values[field.id]}
-                                            onChange={(url) => setValues((current) => ({ ...current, [field.id]: url ?? "" }))}
+                                            value={typeof values[field.id] === "string" ? values[field.id] as string : undefined}
+                                            onLoading={uploading => setUploading(field.id, uploading)}
+                                            onChange={url => setRunValue(field.id, url)}
                                         />
                                     </Space>
                                 </div>
                             ) : (
-                                <Space key={field.id} size={6} wrap>
-                                    <Typography.Text type="secondary" style={{ minWidth: 96, display: "inline-block" }}>
-                                        {field.name || field.id}
-                                        {field.required ? <span className="req">*</span> : null}
+                                <div key={field.id} className="workflow-run__field">
+                                    <Typography.Text type="secondary">
+                                        {field.name || field.id}{field.required ? <span className="req" aria-hidden="true">*</span> : null}
                                     </Typography.Text>
-                                    {field.type === "boolean" ? (
-                                        <Switch size="small" checked={values[field.id] === "true"} onChange={(checked) => setValues((current) => ({ ...current, [field.id]: String(checked) }))} />
-                                    ) : field.type === "number" ? (
-                                        <InputNumber
-                                            size="small"
-                                            style={{ width: 120 }}
-                                            value={values[field.id] === undefined ? undefined : Number(values[field.id])}
-                                            onChange={(value) => setValues((current) => ({ ...current, [field.id]: value === null || value === undefined ? "" : String(value) }))}
-                                        />
-                                    ) : field.type === "text" ? (
-                                        <Input.TextArea
-                                            autoSize={{ minRows: 2, maxRows: 6 }}
-                                            style={{ width: 560 }}
-                                            placeholder={field.default === undefined ? "" : String(field.default)}
-                                            value={values[field.id] ?? ""}
-                                            onChange={(event) => setValues((current) => ({ ...current, [field.id]: event.target.value }))}
-                                        />
-                                    ) : (
-                                        <Input size="small" style={{ width: 220 }} placeholder={field.default === undefined ? "" : String(field.default)} value={values[field.id] ?? ""} onChange={(event) => setValues((current) => ({ ...current, [field.id]: event.target.value }))} />
-                                    )}
-                                </Space>
+                                    <RunFieldControl field={field} value={values[field.id]} onChange={value => setRunValue(field.id, value)} />
+                                </div>
                             ),
                         )}
                     </Space>
