@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, App as AntApp, Button, Card, Descriptions, Empty, Input, Modal, Segmented, Select, Space, Spin, Switch, Tag, Typography } from "antd";
-import { DeleteOutlined, DownloadOutlined, InfoCircleOutlined, PictureOutlined, PlayCircleOutlined, ReloadOutlined } from "@ant-design/icons";
+import { LeftOutlined, RightOutlined, DeleteOutlined, DownloadOutlined, InfoCircleOutlined, PictureOutlined, PlayCircleOutlined, ReloadOutlined } from "@ant-design/icons";
 import { Link } from "react-router-dom";
 import { runDetailPath } from "../lib/task-views";
 import { api, mediaUrl, type GalleryOutput, type GalleryOutputParameters } from "../api";
@@ -148,7 +148,7 @@ export default function OutputGalleryPage() {
     const [busy, setBusy] = useState(true);
     const [error, setError] = useState<{ message: string; after?: string | null } | null>(null);
     const [active, setActive] = useState<GalleryOutput | null>(null);
-    const [previewError, setPreviewError] = useState(false);
+    const [previewErrorId, setPreviewErrorId] = useState<string | null>(null);
     const [parametersOpen, setParametersOpen] = useState(false);
     const [deleteTarget, setDeleteTarget] = useState<GalleryOutput | null>(null);
     const [deleteError, setDeleteError] = useState("");
@@ -196,20 +196,25 @@ export default function OutputGalleryPage() {
 
     const activeIndex = active ? items.findIndex(item => item.id === active.id) : -1;
     const advanceLock = useRef(false);
+    const [advancing, setAdvancing] = useState(false);
     async function step(direction: -1 | 1) {
         if (!active || activeIndex < 0 || busy || advanceLock.current) return;
         const origin = active.id;
         let neighbor: GalleryOutput | undefined = items[activeIndex + direction];
         if (!neighbor && direction === 1 && next && !busy) {
             advanceLock.current = true;
+            setAdvancing(true);
             try {
                 const page = await load(kind, query, next);
                 neighbor = page?.find(item => !items.some(old => old.id === item.id));
-            } finally { advanceLock.current = false; }
+            } finally {
+                advanceLock.current = false;
+                setAdvancing(false);
+            }
         }
         const target = neighbor;
         if (!target) return;
-        setPreviewError(false);
+        setPreviewErrorId(null);
         // Closing the preview while the next page is loading must not reopen it.
         setActive(current => current?.id === origin ? target : current);
     }
@@ -253,31 +258,45 @@ export default function OutputGalleryPage() {
         {error && <Alert type="error" showIcon message="读取产物失败" description={error.message}
             action={<Button size="small" onClick={retry}>重试</Button>} />}
         {items.length > 0 && <div className="output-gallery-grid">
-            {items.map(item => <GalleryCard key={item.id} item={item} open={() => { setPreviewError(false); setParametersOpen(false); setActive(item); }} />)}
+            {items.map(item => <GalleryCard key={item.id} item={item} open={() => { setPreviewErrorId(null); setParametersOpen(false); setActive(item); }} />)}
         </div>}
         {busy && items.length === 0 && <div className="output-gallery-loading"><Spin tip="正在读取产物"><div style={{ height: 68 }} /></Spin></div>}
         {!busy && !error && items.length === 0 && (kind !== "all" || query
             ? <Empty description="当前筛选条件下没有匹配的产物"><Button onClick={() => { setDraft(""); updateFilters("all", ""); }}>清除筛选</Button></Empty>
             : <Empty description={<><strong>暂无已归档的图片或视频</strong><br />通过本服务生成并归档的产物会显示在这里</>} />)}
         {next && !error && <div className="output-gallery-more"><Button loading={busy} onClick={() => void load(kind, query, next)}>加载更多</Button></div>}
-        <Modal title={active?.name} open={active !== null} onCancel={() => setActive(null)} destroyOnHidden width={920}
+        <Modal title={active && <span className="output-gallery-preview-name" title={active.name}>{active.name}</span>}
+            className="output-gallery-preview" open={active !== null} onCancel={() => setActive(null)} destroyOnHidden width={920}
             footer={active ? <Space wrap>
                 <Button icon={<InfoCircleOutlined />} aria-expanded={parametersOpen} aria-controls={parametersOpen ? "output-gallery-parameters" : undefined}
-                    onClick={() => setParametersOpen(value => !value)}>查看生成参数</Button>
-                <Button icon={<DownloadOutlined />} href={mediaUrl(active.url)} download={active.name}>下载原件</Button>
-                <Button danger icon={<DeleteOutlined />} onClick={() => { setDeleteError(""); setDeleteTarget(active); }}>删除</Button>
+                    onClick={() => setParametersOpen(value => !value)}>生成参数</Button>
+                <Button type="primary" icon={<DownloadOutlined />} href={mediaUrl(active.url)} download={active.name}>下载原件</Button>
+                <Button danger type="text" aria-label="删除产物" icon={<DeleteOutlined />} onClick={() => { setDeleteError(""); setDeleteTarget(active); }}>删除</Button>
             </Space> : null}>
-            {active && activeIndex >= 0 && (items.length > 1 || next) && <Space size={8} wrap role="group" aria-label="浏览产物">
-                <Button size="small" disabled={activeIndex === 0 || busy} onClick={() => void step(-1)}>上一份</Button>
-                <Typography.Text type="secondary" aria-live="polite">第 {activeIndex + 1} 份</Typography.Text>
-                <Button size="small" disabled={busy || (activeIndex === items.length - 1 && !next)} onClick={() => void step(1)}>下一份</Button>
-            </Space>}
-            {error && active && <Alert type="error" showIcon message="读取其他产物失败" description={error.message} />}
-            {previewError && <Alert type="warning" showIcon message="当前浏览器无法预览这份产物，可尝试下载原件" />}
-            {active && (active.kind === "video"
-                ? <VideoPreview key={active.id} item={active} />
-                : <img className="output-gallery-detail" src={mediaUrl(active.url)} alt={active.name} onError={() => setPreviewError(true)} />)}
-            {active && parametersOpen && <OutputParameters key={active.id} id={active.id} />}
+            {active && <div className="output-gallery-preview-content">
+                {activeIndex >= 0 && <div className="output-gallery-preview-nav" role="group" aria-label="浏览产物" tabIndex={0}
+                    onKeyDown={event => {
+                        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                        event.preventDefault();
+                        void step(event.key === "ArrowLeft" ? -1 : 1);
+                    }}>
+                    <Button icon={<LeftOutlined />} aria-keyshortcuts="ArrowLeft" disabled={activeIndex === 0 || busy} onClick={() => void step(-1)}>上一份</Button>
+                    <Typography.Text type="secondary" className="output-gallery-preview-position" aria-live="polite">
+                        {advancing ? "正在加载…" : `${activeIndex + 1} / ${items.length}${next ? "+" : ""}`}
+                    </Typography.Text>
+                    <Button icon={<RightOutlined />} aria-keyshortcuts="ArrowRight" disabled={busy || (activeIndex === items.length - 1 && !next)} onClick={() => void step(1)}>下一份</Button>
+                </div>}
+                {error?.after && activeIndex === items.length - 1 && <Alert type="error" showIcon message="下一页产物读取失败" description={error.message}
+                    action={<Button size="small" onClick={() => void step(1)}>重试</Button>} />}
+                {previewErrorId === active.id && <Alert type="warning" showIcon message="当前浏览器无法预览这份产物，可尝试下载原件" />}
+                <div className="output-gallery-preview-media">
+                    {active.kind === "video"
+                        ? <VideoPreview key={active.id} item={active} />
+                        : <img key={active.id} className="output-gallery-detail" src={mediaUrl(active.url)} alt={active.name} onError={() => setPreviewErrorId(active.id)} />}
+                </div>
+                {parametersOpen && <OutputParameters key={active.id} id={active.id} />}
+            </div>}
         </Modal>
         <Modal title={deleteTarget ? `永久删除「${deleteTarget.name}」？` : "永久删除产物"} open={deleteTarget !== null}
             onOk={() => void deleteOutput()} onCancel={() => { if (!deleteInFlight.current) setDeleteTarget(null); }}
