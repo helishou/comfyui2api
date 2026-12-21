@@ -1,0 +1,192 @@
+import type { EngineDatabase } from "./database.js";
+import { parseJson } from "./database.js";
+import { toLog, type LogRow } from "./persistence.js";
+
+export type RunFilter = { status?: string; model?: string; platform?: string; q?: string; from?: string; to?: string; sort?: string; order?: string };
+export type RunRow = {
+    id: string; taskId: string | null; runtimeTaskId: string | null; logId: string | null; logCount: number;
+    kind: string | null; status: string; progress: number | null; model: string | null; workflow: string | null;
+    platform: string | null; prompt: string | null; error: string | null;
+    createdAt: string; updatedAt: string; durationMs: number | null; reclaimTarget: number;
+};
+
+const active = (status: string) => status === "queued" || status === "running";
+const terminal = (status: string) => ["succeeded", "cancelled", "failed"].includes(status);
+
+// Runtime state always wins, even when a workflow crashes before updating its log. Only the latest
+// exact-ID snapshot supplies display metadata. Other snapshots remain reachable from the same run.
+function runs(keyClause = "") {
+    return `WITH owners AS (
+        SELECT run_id, max(CASE WHEN source = 'task' THEN owner END) AS task_id,
+            sum(source = 'log') AS log_count, min(created_at) AS first_at
+        FROM run_sources ${keyClause} GROUP BY run_id
+    ), runs AS (
+        SELECT o.run_id AS id, t.id AS taskId,
+            CASE WHEN substr(o.run_id,1,5)='task:' THEN substr(o.run_id,6) END AS runtimeTaskId,
+            l.id AS logId, o.log_count AS logCount, t.kind,
+            coalesce(t.status, CASE WHEN tomb.terminal_status IN ('succeeded','failed','cancelled') THEN tomb.terminal_status END, CASE l.status WHEN 'success' THEN 'succeeded' ELSE l.status END) AS status,
+            t.progress, coalesce(nullif(l.model,''),nullif(t.model,''),h.model_hint) AS model,
+            coalesce(nullif(l.workflow,''),h.workflow_hint) AS workflow,
+            coalesce(nullif(l.platform,''),nullif(t.executor,''),t.kind) AS platform,
+            substr(coalesce(nullif(l.prompt,''), h.prompt_hint),1,512) AS prompt,
+            substr(CASE WHEN t.id IS NULL THEN l.error WHEN t.status='failed' THEN coalesce(t.error,l.error) ELSE t.error END,1,512) AS error,
+            coalesce(t.created_at,o.first_at) AS createdAt,
+            CASE WHEN l.updated_at > coalesce(t.updated_at,'') THEN l.updated_at ELSE t.updated_at END AS updatedAt,
+            coalesce(nullif(l.duration_ms,0), CASE WHEN t.status IN ('succeeded','failed','cancelled') THEN
+                nullif(max(0,round((julianday(t.updated_at)-julianday(t.created_at))*86400000)),0) END) AS durationMs,
+            CASE WHEN (t.kind LIKE 'comfyui:%' OR (t.kind='workflow' AND coalesce(h.long_parent,0)=0
+                AND (t.executor IS NULL OR t.executor='comfyui'))) THEN 1 ELSE 0 END AS reclaimTarget
+        FROM owners o
+        LEFT JOIN tasks t ON t.id=o.task_id
+        LEFT JOIN task_tombstones tomb ON t.id IS NULL AND substr(o.run_id,1,5)='task:' AND tomb.task_id=substr(o.run_id,6)
+        LEFT JOIN run_sources h ON h.source='task' AND h.owner=t.id
+        LEFT JOIN generation_logs l ON l.id=(
+            SELECT i.owner FROM run_sources i WHERE i.run_id=o.run_id AND i.source='log'
+            ORDER BY i.created_at DESC,i.owner DESC LIMIT 1)
+    )`;
+}
+
+function where(filter: RunFilter) {
+    const terms: string[] = [], args: string[] = [];
+    const add = (sql: string, ...values: string[]) => { terms.push(sql); args.push(...values); };
+    if (filter.status === "active") add("status IN ('running','queued')");
+    else if (filter.status) add("status=?", filter.status === "success" ? "succeeded" : filter.status);
+    if (filter.from) add("createdAt >= ?", filter.from);
+    if (filter.to) add("createdAt <= ?", filter.to);
+    if (filter.model) add("(coalesce(workflow,model,'(未命名)')=? OR model=? OR workflow=?)", filter.model, filter.model, filter.model);
+    if (filter.platform) add("platform=?", filter.platform);
+    if (filter.q) {
+        const key = `%${filter.q.replace(/[\\%_]/g, "\\$&")}%`;
+        // Only explicit searches examine full prompts and older snapshots. No cross-run text matching.
+        const like = (s: string) => `${s} LIKE ? ESCAPE '\\'`;
+        const current = ["r.id","r.model","r.workflow","r.error","r.prompt"].map(like);
+        const history = ["l.id","l.prompt","l.workflow","l.model","l.error"].map(like);
+        add(`(${current.join(" OR ")} OR EXISTS(SELECT 1 FROM run_sources x JOIN generation_logs l ON l.id=x.owner
+            WHERE x.run_id=r.id AND x.source='log' AND (${history.join(" OR ")}))
+            OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=r.taskId AND (${like("t.error")}
+                OR ${like("CASE WHEN json_valid(t.input_json) THEN json_extract(t.input_json,'$.prompt') END")})))`,
+            ...Array<string>(current.length + history.length + 2).fill(key));
+    }
+    return { sql: terms.length ? "WHERE " + terms.join(" AND ") : "", args };
+}
+
+const sorts = new Map(Object.entries({
+    createdAt: "createdAt", durationMs: "durationMs", status: "status", model: "coalesce(model,workflow)",
+    workflow: "coalesce(workflow,model)", platform: "platform", progress: "progress",
+}));
+const by = (filter: RunFilter) => {
+    const col = sorts.get(filter.sort ?? "") ?? "createdAt";
+    return `ORDER BY (${col} IS NULL), ${col} ${filter.order === "asc" ? "ASC" : "DESC"}, createdAt DESC, id ASC`;
+};
+
+export type RunOutput = { url: string; storageKey?: string; mimeType?: string; name?: string };
+function refsFor(db: EngineDatabase, ids: string[]) {
+    const refs = new Map<string, Map<string, RunOutput>>();
+    if (!ids.length) return refs;
+    const rows = db.prepare(`SELECT run_id,media_refs FROM run_sources
+        WHERE run_id IN (SELECT value FROM json_each(?)) AND media_refs <> '[]'
+        ORDER BY run_id,source DESC,created_at DESC,owner DESC`).all(JSON.stringify(ids));
+    for (const row of rows) {
+        const id = String(row.run_id);
+        let group = refs.get(id);
+        if (!group) refs.set(id, group = new Map());
+        for (const ref of parseJson<Partial<RunOutput>[]>(String(row.media_refs), [])) {
+            let key = ref.storageKey;
+            const raw = typeof ref.url === "string" ? ref.url : "";
+            let href: string | undefined;
+            if (raw && !/[\\\u0000-\u001f\u007f]/.test(raw)) {
+                try {
+                    const url = new URL(raw, "http://engine.invalid");
+                    const local = raw.startsWith("/") && !raw.startsWith("//");
+                    if (local || /^https?:\/\//i.test(raw) && !url.username && !url.password) href = raw;
+                    if (!key && local && url.pathname.startsWith("/media/")) key = decodeURIComponent(url.pathname.slice(7)) || undefined;
+                } catch { /* an invalid legacy URL isn't an actionable output */ }
+            }
+            const url = key ? "/media/" + encodeURIComponent(key) : href;
+            if (!url) continue;
+            const unique = key ? "key:" + key : "url:" + url;
+            const existing = group.get(unique);
+            group.set(unique, { ...existing, url: existing?.url || url, ...(key ? { storageKey: key } : {}),
+                ...(existing?.name || !ref.name ? {} : { name: ref.name }),
+                ...(existing?.mimeType || !ref.mimeType ? {} : { mimeType: ref.mimeType }) });
+        }
+    }
+    return refs;
+}
+
+function item(row: RunRow, outputs: RunOutput[]) {
+    const { reclaimTarget, ...value } = row;
+    return { ...value, outputCount: outputs.length, previewOutputs: outputs.slice(0,3),
+        canCancel: Boolean(value.taskId && active(value.status)),
+        canReclaim: Boolean(reclaimTarget && ["failed","cancelled"].includes(value.status)) };
+}
+
+export function listRuns(db: EngineDatabase, filter: RunFilter, limit: number, offset: number) {
+    const f = where(filter);
+    let rows: RunRow[], total;
+    if (!f.sql && (!filter.sort || filter.sort === "createdAt")) {
+        // Default polling: paginate using only the compact covering index; fetch heavyweight
+        // table rows by primary key for the visible page instead of joining the whole archive.
+        const keys = db.prepare(`SELECT run_id, coalesce(max(CASE WHEN source='task' THEN created_at END),min(created_at)) AS at
+            FROM run_sources GROUP BY run_id ORDER BY at ${filter.order === "asc" ? "ASC" : "DESC"},run_id ASC LIMIT ? OFFSET ?`)
+            .all(limit,offset).map(r => String(r.run_id));
+        rows = keys.length ? db.prepare(runs("WHERE run_id IN (SELECT value FROM json_each(?))") + " SELECT * FROM runs " + by(filter))
+            .all(JSON.stringify(keys)) as RunRow[] : [];
+        total = db.prepare("SELECT count(*) AS n FROM (SELECT run_id FROM run_sources GROUP BY run_id)").get()!.n;
+    } else {
+        const core = runs() + ` SELECT r.* FROM runs r ${f.sql}`;
+        rows = db.prepare(core + " " + by(filter) + " LIMIT ? OFFSET ?").all(...f.args,limit,offset) as RunRow[];
+        total = db.prepare(`SELECT count(*) AS n FROM (${core})`).get(...f.args)!.n;
+    }
+    const refs = refsFor(db, rows.map(r => r.id));
+    return { object: "list", data: rows.map(r => item(r, [...refs.get(r.id)?.values() ?? []])), total, limit, offset };
+}
+
+export function summarizeRuns(db: EngineDatabase, filter: RunFilter) {
+    const f = where(filter);
+    const core = runs() + `, filtered AS (SELECT * FROM runs r ${f.sql}),
+        ranked AS (SELECT coalesce(workflow,model,'(未命名)') AS name,status,createdAt,platform,
+            row_number() OVER(PARTITION BY coalesce(workflow,model,'(未命名)') ORDER BY createdAt DESC,id ASC) AS seq FROM filtered)`;
+    const groups = db.prepare(core + ` SELECT name AS workflow,json_group_array(DISTINCT platform) AS linkedPlatforms,count(*) AS total,sum(status='succeeded') AS succeeded,
+        sum(status='failed') AS failed,sum(status IN ('queued','running')) AS running,max(createdAt) AS lastAt,
+        max(CASE WHEN seq=1 THEN status END) AS lastStatus FROM ranked GROUP BY name ORDER BY lastAt DESC,name`).all(...f.args);
+    const platforms = new Set<string>();
+    const data = groups.map(({ linkedPlatforms, ...row }) => {
+        for (const name of parseJson<unknown[]>(String(linkedPlatforms), [])) {
+            if (typeof name === "string" && name) platforms.add(name);
+        }
+        return row;
+    });
+    return { data, platforms: [...platforms].sort() };
+}
+
+export function readRun(db: EngineDatabase, id: string) {
+    const row = db.prepare(runs("WHERE run_id=?") + " SELECT * FROM runs").get(id) as RunRow | undefined;
+    if (!row) return null;
+    const outputs = [...refsFor(db,[id]).get(id)?.values() ?? []];
+    const logs = db.prepare(`SELECT l.* FROM run_sources x JOIN generation_logs l ON l.id=x.owner
+        WHERE x.run_id=? AND x.source='log' ORDER BY x.created_at DESC,x.owner DESC`).all(id) as LogRow[];
+    const t = row.taskId ? db.prepare(`SELECT
+        CASE WHEN json_valid(input_json) THEN CASE WHEN json_type(input_json,'$.prompt')='text' THEN json_extract(input_json,'$.prompt') END END AS prompt,
+        error FROM tasks WHERE id=?`).get(row.taskId) : null;
+    return { ...item(row, outputs),
+        prompt: logs[0]?.prompt || (typeof t?.prompt === "string" ? t.prompt : null),
+        error: row.taskId && row.status !== "failed" ? t?.error ?? null : t?.error ?? logs[0]?.error ?? null,
+        outputs, logs: logs.map(toLog) };
+}
+
+export function deleteRunLogs(db: EngineDatabase, ids: string[]): number | "active" | "missing" {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+        const keys = JSON.stringify([...new Set(ids)]);
+        const rows = db.prepare(runs("WHERE run_id IN (SELECT value FROM json_each(?))") + " SELECT id,status FROM runs").all(keys);
+        if (rows.length !== new Set(ids).size || rows.some(r => !terminal(String(r.status)))) {
+            db.exec("ROLLBACK");
+            return rows.length !== new Set(ids).size ? "missing" : "active";
+        }
+        const removed = Number(db.prepare(`DELETE FROM generation_logs WHERE id IN (
+            SELECT owner FROM run_sources WHERE run_id IN (SELECT value FROM json_each(?)) AND source='log')`).run(keys).changes);
+        db.exec("COMMIT");
+        return removed;
+    } catch (e) { db.exec("ROLLBACK"); throw e; }
+}

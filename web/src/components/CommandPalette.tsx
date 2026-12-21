@@ -4,6 +4,7 @@ import { SearchOutlined } from "@ant-design/icons";
 import { useNavigate } from "react-router-dom";
 
 import { api } from "../api";
+import { runDetailPath } from "../lib/task-views";
 
 type Hit = { key: string; type: string; label: string; sub?: string; path: string };
 
@@ -37,13 +38,12 @@ export function CommandPalette({
         Promise.allSettled([
             api.workflows(),
             api.models(),
-            api.logs({ limit: 50 } as any),
-            api.tasks(50),
+            api.runs({ limit: 50 }),
             api.textChannels(),
         ]).then((results) => {
             if (!alive) return;
             setFailed(results.some((item) => item.status === "rejected"));
-            const [workflows, models, logs, tasks, channels] = results.map((item) =>
+            const [workflows, models, runs, channels] = results.map((item) =>
                 item.status === "fulfilled" ? listOf(item.value) : [],
             );
             const all: Hit[] = [
@@ -56,8 +56,11 @@ export function CommandPalette({
                     path: `/w/${encodeURIComponent(row.name)}`,
                 })),
                 ...models.map((row) => ({ key: `model:${row.id}`, type: "模型", label: row.title || row.name || row.id, sub: row.capability ?? row.id, path: "/models" })),
-                ...logs.map((row) => ({ key: `log:${row.id}`, type: "日志", label: String(row.prompt ?? "").slice(0, 60) || row.id, sub: `${row.status ?? ""} · ${row.createdAt ?? ""}`, path: "/logs" })),
-                ...tasks.map((row) => ({ key: `task:${row.id}`, type: "任务", label: row.model || row.id, sub: `${row.status ?? ""} · ${String(row.id).slice(0, 8)}`, path: "/tasks" })),
+                ...runs.map((row) => ({
+                    key: `run:${row.id}`, type: "任务", label: row.model || row.workflow || row.prompt || row.id,
+                    sub: [row.status, row.taskId || row.logId, row.prompt].filter(Boolean).join(" · "),
+                    path: runDetailPath(row.id),
+                })),
                 ...channels.map((row) => ({ key: `channel:${row.id}`, type: "渠道", label: row.name || row.id, sub: row.baseUrl ?? "", path: "/text" })),
             ];
             setHits(all);
@@ -88,7 +91,7 @@ export function CommandPalette({
                     autoFocus
                     size="large"
                     prefix={<SearchOutlined />}
-                    placeholder="搜索工作流、模型、日志、任务、渠道…（Esc 关闭）"
+                    placeholder="搜索工作流、模型、任务记录、渠道…（Esc 关闭）"
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
                     onKeyDown={(event) => {

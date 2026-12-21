@@ -1,3 +1,4 @@
+import { installRunIndex } from "./run-index.js";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -26,6 +27,7 @@ export function openEngineDatabase(file?: string): EngineDatabase {
     if (target !== ":memory:") db.exec("PRAGMA journal_mode = WAL;");
     db.exec("PRAGMA foreign_keys = ON;");
     migrate(db);
+    installRunIndex(db);
     return db;
 }
 

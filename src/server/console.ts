@@ -226,15 +226,16 @@ async function runOnce(fields) {
 async function loadTasks() {
   const list = document.getElementById("task-list");
   try {
-    const data = await api("/api/tasks?limit=20");
+    const data = await api("/api/runs?limit=20");
     if (!data.data.length) { list.innerHTML = '<p class="muted">还没有任务。</p>'; return; }
-    list.innerHTML = "<table><thead><tr><th>任务</th><th>模型</th><th>状态</th><th>进度</th><th>产物</th><th></th></tr></thead><tbody>" +
+    list.innerHTML = "<table><thead><tr><th>任务</th><th>模型 / 工作流</th><th>状态</th><th>进度</th><th>日志</th><th>产物</th><th></th></tr></thead><tbody>" +
       data.data.map((task) => {
         const cls = task.status === "succeeded" ? "ok" : ["failed", "cancelled"].includes(task.status) ? "bad" : "muted";
-        const media = (task.media || []).map((item) => '<a href="' + esc(item.url) + '" target="_blank" rel="noreferrer">下载</a>').join(" ");
-        return "<tr><td class='muted'>" + esc(task.id.slice(0, 8)) + "</td><td>" + esc(task.model || "-") +
-          "</td><td class='" + cls + "'>" + esc(task.status) + "</td><td>" + Math.round((task.progress || 0) * 100) + "%</td><td>" + (media || "-") +
-          "</td><td>" + (["queued", "running"].includes(task.status) ? '<button data-cancel="' + esc(task.id) + '">取消</button>' : "") + "</td></tr>";
+        const media = (task.previewOutputs || []).filter((item) => /^\/media\//.test(item.url)).map((item) => '<a href="' + esc(item.url) + '" target="_blank" rel="noreferrer">下载</a>').join(" ");
+        return "<tr><td class='muted'>" + esc((task.runtimeTaskId || task.logId || task.id).slice(0, 8)) + "</td><td>" + esc(task.model || task.workflow || "-") +
+          "</td><td class='" + cls + "'>" + esc(task.status) + "</td><td>" + (task.progress == null ? "-" : Math.round(task.progress * 100) + "%") +
+          "</td><td>" + (task.logCount || "-") + "</td><td>" + (media || "-") +
+          "</td><td>" + (task.canCancel && task.taskId ? '<button data-cancel="' + esc(task.taskId) + '">取消</button>' : "") + "</td></tr>";
       }).join("") + "</tbody></table>";
     for (const button of list.querySelectorAll("button[data-cancel]")) {
       button.onclick = async () => {

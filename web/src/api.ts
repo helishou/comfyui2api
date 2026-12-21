@@ -40,6 +40,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (!response.ok) {
         const message =
             (parsed as { error?: { message?: string } } | null)?.error?.message ??
+            (typeof (parsed as { error?: unknown } | null)?.error === "string" ? (parsed as { error: string }).error : undefined) ??
             (typeof parsed === "string" && parsed ? parsed : `HTTP ${response.status}`);
         const code = (parsed as { error?: { code?: unknown } } | null)?.error?.code;
         throw new ApiError(String(message), response.status, typeof code === "string" ? code : undefined);
@@ -50,7 +51,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 /** 媒体链接要带令牌，直接用 <img src> 拿不到。 */
 export function mediaUrl(url: string): string {
     const token = getToken();
-    if (!token) return url;
+    if (!token || new URL(url, window.location.href).origin !== window.location.origin) return url;
     return `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
 }
 
@@ -420,6 +421,27 @@ export type GenerationLog = {
     standard?: Record<string, string>;
 };
 
+export type RunOutput = { url: string; mimeType?: string; storageKey?: string; name?: string };
+export type RunStatus = "awaiting_confirmation" | "queued" | "running" | "succeeded" | "failed" | "cancelled";
+/** id is the opaque identity of an execution, not necessarily a task or a log ID. */
+export type RunSummary = {
+    id: string; taskId: string | null; runtimeTaskId: string | null; logId: string | null;
+    kind: string | null; status: RunStatus; progress: number | null; model: string | null;
+    workflow: string | null; platform: string | null; prompt: string | null; error: string | null;
+    createdAt: string; updatedAt: string; durationMs: number | null; logCount: number;
+    previewOutputs: RunOutput[]; outputCount: number; canCancel: boolean; canReclaim: boolean;
+};
+type RuntimeTaskEvent = { id: number; taskId: string; type: string; payload: Record<string, unknown>; createdAt: string };
+export type TaskDetail = TaskSummary & {
+    events?: RuntimeTaskEvent[]; longVideoRecovery?: Record<string, unknown>;
+    preview?: { dataUrl: string; step?: number; total?: number; promptId?: string };
+};
+export type RunDetail = RunSummary & {
+    task: TaskDetail | null;
+    logs: GenerationLog[]; outputs: RunOutput[];
+};
+export type RunQuery = Record<string, string | number | undefined>;
+
 export type GalleryOutputParameters = {
     source: "generation_log" | "task" | "unavailable";
     taskId?: string;
@@ -515,9 +537,20 @@ export const api = {
     saveStandardFields: (name: string, bindings: Record<string, string | null>) =>
         call<StandardFieldCoverage>(`/api/workflows/${encodeURIComponent(name)}/standard-fields`, { method: "PUT", body: JSON.stringify({ bindings }) }),
     run: (name: string, fields: Record<string, unknown>) => call<{ taskId: string }>(`/api/workflows/${encodeURIComponent(name)}/run`, { method: "POST", body: JSON.stringify({ fields }) }),
-    tasks: (limit = 30) => call<{ data: TaskSummary[] }>(`/api/tasks?limit=${limit}`),
-    task: (id: string) => call<TaskSummary & { events?: Array<{ at: number; type: string; data?: unknown }> }>(`/api/tasks/${encodeURIComponent(id)}`),
-    cancelTask: (id: string) => call<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+    task: (id: string) => call<TaskDetail>(`/api/tasks/${encodeURIComponent(id)}`),
+    cancelTask: (id: string) => call<TaskSummary>(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+
+    runs: (filter: RunQuery = {}, signal?: AbortSignal) => {
+        const query = new URLSearchParams();
+        for (const [key, value] of Object.entries(filter)) {
+            if (value !== undefined && value !== "") query.set(key, String(value));
+        }
+        return call<{ data: RunSummary[]; total: number; limit: number; offset: number }>(`/api/runs?${query}`, { signal });
+    },
+    runDetail: (id: string, signal?: AbortSignal) => call<RunDetail>(`/api/runs/${encodeURIComponent(id)}`, { signal }),
+    runsSummary: (signal?: AbortSignal) => call<{ data: LogSummary[]; platforms: string[] }>("/api/runs/summary", { signal }),
+    removeRunLogs: (ids: string[]) => call<{ removed: number }>("/api/runs/logs", { method: "DELETE", body: JSON.stringify({ ids }) }),
+    reclaimTask: (id: string) => call<TaskSummary & { reclaim: { status: "running" | "noop" } }>(`/api/tasks/${encodeURIComponent(id)}/reclaim`, { method: "POST" }),
 
     localEngines: () => call<{ data: LocalEngineStatus[] }>("/api/local-engines"),
     saveLocalEngineSettings: (name: LocalEngineName, profile: LocalEngineProfile) =>
@@ -531,12 +564,6 @@ export const api = {
     setInstanceRoot: (url: string, root: string) => call<{ url: string; root: string | null }>("/api/instances/root", { method: "PUT", body: JSON.stringify({ url, root }) }),
     removeInstance: (url: string) => call<{ ok: boolean }>(`/api/instances?url=${encodeURIComponent(url)}`, { method: "DELETE" }),
 
-    logs: (filter: Record<string, string | number | undefined> = {}) => {
-        const query = new URLSearchParams(Object.entries(filter).filter(([, value]) => value !== undefined && value !== "") as Array<[string, string]>).toString();
-        return call<{ data: GenerationLog[]; total?: number; limit?: number; offset?: number }>(`/api/logs${query ? `?${query}` : ""}`);
-    },
-    removeLogs: (ids: string[]) => call<{ removed: number }>("/api/logs", { method: "DELETE", body: JSON.stringify({ ids }) }),
-    logsSummary: () => call<{ data: LogSummary[]; platforms?: string[] }>("/api/logs/summary"),
     stats: (filter: Record<string, string | undefined> = {}) => {
         const query = new URLSearchParams(Object.entries(filter).filter(([, value]) => value !== undefined && value !== "") as Array<[string, string]>).toString();
         return call<WorkflowStatsResponse>(`/api/stats/workflows${query ? `?${query}` : ""}`);

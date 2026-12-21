@@ -11,6 +11,7 @@ export type LogLike = {
     model?: string | null;
     workflow?: string | null;
     outputs?: Array<{ url?: string; mimeType?: string; type?: string }> | null;
+    previewOutputs?: LogLike["outputs"];
     createdAt?: string;
 };
 
@@ -58,7 +59,7 @@ export function findModelCover(logs: LogLike[], model: ModelLike): Cover | null 
     let fallback: Cover | null = null;
     for (const log of logs) {
         if (!logMatchesModel(log, model)) continue;
-        const covers = (log.outputs ?? []).map((output) => readCover(output)).filter((cover): cover is Cover => Boolean(cover));
+        const covers = (log.previewOutputs ?? log.outputs ?? []).map((output) => readCover(output)).filter((cover): cover is Cover => Boolean(cover));
         if (!covers.length) continue;
         const preferred = covers.find((cover) => cover.kind === wanted);
         if (preferred) return preferred;

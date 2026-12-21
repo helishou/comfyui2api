@@ -12,7 +12,7 @@ type ConfigRow = {
     preview_node_id: string; duration_target_json: string; llm_json?: string;
 };
 
-type LogRow = {
+export type LogRow = {
     id: string; project_id: string; node_id: string | null; segment_id: string | null; status: string;
     platform: string; workflow: string | null; model: string | null; task_mode: string | null; prompt: string | null;
     references_json: string; input_counts_json: string; runtime_task_id: string | null; prompt_id: string | null;
@@ -30,7 +30,7 @@ function toConfig(row: ConfigRow): WorkflowConfigRow {
     };
 }
 
-function toLog(row: LogRow): GenerationLog {
+export function toLog(row: LogRow): GenerationLog {
     return {
         id: row.id, projectId: row.project_id, nodeId: row.node_id ?? undefined, segmentId: row.segment_id ?? undefined,
         status: row.status as GenerationLog["status"], platform: row.platform, workflow: row.workflow ?? undefined,

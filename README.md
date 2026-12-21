@@ -6,6 +6,8 @@
 
 **它与画布双向解耦**：画布不 import 本包，本包也不 import 画布的任何代码（含 `@basketikun/canvas-agent`）。两边只通过对外的 OpenAI 协议面通信——引擎是服务提供方，画布只是其中一个客户端。`npm install` + `npm test` 不需要画布仓库在场。
 
+控制台「任务」按一次执行展示。运行状态、生成日志和归档结果归到同一条记录，仍可筛选进行中、完成或失败的执行。合并依据是运行任务 ID，不用模型名、提示词或时间猜测归属；没有任务 ID 的旧日志保留为独立历史。输出图库仍是按媒体浏览的独立入口。
+
 ## 现在有什么
 
 | 目录 | 内容 |
@@ -336,7 +338,7 @@ curl http://127.0.0.1:8300/api/debug/logs?limit=50
 
 - 开关存 `runtime_settings.debug.mock`，进程重启后仍生效
 - 每次命中按行写 `<dataDir>/debug-mock.log`（JSONL，>8MB 自动只留最后 5000 行），开关切换本身也记一行
-- mock 不写 `generation_logs`，所以「生成日志」页看不到；命中记录只在「调试」页/`/api/debug/logs`
+- mock 不写 `generation_logs`；命中记录只在「调试」页/`/api/debug/logs`
 - 关掉即恢复真实链路，无需重启
 
 ## 文字模型渠道（OpenAI 兼容）

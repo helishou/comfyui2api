@@ -1,3 +1,4 @@
+import { handleRunApi } from "./run-api.js";
 import { handleOutputGallery } from "./output-gallery.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -964,6 +965,7 @@ async function handleLlm(engine: Engine, method: string, path: string, url: URL,
 }
 
 export async function handleControlApi(engine: Engine, method: string, path: string, url: URL, body: ControlBody, prepareComfy?: () => Promise<string>): Promise<ApiResult | null> {
+    if (path === "/api/runs" || path.startsWith("/api/runs/")) return handleRunApi(engine, method, path, url, body, workflowFieldsOf);
     for (const handler of [handleDebug, handleTextChannels, handleLlm, handleSettings, handleStyleRecipes, handleInstances, handleComfyImport, handleStats, handleOutputGallery, handleLogs, handleRunningHub, handleModels]) {
         const result = await handler(engine, method, path, url, body);
         if (result) return result;

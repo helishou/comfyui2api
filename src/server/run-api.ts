@@ -1,0 +1,59 @@
+import { readWorkflowLivePreview } from "../workflows/live-preview.js";
+import type { Engine } from "./engine.js";
+import type { WorkflowField } from "../contracts.js";
+import { deleteRunLogs, listRuns, readRun, summarizeRuns, type RunFilter } from "../storage/runs.js";
+import { standardParamsOfLog } from "./log-stats.js";
+import { taskSummary, type ApiResult } from "./workflow-api.js";
+
+const error = (status: number, message: string): ApiResult => ({ status, body: { error: { message } } });
+const statuses = new Set(["active","queued","running","awaiting_confirmation","succeeded","success","failed","cancelled"]);
+function pageNumber(raw: string | null, fallback: number, min: number, max: number) {
+    if (raw === null) return fallback;
+    const value = Number(raw);
+    return /^\d+$/.test(raw) && Number.isSafeInteger(value) && value >= min && value <= max ? value : null;
+}
+
+export async function handleRunApi(engine: Engine, method: string, path: string, url: URL,
+    readBody: () => Promise<Record<string, unknown>>, fieldsFor: (engine: Engine, workflow: string) => WorkflowField[]): Promise<ApiResult | null> {
+    if (path !== "/api/runs" && !path.startsWith("/api/runs/")) return null;
+    if (method === "GET" && (path === "/api/runs" || path === "/api/runs/summary")) {
+        const filter: RunFilter = {};
+        for (const k of ["q","model","platform","status","from","to","sort","order"] as const) {
+            const v = url.searchParams.get(k)?.trim();
+            if (v) filter[k] = v;
+        }
+        if (filter.status && !statuses.has(filter.status)) return error(400,"未知运行状态");
+        if (path.endsWith("/summary")) return { status: 200, body: summarizeRuns(engine.db,filter) };
+        const limit = pageNumber(url.searchParams.get("limit"),50,1,1000);
+        const offset = pageNumber(url.searchParams.get("offset"),0,0,Number.MAX_SAFE_INTEGER);
+        if (limit === null || offset === null) return error(400,"分页参数无效（每页 1–1000 条）");
+        return { status: 200, body: listRuns(engine.db,filter,limit,offset) };
+    }
+    if (method === "DELETE" && path === "/api/runs/logs") {
+        const { ids } = await readBody();
+        if (!Array.isArray(ids) || !ids.length || ids.length > 1000 ||
+            !ids.every(id => typeof id === "string" && /^(task|log):[\s\S]+$/.test(id))) return error(400,"需要 1–1000 个完整的运行标识");
+        const removed = deleteRunLogs(engine.db,ids);
+        if (removed === "active") return error(409,"仍在运行或待确认的记录不可清理，本次未删除任何日志");
+        if (removed === "missing") return error(404,"选中的记录已变化，请刷新后重试");
+        return { status: 200, body: { removed } };
+    }
+    const match = /^\/api\/runs\/([^/]+)$/.exec(path);
+    if (method !== "GET" || !match) return null;
+    let id: string;
+    try { id=decodeURIComponent(match[1]); } catch { return error(400,"运行标识无效"); }
+    const run = readRun(engine.db,id);
+    if (!run) return error(404,"运行记录不存在");
+    const task = run.taskId ? engine.tasks.getSummary(run.taskId) : undefined;
+    const preview = run.taskId && (engine.bridge.getLivePreview(run.taskId) || readWorkflowLivePreview(run.taskId));
+    const fields = new Map<string,WorkflowField[]>();
+    return { status: 200, body: {
+        ...run, task: task ? { ...taskSummary(task), events: engine.tasks.events(task.id), ...(preview ? { preview } : {}),
+            ...(task.result?.longVideoRecovery ? { longVideoRecovery: task.result.longVideoRecovery } : {}) } : null,
+        logs: run.logs.map(log => {
+            const wf = log.workflow || "";
+            if (!fields.has(wf)) fields.set(wf,fieldsFor(engine,wf));
+            return { ...log, standard: standardParamsOfLog(log,fields.get(wf)!) };
+        }),
+    } };
+}

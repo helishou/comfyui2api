@@ -2117,3 +2117,10 @@ body {
 @media (max-width: 420px) {
     .engine-header .brand-name { display: none; }
 }
+
+/* One execution list from submission through history. Keep status choices reachable on phones. */
+.run-filters { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.run-status-filters { max-width: 100%; overflow-x: auto; }
+.run-name { display: flex; flex-direction: column; min-width: 0; }
+.run-name > a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-name > .ant-typography { font-size: 11px; }

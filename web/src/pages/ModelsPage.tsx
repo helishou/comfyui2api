@@ -20,7 +20,7 @@ import {
 } from "antd";
 import { CopyOutlined, DeleteOutlined, EditOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 
-import { api, mediaUrl, type EngineModel, type GenerationLog, type InputScenario, type ModelCapability } from "../api";
+import { api, mediaUrl, type EngineModel, type RunSummary, type InputScenario, type ModelCapability } from "../api";
 import { findModelCover } from "../lib/model-cover";
 import { sortRows, sortStateFrom, sortableColumn, type SortState } from "../lib/table-sort";
 
@@ -84,16 +84,16 @@ export function ModelsPage() {
     const [opened, setOpened] = useState<EngineModel | null>(null);
     const [creating, setCreating] = useState(false);
     const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
-    const [logs, setLogs] = useState<GenerationLog[]>([]);
+    const [logs, setLogs] = useState<RunSummary[]>([]);
     const [form] = Form.useForm();
 
     const load = useCallback(() => {
         setLoading(true);
-        Promise.all([api.models(), api.workflows(), api.logs({ limit: 200 }).catch(() => ({ data: [] as GenerationLog[] }))])
+        Promise.all([api.models(), api.workflows(), api.runs({ limit: 200 }).catch(() => ({ data: [] as RunSummary[] }))])
             .then(([models, library, history]) => {
                 setRows(models.data);
                 setWorkflows(library.data.map((item) => ({ name: item.name, title: item.title })));
-                setLogs(history.data as GenerationLog[]);
+                setLogs(history.data);
             })
             .catch((error: Error) => message.error(error.message))
             .finally(() => setLoading(false));
@@ -330,7 +330,7 @@ export function ModelsPage() {
                             title: "最近产物",
                             width: 78,
                             render: (_, row) => {
-                                const cover = findModelCover(logs as never, row as never);
+                                const cover = findModelCover(logs, row);
                                 if (!cover) return <span className="cover-empty">—</span>;
                                 const url = mediaUrl(cover.url);
                                 return (

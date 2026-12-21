@@ -1,167 +1,220 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+    Alert, App as AntApp, Button, DatePicker, Dropdown, Empty, Input, Modal, Popconfirm, Progress,
+    Segmented, Select, Space, Switch, Tag, Tooltip, Typography,
+} from "antd";
+import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
+import { useSearchParams } from "react-router-dom";
+import dayjs from "dayjs";
+import { api, type LogSummary, type RunDetail, type RunSummary } from "../api";
 import { PrefTable } from "../components/PrefTable";
-import { App as AntApp, Button, Progress, Space, Table, Tag, Tooltip, Typography } from "antd";
-import { CopyOutlined, ReloadOutlined } from "@ant-design/icons";
-
-import { api, mediaUrl, type TaskSummary } from "../api";
+import { RunDetailDrawer } from "../components/RunDetailDrawer";
+import { OutputPreview } from "../components/RunMediaPreview";
+import { useRunResource } from "../hooks/use-run-resource";
+import { formatDuration } from "../lib/format-duration";
+import { formatLocalTime } from "../lib/local-time";
+import { canClearRunLogs, RUN_STATUS_OPTIONS, runName, runStatusColor, runStatusLabel, shortName } from "../lib/run-history";
 import { sortableColumn, sortRows, sortStateFrom, type SortState } from "../lib/table-sort";
 
-const STATUS_LABEL: Record<string, string> = {
-    succeeded: "成功",
-    failed: "失败",
-    cancelled: "已取消",
-    running: "运行中",
-    queued: "排队中",
-};
-const STATUS_COLOR: Record<string, string> = {
-    succeeded: "green",
-    failed: "red",
-    cancelled: "orange",
-    running: "processing",
-    queued: "blue",
-};
+type Filters = { status?: string; model?: string; platform?: string; q?: string; from?: string; to?: string };
+const DEFAULT_SORT: SortState = { key: "createdAt", order: "descend" };
 
 export function TasksPage() {
     const { message } = AntApp.useApp();
-    const [rawRows, setRawRows] = useState<TaskSummary[]>([]);
-    const [sort, setSort] = useState<SortState>(null);
-    const [loading, setLoading] = useState(false);
+    const [params, setParams] = useSearchParams();
+    const [filters, setFilters] = useState<Filters>({});
+    const [keyword, setKeyword] = useState("");
+    const [page, setPage] = useState(1);
+    const [size, setSize] = useState(20);
+    const [sort, setSort] = useState<SortState>(DEFAULT_SORT);
+    const [selected, setSelected] = useState<string[]>([]);
+    const [auto, setAuto] = useState(true);
+    const [revision, setRevision] = useState(0);
+    const [summaryOpen, setSummaryOpen] = useState(false);
+    const [summarySort, setSummarySort] = useState<SortState>(null);
+    const [exporting, setExporting] = useState(false);
+    const [pendingAction, setPendingAction] = useState<string | null>(null);
+    const actionLock = useRef(false);
+    const exportController = useRef<AbortController | null>(null);
+    useEffect(() => () => exportController.current?.abort(), []);
 
-    const rows = useMemo(
-        () => sortRows(rawRows, sort, (row, key) => (row as unknown as Record<string, unknown>)[key]),
-        [rawRows, sort],
-    );
-
-    const load = useCallback(() => {
-        setLoading(true);
-        api.tasks(50)
-            .then((value) => setRawRows(value.data))
-            .catch((error: Error) => message.error(error.message))
-            .finally(() => setLoading(false));
-    }, [message]);
+    const query = useMemo(() => ({ ...filters, sort: sort?.key, order: sort?.order === "ascend" ? "asc" : "desc" }), [filters, sort]);
+    const fetchPage = useCallback((signal: AbortSignal) => api.runs({ ...query, offset: (page - 1) * size, limit: size }, signal), [query, page, size]);
+    const list = useRunResource(fetchPage, { auto, revision });
+    const summary = useRunResource(api.runsSummary, { auto: auto && summaryOpen, revision });
+    const rows = list.data?.data ?? [];
+    const total = list.data?.total ?? 0;
+    const selectedRows = rows.filter((row) => selected.includes(row.id));
+    const removable = selectedRows.length > 0 && selectedRows.every(canClearRunLogs);
+    const summaryGroups = summary.data?.data;
+    const groups = useMemo(() => sortRows(summaryGroups ?? [], summarySort, (row, key) => row[key as keyof LogSummary]), [summaryGroups, summarySort]);
 
     useEffect(() => {
-        load();
-        const timer = setInterval(load, 5000);
-        return () => clearInterval(timer);
-    }, [load]);
+        if (!list.data) return;
+        const lastPage = Math.max(1, Math.ceil(list.data.total / size));
+        if (page > lastPage) { setSelected([]); setPage(lastPage); }
+    }, [list.data, page, size]);
 
-    const running = rows.filter((row) => ["running", "queued"].includes(row.status)).length;
-    const failed = rows.filter((row) => row.status === "failed").length;
+    function applyFilter(patch: Filters) {
+        setPage(1); setSelected([]);
+        setFilters((old) => ({ ...old, ...patch }));
+    }
+    function open(id: string | null) {
+        const next = new URLSearchParams(params);
+        if (id) next.set("run", id); else next.delete("run");
+        setParams(next, { replace: !id });
+    }
+    const refresh = () => setRevision((n) => n + 1);
+    async function action(row: RunSummary, mode: "cancel" | "reclaim") {
+        if (actionLock.current || !row.taskId || (mode === "cancel" ? !row.canCancel : !row.canReclaim)) return;
+        actionLock.current = true; setPendingAction(row.id);
+        try {
+            if (mode === "cancel") {
+                const result = await api.cancelTask(row.taskId);
+                message.info(`任务当前状态：${runStatusLabel(result.status)}`);
+            } else {
+                const result = await api.reclaimTask(row.taskId);
+                message.info(result.reclaim.status === "running" ? "已接回原任务，正在核对执行结果" : `无需接回，当前状态：${runStatusLabel(result.status)}`);
+            }
+        } catch (error) { message.error((error as Error).message); }
+        finally { actionLock.current = false; setPendingAction(null); refresh(); }
+    }
+    async function clearLogs() {
+        if (!removable || actionLock.current) return;
+        actionLock.current = true; setPendingAction("delete");
+        try {
+            const result = await api.removeRunLogs(selectedRows.map((row) => row.id));
+            message.success(`已删除 ${result.removed} 条生成日志`);
+            setSelected([]); refresh();
+        } catch (error) { message.error((error as Error).message); }
+        finally { actionLock.current = false; setPendingAction(null); }
+    }
 
-    return (
-        <div className="engine-page">
-            <div className="page-header">
-                <div>
-                    <Typography.Text type="secondary">执行引擎的在途与最近 50 次运行，每 5 秒自动刷新。</Typography.Text>
-                </div>
-                <Space>
-                    <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
-                        刷新
-                    </Button>
-                </Space>
+    // Export complete run details, not the truncated text/three previews in list rows.
+    async function exportRuns(all: boolean) {
+        if (exportController.current) return;
+        const controller = new AbortController();
+        exportController.current = controller;
+        setExporting(true);
+        try {
+            const ids = new Set<string>();
+            if (all) {
+                for (let offset = 0; offset < total; offset += 500) {
+                    const value = await api.runs({ ...query, limit: 500, offset }, controller.signal);
+                    value.data.forEach((row) => ids.add(row.id));
+                    if (value.data.length < 500) break;
+                }
+            } else (selectedRows.length ? selectedRows : rows).forEach((row) => ids.add(row.id));
+            const details: RunDetail[] = [];
+            const keys = [...ids];
+            for (let i = 0; i < keys.length; i += 4) {
+                details.push(...await Promise.all(keys.slice(i, i + 4).map((id) => api.runDetail(id, controller.signal))));
+            }
+            const url = URL.createObjectURL(new Blob([JSON.stringify(details, null, 2)], { type: "application/json" }));
+            const a = document.createElement("a");
+            a.href = url; a.download = `task-history-${dayjs().format("YYYYMMDD-HHmmss")}.json`; a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } catch (error) {
+            if (!controller.signal.aborted) message.error((error as Error).message);
+        } finally {
+            if (!controller.signal.aborted) setExporting(false);
+            controller.abort(); exportController.current = null;
+        }
+    }
+
+    return <div className="engine-page run-history">
+        <div className="page-header">
+            <div>
+                <Typography.Title level={4} style={{ margin: 0 }}>任务</Typography.Title>
+                <Typography.Text type="secondary">从排队到完成，每次执行一行。点「详情」查看生成日志和产物。</Typography.Text>
             </div>
-            <div className="list-toolbar">
-                <div className="toolbar-stats">
-                    <span className="toolbar-stat">进行中<strong>{running}</strong></span>
-                    <span className={`toolbar-stat${failed ? " is-alert" : ""}`}>最近失败<strong>{failed}</strong></span>
-                    <span className="toolbar-stat">记录条数<strong>{rows.length}</strong></span>
-                </div>
-                <span className="grow" />
-                <span className="list-toolbar__count">每 5 秒自动刷新</span>
-            </div>
-            <PrefTable<TaskSummary> tableKey="taskspage-1"
-                size="small"
-                rowKey="id"
-                loading={loading}
-                dataSource={rows}
-                onChange={(_page, _filters, sorter) => setSort(sortStateFrom(sorter, null))}
-                scroll={{ x: 1110 }}
-                tableLayout="fixed"
-                pagination={{ pageSize: 20, hideOnSinglePage: true }}
-                columns={[
-                    {
-                        title: "任务",
-                        dataIndex: "id",
-                        width: 120,
-                        ...sortableColumn("id", sort),
-                        render: (id: string) => (
-                            <Tooltip title={<span style={{ whiteSpace: "pre-wrap" }}>{id}</span>}>
-                                <Typography.Text copyable={{ text: id, icon: <CopyOutlined />, tooltips: false }} style={{ fontSize: 11 }}>
-                                    {id.slice(0, 8)}
-                                </Typography.Text>
-                            </Tooltip>
-                        ),
-                    },
-                    {
-                        title: "工作流",
-                        dataIndex: "model",
-                        width: 230,
-                        ellipsis: true,
-                        ...sortableColumn("model", sort),
-                        // 显示去掉 custom/ 前缀与 .json 后缀的短名：列表里 80% 的宽度都在重复这两个片段，
-                        // 长名反而被挤到只剩十几个字。完整路径放 Tooltip，需要时还能看到。
-                        render: (model: string | null | undefined) => {
-                            if (!model) return "—";
-                            const short = String(model).replace(/^custom\//, "").replace(/\.json$/, "");
-                            return <Tooltip title={model}>{short}</Tooltip>;
-                        },
-                    },
-                    {
-                        title: "状态",
-                        dataIndex: "status",
-                        width: 110,
-                        ...sortableColumn("status", sort),
-                        render: (status: string) => (
-                            <Tag color={STATUS_COLOR[status] ?? "blue"}>{STATUS_LABEL[status] ?? status}</Tag>
-                        ),
-                    },
-                    { title: "进度", width: 140, ...sortableColumn("progress", sort), render: (_, row) => <Progress percent={Math.round((row.progress ?? 0) * 100)} size="small" /> },
-                    {
-                        title: "错误",
-                        dataIndex: "error",
-                        width: 220,
-                        ellipsis: true,
-                        render: (error: string | null | undefined) =>
-                            error ? (
-                                <Tooltip title={<pre style={{ whiteSpace: "pre-wrap", margin: 0, maxHeight: 320, overflow: "auto" }}>{error}</pre>}>
-                                    <Typography.Text type="danger" copyable={{ text: error, icon: <CopyOutlined />, tooltips: false }}>
-                                        {error.split("\n")[0].slice(0, 80)}
-                                    </Typography.Text>
-                                </Tooltip>
-                            ) : (
-                                "—"
-                            ),
-                    },
-                    {
-                        title: "产物",
-                        dataIndex: "media",
-                        width: 260,
-                        render: (_, row) =>
-                            (row.media ?? []).length ? (
-                                <Space wrap size={4}>
-                                    {(row.media ?? []).map((media) => (
-                                        <a key={media.url} href={mediaUrl(media.url)} target="_blank" rel="noreferrer">
-                                            {media.filename ?? "下载"}
-                                        </a>
-                                    ))}
-                                </Space>
-                            ) : (
-                                "—"
-                            ),
-                    },
-                    {
-                        title: "",
-                        width: 80,
-                        render: (_, row) =>
-                            ["queued", "running"].includes(row.status) ? (
-                                <Button size="small" onClick={() => api.cancelTask(row.id).then(load).catch((error: Error) => message.error(error.message))}>
-                                    取消
-                                </Button>
-                            ) : null,
-                    },
-                ]}
-            />
+            <Space wrap>
+                <Space size={6}><Typography.Text type="secondary">自动刷新</Typography.Text><Switch aria-label="每 5 秒自动刷新任务" size="small" checked={auto} onChange={setAuto} /></Space>
+                <Button onClick={() => setSummaryOpen(true)}>工作流汇总</Button>
+                <Dropdown disabled={!rows.length || exporting} menu={{ items: [
+                    { key: "page", label: selectedRows.length ? `导出选中 ${selectedRows.length} 条` : "导出本页" },
+                    { key: "all", label: `导出全部筛选结果（${total} 条）` },
+                ], onClick: ({ key }) => void exportRuns(key === "all") }}>
+                    <Button icon={<DownloadOutlined />} disabled={!rows.length} loading={exporting}>导出</Button>
+                </Dropdown>
+                <Button icon={<ReloadOutlined />} onClick={refresh} loading={list.loading}>刷新</Button>
+            </Space>
         </div>
-    );
+        <div className="toolbar-card run-filters">
+            <div className="run-status-filters"><Segmented aria-label="按任务状态筛选" value={filters.status ?? ""} options={RUN_STATUS_OPTIONS}
+                onChange={(value) => applyFilter({ status: value || undefined })} /></div>
+            <Space wrap size={8}>
+                <Select allowClear showSearch aria-label="筛选工作流或模型" style={{ width: 180 }} placeholder="工作流 / 模型" value={filters.model}
+                    onChange={(model) => applyFilter({ model })} options={groups.map(({ workflow }) => ({ value: workflow, label: workflow }))} />
+                <Select allowClear aria-label="筛选平台" style={{ width: 115 }} placeholder="平台" value={filters.platform}
+                    onChange={(platform) => applyFilter({ platform })} options={summary.data?.platforms.map((value) => ({ value, label: value }))} />
+                <DatePicker.RangePicker allowClear showTime style={{ width: 260 }}
+                    value={filters.from && filters.to ? [dayjs(filters.from), dayjs(filters.to)] : null}
+                    onChange={(range) => applyFilter({ from: range?.[0]?.toISOString(), to: range?.[1]?.toISOString() })} />
+                <Input.Search allowClear value={keyword} style={{ width: 220 }} placeholder="任务 ID / 提示词 / 错误" onChange={(e) => setKeyword(e.target.value)}
+                    onSearch={(q) => applyFilter({ q: q.trim() || undefined })} />
+                {Object.values(filters).some(Boolean) && <Button size="small" type="link" onClick={() => { setFilters({}); setKeyword(""); setPage(1); setSelected([]); }}>清除筛选</Button>}
+            </Space>
+        </div>
+        {list.error && <Alert type="error" showIcon message="读取任务失败" description={list.error} action={<Button size="small" onClick={refresh}>重试</Button>} />}
+        {selectedRows.length > 0 && <Space>
+            <Typography.Text type="secondary">已选 {selectedRows.length} 项</Typography.Text>
+            <Tooltip title={removable ? undefined : "仅可删除已结束任务附带的生成日志"}>
+                <Popconfirm title="删除选中任务关联的生成日志？" description="生成日志不可恢复。执行任务和产物文件保留；仅有日志的历史记录将移出列表。"
+                    okText="删除日志" cancelText="取消" okButtonProps={{ danger: true }} disabled={!removable || Boolean(pendingAction)} onConfirm={clearLogs}>
+                    <Button danger size="small" disabled={!removable || Boolean(pendingAction)}>删除生成日志</Button>
+                </Popconfirm>
+            </Tooltip>
+        </Space>}
+        <PrefTable<RunSummary> tableKey="run-history-v1" size="small" rowKey="id" loading={list.loading} dataSource={rows}
+            locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={list.error ? "暂时无法显示任务" : "没有匹配的任务记录"} /> }}
+            rowSelection={{ selectedRowKeys: selectedRows.map((row) => row.id), onChange: (keys) => setSelected(keys.map(String)) }}
+            pagination={{ current: page, pageSize: size, total, showSizeChanger: true, pageSizeOptions: [20, 50, 100], showTotal: (n) => `共 ${n} 次执行`,
+                onChange: (n, perPage) => { setPage(perPage === size ? n : 1); setSize(perPage); setSelected([]); } }}
+            onChange={(_p, _f, sorter, extra) => { if (extra.action === "sort") { setSort(sortStateFrom(sorter, DEFAULT_SORT)); setPage(1); setSelected([]); } }}
+            columns={[
+                { title: "任务 / 工作流", width: 224, ...sortableColumn("model", sort), render: (_, row) => {
+                    const name = runName(row); const id = row.taskId || row.runtimeTaskId || row.logId || row.id;
+                    return <div className="run-name"><a href={`?run=${encodeURIComponent(row.id)}`} title={name} onClick={(event) => {
+                        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                        event.preventDefault(); open(row.id);
+                    }}>{shortName(name)}</a><Typography.Text type="secondary" copyable={{ text: id }} title={id}>{id.slice(0, 12)}</Typography.Text></div>;
+                } },
+                { title: "状态 / 进度", width: 116, ...sortableColumn("status", sort), render: (_, row) => <div>
+                    <Tooltip title={row.error || undefined}><Tag color={runStatusColor(row.status)}>{runStatusLabel(row.status)}</Tag></Tooltip>
+                    {(row.status === "running" || row.status === "queued") && row.progress != null &&
+                        <Progress size="small" percent={Math.round(row.progress * 100)} />}
+                </div> },
+                { title: "提交时间", width: 165, ...sortableColumn("createdAt", sort), render: (_, row) => formatLocalTime(row.createdAt) },
+                { title: "平台", width: 98, dataIndex: "platform", ...sortableColumn("platform", sort), render: (value: string | null) => value || "—" },
+                { title: "提示词 / 错误", width: 202, ellipsis: true, render: (_, row) =>
+                    <Typography.Text ellipsis={{ tooltip: row.error || row.prompt }} type={row.error ? "danger" : undefined}>{row.error || row.prompt || "—"}</Typography.Text> },
+                { title: "产物", width: 146, render: (_, row) => <Space size={4} wrap>
+                    {row.previewOutputs.map((output, index) => <OutputPreview key={output.url} output={output} index={index} />)}
+                    {row.outputCount > row.previewOutputs.length && <Button type="link" size="small" onClick={() => open(row.id)}>+{row.outputCount - row.previewOutputs.length}</Button>}
+                    {!row.outputCount && "—"}
+                </Space> },
+                { title: "耗时", width: 86, ...sortableColumn("durationMs", sort), render: (_, row) => formatDuration(row.durationMs) },
+                { title: "操作", width: 146, render: (_, row) => <Space size={2} wrap>
+                    <Button size="small" type="link" onClick={() => open(row.id)}>详情</Button>
+                    {row.canCancel && row.taskId && <Popconfirm title="取消这次执行？" description={shortName(runName(row))} onConfirm={() => action(row, "cancel")} okText="取消执行" cancelText="保留">
+                        <Button size="small" disabled={Boolean(pendingAction)} loading={pendingAction === row.id}>取消</Button></Popconfirm>}
+                    {row.canReclaim && row.taskId && <Tooltip title="在 ComfyUI 中找回原执行，不重新提交">
+                        <Button size="small" disabled={Boolean(pendingAction)} loading={pendingAction === row.id} onClick={() => void action(row, "reclaim")}>接回原任务</Button></Tooltip>}
+                </Space> },
+            ]} />
+        <Modal open={summaryOpen} onCancel={() => setSummaryOpen(false)} footer={null} title="工作流汇总" width={740}>
+            {summary.error && <Alert type="error" showIcon message={summary.error} action={<Button size="small" onClick={refresh}>重试</Button>} />}
+            <PrefTable<LogSummary> tableKey="run-workflow-summary" size="small" rowKey="workflow" dataSource={groups} loading={summary.loading}
+                pagination={{ pageSize: 10, hideOnSinglePage: true }} onChange={(_p, _f, sorter) => setSummarySort(sortStateFrom(sorter, null))}
+                columns={[
+                    { title: "工作流", dataIndex: "workflow", width: 205, ...sortableColumn("workflow", summarySort), render: (workflow: string) =>
+                        <Button size="small" type="link" onClick={() => { applyFilter({ model: workflow }); setSummaryOpen(false); }}>{shortName(workflow)}</Button> },
+                    ...([{ key: "total", label: "全部" }, { key: "running", label: "进行中" }, { key: "succeeded", label: "成功" }, { key: "failed", label: "失败" }]
+                        .map(({ key, label }) => ({ title: label, dataIndex: key, width: 75, ...sortableColumn(key, summarySort) }))),
+                    { title: "最近一次", width: 180, ...sortableColumn("lastAt", summarySort), render: (_, row) => <Tooltip title={runStatusLabel(row.lastStatus)}>{formatLocalTime(row.lastAt)}</Tooltip> },
+                ]} />
+        </Modal>
+        <RunDetailDrawer id={params.get("run")} auto={auto} revision={revision} close={() => open(null)} />
+    </div>;
 }

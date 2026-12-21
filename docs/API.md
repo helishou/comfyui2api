@@ -155,6 +155,15 @@ OpenAI 兼容上游原样转发，`stream:true` 走 SSE，以 `data: [DONE]` 结
 
 `GET|POST /api/models`、`GET|PUT|DELETE /api/models/{id}`；`/api/workflows*`；`GET /api/tasks`；`GET /api/logs`；`GET|PUT /api/debug`；`/api/text-channels*`；`GET|PUT /api/settings`；`GET|PUT /api/llm`；`GET /api/stats/*`。工作流名在 `/api/workflows/{name}` 里要带目录和 `.json` 并整段编码。控制台入口 `http://127.0.0.1:<port>/`。
 
+### 统一任务记录
+
+- `GET /api/runs`：同一次执行的任务、日志和产物汇总为一条记录。按 `status=active` 可筛排队中或运行中，也可按具体状态、`q`、`model`（含工作流）、`platform`、`from/to`（ISO 时间）过滤。用 `limit/offset` 分页，`total` 是合并和过滤后的总数。列表仅返回简要错误、提示词摘要和有限的产物预览。
+- `GET /api/runs/{id}`：读取单条记录的完整日志快照、任务事件和产物。路径参数整体 URL 编码，格式为 `task:<runtimeTaskId>` 或 `log:<logId>`。任务被正常清理但日志仍保留时，仍使用原来的 `task:` ID，只是不再提供取消等在途操作。没有运行任务 ID 的历史日志保持独立。
+- `GET /api/runs/summary`：按工作流统计同一套执行记录，不会把同一任务和它的日志各算一次。
+- `DELETE /api/runs/logs`：传入已结束记录的 `{ids:[...]}`，只清理这些记录关联的生成日志，保留任务、事件和媒体文件。如有仍在执行、待确认或已不存在的记录，整批不删除。
+
+`/api/tasks` 和 `/api/logs` 保持兼容；控制台旧日志链接仍指向任务页。
+
 ## 8. 参数寻址与协议符合度（实现细节）
 
 ### 自定义参数怎么走 OpenAI 协议

@@ -13,7 +13,8 @@ import {
 } from "@ant-design/icons";
 import { Link } from "react-router-dom";
 
-import { api, type GenerationLog, type TaskSummary } from "../api";
+import { api, mediaUrl, type RunSummary } from "../api";
+import { runDetailPath, OUTPUT_GALLERY_PATH } from "../lib/task-views";
 import { formatLocalTime } from "../lib/local-time";
 
 type Health = { comfyui: string; data_dir: string; started_at?: string; stale?: boolean; comfy_offline_grace_ms?: number };
@@ -37,8 +38,7 @@ export function DashboardPage() {
     const [health, setHealth] = useState<Health | null>(null);
     const [workflowCount, setWorkflowCount] = useState({ all: 0, image: 0, video: 0, audio: 0 });
     const [modelCount, setModelCount] = useState({ all: 0, exposed: 0, omni: 0 });
-    const [tasks, setTasks] = useState<TaskSummary[]>([]);
-    const [logs, setLogs] = useState<GenerationLog[]>([]);
+    const [tasks, setTasks] = useState<RunSummary[]>([]);
 
     const load = useCallback(() => {
         setLoading(true);
@@ -46,10 +46,9 @@ export function DashboardPage() {
             api.health(),
             api.workflows(),
             api.models(),
-            api.tasks(40),
-            api.logs({ limit: 6 }),
+            api.runs({ limit: 40 }),
         ])
-            .then(([h, w, m, t, l]) => {
+            .then(([h, w, m, t]) => {
                 setHealth(h);
                 const caps = { all: w.data.length, image: 0, video: 0, audio: 0 };
                 for (const item of w.data) {
@@ -62,7 +61,6 @@ export function DashboardPage() {
                     omni: m.data.filter((item) => item.origin === "omni" || item.omni).length,
                 });
                 setTasks(t.data);
-                setLogs(l.data);
                 setError("");
             })
             .catch((err: Error) => setError(err.message))
@@ -78,14 +76,14 @@ export function DashboardPage() {
             if (task.status === "running" || task.status === "queued") result.running += 1;
             if (task.status === "succeeded") result.succeeded += 1;
             if (task.status === "failed") result.failed += 1;
-            const created = task.created_at ? new Date(task.created_at).toDateString() : undefined;
+            const created = task.createdAt ? new Date(task.createdAt).toDateString() : undefined;
             if (created === today) result.today += 1;
         }
         return result;
     }, [tasks]);
 
     const recentTasks = useMemo(() => tasks.slice(0, 5), [tasks]);
-    const recentOutputs = useMemo(() => logs.filter((item) => item.outputs?.length).slice(0, 6), [logs]);
+    const recentOutputs = useMemo(() => tasks.filter((item) => item.previewOutputs.length).slice(0, 6), [tasks]);
 
     const statusItems = [
         { label: "运行中 / 排队", value: taskStats.running, color: "#4fd1ff" },
@@ -200,12 +198,12 @@ export function DashboardPage() {
                         <div>
                             {recentTasks.map((item) => {
                                 const meta = statusOf(item.status);
-                                const name = (item.model || item.kind || "任务").replace(/^custom\//, "");
-                                const time = formatLocalTime(item.created_at ? new Date(item.created_at).toISOString() : undefined);
+                                const name = (item.model || item.workflow || item.kind || "任务").replace(/^custom\//, "");
+                                const time = formatLocalTime(item.createdAt);
                                 return (
                                     <div className="task-row" key={item.id}>
                                         <span className="task-row__dot" style={{ background: meta.dot }} />
-                                        <span className="task-row__title" title={item.model || item.kind || undefined}>{name}</span>
+                                        <span className="task-row__title" title={item.model || item.workflow || item.kind || undefined}>{name}</span>
                                         <span className="task-row__meta">
                                             {meta.label}{time && time !== "—" ? ` · ${time}` : ""}
                                         </span>
@@ -216,10 +214,10 @@ export function DashboardPage() {
                     ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有任务" />}
                 </Card>
 
-                <Card size="small" title="最近产物" extra={<Link to="/logs">查看全部 →</Link>}>
+                <Card size="small" title="最近产物" extra={<Link to={OUTPUT_GALLERY_PATH}>查看全部 →</Link>}>
                     {recentOutputs.length ? (
                         <div className="dash-outputs">
-                            {recentOutputs.flatMap((log) => (log.outputs ?? []).slice(0, 1).map((output) => {
+                            {recentOutputs.flatMap((log) => (log.previewOutputs).slice(0, 1).map((output) => {
                                 // 视频用服务端抽的首帧 PNG（/media/<key>/poster），否则直接挂 <video> 在多数环境里是空框
                                 const poster = output.mimeType?.startsWith("image/")
                                     ? output.url
@@ -228,10 +226,10 @@ export function DashboardPage() {
                                         : "");
                                 return (
                                 <Tooltip key={`${log.id}-${output.storageKey ?? output.url}`} title={log.model || log.workflow || "产物"}>
-                                  <Link to="/logs">
+                                  <Link to={runDetailPath(log.id)}>
                                     <div className="dash-output">
                                         {poster ? (
-                                            <img src={poster} alt={log.model || "产物"} />
+                                            <img src={mediaUrl(poster)} alt={log.model || "产物"} />
                                         ) : (
                                             <div className="dash-output__placeholder">
                                                 {output.mimeType?.startsWith("video/") ? <VideoCameraOutlined style={{ fontSize: 22 }} /> : <FileImageOutlined style={{ fontSize: 22 }} />}

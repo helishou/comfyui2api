@@ -27,7 +27,7 @@ import {
 } from "antd";
 import { ArrowLeftOutlined, ExportOutlined, PlayCircleOutlined, ReloadOutlined, SaveOutlined, StopOutlined, SyncOutlined } from "@ant-design/icons";
 
-import { api, mediaUrl, type FlatNode, type GenerationLog, type RunningHubProfile, type TaskSummary, type WorkflowDetail, type WorkflowFieldCfg } from "../api";
+import { api, mediaUrl, type FlatNode, type RunSummary, type RunningHubProfile, type TaskSummary, type WorkflowDetail, type WorkflowFieldCfg } from "../api";
 import { Upload } from "antd";
 import { GraphView } from "../components/GraphView";
 import { LoraManager } from "../components/LoraManager";
@@ -122,7 +122,7 @@ function WorkflowEditor({ name }: { name: string }) {
     const [values, setValues] = useState<Record<string, string>>({});
     const [task, setTask] = useState<TaskSummary | null>(null);
     const [running, setRunning] = useState(false);
-    const [history, setHistory] = useState<GenerationLog[]>([]);
+    const [history, setHistory] = useState<RunSummary[]>([]);
     const [historyLoading, setHistoryLoading] = useState(false);
     const [dragOverId, setDragOverId] = useState<string | null>(null);
     const [coverage, setCoverage] = useState<{ supported: string[]; missing: string[] } | null>(null);
@@ -193,7 +193,7 @@ function WorkflowEditor({ name }: { name: string }) {
 
     const loadHistory = useCallback(() => {
         setHistoryLoading(true);
-        api.logs({ model: name, limit: 50 })
+        api.runs({ model: name, limit: 50 })
             .then((value) => setHistory(value.data))
             .catch((error: Error) => message.error(error.message))
             .finally(() => setHistoryLoading(false));

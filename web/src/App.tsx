@@ -29,9 +29,9 @@ import { resetAllTableWidths } from "./hooks/use-table-preferences";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { WorkflowPage } from "./pages/WorkflowPage";
-import { TaskHubPage } from "./pages/TaskHubPage";
+import { TasksPage } from "./pages/TasksPage";
 import OutputGalleryPage from "./pages/OutputGalleryPage";
-import { findTaskView, isOutputGalleryPath, OUTPUT_GALLERY_PATH, TASK_VIEWS } from "./lib/task-views";
+import { legacyHistoryLocation, isTaskHistoryPath, isOutputGalleryPath, OUTPUT_GALLERY_PATH, LEGACY_LOGS_PATH, TASKS_PATH } from "./lib/task-views";
 import { RunningHubPage } from "./pages/RunningHubPage";
 import { DebugPage } from "./pages/DebugPage";
 import { PlaygroundPage } from "./pages/PlaygroundPage";
@@ -62,7 +62,6 @@ const NAV = [
 const PALETTE_ROUTES = [
     ...NAV.map(({ key, path, label }) => ({ key, path, label })),
     { key: "sync", path: "/library?tab=sync", label: "同步对比" },
-    ...TASK_VIEWS.filter(({ path }) => path !== "/tasks").map(({ path, label }) => ({ key: path, path, label })),
 ];
 
 const NAV_GROUPS = [...new Set(NAV.map((item) => item.group))];
@@ -116,7 +115,7 @@ export function App() {
 
     const active = isOutputGalleryPath(location.pathname)
         ? "output-gallery"
-        : findTaskView(location.pathname)
+        : isTaskHistoryPath(location.pathname)
         ? "tasks"
         : location.pathname.startsWith("/w/")
         ? "library"
@@ -215,7 +214,13 @@ export function App() {
                                 label: <Link to={item.path}>{item.label}</Link>,
                             })),
                         }))}
-                        onClick={({ key }) => navigate(NAV.find((item) => item.key === key)?.path ?? "/")}
+                        onClick={({ key, domEvent }) => {
+                            // The actual Link handles pointer, modifier and keyboard activation itself.
+                            // Only navigate when the menu item (padding or keyboard focus) was the target.
+                            if (domEvent.defaultPrevented || (domEvent.target instanceof Element && domEvent.target.closest("a"))) return;
+                            const path = NAV.find((item) => item.key === key)?.path;
+                            if (path) navigate(path);
+                        }}
                     />
                 </Layout.Sider>
                 <Layout.Content className="engine-content">
@@ -237,9 +242,8 @@ export function App() {
                         <Route path="/try" element={<PlaygroundPage key={nonce} />} />
                         <Route path="/models" element={<ModelsPage key={nonce} />} />
                         <Route path="/omni" element={<OmniPage key={nonce} />} />
-                        {TASK_VIEWS.map(({ path }) => (
-                            <Route key={path} path={path} element={<TaskHubPage activePath={path} key={nonce} />} />
-                        ))}
+                        <Route path={TASKS_PATH} element={<TasksPage key={nonce} />} />
+                        <Route path={LEGACY_LOGS_PATH} element={<Navigate replace to={legacyHistoryLocation(location)} />} />
                         <Route path={OUTPUT_GALLERY_PATH} element={<OutputGalleryPage key={nonce} />} />
                         <Route path="/runninghub" element={<RunningHubPage key={nonce} />} />
                         <Route path="/instances" element={<InstancesPage key={nonce} onOpenTokenSettings={() => setSettingsOpen(true)} />} />

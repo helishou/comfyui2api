@@ -1,38 +1,50 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createMemoryRouter } from "react-router-dom";
-import { findTaskView, isOutputGalleryPath, OUTPUT_GALLERY_PATH, TASK_VIEWS } from "./task-views";
+import { legacyHistoryLocation, isTaskHistoryPath, isOutputGalleryPath, OUTPUT_GALLERY_PATH, runDetailPath } from "./task-views";
+import { outputsForLog, canClearRunLogs, RUN_STATUS_OPTIONS, runStatusLabel } from "./run-history";
 
-test("legacy task and log bookmarks, including a trailing slash, select the right task view", () => {
-    assert.equal(findTaskView("/tasks/")?.label, "任务队列");
-    assert.equal(findTaskView("/logs")?.label, "生成日志");
-    assert.equal(findTaskView("/LOGS/")?.label, "生成日志");
-    assert.equal(findTaskView(OUTPUT_GALLERY_PATH), undefined);
+test("the canonical history and old log bookmark share one destination; gallery stays independent", () => {
+    for (const path of ["/tasks", "/tasks/", "/logs", "/LOGS/"]) assert.equal(isTaskHistoryPath(path), true, path);
+    for (const path of ["/", "/stats", "/tasks-old", "/logs/backups", OUTPUT_GALLERY_PATH, "/tasks/gallery/unknown"]) {
+        assert.equal(isTaskHistoryPath(path), false, path);
+    }
     assert.equal(isOutputGalleryPath(OUTPUT_GALLERY_PATH), true);
     assert.equal(isOutputGalleryPath("/TASKS/GALLERY/"), true);
     assert.equal(isOutputGalleryPath("/tasks/gallery/unknown"), false);
-    for (const path of ["/", "/stats", "/tasks-old", "/logs/backups", "/tasks/gallery/unknown"]) {
-        assert.equal(findTaskView(path), undefined, path);
+});
+
+test("navigation uses the opaque server identity without dropping punctuation or exposing it as a path", () => {
+    for (const id of ["task:aa/b?# +中", "log:x", "task:log:x"]) {
+        const url = new URL(runDetailPath(id), "https://example.net");
+        assert.equal(url.pathname, "/tasks");
+        assert.equal(url.searchParams.get("run"), id);
     }
 });
 
-test("task view navigation retains the original log bookmark on Back and Forward", async () => {
-    const router = createMemoryRouter([...TASK_VIEWS.map(({ path }) => ({ path, id: path })), { path: OUTPUT_GALLERY_PATH, id: "output-gallery" }], {
-        initialEntries: ["/logs/?source=old#last"],
-    });
-    try {
-        assert.equal(router.state.matches.at(-1)?.route.id, "/logs");
-        await router.navigate("/tasks");
-        await router.navigate(OUTPUT_GALLERY_PATH);
-        assert.equal(router.state.matches.at(-1)?.route.id, "output-gallery");
-        await router.navigate(-1);
-        assert.equal(router.state.matches.at(-1)?.route.id, "/tasks");
-        await router.navigate(-1);
-        assert.equal(router.state.location.search + router.state.location.hash, "?source=old#last");
-        assert.equal(router.state.matches.at(-1)?.route.id, "/logs");
-        await router.navigate(1);
-        assert.equal(router.state.matches.at(-1)?.route.id, "/tasks");
-    } finally {
-        router.dispose();
+test("only settled runs with attached generation logs can have logs cleared", () => {
+    for (const status of ["queued", "running", "awaiting_confirmation"] as const) {
+        assert.equal(canClearRunLogs({ status, logCount: 2 }), false);
     }
+    for (const status of ["succeeded", "failed", "cancelled"] as const) {
+        assert.equal(canClearRunLogs({ status, logCount: 0 }), false);
+        assert.equal(canClearRunLogs({ status, logCount: 2 }), true);
+    }
+});
+
+test("filters send canonical statuses; older success logs still render their localized status", () => {
+    assert.deepEqual(RUN_STATUS_OPTIONS.map((item) => item.value), ["", "active", "queued", "running", "succeeded", "failed", "cancelled", "awaiting_confirmation"]);
+    assert.equal(runStatusLabel("success"), runStatusLabel("succeeded"));
+});
+
+
+test("legacy path replacement preserves the original query string (including opaque detail id) and fragment", () => {
+    const old = new URL("https://engine.example/logs/?run=task%3Aa%2Fb&source=old#receipt");
+    assert.deepEqual(legacyHistoryLocation(old), { pathname: "/tasks", search: "?run=task%3Aa%2Fb&source=old", hash: "#receipt" });
+});
+
+
+test("preview links for an archived log are the normalized canonical media, including old key shapes", () => {
+    const outputs = [{ storageKey: "output:x", url: "/media/output%3Ax" }, { url: "/media/y" }];
+    assert.deepEqual(outputsForLog([null, 3, { storage_key: "output:x" }, { url: "/media/other" }], outputs), [outputs[0]]);
+    assert.deepEqual(outputsForLog({ foo: true }, outputs), []);
 });
