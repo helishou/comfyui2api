@@ -53,6 +53,8 @@ function main() {
         // 保留期：默认 0 = 不清理，只有用户设了天数才会删；启动跑一次，之后每 6 小时一次。
         scheduleRetention(engine);
         engine.tela?.recover();
+        try { engine.runningHub.recover(); }
+        catch (error) { console.warn("[startup] RunningHub 任务恢复失败：", error instanceof Error ? error.message : String(error)); }
         void engine.bridge.reapOrphanTasks()
             .then((r) => { if (r.scanned) console.log(`[startup] 孤儿任务回收：扫描 ${r.scanned}，接回 ${r.resumed}，判失败 ${r.failed}，ComfyUI 不可达 ${r.unreachable}`); })
             .catch((error) => console.warn("[startup] 孤儿任务回收失败：", error instanceof Error ? error.message : String(error)));

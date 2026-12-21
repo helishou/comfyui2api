@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { createEngine } from "../server/engine.js";
 
 async function listen(server: Server) {
     server.listen(0, "127.0.0.1");
@@ -46,13 +47,14 @@ async function startCli(dataDir: string, comfy: string) {
             return output.includes(base);
         }, "CLI 启动");
     } catch (err) { await stop(); throw err; }
-    const call = async (path: string, body?: object) => {
+    const call = async (path: string, body?: object, status?: number) => {
         const res = await fetch(base + path, {
             ...(body && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
             signal: AbortSignal.timeout(5000),
         });
         const text = await res.text();
-        assert.ok(res.ok, path + " " + text);
+        if (status !== undefined) assert.equal(res.status, status, path + " " + text);
+        else assert.ok(res.ok, path + " " + text);
         return JSON.parse(text);
     };
     return { base, call, stop };
@@ -109,7 +111,7 @@ test("CLI：入队、取消和重启接回后，任务、媒体与运行历史�
         });
         const run = "/api/workflows/" + name + "/run";
         const first = cli.call;
-        assert.equal((await first(run, { clientTaskId: "immediate" })).taskId, "immediate");
+        assert.equal((await first(run, { clientTaskId: "immediate", fields: { width: 480, height: 720 } })).taskId, "immediate");
         await until(async () => (await first("/api/tasks/immediate")).status === "succeeded", "首次归档");
         for (const id of ["finished", "cancel", "lost"]) {
             assert.equal((await cli.call(run, { clientTaskId: id })).taskId, id);
@@ -133,6 +135,15 @@ test("CLI：入队、取消和重启接回后，任务、媒体与运行历史�
         await until(() => cancelled.length >= 2, "定向取消");
         assert.equal(cancelled.length, 2);
         assert.deepEqual(new Set(cancelled), new Set([{ delete: ["p-cancel"] }, { prompt_id: "p-cancel" }]));
+        assert.equal((await call(run, { clientTaskId: "immediate", fields: { height: 720, width: 480 } })).taskId, "immediate");
+        const mismatch = await call(run, { clientTaskId: "immediate", fields: { width: 1080, height: 720 } }, 409);
+        assert.equal(mismatch.error.code, "idempotency_conflict");
+        const another = await call("/api/workflows", {
+            name: "another.json", workflow: { "1": { class_type: "SaveImage", inputs: { filename_prefix: "another" } } },
+        });
+        assert.equal((await call("/api/workflows/" + another.name + "/run", {
+            clientTaskId: "immediate", fields: { width: 480, height: 720 },
+        }, 409)).error.code, "idempotency_conflict");
         assert.deepEqual(submitted, ["immediate", "finished", "cancel", "lost"]);
         assert.equal((await call("/api/tasks/immediate")).status, "succeeded");
         const logs = (await call("/api/logs")).data;
@@ -143,6 +154,61 @@ test("CLI：入队、取消和重启接回后，任务、媒体与运行历史�
         assert.ok(byId.cancel.finishedAt && byId.lost.error);
         const [summary] = (await call("/api/logs/summary")).data;
         assert.deepEqual([summary.total, summary.succeeded, summary.failed, summary.running], [4, 2, 1, 0]);
+    } finally {
+        await cli?.stop();
+        upstream.closeAllConnections();
+        await new Promise<void>(resolve => upstream.close(() => resolve()));
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+
+test("CLI: RunningHub restart observes a saved receipt but does not resubmit an unknown create", { timeout: 60_000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "runninghub-cli-"));
+    const requests: Array<{ endpoint: string; taskId: string }> = [];
+    const upstream = createServer(async (req, res) => {
+        const endpoint = new URL(req.url!, "http://127.0.0.1").pathname;
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        const body = raw ? JSON.parse(raw) : {};
+        requests.push({ endpoint, taskId: body.taskId });
+        res.setHeader("content-type", "application/json");
+        if (endpoint === "/openapi/v2/query" && body.taskId === "existing-remote-receipt") {
+            return res.end(JSON.stringify({ code: 0, status: "SUCCESS", results: [{ nodeId: "1", text: "Recovered result" }] }));
+        }
+        res.statusCode = 400;
+        res.end(JSON.stringify({ code: 400 }));
+    });
+    const base = "http://127.0.0.1:" + await listen(upstream);
+    let cli: Awaited<ReturnType<typeof startCli>> | undefined;
+    try {
+        const engine = createEngine({ dirs: { dataDir: dir }, comfyUrl: base });
+        try {
+            const { tasks } = engine;
+            engine.runningHub.setConfig({ baseUrl: base, apiKey: "fake-local-test-key" });
+            tasks.create("cloud-accepted", "runninghub:workflow", {}, { runninghubMode: "workflow" });
+            tasks.update("cloud-accepted", { status: "running", progress: 0.05 });
+            tasks.addEvent("cloud-accepted", "submitted", { backend: "runninghub", taskId: "existing-remote-receipt" });
+            for (let index = 0; index < 105; index += 1) {
+                const id = "unrelated-" + index;
+                tasks.create(id, "workflow", {}, {});
+                tasks.update(id, { status: "running" });
+            }
+            engine.db.exec("UPDATE tasks SET created_at = '2020-01-01T00:00:00Z' WHERE id = 'cloud-accepted'");
+            tasks.create("cloud-unknown", "runninghub:workflow", {}, { runninghubMode: "workflow" });
+            tasks.addEvent("cloud-unknown", "h3_dispatching", { provider: "runninghub" });
+        } finally { engine.close(); }
+        cli = await startCli(dir, base);
+        await until(async () => (await cli!.call("/api/tasks/cloud-accepted")).status !== "running", "RunningHub restored");
+        const restored = await cli.call("/api/tasks/cloud-accepted");
+        assert.equal(restored.status, "succeeded", restored.error);
+        const result = restored.events.find((event: { type: string }) => event.type === "result")?.payload;
+        assert.deepEqual(result?.texts, [{ nodeId: "1", content: "Recovered result" }]);
+        assert.equal(result?.taskId, "existing-remote-receipt");
+        const unknown = await cli.call("/api/tasks/cloud-unknown");
+        assert.equal(unknown.status, "running");
+        assert.match(unknown.error, /禁止重复提交/);
+        assert.deepEqual(requests, [{ endpoint: "/openapi/v2/query", taskId: "existing-remote-receipt" }]);
     } finally {
         await cli?.stop();
         upstream.closeAllConnections();

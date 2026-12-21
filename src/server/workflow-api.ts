@@ -1,4 +1,5 @@
 import type { WorkflowConfig } from "../contracts.js";
+import { WorkflowRequestConflict, workflowRequestSignature } from "../workflows/executor.js";
 import fs from "node:fs/promises";
 import { applyGraphLinkEdit, applyGraphNodeValueEdit, listGraphLinks, listGraphNodeValues, type GraphLinkEdit } from "../workflows/graph-links.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
@@ -570,11 +571,18 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             const detail = await engine.workflows.get(name);
             if (payload.dry_run === true || payload.dry_run === "true") return { status: 400, body: { error: { message: "此运行接口不支持 dry_run，请使用 /v1 的参数预览" } } };
             const fields = (payload.fields && typeof payload.fields === "object" ? payload.fields : {}) as Record<string, unknown>;
-            const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config, fields, `console-${Date.now()}`, prepareComfy, name,
-                typeof payload.clientTaskId === "string" ? payload.clientTaskId : undefined);
-            // 任务表记下工作流名：任务列表与"按工作流"历史都要靠它分组。
-            engine.tasks.update(taskId, { model: name });
-            return { status: 200, body: { taskId } };
+            const clientTaskId = typeof payload.clientTaskId === "string" ? payload.clientTaskId : undefined;
+            const signature = clientTaskId ? workflowRequestSignature(name, detail.workflow, detail.config, fields) : undefined;
+            try {
+                const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config, fields, `console-${Date.now()}`, prepareComfy, name,
+                    clientTaskId, undefined, undefined, undefined, signature);
+                // 任务表记下工作流名：任务列表与"按工作流"历史都要靠它分组。
+                if (engine.tasks.getSummary(taskId)?.model !== name) engine.tasks.update(taskId, { model: name });
+                return { status: 200, body: { taskId } };
+            } catch (error) {
+                if (error instanceof WorkflowRequestConflict) return { status: 409, body: { error: { code: "idempotency_conflict", message: error.message } } };
+                throw error;
+            }
         }
     }
 

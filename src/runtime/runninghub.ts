@@ -399,12 +399,31 @@ export class RunningHubBackend {
         this.enqueue(task, config);
         return task;
     }
+    /** Snapshot the active IDs before resuming them; resume can change task status. */
+    recover() {
+        const known: string[] = [];
+        const other: string[] = [];
+        const limit = 100;
+        for (const status of ["running", "queued"] as const) {
+            for (let offset = 0; ; offset += limit) {
+                const page = this.tasks.listSummaries({ status, limit, offset });
+                for (const task of page) {
+                    if (!task.kind.startsWith("runninghub:")) continue;
+                    const ids = this.tasks.events(task.id).some((event) => event.type === "submitted" && event.payload.taskId) ? known : other;
+                    ids.push(task.id);
+                }
+                if (page.length < limit) break;
+            }
+        }
+        // Recovered receipts occupy their original provider slots before pending jobs can dispatch.
+        for (const id of [...known, ...other]) this.resume(id);
+    }
     resume(id: string) {
         const task = this.tasks.get(id);
         if (!task || !task.kind.startsWith("runninghub:") || !["queued", "running"].includes(task.status) || this.controllers.has(id)) return;
-        const submitted = [...this.tasks.events(id)].reverse().find((event) => event.type === "submitted");
-        if (!submitted?.payload.taskId) {
-            const events = this.tasks.events(id);
+        const events = this.tasks.events(id);
+        const submitted = events.findLast((event) => event.type === "submitted" && event.payload.taskId);
+        if (!submitted) {
             const decision = submissionDecision(task, events);
             if (task.status === "queued" && decision === "resubmit") {
                 const queued = events.find((event) => event.type === "h3_queued");

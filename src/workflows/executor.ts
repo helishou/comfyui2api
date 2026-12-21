@@ -1,6 +1,7 @@
 import { readTaskState } from "../runtime/task-state.js";
 import { comfyWorkflowSwitch } from "../comfyui/workflow-switch.js";
 import { createReadStream } from "node:fs";
+import { createHash } from "node:crypto";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -936,10 +937,23 @@ export function applyWorkflowFieldDefaults(
     return merged;
 }
 
+export class WorkflowRequestConflict extends Error {
+    constructor() { super("clientTaskId 已用于其他工作流请求，或旧任务无法核对参数；请先查看已有任务"); }
+}
+
+/** Bind the console's clientTaskId to the request before defaults, uploads or random seeds. */
+export function workflowRequestSignature(name: string, workflow: Record<string, unknown>, config: WorkflowConfig, values: FieldValues): string {
+    const sorted = (_key: string, value: unknown) => value && typeof value === "object" && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+        : value;
+    return createHash("sha256").update(JSON.stringify([name, workflow, config, values], sorted)).digest("hex");
+}
+
 export class WorkflowExecutor {
     private readonly backgroundSubmissions = new Map<string, {
         kind: "workflow" | "runninghub:workflow";
         profile: string;
+        requestSignature?: string;
         submission: Promise<{ taskId: string }>;
     }>();
     private readonly comfyExecutions = new Map<string, ComfyExecution>();
@@ -998,6 +1012,7 @@ export class WorkflowExecutor {
         projectId: string | undefined,
         nodeId: string | undefined,
         parentTaskId: string | undefined,
+        requestSignature?: string,
     ): Promise<{
         task: RuntimeTask;
         prepared: Record<string, unknown>;
@@ -1291,9 +1306,11 @@ export class WorkflowExecutor {
         });
         // 长片分段准备可能经历异步上传，期间取消的父任务不能启动新段。
         if (parentTaskId && readTaskState(this.tasks, parentTaskId)?.status === "cancelled") throw new Error("父任务已取消");
+        const taskParams = { ...params, ...(parentTaskId ? { parentTaskId } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) };
+        const taskInput = { workflow: "custom", fields: persistedFieldValues, prompt: promptText };
         const task = clientTaskId
-            ? this.tasks.create(clientTaskId, "workflow", { workflow: "custom", fields: persistedFieldValues, prompt: promptText }, { ...params, ...(parentTaskId ? { parentTaskId } : {}) })
-            : this.tasks.create("workflow", { workflow: "custom", fields: persistedFieldValues, prompt: promptText }, { ...params, ...(parentTaskId ? { parentTaskId } : {}) });
+            ? this.tasks.create(clientTaskId, "workflow", taskInput, taskParams)
+            : this.tasks.create("workflow", taskInput, taskParams);
         // 任务列表要能看出「这条跑的是哪个工作流」：子任务原先只把名字放在 params 里，
         // tasks.model 一直为空，任务页「工作流」列整列显示「—」。
         if (name) this.tasks.update(task.id, { model: String(name), executor: "comfyui" });
@@ -1668,6 +1685,7 @@ export class WorkflowExecutor {
         projectId?: string,
         nodeId?: string,
         parentTaskId?: string,
+        requestSignature?: string,
     ): Promise<{ taskId: string }> {
         // 一个 clientTaskId 对应同一次执行，包含规划、上传、云端准备期及已有终态。
         const kind = isCloudRun(config) ? "runninghub:workflow" : "workflow";
@@ -1675,6 +1693,7 @@ export class WorkflowExecutor {
         if (clientTaskId) {
             const existing = this.tasks.get(clientTaskId);
             if (existing) {
+                if (requestSignature && existing.params.workflowRequestSignature !== requestSignature) throw new WorkflowRequestConflict();
                 if (existing.kind !== kind || (kind === "runninghub:workflow" && existing.params.runninghubProfileId !== profile)) {
                     throw new Error("clientTaskId belongs to a different task kind or profile");
                 }
@@ -1682,6 +1701,7 @@ export class WorkflowExecutor {
             }
             const pending = this.backgroundSubmissions.get(clientTaskId);
             if (pending) {
+                if (requestSignature && pending.requestSignature !== requestSignature) throw new WorkflowRequestConflict();
                 if (pending.kind !== kind || pending.profile !== profile) throw new Error("clientTaskId belongs to a different task kind or profile");
                 return pending.submission;
             }
@@ -1689,7 +1709,7 @@ export class WorkflowExecutor {
         // 在第一次 await 之前公布占位，准备失败也释放，以便修正参数后重试。
         const submission = Promise.resolve().then(async () => {
             if (isCloudRun(config)) {
-                const started = await this.runOnRunningHub(config, fieldValues, clientTaskId, false) as { taskId: string };
+                const started = await this.runOnRunningHub(config, fieldValues, clientTaskId, false, requestSignature) as { taskId: string };
                 return { taskId: started.taskId };
             }
             // Only fresh, non-cloud submissions reach this point. Pin one URL for
@@ -1700,18 +1720,18 @@ export class WorkflowExecutor {
                 const taskId = clientTaskId || crypto.randomUUID();
                 const parent = this.tasks.create(taskId, "workflow",
                     { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: longVideo.plan },
-                    { model: name ?? "", longVideo: longVideo.plan },
+                    { model: name ?? "", longVideo: longVideo.plan, ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) },
                 );
                 this.tasks.update(parent.id, { model: name ?? undefined, executor: "comfyui" });
                 void this.runLongVideo({ parent, workflowJson, config, fieldValues, clientId, comfyUrl, name, plan: longVideo.plan });
                 return { taskId: parent.id };
             }
-            const ctx = await this.prepareRun(workflowJson, config, fieldValues, clientId, comfyUrl, name, clientTaskId, projectId, nodeId, parentTaskId);
+            const ctx = await this.prepareRun(workflowJson, config, fieldValues, clientId, comfyUrl, name, clientTaskId, projectId, nodeId, parentTaskId, requestSignature);
             // executeAndFinalize owns terminal state and logs; a detached caller must not rerun it.
             void this.executeAndFinalize(ctx).catch(() => {});
             return { taskId: ctx.task.id };
         });
-        if (clientTaskId) this.backgroundSubmissions.set(clientTaskId, { kind, profile, submission });
+        if (clientTaskId) this.backgroundSubmissions.set(clientTaskId, { kind, profile, requestSignature, submission });
         try { return await submission; }
         finally { if (clientTaskId) this.backgroundSubmissions.delete(clientTaskId); }
     }
@@ -1725,12 +1745,16 @@ export class WorkflowExecutor {
         fieldValues: FieldValues,
         clientTaskId: string | undefined,
         wait: boolean,
+        requestSignature?: string,
     ): Promise<RunResult | { taskId: string }> {
         if (!this.runningHub) throw new Error("执行引擎没有启用 RunningHub，无法运行「运行位置=cloud」的工作流");
         const profileId = String(config.runningHubProfileId || "").trim();
         if (!profileId) throw new Error("这个工作流的运行位置是 cloud，但没有绑定 RunningHub 工作流档案：请在基本配置里选择「RunningHub 档案」");
         const values = runningHubValues(fieldValues);
-        const task = await this.runningHub.runWorkflow(profileId, { ...fieldValues } as Record<string, unknown>, values, { outputNodes: config.outputNodes ?? [] }, clientTaskId);
+        const task = await this.runningHub.runWorkflow(profileId, { ...fieldValues }, values, {
+            outputNodes: config.outputNodes ?? [],
+            ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}),
+        }, clientTaskId);
         if (!wait) return { taskId: task.id };
 
         const deadline = Date.now() + 30 * 60 * 1000;
