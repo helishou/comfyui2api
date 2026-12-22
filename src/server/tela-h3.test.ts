@@ -50,7 +50,8 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
             return json(state === "queued" ? 200 : 409, {deleted: state === "queued"});
         }
         if (req.url?.endsWith("/content")) return res.writeHead(200, {"content-type": "video/mp4"}).end(sample);
-        return json(200, {id:req.url?.split("/").pop(), status: state, progress: 51, error: state === "failed" ? {message: "checkpoint unavailable"} : undefined});
+        return json(200, {id:req.url?.split("/").pop(), status: state, progress: 51, elapsed_s: 12, frames: 33,
+            model: "checkpoint.safetensors", error: state === "failed" ? {message: "checkpoint unavailable"} : undefined});
     });
     const url = await listen(upstream);
     const dirs = { dataDir: dir, mediaDir: path.join(dir, "media") };
@@ -86,6 +87,12 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
 
         const first = await (await post("/v1/videos", {...payload, cfg: "2.5", seed: 0, steps: 8, sampler: "euler", audio: "none", prompt_neg: " blur ", negative_prompt: "blur"})).json() as {id: string};
         await eventually(() => engine.tasks.events(first.id).some(e => e.type === "submitted"));
+        await eventually(() => engine.tasks.events(first.id).some(e => e.type === "tela.progress"));
+        const activity = engine.tasks.events(first.id).filter(e => e.type === "tela.model" || e.type === "tela.progress");
+        assert.deepEqual(activity.map(e => [e.type, e.payload.model ?? e.payload.progress]),
+            [["tela.model", "checkpoint.safetensors"], ["tela.progress", 51]]);
+        assert.equal(activity[1]?.payload.elapsedS, 12);
+        assert.equal(activity[1]?.payload.frames, 33);
         assert.deepEqual(submitted[0], {prompt: "A", size: "1280x704", seconds: 6, refs: [{data: image}],
             videos: [{data: video}], audios: [audio], "first-frame": image, cfg: 2.5, seed: 0, steps: 8, sampler: "euler", audio: "none", "prompt-neg": "blur", model: "checkpoint.safetensors"});
         assert.equal(engine.tasks.get(first.id)?.kind, TELA_TASK_KIND);
@@ -320,6 +327,7 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
         assert.equal(ready.headers.get("x-tela-preview-step"), "4");
         assert.equal(ready.headers.get("x-tela-preview-seq"), "3");
         assert.deepEqual(Buffer.from(await ready.arrayBuffer()), png);
+        assert.deepEqual(engine.tasks.events(id).filter(e => e.type === "tela.preview_step").map(e => [e.payload.step, e.payload.steps]), [[4, 12]]);
         for (const invalid of ["bad", "large"]) {
             frame = invalid;
             assert.equal((await preview()).status, 502);

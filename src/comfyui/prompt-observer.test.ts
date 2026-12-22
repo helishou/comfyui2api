@@ -103,7 +103,7 @@ test("排队轮询不重复查 history；非目标历史和完整文件的运行
 });
 
 test("WS 节点生命周期写入执行记录：步骤、节点类型、缓存与带节点的进度", { timeout: 5000 }, async t => {
-    const app = fixture(t, () => undefined);
+    const app = fixture(t, url => url.pathname === "/history/p1" ? Response.json({ p1: { status, outputs: good } }) : undefined);
     const running = app.run([]);
     await app.submitted;
     await tick();
