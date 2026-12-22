@@ -389,7 +389,10 @@ export class TelaH3 {
                 if (!interruptedRead(error)) throw error;
                 job = null;
             }
-            if (!job) {
+            // A proxy or adapter can answer with another job. Treat it as a transient
+            // lookup failure, never as a terminal receipt or progress for this task.
+            // Older Tela-compatible adapters may omit the id entirely.
+            if (!job || (job.id !== undefined && job.id !== remote)) {
                 await sleep(Math.max(2500, this.pollMs), undefined, { signal });
                 continue;
             }

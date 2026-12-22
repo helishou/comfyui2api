@@ -338,3 +338,45 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
         fs.rmSync(dir, {recursive: true, force: true});
     }
 });
+
+test("Tela ignores a status reply for a different job and recovers the original receipt", async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tela-status-identity-"));
+    let posts = 0, reads = 0, downloads = 0;
+    let matches = false;
+    const upstream = http.createServer((req, res) => {
+        const json = (data: unknown) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(data));
+        if (req.method === "POST") { req.resume(); posts++; return json({ id: "expected" }); }
+        if (req.url === "/v1/videos/expected/content") {
+            downloads++;
+            return res.writeHead(200, { "content-type": "video/mp4" }).end(sample);
+        }
+        if (req.url === "/v1/videos/expected") {
+            reads++;
+            return json({ id: matches ? "expected" : "different", status: "completed" });
+        }
+        return res.writeHead(404).end();
+    });
+    const origin = await listen(upstream);
+    const engine = createEngine({ dirs: { dataDir: dir }, tela: { url: origin } });
+    const server = createEngineServer(engine, { token: "fixture" });
+    const base = await listen(server);
+    t.after(async () => {
+        engine.close(); server.closeAllConnections(); upstream.closeAllConnections();
+        await Promise.all([server, upstream].map(s => new Promise<void>(done => s.close(() => done()))));
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const response = await fetch(base + "/v1/videos", { method: "POST",
+        headers: { authorization: "Bearer fixture", "content-type": "application/json" },
+        body: JSON.stringify({ model: "tela-h3", prompt: "mock receipt identity" }) });
+    assert.equal(response.status, 200);
+    const { id } = await response.json() as { id: string };
+    await eventually(() => reads >= 1);
+    await sleep(100);
+    assert.equal(downloads, 0);
+    assert.equal(engine.tasks.get(id)?.status, "running");
+    assert.ok(!engine.tasks.events(id).some(e => e.type === "tela.output_ready"));
+    matches = true;
+    await eventually(() => engine.tasks.get(id)?.status === "succeeded");
+    assert.equal(downloads, 1);
+    assert.equal(posts, 1);
+});
