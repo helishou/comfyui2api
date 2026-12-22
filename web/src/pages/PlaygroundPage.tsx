@@ -7,6 +7,7 @@ import {
 import { api, getToken, type ExposedModel, type ExposedModelDetail, type ModelFieldSpec, type StyleRecipe } from "../api";
 import { AttemptCard, type Attempt, type Cap } from "../components/AttemptCard";
 import { libraryReturnPath } from "../lib/workflow-library-location";
+import { createPlaygroundLifecycle, waitForPoll } from "../lib/playground-lifecycle";
 import { playgroundBody, playgroundRequest } from "../lib/playground-request";
 import { runDetailPath } from "../lib/task-views";
 import { JsonBlock } from "../lib/prompt-display";
@@ -126,7 +127,8 @@ export function PlaygroundPage() {
     const [paramsOpen, setParamsOpen] = useState<string[]>([]);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const dropRef = useRef<HTMLDivElement | null>(null);
-    const abortRef = useRef<AbortController | null>(null);
+    const [lifecycle] = useState(createPlaygroundLifecycle);
+    useEffect(() => () => lifecycle.stop(), [lifecycle]);
 
     const refresh = useCallback(() => {
         setLoading(true);
@@ -428,9 +430,7 @@ export function PlaygroundPage() {
     /* -------------------------------------------------------------- 发送 */
 
     const runText = async (key: string, init: RequestInit, started: number) => {
-        const controller = new AbortController();
-        abortRef.current = controller;
-        const response = await fetch("/v1/chat/completions", { ...init, signal: controller.signal });
+        const response = await fetch("/v1/chat/completions", init);
         if (!response.ok) {
             const body = await response.text();
             let readable = body.slice(0, 400);
@@ -520,10 +520,12 @@ export function PlaygroundPage() {
             return;
         }
         const taskId = parsed.id ?? "";
+        if (!taskId) throw new Error("未收到任务 ID，请在任务中心核对后再提交");
         patchAttempt(key, { ok: true, status: response.status, taskId, ...(tela && taskId ? { taskLink: runDetailPath("task:" + taskId) } : {}), raw: body.slice(0, 4000), text: "任务已提交，等待出片…" });
         for (let round = 0; round < 300; round += 1) {
-            await new Promise((resolve) => setTimeout(resolve, 2000));
-            const detailResponse = await fetch(`/v1/videos/${encodeURIComponent(taskId)}`, { headers: authHeaders() });
+            await waitForPoll(2000, init.signal!);
+            const detailResponse = await fetch(`/v1/videos/${encodeURIComponent(taskId)}`, { headers: authHeaders(), signal: init.signal });
+            if (!detailResponse.ok) throw new Error(`查询任务失败（HTTP ${detailResponse.status}），任务可能仍在运行，请到任务中心核对`);
             const video = await detailResponse.json() as { status?: string; progress?: number; urls?: string[]; error?: { message?: string } };
             patchAttempt(key, { text: `任务 ${video.status} ${Math.round((video.progress ?? 0) * 100)}%` });
             if (video.status === "completed") {
@@ -535,7 +537,7 @@ export function PlaygroundPage() {
                 return;
             }
         }
-        patchAttempt(key, { ok: false, error: "等待超时（10 分钟）" });
+        patchAttempt(key, { text: "已停止等待（10 分钟），任务可能仍在运行，请到任务中心查看", ms: Date.now() - started });
     };
 
     const runAudio = async (key: string, init: RequestInit, started: number) => {
@@ -566,13 +568,18 @@ export function PlaygroundPage() {
     const submit = async (forceValidation = false) => {
         if (!activeModel) { message.warning("先选一个模型"); return; }
         if (!prompt.trim()) { message.warning("写点内容再发"); return; }
+        const owner = lifecycle.begin();
+        if (!owner) return;
+        setRunning(true);
         let body: Record<string, unknown>;
         let init: RequestInit;
         try {
             body = await buildBody(activeModel, forceValidation);
-            init = buildInit(body);
+            owner.signal.throwIfAborted();
+            init = { ...buildInit(body), signal: owner.signal };
         } catch (error) {
-            message.error((error as Error).message);
+            if (!owner.signal.aborted) message.error((error as Error).message);
+            if (lifecycle.finish(owner)) setRunning(false);
             return;
         }
         const key = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -590,11 +597,12 @@ export function PlaygroundPage() {
             refCount: refs.length,
             request: JSON.stringify(body, (field, value) => (typeof value === "string" && value.startsWith("data:") ? `${value.slice(0, 40)}…(${value.length}B)` : value), 2).slice(0, 4000),
         });
-        setRunning(true);
         const runner = cap === "text" ? runText : cap === "image" ? runImage : cap === "video" ? runVideo : runAudio;
         runner(key, init, started)
-            .catch((error: Error) => patchAttempt(key, { ok: false, error: error.message }))
-            .finally(() => setRunning(false));
+            .catch((error: Error) => owner.signal.aborted
+                ? patchAttempt(key, { streaming: false, text: "已停止等待，服务端任务可能仍在执行，请到任务中心核对", ms: Date.now() - started })
+                : patchAttempt(key, { ok: false, streaming: false, error: error.message }))
+            .finally(() => { if (lifecycle.finish(owner)) setRunning(false); });
     };
 
     /* -------------------------------------------------------------- 参数控件 */
@@ -860,8 +868,8 @@ export function PlaygroundPage() {
                         <Button size="small" type="text" onClick={() => setPrompt(EXAMPLE[cap])}>填示例</Button>
                         <Button size="small" type="text" onClick={() => setAttempts([])} disabled={!attempts.length}>清空结果</Button>
                         <span className="grow" />
-                        <Button size="small" onClick={() => { abortRef.current?.abort(); setRunning(false); }} disabled={!running}>中断</Button>
-                        {cap !== "text" && !dryRun ? <Button size="small" onClick={() => submit(true)} disabled={!activeModel || detailLoading}>校验参数</Button> : null}
+                        <Button size="small" title="停止本页等待；不等于取消服务端任务" onClick={() => lifecycle.stop()} disabled={!running}>停止等待</Button>
+                        {cap !== "text" && !dryRun ? <Button size="small" onClick={() => submit(true)} disabled={running || !activeModel || detailLoading}>校验参数</Button> : null}
                         <Button type="primary" loading={running} onClick={() => submit()} disabled={!activeModel}>{cap !== "text" && dryRun ? "校验参数" : "发送"}</Button>
                     </div>
                 </div>
