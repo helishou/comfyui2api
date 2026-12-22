@@ -27,7 +27,7 @@ import { handleControlApi } from "./control-api.js";
 import { videoPoster } from "./media-poster.js";
 import { serveArchivedMedia } from "./media-response.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
-import { isMocked, mockDelay, mockImageSize, mockMediaFile, recordMock } from "./debug-mode.js";
+import { isMocked, mockDelay, mockImageSize, mockMediaFile, mockVideoSpec, recordMock } from "./debug-mode.js";
 import { applyReasoningEffort, channelById, forwardChat, resolveTextModel, textModelsExposed } from "./text-channels.js";
 import { compilePrompt, literalTriggerHits, resolveMaxInputChars, routeOmniModel, softTriggerHits, workflowLlmOf } from "./llm.js";
 import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel, ROUTE_UNSUPPORTED } from "../models/registry.js";
@@ -1169,8 +1169,28 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                             audios: Array.isArray(audios) ? audios.length : 0, first_frame: !!input["first-frame"], last_frame: !!input["last-frame"],
                         } });
                     }
-                    if (isMocked(engine)) throw new HttpError(409, "调试模式不提交真实 Tela 任务", { code: "mock_mode_enabled" });
                     const target = engine.tela.serviceUrl();
+                    // 调试模式：不拉起、不接触 Tela 引擎（零内存/显存占用），直接建任务并用假产物收尾。
+                    if (isMocked(engine)) {
+                        const mockInput = { prompt: typeof json.prompt === "string" ? json.prompt : null, mock: true };
+                        const mockSpec = mockVideoSpec(input as Record<string, unknown>);
+                        const mockParams = { ...input, size: `${mockSpec.width}x${mockSpec.height}`, seconds: String(mockSpec.seconds) };
+                        invokingExecutor = true;
+                        const mockTask = reservation ? engine.tasks.create(reservation.row.task_id, TELA_TASK_KIND, mockInput, mockParams)
+                            : engine.tasks.create(TELA_TASK_KIND, mockInput, mockParams);
+                        engine.tasks.update(mockTask.id, { model: telaTarget, executor: "tela" });
+                        await mockDelay(engine);
+                        const file = await mockMediaFile(engine, "video", `${telaTarget}|${typeof json.prompt === "string" ? json.prompt : ""}`, mockSpec);
+                        engine.tasks.update(mockTask.id, {
+                            status: "succeeded",
+                            progress: 1,
+                            result: { media: [{ url: absoluteMediaUrl(baseUrlOf(req), engine.media.url(file)), storageKey: file.storageKey, mimeType: file.mimeType, filename: `mock-video${file.mimeType === "video/mp4" ? ".mp4" : ".png"}`, width: file.width, height: file.height, durationMs: file.durationMs }], mock: true },
+                        });
+                        recordMock(engine, { kind: "video", path, model: telaTarget, taskId: mockTask.id, bytes: file.bytes, prompt: typeof json.prompt === "string" ? json.prompt : null }, `size=${mockSpec.width}x${mockSpec.height} seconds=${mockSpec.seconds}`);
+                        return send(res, 200, { id: mockTask.id, object: "video", status: "queued", model,
+                            seconds: String(mockSpec.seconds), size: `${mockSpec.width}x${mockSpec.height}`,
+                            created_at: Math.floor(Date.now() / 1000), mock: true });
+                    }
                     releases.push(await localEngines.prepareGeneration("tela", target, canStart, onDemand, pendingClient.signal));
                     // 外部已启动的 Tela 没有经过引擎的启动调用点，提交任务前补一次（幂等）。
                     await localEngines.fireCustomBefore();
@@ -1211,25 +1231,51 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         ...paramReportFields(mapped.report, mapped.values), ...llmReportOf(prefetch.report),
                     });
                 }
-                // 调试模式：造一个已完成的任务，GET /v1/videos/{id} 与 /content 都能正常读到假产物
+                // 调试模式：仍走完整的引擎准备（含按需拉起与事件链），只跳过真实 GPU 推理、用假产物收尾，
+                // 这样 mock 能把「离线→自动拉起→就绪→生成」整条链路测过去。GET /v1/videos/{id} 与 /content 照常可读。
                 if (mock) {
-                    await mockDelay(engine);
-                    const file = await mockMediaFile(engine, "video", `${detail.name}|${typeof json.prompt === "string" ? json.prompt : ""}`);
                     const mockInput = { prompt: typeof json.prompt === "string" ? json.prompt : null, mock: true };
-                    const mockParams = mergeModelParams(resolved.params, mapped.values);
+                    const effectiveParams = mergeModelParams(resolved.params, mapped.values) as Record<string, unknown>;
+                    // 工作流已经把 size/duration 映射成具体宽高与秒数：优先按生效参数出假产物，
+                    // 避免原始请求里的比例/档位再被解析一遍得到另一套尺寸。
+                    const rawRequest = json as Record<string, unknown>;
+                    const specSource: Record<string, unknown> = { ...effectiveParams, ...rawRequest };
+                    if (Number(effectiveParams.width) > 0 && Number(effectiveParams.height) > 0) {
+                        for (const key of ["size", "ratio", "aspect_ratio", "resolution", "image_size", "imageResolution", "image_resolution"]) delete specSource[key];
+                        specSource.width = effectiveParams.width;
+                        specSource.height = effectiveParams.height;
+                    }
+                    const mockSpec = mockVideoSpec(specSource);
+                    const mockParams = { ...effectiveParams, size: `${mockSpec.width}x${mockSpec.height}`, seconds: String(mockSpec.seconds) };
                     invokingExecutor = true;
-                    const mockTask = reservation ? engine.tasks.create(reservation.row.task_id, "video", mockInput, mockParams)
-                        : engine.tasks.create("video", mockInput, mockParams);
+                    // 与真实工作流任务同口径记录 kind/model/executor：任务列表的「任务/工作流」读 model，
+                    // 「平台」缺 executor 时会退化成 kind，mock 任务不能只剩一个 "video"。
+                    const mockTask = reservation ? engine.tasks.create(reservation.row.task_id, "workflow", mockInput, mockParams)
+                        : engine.tasks.create("workflow", mockInput, mockParams);
+                    engine.tasks.update(mockTask.id, { model: detail.name, executor: "comfyui" });
+                    // 拉起事件写进本任务行，保证「触发自动启动」是任务日志第一条；与真跑 provisionSink 一致。
+                    const notify: ProvisionNotify = (event, detail) => {
+                        try { engine.tasks.addEvent(mockTask.id, event, detail ?? {}); } catch { /* 日志失败不阻断 */ }
+                    };
+                    try {
+                        await prepareComfy(notify);
+                        pendingClient.signal.throwIfAborted();
+                    } catch (error) {
+                        engine.tasks.update(mockTask.id, { status: "failed", error: error instanceof Error ? error.message : String(error) });
+                        throw error;
+                    }
+                    await mockDelay(engine);
+                    const file = await mockMediaFile(engine, "video", `${detail.name}|${typeof json.prompt === "string" ? json.prompt : ""}`, mockSpec);
                     engine.tasks.update(mockTask.id, {
                         status: "succeeded",
                         progress: 1,
-                        result: { media: [{ url: absoluteMediaUrl(baseUrlOf(req), engine.media.url(file)), storageKey: file.storageKey, mimeType: file.mimeType, filename: `mock-video${file.mimeType === "video/mp4" ? ".mp4" : ".png"}` }], mock: true },
+                        result: { media: [{ url: absoluteMediaUrl(baseUrlOf(req), engine.media.url(file)), storageKey: file.storageKey, mimeType: file.mimeType, filename: `mock-video${file.mimeType === "video/mp4" ? ".mp4" : ".png"}`, width: file.width, height: file.height, durationMs: file.durationMs }], mock: true },
                     });
-                    recordMock(engine, { kind: "video", path, model: detail.name, taskId: mockTask.id, bytes: file.bytes, prompt: typeof json.prompt === "string" ? json.prompt : null });
+                    recordMock(engine, { kind: "video", path, model: detail.name, taskId: mockTask.id, bytes: file.bytes, prompt: typeof json.prompt === "string" ? json.prompt : null }, `size=${mockSpec.width}x${mockSpec.height} seconds=${mockSpec.seconds}`);
                     return send(res, 202, {
                         id: mockTask.id, object: "video", status: "queued", model: detail.name,
-                        seconds: typeof json.seconds === "string" || typeof json.seconds === "number" ? String(json.seconds) : null,
-                        size: typeof json.size === "string" ? json.size : null,
+                        seconds: String(mockSpec.seconds),
+                        size: `${mockSpec.width}x${mockSpec.height}`,
                         created_at: Math.floor(Date.now() / 1000),
                         mock: true,
                         ...(revision ? { workflow_revision: revision } : {}),
@@ -1329,7 +1375,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 progress: task.progress,
                 model: task.model,
                 error: task.error && ["failed", "cancelled"].includes(task.status) ? { code: videoFailureCode(task), message: task.error } : null,
-                seconds: typeof task.params?.seconds === "string" ? task.params.seconds : null,
+                seconds: typeof task.params?.seconds === "string" || typeof task.params?.seconds === "number" ? String(task.params.seconds) : null,
                 size: typeof task.params?.size === "string" ? task.params.size : null,
                 created_at: Math.floor(new Date(task.createdAt).getTime() / 1000),
                 completed_at: task.status === "succeeded" ? Math.floor(new Date(task.updatedAt ?? task.createdAt).getTime() / 1000) : null,
@@ -1481,7 +1527,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             }
             if (isMocked(engine)) {
                 await mockDelay(engine);
-                const file = await mockMediaFile(engine, "audio", `${detail.name}|${String(json.input ?? "")}`);
+                const rawAudioSeconds = json.seconds ?? json.duration;
+                const audioSeconds = rawAudioSeconds === undefined || rawAudioSeconds === null || rawAudioSeconds === "" ? NaN : Number(rawAudioSeconds);
+                const file = await mockMediaFile(engine, "audio", `${detail.name}|${String(json.input ?? "")}`, Number.isFinite(audioSeconds) && audioSeconds > 0 ? { seconds: audioSeconds } : undefined);
                 const bytes = await engine.media.read(file.storageKey);
                 const mockTaskId = `mock-${crypto.randomUUID()}`;
                 recordMock(engine, { kind: "audio", path, model: detail.name, taskId: mockTaskId, bytes: bytes.length, prompt: typeof json.input === "string" ? json.input : null });

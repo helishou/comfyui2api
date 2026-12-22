@@ -501,8 +501,11 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     if(key) command.env.TELA_API_KEY=key;
                     engine.tela.managedKey(key);
                 }
+                // Windows 上不能 detached：detached 子进程没有控制台，引擎/自定义节点再启动
+                // 任何控制台子进程（nvidia-smi、powershell、ffmpeg 等）都会新开可见窗口弹窗。
+                // 非 detached + windowsHide 会得到隐藏控制台，子进程继承它，不再弹窗。
                 const child = spawn(command.executable, command.args, { cwd: command.cwd, env: command.env, shell: false,
-                    detached: true, windowsHide: true, stdio: ["ignore", log.fd, log.fd] });
+                    detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", log.fd, log.fd] });
                 slot.child = child;
                 if (child.pid) engine.settings.set(processKey(driver), { instanceId: slot.instanceId, pid: child.pid, base: destination.base });
                 slot.evicted = false;

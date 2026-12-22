@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -10,6 +11,7 @@ import { createModel, updateModel } from "../models/registry.js";
 import { saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
+import { mediaToolPath } from "../runtime/media-tools.js";
 
 async function listen(s: http.Server) {
     await new Promise<void>(done => s.listen(0, "127.0.0.1", done));
@@ -264,4 +266,221 @@ test("generation with ComfyUI offline logs the startup trigger first and fails f
     assert.equal(events[0]?.type, "engine_autostart", "任务日志第一条就是触发自动启动");
     assert.equal(events[0]?.payload.driver, "comfyui");
     assert.ok(elapsed < 30_000, `快速失败而不是悬到执行超时（实际 ${elapsed}ms）`);
+});
+
+test("mock mode still drives the full engine start flow instead of short-circuiting it", async t => {
+    // 与上面同一套离线夹具：必须摘掉启动器环境变量，避免真的拉起进程。
+    const saved: Array<[string, string | undefined]> = [];
+    for (const key of Object.keys(process.env)) {
+        if (/^COMFYUI2API_LAUNCH_/i.test(key)) { saved.push([key, process.env[key]]); delete process.env[key]; }
+    }
+    t.after(() => { for (const [key, value] of saved) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-mock-autostart-"));
+    const e = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: "http://127.0.0.1:9" });
+    const s = createEngineServer(e, { token: "t", syncTimeoutMs: 1000 });
+    const base = await listen(s);
+    t.after(async () => { await close(s); e.close(); await fs.rm(root, { recursive: true, force: true }); });
+    const req = (route: string, payload?: unknown, method?: string) => fetch(base + route, {
+        method: method ?? (payload === undefined ? "GET" : "POST"),
+        headers: { authorization: "Bearer t", "content-type": "application/json" },
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+    });
+    const { name } = await e.workflows.upload("matrix.json", { "1": { class_type: "SaveImage", inputs: { filename_prefix: "matrix" } } });
+    createModel(e, { name: "matrix-model", workflows: [name] });
+
+    // 开 mock：mock 只是不跑真实 GPU，拉起/事件链/收尾流程必须照常走。
+    const on = await req("/api/debug", { enabled: true }, "PUT");
+    assert.equal(on.status, 200);
+    assert.equal((await on.json()).enabled, true);
+
+    const res = await req("/v1/videos", { model: "matrix-model", prompt: "fixture" });
+    assert.equal(res.status, 409, "mock 下引擎拉不起来同样如实失败，不伪造成功产物");
+    assert.match(String((await res.json()).error?.message), /COMFYUI2API_LAUNCH_COMFYUI_EXE/);
+
+    const rows = e.tasks.list();
+    assert.equal(rows.length, 1);
+    const task = rows[0];
+    assert.equal(task.status, "failed");
+    const events = e.tasks.events(task.id);
+    assert.equal(events[0]?.type, "engine_autostart", "mock 下任务日志第一条仍是触发自动启动");
+    assert.equal(events[0]?.payload.driver, "comfyui");
+
+    // 关回 mock，避免 fixture 之间的设置串味。
+    const off = await req("/api/debug", { enabled: false }, "PUT");
+    assert.equal(off.status, 200);
+});
+
+test("mock mode returns a ComfyUI video artifact matching the requested resolution and seconds", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-comfy-mock-size-"));
+    const comfyFake = http.createServer((req, res) => {
+        const p = req.url || "";
+        const json = (data: unknown) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(data)); };
+        if (p === "/system_stats") return json({ system: { ram_total: 8192, ram_free: 1024 }, devices: [{ type: "cuda", index: 0, vram_total: 8192, vram_free: 1024, torch_vram_total: 4096, torch_vram_free: 256 }] });
+        if (p === "/queue") return json({ queue_pending: [], queue_running: [] });
+        if (p === "/free") return json({ ok: true, status: "ok", vram_free_mb: 64, vram_total_mb: 512 });
+        return json({});
+    });
+    const comfy = await listen(comfyFake);
+    const e = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: comfy, tela: { url: "http://127.0.0.1:9" } });
+    const s = createEngineServer(e, { token: "t", syncTimeoutMs: 1000 });
+    const base = await listen(s);
+    t.after(async () => { await close(s); e.close(); await close(comfyFake); await fs.rm(root, { recursive: true, force: true }); });
+    const req = (route: string, payload?: unknown, method?: string) => fetch(base + route, {
+        method: method ?? (payload === undefined ? "GET" : "POST"),
+        headers: { authorization: "Bearer t", "content-type": "application/json" },
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+    });
+    const { name } = await e.workflows.upload("matrix.json", { "1": { class_type: "SaveImage", inputs: { filename_prefix: "matrix" } } });
+    createModel(e, { name: "matrix-model", workflows: [name] });
+
+    const on = await req("/api/debug", { enabled: true }, "PUT");
+    assert.equal(on.status, 200);
+
+    const res = await req("/v1/videos", { model: "matrix-model", prompt: "fixture", width: 864, height: 480, seconds: 5 });
+    const body = await res.json();
+    assert.equal(res.status, 202, JSON.stringify(body));
+    assert.equal(body.mock, true);
+    assert.equal(body.size, "864x480");
+    assert.equal(body.seconds, "5");
+
+    const task = e.tasks.list().find(row => row.id === body.id);
+    assert.ok(task);
+    assert.equal(task.status, "succeeded");
+    assert.equal(task.kind, "workflow", "mock 任务与真实工作流任务同 kind");
+    assert.equal(task.model, name, "mock 任务记录解析到的工作流名");
+    assert.equal(task.executor, "comfyui", "mock 任务记录执行平台，平台列不再退化成 kind");
+    // 任务列表（/api/runs）按 model/executor 归档，不能显示成只有 kind 的 video。
+    const run = (await (await req("/api/runs?limit=10")).json()) as { data: Array<{ taskId?: string; model?: string | null; platform?: string | null }> };
+    const listed = run.data.find(row => row.taskId === body.id);
+    assert.ok(listed, "mock 任务出现在运行列表里");
+    assert.equal(listed.model, name);
+    assert.equal(listed.platform, "comfyui");
+    const result = task.result as { media?: Array<{ url: string; width?: number | null; height?: number | null; durationMs?: number | null }> } | undefined;
+    assert.ok(result?.media?.[0]?.url, "mock 视频有可读媒体地址");
+    const ffmpegReady = spawnSync(mediaToolPath("ffmpeg"), ["-version"], { stdio: "ignore" }).status === 0;
+    if (ffmpegReady) {
+        assert.equal(result?.media?.[0]?.width, 864);
+        assert.equal(result?.media?.[0]?.height, 480);
+        assert.equal(result?.media?.[0]?.durationMs, 5000);
+    }
+
+    const detail = await (await req(`/v1/videos/${body.id}`)).json();
+    assert.equal(detail.seconds, "5");
+    assert.equal(detail.size, "864x480");
+
+    const off = await req("/api/debug", { enabled: false }, "PUT");
+    assert.equal(off.status, 200);
+});
+
+test("mock mode finishes a Tela submission with a fake artifact without dispatching a real job", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-tela-mock-"));
+    const generation: string[] = [];
+    const contacted: string[] = [];
+    const telaFake = http.createServer((req, res) => {
+        const p = req.url || "";
+        contacted.push(p);
+        const json = (data: unknown, status = 200) => { res.writeHead(status, {"content-type":"application/json"}); res.end(JSON.stringify(data)); };
+        if (req.method === "POST" && (p === "/v1/videos" || p === "/v1/video")) { generation.push(p); return json({}, 200); }
+        if (p === "/health") return json({ ok:true, ready:true, status:"ok", vram_loaded:true,
+            residency:{aux_resident:true,host_resident_bytes:1024*1024*1024},jobs_queued:0,jobs_in_progress:0 });
+        if (p === "/v1/models") return json({ data:[{ id:"fixture.safetensors", capabilities:{video:true} }] });
+        if (p === "/free") return json({ok:true,status:"ok",vram_free_mb:64,vram_total_mb:512});
+        return json({});
+    });
+    const telaBase = await listen(telaFake);
+    // ComfyUI 指向空闲端口：mock 的 Tela 提交不应被 peer 的显存交接门禁拦住。
+    const e = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: "http://127.0.0.1:9", tela: { url: telaBase } });
+    const s = createEngineServer(e, { token: "t", syncTimeoutMs: 1000 });
+    const base = await listen(s);
+    t.after(async () => { await close(s); e.close(); await close(telaFake); await fs.rm(root, { recursive: true, force: true }); });
+    const req = (route: string, payload?: unknown, method?: string) => fetch(base + route, {
+        method: method ?? (payload === undefined ? "GET" : "POST"),
+        headers: { authorization: "Bearer t", "content-type": "application/json" },
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+    });
+    const { name } = await e.workflows.upload("matrix.json", { "1": { class_type: "SaveImage", inputs: { filename_prefix: "matrix" } } });
+    const preset = telaPresetId(name);
+    saveTelaPreset(e.settings, { id: preset, title: "fixture", sourceWorkflow: name, defaults: {}, checkpoint: "fixture.safetensors", loras: [] }, []);
+
+    const on = await req("/api/debug", { enabled: true }, "PUT");
+    assert.equal(on.status, 200);
+
+    const res = await req("/v1/videos", { model: preset, prompt: "fixture", size: "1920x1088", seconds: 5 });
+    const body = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.mock, true, "mock 下 Tela 分支返回假产物，而不是 409 mock_mode_enabled");
+    assert.equal(body.status, "queued");
+    assert.equal(body.size, "1920x1088", "mock 回执带上请求分辨率");
+    assert.equal(body.seconds, "5", "mock 回执带上请求秒数");
+    assert.ok(body.id);
+    assert.deepEqual(generation, [], "mock 不向 Tela provider 提交真实任务");
+    assert.deepEqual(contacted, [], "mock 不探测、不接触 Tela 引擎（零内存/显存占用）");
+
+    const task = e.tasks.list().find(row => row.id === body.id);
+    assert.ok(task);
+    assert.equal(task.status, "succeeded");
+    assert.equal(task.executor, "tela");
+    const result = task.result as { mock?: boolean; media?: Array<{ url: string; width?: number | null; height?: number | null; durationMs?: number | null }> } | undefined;
+    assert.equal(result?.mock, true);
+    assert.ok(result?.media?.[0]?.url, "假产物有可读媒体地址");
+    const ffmpegReady = spawnSync(mediaToolPath("ffmpeg"), ["-version"], { stdio: "ignore" }).status === 0;
+    assert.equal(result?.media?.[0]?.durationMs, ffmpegReady ? 5000 : 1000, "假产物时长与请求秒数一致（无 ffmpeg 时退静态素材）");
+    if (ffmpegReady) {
+        assert.equal(result?.media?.[0]?.width, 1920, "假产物分辨率与请求一致");
+        assert.equal(result?.media?.[0]?.height, 1088, "假产物分辨率与请求一致");
+    }
+
+    const detail = await (await req(`/v1/videos/${body.id}`)).json();
+    assert.equal(detail.seconds, "5");
+    assert.equal(detail.size, "1920x1088");
+
+    const off = await req("/api/debug", { enabled: false }, "PUT");
+    assert.equal(off.status, 200);
+});
+
+test("mock mode finishes Tela submissions without starting the engine", async t => {
+    const saved: Array<[string, string | undefined]> = [];
+    for (const key of Object.keys(process.env)) {
+        if (/^COMFYUI2API_LAUNCH_/i.test(key)) { saved.push([key, process.env[key]]); delete process.env[key]; }
+    }
+    t.after(() => { for (const [key, value] of saved) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-tela-mock-autostart-"));
+    const e = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: "http://127.0.0.1:9", tela: { url: "http://127.0.0.1:9" } });
+    const s = createEngineServer(e, { token: "t", syncTimeoutMs: 1000 });
+    const base = await listen(s);
+    t.after(async () => { await close(s); e.close(); await fs.rm(root, { recursive: true, force: true }); });
+    const req = (route: string, payload?: unknown, method?: string) => fetch(base + route, {
+        method: method ?? (payload === undefined ? "GET" : "POST"),
+        headers: { authorization: "Bearer t", "content-type": "application/json" },
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+    });
+    const { name } = await e.workflows.upload("matrix.json", { "1": { class_type: "SaveImage", inputs: { filename_prefix: "matrix" } } });
+    const preset = telaPresetId(name);
+    saveTelaPreset(e.settings, { id: preset, title: "fixture", sourceWorkflow: name, defaults: {}, checkpoint: "fixture.safetensors", loras: [] }, []);
+
+    const on = await req("/api/debug", { enabled: true }, "PUT");
+    assert.equal(on.status, 200);
+
+    // Tela 离线且未配置启动器：mock 不拉起引擎，直接成功回假产物，不走 autostart。
+    const res = await req("/v1/videos", { model: preset, prompt: "fixture" });
+    const body = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.mock, true, "mock 直接返回假产物，不因离线/无启动器失败");
+    assert.ok(body.id);
+
+    const rows = e.tasks.list();
+    assert.equal(rows.length, 1);
+    const task = rows[0];
+    assert.equal(task.status, "succeeded");
+    assert.equal(task.executor, "tela");
+    const result = task.result as { mock?: boolean; media?: Array<{ url: string }> } | undefined;
+    assert.equal(result?.mock, true);
+    assert.ok(result?.media?.[0]?.url, "假产物有可读媒体地址");
+    const events = e.tasks.events(task.id);
+    assert.ok(!events.some(event => event.type.startsWith("engine_")), "mock 不产生引擎拉起事件");
+
+    const off = await req("/api/debug", { enabled: false }, "PUT");
+    assert.equal(off.status, 200);
 });

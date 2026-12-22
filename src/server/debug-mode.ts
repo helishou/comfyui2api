@@ -15,7 +15,7 @@ import { deflateSync } from "node:zlib";
 import type { MediaFile } from "../contracts.js";
 import type { Engine } from "./engine.js";
 import { mediaToolPath } from "../runtime/media-tools.js";
-import { parseSize } from "./standard-params.js";
+import { parseSize, resolveImageSize } from "./standard-params.js";
 
 export type MockKind = "image" | "video" | "audio" | "text";
 
@@ -170,19 +170,23 @@ export function mockWav(seconds = 1, frequency = 440): Buffer {
     return Buffer.concat([header, data]);
 }
 
-/** 用 ffmpeg 合成 1 秒纯色 mp4；机器上没有 ffmpeg 就返回 null（调用方降级处理）。 */
-async function mockMp4(engine: Engine): Promise<Buffer | null> {
+const MOCK_VIDEO_FPS = 24;
+
+/** 用 ffmpeg 合成指定分辨率/秒数的纯色 mp4；机器上没有 ffmpeg 就返回 null（调用方降级处理）。 */
+async function mockMp4(engine: Engine, width: number, height: number, seconds: number): Promise<Buffer | null> {
     const ffmpeg = mediaToolPath("ffmpeg");
     const outDir = path.join(engine.dirs.dataDir, "tmp");
     await fsp.mkdir(outDir, { recursive: true });
     const out = path.join(outDir, `mock-${crypto.randomUUID()}.mp4`);
+    const frames = Math.max(1, Math.round(seconds * MOCK_VIDEO_FPS));
     const args = [
         "-y", "-hide_banner", "-loglevel", "error",
-        "-f", "lavfi", "-i", "color=c=0x2b6cb0:s=320x240:d=1:r=12",
-        "-pix_fmt", "yuv420p", "-c:v", "libx264", "-t", "1", out,
+        "-f", "lavfi", "-i", `color=c=0x2b6cb0:s=${width}x${height}:d=${(frames / MOCK_VIDEO_FPS).toFixed(6)}:r=${MOCK_VIDEO_FPS}`,
+        "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "51",
+        "-frames:v", String(frames), "-an", "-movflags", "+faststart", out,
     ];
     const ok = await new Promise<boolean>((resolve) => {
-        const child = spawn(ffmpeg, args, { stdio: "ignore" });
+        const child = spawn(ffmpeg, args, { stdio: "ignore", windowsHide: true });
         child.on("error", () => resolve(false));
         child.on("close", (code) => resolve(code === 0));
     });
@@ -287,33 +291,134 @@ export function mockImageSize(request: Record<string, unknown>): ImageSize {
     return { ...DEFAULT_IMAGE_SIZE };
 }
 
+const VIDEO_DEFAULT_SIZE: ImageSize = { width: 1280, height: 720 };
+const VIDEO_DEFAULT_SECONDS = 6;
+const VIDEO_MAX_SECONDS = 120;
+const AUDIO_DEFAULT_SECONDS = 1.5;
+
+export type MockMediaSpec = { width?: number; height?: number; seconds?: number };
+export type MockVideoSpec = { width: number; height: number; seconds: number };
+
+/** 视频编码（yuv420p / libx264）要求宽高为偶数；请求本来就是 16/32 的倍数时原样保留。 */
+function evenDimension(value: number, fallback: number): number {
+    const rounded = Math.round(Number(value));
+    if (!Number.isFinite(rounded) || rounded <= 0) return fallback;
+    const bounded = Math.max(16, Math.min(3840, rounded));
+    return bounded % 2 === 0 ? bounded : Math.min(3840, bounded + 1);
+}
+
+function positiveNumber(value: unknown): number | null {
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+    if (typeof value === "string" && value.trim()) {
+        const parsed = Number(value);
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    return null;
+}
+
+/**
+ * mock 视频的规格：从生成请求里解出分辨率与秒数，让假产物本身就跟请求一致。
+ * 分辨率沿用标准 size 解析（WxH / 比例 / 档位 / width+height），没有就按 1280×720；
+ * 秒数认 seconds / duration，其次 frames ÷ fps（默认 24），都没有按 6 秒（Tela 默认）。
+ */
+export function mockVideoSpec(request: Record<string, unknown>): MockVideoSpec {
+    const size = resolveImageSize(request) ?? VIDEO_DEFAULT_SIZE;
+    let seconds = positiveNumber(request.seconds) ?? positiveNumber(request.duration);
+    if (seconds === null) {
+        const frames = positiveNumber(request.frames);
+        const fps = positiveNumber(request.fps) ?? MOCK_VIDEO_FPS;
+        if (frames !== null) seconds = frames / fps;
+    }
+    const clamped = Math.max(1 / MOCK_VIDEO_FPS, Math.min(VIDEO_MAX_SECONDS, seconds ?? VIDEO_DEFAULT_SECONDS));
+    return {
+        width: evenDimension(size.width, VIDEO_DEFAULT_SIZE.width),
+        height: evenDimension(size.height, VIDEO_DEFAULT_SIZE.height),
+        seconds: Math.round(clamped * 1000) / 1000,
+    };
+}
+
+/** 从 WAV 头的 data 块与 byteRate 算真实时长，静态假音频也如实写进元数据。 */
+function wavDurationMs(bytes: Buffer): number | null {
+    if (bytes.length < 44 || bytes.toString("ascii", 0, 4) !== "RIFF") return null;
+    const byteRate = bytes.readUInt32LE(28);
+    if (!byteRate) return null;
+    let offset = 12;
+    while (offset + 8 <= bytes.length) {
+        const id = bytes.toString("ascii", offset, offset + 4);
+        const size = bytes.readUInt32LE(offset + 4);
+        if (id === "data") return Math.round((Math.min(size, bytes.length - offset - 8) / byteRate) * 1000);
+        offset += 8 + size + (size % 2);
+    }
+    return null;
+}
+
 const cache = new Map<string, Buffer>();
 
 /** 生成并入库一个假产物，返回媒体记录（url 走 /media/{key}）。 */
-export async function mockMediaFile(engine: Engine, kind: MockKind, seed = "", size?: ImageSize): Promise<MediaFile> {
-    const imageSize = kind === "image" ? clampImageSize(size?.width ?? DEFAULT_IMAGE_SIZE.width, size?.height ?? DEFAULT_IMAGE_SIZE.height) : null;
-    const cacheKey = imageSize ? `${imageSize.width}x${imageSize.height}:${seed.slice(0, 64)}` : seed.slice(0, 64);
+export async function mockMediaFile(engine: Engine, kind: MockKind, seed = "", spec?: MockMediaSpec): Promise<MediaFile> {
+    const imageSize = kind === "image" ? clampImageSize(spec?.width ?? DEFAULT_IMAGE_SIZE.width, spec?.height ?? DEFAULT_IMAGE_SIZE.height) : null;
+    const videoSpec: MockVideoSpec | null = kind === "video"
+        ? mockVideoSpec({
+            ...(spec?.width !== undefined ? { width: spec.width } : {}),
+            ...(spec?.height !== undefined ? { height: spec.height } : {}),
+            ...(spec?.seconds !== undefined ? { seconds: spec.seconds } : {}),
+        })
+        : null;
+    const audioSeconds = kind === "audio"
+        ? Math.max(0.1, Math.min(VIDEO_MAX_SECONDS, spec?.seconds ?? AUDIO_DEFAULT_SECONDS))
+        : null;
+
+    const cacheKey = imageSize
+        ? `${imageSize.width}x${imageSize.height}:${seed.slice(0, 64)}`
+        : videoSpec
+            ? `${videoSpec.width}x${videoSpec.height}:${videoSpec.seconds}s:${seed.slice(0, 64)}`
+            : audioSeconds !== null
+                ? `${audioSeconds}s:${seed.slice(0, 64)}`
+                : seed.slice(0, 64);
     const key = `${kind}:${cacheKey}`;
     let bytes = cache.get(key);
+    let generatedVideo = false;
+    let generatedAudio = false;
     if (!bytes) {
         if (kind === "image") {
             bytes = mockPng(imageSize!.width, imageSize!.height, seed || crypto.randomUUID());
         } else if (kind === "audio") {
-            bytes = staticMockAsset("audio")?.bytes ?? mockWav(1.5);
+            // 指定了秒数就现合成对应时长的 WAV；没指定沿用仓库自带假音频。
+            generatedAudio = spec?.seconds !== undefined;
+            bytes = generatedAudio ? mockWav(audioSeconds!) : staticMockAsset("audio")?.bytes ?? mockWav(audioSeconds!);
         } else {
-            // 视频优先用仓库自带 mp4；没有才现场 ffmpeg 合成；都不可用才退 PNG（会标成 image/png）
-            bytes = staticMockAsset("video")?.bytes ?? (await mockMp4(engine)) ?? mockPng(640, 360, seed || "video");
+            // 视频优先按请求的分辨率/秒数现场合成；ffmpeg 不可用才退静态假 mp4，再不行退 PNG。
+            const synthesized = await mockMp4(engine, videoSpec!.width, videoSpec!.height, videoSpec!.seconds);
+            generatedVideo = synthesized !== null;
+            bytes = synthesized ?? staticMockAsset("video")?.bytes ?? mockPng(videoSpec!.width, videoSpec!.height, seed || "video");
         }
         cache.set(key, bytes);
     }
     const mimeType = kind === "image" ? "image/png" : kind === "audio" ? "audio/wav" : sniffVideo(bytes);
+    // 合成失败退到静态素材/PNG 时如实填实际规格，不把请求尺寸写成不存在的事实。
+    const isMp4 = mimeType === "video/mp4";
+    const fallbackMp4 = kind === "video" && isMp4 && !generatedVideo;
     return engine.media.store(Buffer.from(bytes), {
         mimeType,
         category: "output",
-        name: `mock-${kind}${mimeType === "video/mp4" ? ".mp4" : mimeType === "audio/wav" ? ".wav" : ".png"}`,
-        width: imageSize?.width ?? null,
-        height: imageSize?.height ?? null,
-        durationMs: kind === "audio" ? 1_500 : kind === "video" ? 1_000 : null,
+        name: `mock-${kind}${isMp4 ? ".mp4" : mimeType === "audio/wav" ? ".wav" : ".png"}`,
+        width: kind === "image"
+            ? imageSize!.width
+            : kind === "video"
+                ? (fallbackMp4 ? 320 : videoSpec!.width)
+                : null,
+        height: kind === "image"
+            ? imageSize!.height
+            : kind === "video"
+                ? (fallbackMp4 ? 240 : videoSpec!.height)
+                : null,
+        durationMs: kind === "image"
+            ? null
+            : kind === "audio"
+                ? (generatedAudio ? Math.round(audioSeconds! * 1000) : wavDurationMs(bytes) ?? Math.round(audioSeconds! * 1000))
+                : isMp4
+                    ? (fallbackMp4 ? 1_000 : Math.round(videoSpec!.seconds * 1000))
+                    : null,
     });
 }
 

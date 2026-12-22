@@ -18,7 +18,7 @@ type RunningHubSiteValue = "default" | "ai" | "cn";
 const siteOf = (value: unknown): RunningHubSiteValue | undefined =>
     value === "ai" || value === "cn" || value === "default" ? value : undefined;
 import { handleWorkflowApi, type ApiResult } from "./workflow-api.js";
-import { clearMockLog, debugState, mockImageSize, mockMediaFile, readMockLog, setDebugState, type MockKind } from "./debug-mode.js";
+import { clearMockLog, debugState, mockImageSize, mockMediaFile, mockVideoSpec, readMockLog, setDebugState, type MockKind } from "./debug-mode.js";
 import { channelById, deleteTextChannel, fetchChannelModels, listTextChannels, normalizeHeaders, normalizeEffort, publicTextChannel, saveTextChannel, testChannel, textModelViews } from "./text-channels.js";
 import { analyzeOmniWorkflows, analyzeWorkflowFields, clearCompileCache, compilePrompt, diagnoseOmniIndex, minRequiredImages, readLlmSettings, routeOmniModel, workflowLlmOf, writeLlmSettings } from "./llm.js";
 import { DEFAULT_ANALYZE_PROMPT, DEFAULT_INDEX_PROMPT, DEFAULT_ROUTE_PROMPT } from "./omni-prompts.js";
@@ -676,7 +676,12 @@ async function handleDebug(engine: Engine, method: string, path: string, url: UR
     if (path === "/api/debug/preview" && method === "POST") {
         const payload = await body();
         const kind = payload.kind === "video" || payload.kind === "audio" ? payload.kind : "image";
-        const file = await mockMediaFile(engine, kind as MockKind, `preview-${Date.now()}`, kind === "image" ? mockImageSize(payload) : undefined);
+        const spec = kind === "image"
+            ? mockImageSize(payload)
+            : kind === "video"
+                ? mockVideoSpec(payload)
+                : { seconds: typeof payload.seconds === "number" ? payload.seconds : undefined };
+        const file = await mockMediaFile(engine, kind as MockKind, `preview-${Date.now()}`, spec);
         return { status: 200, body: { file: { ...file, url: engine.media.url(file) } } };
     }
 

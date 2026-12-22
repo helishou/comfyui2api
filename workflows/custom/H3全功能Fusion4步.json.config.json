@@ -10,7 +10,7 @@
       "input": "image",
       "name": "参考图片1（首帧）",
       "type": "image",
-      "required": true,
+      "required": false,
       "role": "input_image"
     },
     {
@@ -19,8 +19,7 @@
       "input": "image",
       "name": "参考图片2（尾帧）",
       "type": "image",
-      "required": false,
-      "role": null
+      "required": false
     },
     {
       "id": "reference_image_3",
@@ -28,8 +27,7 @@
       "input": "image",
       "name": "参考图片3",
       "type": "image",
-      "required": false,
-      "role": null
+      "required": false
     },
     {
       "id": "reference_image_4",
@@ -37,8 +35,7 @@
       "input": "image",
       "name": "参考图片4",
       "type": "image",
-      "required": false,
-      "role": null
+      "required": false
     },
     {
       "id": "reference_image_5",
@@ -46,8 +43,7 @@
       "input": "image",
       "name": "参考图片5",
       "type": "image",
-      "required": false,
-      "role": null
+      "required": false
     },
     {
       "id": "reference_image_6",
@@ -55,8 +51,7 @@
       "input": "image",
       "name": "参考图片6",
       "type": "image",
-      "required": false,
-      "role": null
+      "required": false
     },
     {
       "id": "reference_image_7",
@@ -64,8 +59,7 @@
       "input": "image",
       "name": "参考图片7",
       "type": "image",
-      "required": false,
-      "role": null
+      "required": false
     },
     {
       "id": "reference_image_8",
@@ -73,8 +67,7 @@
       "input": "image",
       "name": "参考图片8",
       "type": "image",
-      "required": false,
-      "role": null
+      "required": false
     },
     {
       "id": "reference_image_9",
@@ -82,8 +75,7 @@
       "input": "image",
       "name": "参考图片9",
       "type": "image",
-      "required": false,
-      "role": null
+      "required": false
     },
     {
       "id": "reference_video_1",
@@ -102,7 +94,6 @@
       "name": "参考视频 2",
       "type": "video",
       "required": false,
-      "role": null,
       "optionalWhenEmpty": true
     },
     {
@@ -112,7 +103,6 @@
       "name": "参考视频 3",
       "type": "video",
       "required": false,
-      "role": null,
       "optionalWhenEmpty": true
     },
     {
@@ -132,7 +122,6 @@
       "name": "参考音频 2",
       "type": "audio",
       "required": false,
-      "role": null,
       "optionalWhenEmpty": true
     },
     {
@@ -142,7 +131,6 @@
       "name": "参考音频 3",
       "type": "audio",
       "required": false,
-      "role": null,
       "optionalWhenEmpty": true
     },
     {
@@ -199,8 +187,7 @@
         0,
         1,
         2
-      ],
-      "role": null
+      ]
     },
     {
       "id": "lora_mode",
@@ -213,8 +200,7 @@
         0,
         1,
         2
-      ],
-      "role": null
+      ]
     },
     {
       "id": "noise_seed",
@@ -232,8 +218,7 @@
       "input": "value",
       "name": "高质量（二次采样）",
       "type": "boolean",
-      "default": false,
-      "role": null
+      "default": false
     }
   ],
   "mediaInputs": {},
