@@ -14,6 +14,7 @@ import {
 import { readLibraryView, withLibraryReturn } from "../lib/workflow-library-location";
 import { WorkflowSyncPanel } from "./SyncPage";
 import { LocalWorkflowPicker } from "./library-sections/LocalWorkflowPicker";
+import { TelaPresetEditorModal } from "./library-sections/TelaPresetEditor";
 import { localWorkflowKey, type LocalWorkflowFile } from "../lib/local-workflow-files";
 import "./library-sections/local-workflow-picker.css";
 
@@ -80,6 +81,7 @@ export function LibraryPage() {
     const [sourceState, setSourceState] = useState<SourceListState>("pending");
     const [presetState, setPresetState] = useState<SourceListState>("pending");
     const [presetDetailId, setPresetDetailId] = useState<string>();
+    const [presetEditorOpen, setPresetEditorOpen] = useState(false);
     const [originalDetailName, setOriginalDetailName] = useState<string>();
     const latestLoad = useRef(0);
     const { keyword, sort, capability: cap, engine, page } = readLibraryView(searchParams);
@@ -555,6 +557,7 @@ export function LibraryPage() {
                 footer={presetDetail ? (
                     <Space wrap>
                         <Button onClick={() => setPresetDetailId(undefined)}>关闭</Button>
+                        <Button onClick={() => setPresetEditorOpen(true)}>编辑参数</Button>
                         {!availability(presetDetail) ? <Button type="primary" onClick={() => navigate(libraryLink(telaTryUrl(presetDetail.id)))}>试用</Button> : null}
                     </Space>
                 ) : null}>
@@ -580,6 +583,17 @@ export function LibraryPage() {
                     </Space>
                 ) : null}
             </Modal>
+
+            <TelaPresetEditorModal
+                preset={presetDetail ?? null}
+                open={showingWorkflows && presetEditorOpen}
+                onClose={() => setPresetEditorOpen(false)}
+                onSaved={(updated) => {
+                    setPresetEditorOpen(false);
+                    setTela(current => ({ ...current, data: current.data.map(row => row.id === updated.id ? updated : row) }));
+                    message.success("Tela 工作流参数已保存");
+                }}
+            />
 
             <Modal open={showingWorkflows && importOpen} onCancel={() => setImportOpen(false)} footer={null} width={760} title="导入工作流">
                 <Tabs

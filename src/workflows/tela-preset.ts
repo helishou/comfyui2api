@@ -246,3 +246,70 @@ export function removeTelaPreset(settings: SettingStore, id: string) {
     settings.set(SETTINGS_KEY, next);
     return true;
 }
+
+const PARAM_LABELS: Record<Param, string> = {
+    size: "尺寸", seconds: "时长（秒）", frames: "帧数", seed: "种子", steps: "采样步数",
+    cfg: "提示词引导强度（CFG）", audio: "音频模式", sampler: "采样器", knots: "Sigma 序列",
+};
+const ALL_PARAMS: Param[] = ["size", "seconds", "frames", "seed", "steps", "cfg", "audio", "sampler", "knots"];
+
+/** 手动编辑默认参数时同样走请求级校验，避免保存后生成才发现无效值。 */
+export function normalizeTelaPresetDefaults(raw: unknown): TelaPresetDefaults {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("默认参数必须是对象");
+    const source = raw as Record<string, unknown>;
+    for (const key of Object.keys(source)) {
+        if (!ALL_PARAMS.includes(key as Param)) throw new Error("不支持的默认参数：" + key);
+    }
+    const normalized: TelaPresetDefaults = {};
+    for (const key of ALL_PARAMS) {
+        const value = source[key];
+        if (value === undefined || value === null || value === "") continue;
+        const valid = validDefault(key, value);
+        if (valid === undefined) throw new Error(`${PARAM_LABELS[key]}不符合 Tela 要求（${String(value)}）`);
+        normalized[key] = valid;
+    }
+    if (normalized.seconds !== undefined && normalized.frames !== undefined) throw new Error("时长（秒）和帧数只能指定一项");
+    if (normalized.steps !== undefined && normalized.knots !== undefined) throw new Error("采样步数和 Sigma 序列只能指定一项");
+    telaH3Input({ prompt: "(validation)", ...normalized }, []);
+    return normalized;
+}
+
+export type TelaPresetPatch = {
+    title?: unknown;
+    checkpoint?: unknown;
+    defaults?: unknown;
+    loras?: unknown;
+};
+
+/** 编辑已有 Tela 预设。返回 undefined 表示 ID 不存在；校验失败抛 Error。 */
+export function editTelaPreset(settings: SettingStore, id: string, patch: TelaPresetPatch, checkpoints?: string[]): TelaPreset | undefined {
+    const rows = listTelaPresets(settings);
+    const current = rows.find(row => row.id === id);
+    if (!current) return undefined;
+    const next: TelaPreset = { ...current };
+    if (patch.title !== undefined) {
+        if (typeof patch.title !== "string" || !patch.title.trim() || patch.title.trim().length > 200) {
+            throw new Error("预设名称必须是 1–200 个字符");
+        }
+        next.title = patch.title.trim();
+    }
+    if (patch.checkpoint !== undefined) {
+        if (typeof patch.checkpoint !== "string") throw new Error("绑定模型必须是字符串");
+        const value = patch.checkpoint.trim();
+        if (!value) delete next.checkpoint;
+        else {
+            if (checkpoints && !checkpoints.includes(value)) throw new Error("所选模型不在 Tela 可用视频模型目录中");
+            next.checkpoint = value;
+        }
+    }
+    if (patch.defaults !== undefined) next.defaults = normalizeTelaPresetDefaults(patch.defaults);
+    if (patch.loras !== undefined) {
+        const loras = readTelaLoraStack(patch.loras);
+        if (!loras) throw new Error("LoRA 栈格式无效：仅支持裸 .safetensors 文件名、非零且不重复的强度");
+        next.loras = loras;
+    }
+    if (JSON.stringify([current.title, current.checkpoint, current.defaults, current.loras])
+        === JSON.stringify([next.title, next.checkpoint, next.defaults, next.loras])) return current;
+    settings.set(SETTINGS_KEY, rows.map(row => row.id === id ? next : row));
+    return next;
+}

@@ -7,8 +7,10 @@ import { basename as pathBasename, join as pathJoin } from "node:path";
 
 import { loadInstances, saveInstances, validateInstance } from "../comfyui/instances.js";
 import { readLocalComfyWorkflow } from "../comfyui/local-workflow-file.js";
-import type { WorkflowField } from "../contracts.js";
+import type { WorkflowField, ProvisionNotify } from "../contracts.js";
 import { buildModelViews, createModel, deleteModel, duplicateModel, listModelEntries, syncModels, updateModel, workflowCapability, type InputScenario, type ModelCapability, type ModelPatch, type OmniCandidate, type SyncedModelInput } from "../models/registry.js";
+import { deleteCatalogExtra, setCatalogExtraExposed } from "../models/catalog-extras.js";
+import { controlCatalogExtras } from "../models/catalog-extras.js";
 import type { Engine } from "./engine.js";
 
 /** RunningHub 站点；不合法的值交给后端 normalizeSite 兜底成 default。 */
@@ -214,7 +216,8 @@ function maskModel<T extends { endpoint?: { apiKey?: string } }>(model: T): T & 
 async function handleModels(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {
     if (path === "/api/models" && method === "GET") {
         const capability = url.searchParams.get("capability");
-        const models = await buildModelViews(engine);
+        // 与 `/v1/models` 共用目录来源：控制台必须看得到调用方能选到的全部 model。
+        const models = [...await buildModelViews(engine), ...controlCatalogExtras(engine)];
         const listed = capability ? models.filter((model) => model.capability_resolved === capability) : models;
         return { status: 200, body: { object: "list", data: listed.map(maskModel) } };
     }
@@ -357,12 +360,18 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
             }
         }
         if (method === "GET") {
-            const model = (await buildModelViews(engine)).find((item) => item.id === id || item.name === id);
+            const views = [...await buildModelViews(engine), ...controlCatalogExtras(engine)];
+            const model = views.find((item) => item.id === id || item.name === id);
             return model ? { status: 200, body: maskModel(model) } : err(404, `模型不存在：${id}`);
         }
         if (method === "PUT") {
+            const change = await body();
+            if ("exposed" in change) {
+                const extra = setCatalogExtraExposed(engine, id, Boolean(change.exposed));
+                if (extra) return { status: 200, body: maskModel(extra) };
+            }
             try {
-                const updated = updateModel(engine, id, await body());
+                const updated = updateModel(engine, id, change);
                 // 回读完整 view：前端场景路由下拉读的是 routing_resolved，
                 // 只回裸 entry 会让「不支持（留空）」等切换在抽屉里显示旧值，看着像点不动。
                 const view = (await buildModelViews(engine)).find((item) => item.id === updated.id);
@@ -372,6 +381,7 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
             }
         }
         if (method === "DELETE") {
+            if (deleteCatalogExtra(engine, id)) return { status: 200, body: { ok: true } };
             return deleteModel(engine, id) ? { status: 200, body: { ok: true } } : err(404, `模型不存在：${id}`);
         }
     }
@@ -947,7 +957,7 @@ async function handleLlm(engine: Engine, method: string, path: string, url: URL,
     return null;
 }
 
-export async function handleControlApi(engine: Engine, method: string, path: string, url: URL, body: ControlBody, prepareComfy?: () => Promise<string>, allowManagedExit=false): Promise<ApiResult | null> {
+export async function handleControlApi(engine: Engine, method: string, path: string, url: URL, body: ControlBody, prepareComfy?: (notify?: ProvisionNotify) => Promise<string>, allowManagedExit=false): Promise<ApiResult | null> {
     if (path === "/api/runs" || path.startsWith("/api/runs/")) return handleRunApi(engine, method, path, url, body, workflowFieldsOf);
     for (const handler of [handleDebug, handleTextChannels, handleLlm, handleSettings, handleStyleRecipes, handleInstances, handleComfyImport, handleStats, handleOutputGallery, handleLogs, handleRunningHub, handleModels]) {
         const result = await handler(engine, method, path, url, body);

@@ -50,6 +50,8 @@ const ORIGIN_META: Record<string, { label: string; color?: string }> = {
     "workflow-seed": { label: "默认" },
     manual: { label: "自建", color: "geekblue" },
     omni: { label: "全能", color: "purple" },
+    tela: { label: "Tela", color: "magenta" },
+    text: { label: "文本", color: "default" },
 };
 const SCENARIOS: InputScenario[] = ["text", "single", "multi"];
 const SCENARIO_META: Record<InputScenario, { short: string; label: string }> = {
@@ -155,6 +157,12 @@ export function ModelsPage() {
                 setRows((current) => current.map((row) => (row.id === id ? { ...row, ...model } : row)));
                 setOpened((current) => (current && current.id === id ? { ...current, ...model } : current));
             })
+            .catch((error: Error) => message.error(error.message));
+
+    /** 目录附加项（default-text）的暴露开关会改变 /v1/models 的条目集合，保存后整表重载。 */
+    const toggleExposed = (row: EngineModel, exposed: boolean) =>
+        api.saveModel(row.id, { exposed })
+            .then(() => { message.success("已保存"); load(); })
             .catch((error: Error) => message.error(error.message));
 
     const create = () => {
@@ -324,6 +332,7 @@ export function ModelsPage() {
                     rowSelection={{
                         selectedRowKeys: selectedKeys,
                         preserveSelectedRowKeys: true,
+                        getCheckboxProps: (row) => ({ disabled: Boolean(row.readonly) }),
                         onChange: (keys) => setSelectedKeys(keys as string[]),
                     }}
                     loading={loading}
@@ -334,9 +343,9 @@ export function ModelsPage() {
                     pagination={{ pageSize: 20, hideOnSinglePage: true, showSizeChanger: false }}
                     locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的模型" /> }}
                     onRow={(row) => ({
-                        onClick: () => setOpened(row),
+                        onClick: () => { if (!row.readonly) setOpened(row); },
                         className: opened?.id === row.id ? "row-active" : undefined,
-                        style: { cursor: "pointer" },
+                        style: { cursor: row.readonly ? "default" : "pointer" },
                     })}
                     columns={[
                         {
@@ -347,12 +356,12 @@ export function ModelsPage() {
                             ...sortableColumn("name", sort),
                             render: (_, row) => (
                                 <div className="model-cell">
-                                    <Tooltip title={row.name} mouseEnterDelay={0.4}>
-                                        <span className="model-name">{shortName(row.name)}</span>
+                                    <Tooltip title={row.description ? `${row.description} · ${row.alias || row.name}` : row.alias ? `${row.name}（对外 ID：${row.alias}）` : row.name} mouseEnterDelay={0.4}>
+                                        <span className="model-name">{shortName(row.alias || row.name)}</span>
                                     </Tooltip>
                                     {row.alias ? (
                                         <Tag className="mini-tag" color="cyan">
-                                            {row.alias}
+                                            {row.name}
                                         </Tag>
                                     ) : null}
                                     {(() => {
@@ -401,6 +410,9 @@ export function ModelsPage() {
                             width: 320,
                             ellipsis: true,
                             render: (_, row) => {
+                                if (row.readonly) {
+                                    return <span className="wf-name">{row.description ?? (row.driver === "tela" ? "Tela 预设" : "默认文本模型")}</span>;
+                                }
                                 if (row.driver === "openai") {
                                     const endpoint = row.endpoint;
                                     const host = endpoint ? endpoint.baseUrl.replace(/^https?:\/\//, "") : "—";
@@ -441,6 +453,7 @@ export function ModelsPage() {
                             title: "场景路由",
                             width: 92,
                             render: (_, row) => {
+                                if (row.readonly) return <span className="route-unified">{row.driver === "tela" ? "原生" : "—"}</span>;
                                 if (row.driver === "openai") return <span className="io-none">—</span>;
                                 const routing = row.routing_resolved;
                                 // "__unsupported__" 是画布沿用的哨兵值，不能当成"有值"点亮
@@ -475,6 +488,11 @@ export function ModelsPage() {
                             title: "输入",
                             width: 148,
                             render: (_, row) => {
+                                if (row.readonly) {
+                                    const labels: Record<string, string> = { images: "图", videos: "视", audios: "音" };
+                                    const parts = (row.media_inputs ?? []).map((item) => labels[item]).filter(Boolean);
+                                    return <span className="io-text">{parts.length ? parts.join(" · ") : "纯文本"}</span>;
+                                }
                                 if (row.driver === "openai") {
                                     const cap = row.capability_resolved ?? row.capability ?? "text";
                                     return <span className="io-text">{cap === "image" ? "提示词 / 参考图" : cap === "audio" ? "文本 → 音频" : "提示词 → 文本"}</span>;
@@ -500,7 +518,8 @@ export function ModelsPage() {
                             render: (_, row) => (
                                 <span onClick={(event) => event.stopPropagation()}>
                                     <Tooltip title={row.exposed ? "出现在 /v1/models，调用方能用" : "已隐藏，调用方看不到"} mouseEnterDelay={0.3}>
-                                        <Switch size="small" checked={row.exposed} onChange={(exposed) => patch(row.id, { exposed })} />
+                                        <Switch size="small" disabled={Boolean(row.readonly && !row.catalog_extra)} checked={row.exposed}
+                                            onChange={(exposed) => row.catalog_extra ? toggleExposed(row, exposed) : patch(row.id, { exposed })} />
                                     </Tooltip>
                                 </span>
                             ),
@@ -510,15 +529,17 @@ export function ModelsPage() {
                             width: 44,
                             render: (_, row) => (
                                 <span onClick={(event) => event.stopPropagation()}>
-                                    <Dropdown
+                                    {row.readonly && !row.deletable ? null : <Dropdown
                                         trigger={["click"]}
                                         menu={{
-                                            items: [
-                                                { key: "edit", icon: <EditOutlined />, label: "编辑" },
-                                                { key: "copy", icon: <CopyOutlined />, label: "复制一个" },
-                                                { type: "divider" },
-                                                { key: "delete", icon: <DeleteOutlined />, label: "删除", danger: true },
-                                            ],
+                                            items: row.readonly
+                                                ? [{ key: "delete", icon: <DeleteOutlined />, label: "删除目录项", danger: true }]
+                                                : [
+                                                    { key: "edit", icon: <EditOutlined />, label: "编辑" },
+                                                    { key: "copy", icon: <CopyOutlined />, label: "复制一个" },
+                                                    { type: "divider" },
+                                                    { key: "delete", icon: <DeleteOutlined />, label: "删除", danger: true },
+                                                ],
                                             onClick: ({ key }) => {
                                                 if (key === "edit") setOpened(row);
                                                 if (key === "copy") duplicate(row);
@@ -527,7 +548,7 @@ export function ModelsPage() {
                                         }}
                                     >
                                         <Button type="text" size="small" icon={<MoreOutlined />} />
-                                    </Dropdown>
+                                    </Dropdown>}
                                 </span>
                             ),
                         },
@@ -560,7 +581,7 @@ export function ModelsPage() {
                 title={
                     opened ? (
                         <Space size={8}>
-                            <span>{shortName(opened.name)}</span>
+                            <span>{shortName(opened.alias || opened.name)}</span>
                             <Tag color={CAP_META[(opened.capability_resolved ?? "workflow") as ModelCapability].color}>
                                 {CAP_META[(opened.capability_resolved ?? "workflow") as ModelCapability].label}
                             </Tag>

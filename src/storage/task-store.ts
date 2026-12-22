@@ -68,8 +68,8 @@ export function createEngineTaskStore(db: EngineDatabase): EngineTaskStore {
     }
 
     function patch(id: string, value: TaskPatch): RuntimeTask {
-        const row = getState(id);
-        if (!row) throw new Error(`任务不存在：${id}`);
+        const row = mustRead(id);
+        const current = toTask(row);
         const columns: string[] = ["updated_at = ?"];
         const args: unknown[] = [nowIso()];
         if (value.status !== undefined) { columns.push("status = ?"); args.push(value.status); }
@@ -78,6 +78,8 @@ export function createEngineTaskStore(db: EngineDatabase): EngineTaskStore {
         if (value.error !== undefined) { columns.push("error = ?"); args.push(value.error); }
         if (value.executor !== undefined) { columns.push("executor = ?"); args.push(value.executor); }
         if (value.model !== undefined) { columns.push("model = ?"); args.push(value.model); }
+        if (value.input !== undefined) { columns.push("input_json = ?"); args.push(JSON.stringify(value.input)); }
+        if (value.params !== undefined) { columns.push("params_json = ?"); args.push(JSON.stringify({ ...current.params, ...value.params })); }
         args.push(id);
         db.prepare(`UPDATE tasks SET ${columns.join(", ")} WHERE id = ?`).run(...(args as never[]));
         if (value.status !== undefined && value.status !== row.status) {

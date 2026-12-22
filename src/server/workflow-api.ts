@@ -1,4 +1,4 @@
-import type { WorkflowConfig } from "../contracts.js";
+import type { WorkflowConfig, ProvisionNotify } from "../contracts.js";
 import { WorkflowRequestConflict, workflowRequestSignature } from "../workflows/executor.js";
 import fs from "node:fs/promises";
 import { applyGraphLinkEdit, applyGraphNodeValueEdit, listGraphLinks, listGraphNodeValues, type GraphLinkEdit } from "../workflows/graph-links.js";
@@ -18,7 +18,8 @@ import { clearCompileCache } from "./llm.js";
 import { listModelEntries, pruneWorkflowReferences, workflowCapability, type ModelCapability } from "../models/registry.js";
 import type { WorkflowSourceLink } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
-import { isH3VideoWorkflow, isTelaPresetId, listTelaPresets, matchTelaCheckpoint, previewTelaPreset, removeTelaPreset, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
+import { editTelaPreset, isH3VideoWorkflow, isTelaPresetId, listTelaPresets, matchTelaCheckpoint, previewTelaPreset, removeTelaPreset, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
+import { TELA_SAMPLERS } from "../runtime/tela-options.js";
 
 /**
  * 引擎自己的工作流管理面（`/api/*`）。
@@ -86,9 +87,31 @@ export function taskSummary(task: ReturnType<Engine["tasks"]["get"]> & object) {
 }
 
 /** 返回 null 表示这个路径不归本模块管，交给 /v1 与静态页。 */
-export async function handleWorkflowApi(engine: Engine, method: string, path: string, url: URL, body: () => Promise<Record<string, unknown>>, prepareComfy?: () => Promise<string>, allowManagedExit=false): Promise<ApiResult | null> {
+export async function handleWorkflowApi(engine: Engine, method: string, path: string, url: URL, body: () => Promise<Record<string, unknown>>, prepareComfy?: (notify?: ProvisionNotify) => Promise<string>, allowManagedExit=false): Promise<ApiResult | null> {
     if (path === "/api/tela-workflows" && method === "GET") {
         return { status: 200, body: { data: listTelaPresets(engine.settings), enabled: Boolean(engine.tela) } };
+    }
+    if (path === "/api/tela-workflows/checkpoints" && method === "GET") {
+        if (!engine.tela) return { status: 200, body: { data: [], samplers: TELA_SAMPLERS, enabled: false, error: "尚未配置 Tela 服务" } };
+        try { return { status: 200, body: { data: await engine.tela.videoCheckpoints(), samplers: TELA_SAMPLERS, enabled: true } }; }
+        catch { return { status: 200, body: { data: [], samplers: TELA_SAMPLERS, enabled: true, error: "无法读取 Tela 模型目录，请检查服务与鉴权" } }; }
+    }
+    if (method === "PUT" && path.startsWith("/api/tela-workflows/")) {
+        const id = path.slice("/api/tela-workflows/".length);
+        if (!isTelaPresetId(id)) return error(404, "Tela 工作流不存在");
+        const payload = await body();
+        let checkpoints: string[] | undefined;
+        if (engine.tela && typeof payload.checkpoint === "string" && payload.checkpoint.trim()) {
+            try { checkpoints = await engine.tela.videoCheckpoints(); }
+            catch { return error(409, "无法读取 Tela 模型目录，请检查服务与鉴权后重试"); }
+        }
+        try {
+            const preset = editTelaPreset(engine.settings, id, payload, checkpoints);
+            if (!preset) return error(404, "Tela 工作流不存在");
+            return { status: 200, body: { preset, enabled: Boolean(engine.tela) } };
+        } catch (cause) {
+            return error(400, cause instanceof Error ? cause.message : String(cause));
+        }
     }
     if (method === "DELETE" && path.startsWith("/api/tela-workflows/")) {
         const id = path.slice("/api/tela-workflows/".length);

@@ -26,6 +26,7 @@ async function pair(t: TestContext) {
         const json = (data: unknown, status = 200) => { res.writeHead(status, {"content-type":"application/json"}); res.end(JSON.stringify(data)); };
         if (p === "/health" && driver === "tela") return json({ ok:true, ready:true, status:"ok", vram_loaded:true,
             residency:{aux_resident:true,host_resident_bytes:1024*1024*1024},jobs_queued:0,jobs_in_progress:0 });
+        if (p === "/v1/models" && driver === "tela") return json({ data:[{ id:"fixture.safetensors", capabilities:{video:true} }] });
         if (p === "/system_stats" && driver === "comfyui") return json({system:{ram_total:8192,ram_free:1024},devices:[{type:"cuda",index:0,vram_total:8192,vram_free:1024,torch_vram_total:4096,torch_vram_free:256}]});
         if (p === "/queue") return json({queue_pending:[],queue_running:[]});
         // External, idle-owned workers may accept /free without yet releasing host allocations.
@@ -43,9 +44,9 @@ async function pair(t: TestContext) {
     createModel(e, {name:"matrix-model",workflows:[name]});
     const preset = telaPresetId(name);
     saveTelaPreset(e.settings, {id:preset,title:"fixture",sourceWorkflow:name,defaults:{},checkpoint:"fixture.safetensors",loras:[]}, []);
-    const req = (route: string, payload?: unknown, id?: string, signal?: AbortSignal) => fetch(base+route, {
+    const req = (route: string, payload?: unknown, id?: string, signal?: AbortSignal, method?: string) => fetch(base+route, {
         signal,
-        method:payload === undefined ? "GET" : "POST",headers:{authorization:"Bearer local-matrix","content-type":"application/json",
+        method:method ?? (payload === undefined ? "GET" : "POST"),headers:{authorization:"Bearer local-matrix","content-type":"application/json",
             ...(id ? {"x-canvas-video-request-id":id} : {})}, ...(payload === undefined ? {} : {body:JSON.stringify(payload)})
     });
     return { e, comfy, preset, name, req, generation, mutations };
@@ -148,4 +149,119 @@ test("a scenario route pointing to a Tela preset selects the Tela backend while 
     const comfyPlan = await req("/v1/models/matrix-model?video_workflow_plan=1&reference_count=0");
     assert.equal(comfyPlan.status,200);
     assert.match((await comfyPlan.json()).workflow_revision,/^v1:[a-f0-9]{64}$/);
+});
+
+test("control /api/models exposes the same model catalog as public /v1/models, without Tela models", async t => {
+    const {preset,req} = await pair(t);
+    const control = (await (await req("/api/models")).json()) as { data: Array<Record<string, unknown>> };
+    const pub = (await (await req("/v1/models")).json()) as { data: Array<Record<string, unknown>> };
+    const controlIds = control.data.map(row => String(row.alias ?? row.name)).sort();
+    const publicIds = pub.data.map(row => String(row.id)).sort();
+    assert.deepEqual(controlIds,publicIds);
+    assert.ok(!controlIds.includes("tela-h3"),"Tela 不作为 model 暴露");
+    assert.ok(!controlIds.includes(preset),"Tela 预设是场景路由目标，不是 model");
+    const tela = (await (await req("/api/tela-workflows")).json()).data as Array<{id:string}>;
+    assert.ok(tela.some(row => row.id === preset),"Tela 预设仍可在场景路由中选择");
+});
+
+test("Tela preset survives as a scene route target and is deleted via /api/tela-workflows", async t => {
+    const {e,preset,req} = await pair(t);
+    const catalogIds = async (route: string) => ((await (await req(route)).json()).data as Array<Record<string, unknown>>)
+        .map(row => String(route.startsWith("/v1") ? row.id : (row.alias ?? row.name))).sort();
+    assert.deepEqual(await catalogIds("/api/models"),await catalogIds("/v1/models"));
+    assert.equal((await req("/api/models/"+preset,undefined,undefined,undefined,"DELETE")).status,404);
+    await updateModel(e,"matrix-model",{routing:{text:preset,single:preset,multi:preset}});
+    const plan = await req("/v1/models/matrix-model?video_workflow_plan=1&reference_count=0");
+    assert.equal(plan.status,200);
+    assert.equal((await plan.json()).id,preset,"模型按场景路由到 Tela 版时返回 Tela 执行详情");
+    assert.equal((await req("/v1/images/generations",{model:"matrix-model",prompt:"fixture"})).status,409,
+        "指向 Tela 版的路由不用于非视频接口");
+
+    const del = await req("/api/tela-workflows/"+preset,undefined,undefined,undefined,"DELETE");
+    assert.equal(del.status,200);
+    assert.ok(!((await (await req("/api/tela-workflows")).json()).data as Array<{id:string}>).some(row => row.id === preset));
+    assert.deepEqual(await catalogIds("/api/models"),await catalogIds("/v1/models"));
+});
+
+test("Tela preset parameters can be edited and take effect on generation preview", async t => {
+    const {preset,req} = await pair(t);
+    const catalog = await req("/api/tela-workflows/checkpoints");
+    assert.equal(catalog.status,200);
+    assert.ok(Array.isArray((await catalog.json()).samplers));
+
+    assert.equal((await req("/api/tela-workflows/"+preset,{defaults:{size:"960x545"}},undefined,undefined,"PUT")).status,400);
+    assert.equal((await req("/api/tela-workflows/"+preset,{defaults:{seconds:6,frames:120}},undefined,undefined,"PUT")).status,400);
+    assert.equal((await req("/api/tela-workflows/"+preset,{checkpoint:"not-installed.safetensors"},undefined,undefined,"PUT")).status,400);
+    assert.equal((await req("/api/tela-workflows/missing",{title:"x"},undefined,undefined,"PUT")).status,404);
+
+    const updated = await req("/api/tela-workflows/"+preset,{
+        title:"renamed",
+        defaults:{size:"960x544",seconds:5,seed:123,steps:8,cfg:1.2,audio:"none",sampler:"euler"},
+        loras:[{file:"motion.safetensors",strength:0.75}],
+    },undefined,undefined,"PUT");
+    assert.equal(updated.status,200);
+    const row = (await updated.json()).preset;
+    assert.equal(row.title,"renamed");
+    assert.equal(row.defaults.size,"960x544");
+    assert.equal(row.defaults.seconds,5);
+    assert.equal(row.defaults.steps,8);
+    assert.deepEqual(row.loras,[{file:"motion.safetensors",strength:0.75}]);
+
+    const preview = await req("/v1/videos",{model:preset,prompt:"fixture",dry_run:true});
+    assert.equal(preview.status,200);
+    const values = (await preview.json()).values;
+    assert.equal(values.size,"960x544");
+    assert.equal(values.seconds,5);
+    assert.equal(values.seed,123);
+    assert.equal(values.steps,8);
+    assert.equal(values.cfg,1.2);
+    assert.equal(values.audio,"none");
+    assert.equal(values.sampler,"euler");
+    assert.equal(values.checkpoint,"fixture.safetensors");
+
+    const cleared = await req("/api/tela-workflows/"+preset,{defaults:{seconds:"",steps:"",seed:null},loras:[]},undefined,undefined,"PUT");
+    assert.equal(cleared.status,200);
+    const after = (await cleared.json()).preset;
+    assert.equal(after.defaults.seconds,undefined);
+    assert.equal(after.defaults.steps,undefined);
+    assert.equal(after.defaults.seed,undefined);
+    assert.deepEqual(after.loras,[]);
+});
+
+test("generation with ComfyUI offline logs the startup trigger first and fails fast", async t => {
+    // 测试进程可能继承本机启动器环境变量：必须摘掉，避免真的拉起一个引擎进程。
+    const saved: Array<[string, string | undefined]> = [];
+    for (const key of Object.keys(process.env)) {
+        if (/^COMFYUI2API_LAUNCH_/i.test(key)) { saved.push([key, process.env[key]]); delete process.env[key]; }
+    }
+    t.after(() => { for (const [key, value] of saved) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-autostart-"));
+    const e = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: "http://127.0.0.1:9" });
+    const s = createEngineServer(e, { token: "t", syncTimeoutMs: 1000 });
+    const base = await listen(s);
+    t.after(async () => { await close(s); e.close(); await fs.rm(root, { recursive: true, force: true }); });
+    const req = (route: string, payload?: unknown, method?: string) => fetch(base + route, {
+        method: method ?? (payload === undefined ? "GET" : "POST"),
+        headers: { authorization: "Bearer t", "content-type": "application/json" },
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+    });
+    const { name } = await e.workflows.upload("matrix.json", { "1": { class_type: "SaveImage", inputs: { filename_prefix: "matrix" } } });
+    createModel(e, { name: "matrix-model", workflows: [name] });
+
+    const started = Date.now();
+    const res = await req("/v1/videos", { model: "matrix-model", prompt: "fixture" });
+    const elapsed = Date.now() - started;
+    assert.equal(res.status, 409);
+    assert.match(String((await res.json()).error?.message), /COMFYUI2API_LAUNCH_COMFYUI_EXE/, "未配置启动器时给出明确原因而不是挂到执行超时");
+
+    const rows = e.tasks.list();
+    assert.equal(rows.length, 1, "失败提交留下一条可归属的 failed 任务行");
+    const task = rows[0];
+    assert.equal(task.status, "failed");
+    assert.match(task.error ?? "", /COMFYUI2API_LAUNCH_COMFYUI_EXE/);
+    const events = e.tasks.events(task.id);
+    assert.equal(events[0]?.type, "engine_autostart", "任务日志第一条就是触发自动启动");
+    assert.equal(events[0]?.payload.driver, "comfyui");
+    assert.ok(elapsed < 30_000, `快速失败而不是悬到执行超时（实际 ${elapsed}ms）`);
 });

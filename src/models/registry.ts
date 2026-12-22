@@ -75,15 +75,15 @@ export type EngineModelEntry = {
     routing: Partial<Record<InputScenario, string>>;
     /** 场景 → 字段覆盖（在该工作流字段值之上再盖一层）。 */
     params?: Partial<Record<InputScenario, Record<string, unknown>>>;
-    /** 执行驱动：`comfyui` 跑工作流；`openai` 直接把请求转发给兼容 OpenAI 的上游。 */
-    driver?: "comfyui" | "openai";
+    /** 执行驱动：`comfyui` 跑工作流；`openai` 直接把请求转发给兼容 OpenAI 的上游；`tela`/`openai-chat` 仅用于对外目录的只读虚拟模型。 */
+    driver?: "comfyui" | "openai" | "tela" | "openai-chat";
     /** driver=openai 时的上游（baseUrl 应已带 /v1；apiKey 只在服务端使用，对外一律掩码）。 */
     endpoint?: { baseUrl: string; apiKey?: string; apiFormat?: "openai" | "openai-chat"; upstreamModel?: string };
     exposed?: boolean;
     tags?: string[];
     description?: string;
-    /** 迁移来源：`workflow-seed` 表示从工作流自动建出来的默认模型。 */
-    origin?: "workflow-seed" | "manual" | "canvas-sync" | "omni";
+    /** 迁移来源：`workflow-seed` 表示从工作流自动建出来的默认模型；`tela`/`text` 用于只读目录行。 */
+    origin?: "workflow-seed" | "manual" | "canvas-sync" | "omni" | "tela" | "text";
     /** 全能模型配置：LLM 解析 + 入参数量二次索引到候选工作流。 */
     omni?: OmniConfig;
     createdAt: string;
@@ -422,6 +422,14 @@ export type ModelView = EngineModelEntry & {
     output_nodes: Array<{ id: string; classType: string }>;
     field_count: number;
     exposed: boolean;
+    /** 由 `/v1/models` 派生、不落注册表的只读目录行（Tela 预设、default-text）。 */
+    readonly?: boolean;
+    /** 只读目录行可切换对外暴露，但不能编辑工作流/路由。 */
+    catalog_extra?: boolean;
+    /** 只读目录行是否可直接删除（Tela 预设可删，内置入口只能关暴露）。 */
+    deletable?: boolean;
+    /** 只读目录行的媒体输入类型（对外 `media_inputs` 数组）。 */
+    media_inputs?: string[];
 };
 
 /** 给 UI 用：模型记录 + 从它主工作流派生的能力/输入槽。 */

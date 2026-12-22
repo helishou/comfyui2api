@@ -5,7 +5,7 @@ import { comfyWorkflowSwitch } from "../comfyui/workflow-switch.js";
 import { createHash } from "node:crypto";
 import type { RunningHubBackend } from "../runtime/runninghub.js";
 import { resolveComfyTimeoutMs } from "../comfyui/execution-clock.js";
-import type { WorkflowConfig, WorkflowField, RuntimeTask, EnginePersistence } from "../contracts.js";
+import type { WorkflowConfig, WorkflowField, RuntimeTask, EnginePersistence, ProvisionNotify } from "../contracts.js";
 import type { ComfyUiBackend } from "../comfyui/bridge.js";
 import { MissingRequiredNodeError, comfyFailurePatch } from "../comfyui/required-node.js";
 import { submitTrackedPrompt } from "../comfyui/prompt-client.js";
@@ -998,6 +998,45 @@ export class WorkflowExecutor {
      * 同步部分（媒体上传 + 校验）可能抛错，由调用方捕获。
      * 返回执行所需的上下文；真正提交给 ComfyUI 并等待结果的动作在 executeAndFinalize 中。
      */
+    /** 预置任务行在进入执行前的失败：立即以任务失败呈现，不留悬挂的 queued 行。 */
+    private failProvisionTask(id: string, error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        try {
+            if (this.tasks.getState?.(id)?.status === "queued") this.tasks.update(id, { status: "failed", error: message });
+        } catch { /* 收账失败不掩盖原始错误 */ }
+    }
+
+    /**
+     * 惰性预置任务行：第一条引擎启动事件（如「触发自动启动」）到达时才落库，
+     * 保证它成为任务日志第一条；纯资源拒绝（未走到启动阶段）不产生任何任务行。
+     */
+    private provisionSink(clientTaskId: string | undefined, name: string | undefined,
+        fieldValues: FieldValues, plan: Record<string, unknown> | undefined, requestSignature?: string) {
+        let row: RuntimeTask | undefined;
+        const input = plan
+            ? { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: plan }
+            : { workflow: "custom", prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null };
+        const params = {
+            model: name ?? "",
+            ...(plan ? { longVideo: plan } : {}),
+            ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}),
+        };
+        return {
+            get task() { return row; },
+            notify: (event: string, detail?: Record<string, unknown>) => {
+                try {
+                    if (!row) {
+                        row = this.tasks.create(clientTaskId ?? crypto.randomUUID(), "workflow", input, params);
+                        // 预置行也标好模型与执行器：即使后续校验失败，任务页也能归属到模型。
+                        if (name) this.tasks.update(row.id, { model: name, executor: "comfyui" });
+                    }
+                    this.tasks.addEvent(row.id, event, detail ?? {});
+                } catch { /* 日志失败不阻断启动 */ }
+            },
+            fail: (error: unknown) => { if (row) this.failProvisionTask(row.id, error); },
+        };
+    }
+
     private async prepareRun(
         workflowJson: Record<string, unknown>,
         config: WorkflowConfig,
@@ -1010,6 +1049,8 @@ export class WorkflowExecutor {
         nodeId: string | undefined,
         parentTaskId: string | undefined,
         requestSignature?: string,
+        /** 预置任务行（runBackground 在触发引擎启动前已落库）：复用它，不重复建行。 */
+        existingTask?: RuntimeTask,
     ): Promise<{
         task: RuntimeTask;
         prepared: Record<string, unknown>;
@@ -1311,9 +1352,14 @@ export class WorkflowExecutor {
         if (parentTaskId && readTaskState(this.tasks, parentTaskId)?.status === "cancelled") throw new Error("父任务已取消");
         const taskParams = { ...params, ...(parentTaskId ? { parentTaskId } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) };
         const taskInput = { workflow: "custom", fields: persistedFieldValues, prompt: promptText };
-        const task = clientTaskId
-            ? this.tasks.create(clientTaskId, "workflow", taskInput, taskParams)
-            : this.tasks.create("workflow", taskInput, taskParams);
+        const task = existingTask
+            ?? (clientTaskId
+                ? this.tasks.create(clientTaskId, "workflow", taskInput, taskParams)
+                : this.tasks.create("workflow", taskInput, taskParams));
+        if (existingTask) {
+            // 预置行只有最小 input/params（模型名 + 触发启动事件）；进入执行前重写为真实值。
+            this.tasks.update(task.id, { input: taskInput, params: taskParams });
+        }
         // 任务列表要能看出「这条跑的是哪个工作流」：子任务原先只把名字放在 params 里，
         // tasks.model 一直为空，任务页「工作流」列整列显示「—」。
         if (name) this.tasks.update(task.id, { model: String(name), executor: "comfyui" });
@@ -1660,7 +1706,7 @@ export class WorkflowExecutor {
         config: WorkflowConfig,
         fieldValues: FieldValues,
         clientId: string,
-        target?: string | (() => Promise<string>),
+        target?: string | ((notify?: ProvisionNotify) => Promise<string>),
         name?: string,
         clientTaskId?: string,
         projectId?: string,
@@ -1693,24 +1739,39 @@ export class WorkflowExecutor {
                 const started = await this.runOnRunningHub(config, fieldValues, clientTaskId, false, requestSignature) as { taskId: string };
                 return { taskId: started.taskId };
             }
-            // Only fresh, non-cloud submissions reach this point. Pin one URL for
-            // warmup, media uploads, all video segments and the actual prompt.
-            const comfyUrl = typeof target === "function" ? await target() : target;
             // Source files can be UI graphs. Plan and window the executable graph,
             // not the editor's top-level nodes/links container.
             const graph = Array.isArray(workflowJson.nodes) ? convertComfyWorkflowToApi(workflowJson) : workflowJson;
             const longVideo = await this.planLongVideoRun(graph, config, fieldValues);
+            // 本地提交的引擎启动阶段事件先落一条任务行：「触发自动启动」成为任务日志第一条；
+            // 未走到启动阶段的纯资源拒绝不产生任务行，保持原有无任务语义。
+            const provision = typeof target === "function"
+                ? this.provisionSink(clientTaskId, name, fieldValues, longVideo?.plan, requestSignature)
+                : undefined;
+            let comfyUrl: string | undefined;
+            try {
+                // Only fresh, non-cloud submissions reach this point. Pin one URL for
+                // warmup, media uploads, all video segments and the actual prompt.
+                comfyUrl = typeof target === "function" ? await target(provision?.notify) : target;
+            } catch (error) {
+                provision?.fail(error);
+                throw error;
+            }
             if (longVideo) {
-                const taskId = clientTaskId || crypto.randomUUID();
-                const parent = this.tasks.create(taskId, "workflow",
+                const parent = provision?.task ?? this.tasks.create(clientTaskId || crypto.randomUUID(), "workflow",
                     { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: longVideo.plan },
-                    { model: name ?? "", longVideo: longVideo.plan, ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) },
-                );
+                    { model: name ?? "", longVideo: longVideo.plan, ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) });
                 this.tasks.update(parent.id, { model: name ?? undefined, executor: "comfyui" });
                 void this.runLongVideo({ parent, workflowJson: graph, config, fieldValues, clientId, comfyUrl, name, plan: longVideo.plan });
                 return { taskId: parent.id };
             }
-            const ctx = await this.prepareRun(graph, config, fieldValues, clientId, comfyUrl, name, clientTaskId, projectId, nodeId, parentTaskId, requestSignature);
+            let ctx;
+            try {
+                ctx = await this.prepareRun(graph, config, fieldValues, clientId, comfyUrl, name, clientTaskId, projectId, nodeId, parentTaskId, requestSignature, provision?.task);
+            } catch (error) {
+                provision?.fail(error);
+                throw error;
+            }
             // executeAndFinalize owns terminal state and logs; a detached caller must not rerun it.
             void this.executeAndFinalize(ctx).catch(() => {});
             return { taskId: ctx.task.id };

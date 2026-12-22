@@ -65,6 +65,10 @@ async function startRecordingComfy() {
                 res.writeHead(200, { "content-type": "application/json", "content-length": String(Buffer.byteLength(text)) });
                 res.end(text);
             };
+            // 按需启动用 /system_stats 判定引擎是否在线；缺了它 mock 会被判离线并触发一次启动尝试。
+            if (url.pathname === "/system_stats") {
+                return json({ system: { ram_total: 8192, ram_free: 1024 }, devices: [{ type: "cuda", index: 0, vram_total: 8192, vram_free: 1024, torch_vram_total: 4096, torch_vram_free: 256 }] });
+            }
             if (url.pathname === "/prompt") {
                 try { prompts.push(JSON.parse(Buffer.concat(chunks).toString())); } catch { /* 忽略坏包 */ }
                 return json({ prompt_id: `p${prompts.length}` });
@@ -208,6 +212,10 @@ async function startOomComfy(mode: "recover" | "persist") {
             if (url.pathname === "/free") {
                 frees.push(submissions);
                 return json({});
+            }
+            // 按需启动探活端点：mock 必须像真实 ComfyUI 一样在线应答，否则会被判离线触发启动。
+            if (url.pathname === "/system_stats") {
+                return json({ system: { ram_total: 8192, ram_free: 1024 }, devices: [{ type: "cuda", index: 0, vram_total: 8192, vram_free: 1024, torch_vram_total: 4096, torch_vram_free: 256 }] });
             }
             if (url.pathname === "/prompt") {
                 submissions += 1;

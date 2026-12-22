@@ -12,6 +12,7 @@ import {issuePrivateTelaKey, readPrivateTelaKey, forgetPrivateTelaKey} from "./m
 import type {ManagedTelaStop} from "../runtime/tela-h3.js";
 import { localEngineUpdate, updateResult, type UpdateDependencies, type UpdatePair } from "./local-engine-updates.js";
 import type { ApiResult } from "./workflow-api.js";
+import type { ProvisionNotify } from "../contracts.js";
 import { createCustomCalls, defaultCustomCalls, UnknownHandoffError, type CallSpec, type CustomCalls } from "./custom-calls.js";
 import { TELA_TASK_KIND } from "../runtime/tela-h3.js";
 type JsonResult = Extract<ApiResult, { body: unknown }>; 
@@ -441,7 +442,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         throw new LaunchError(409, `${driver} 的上次启动进程可能仍在运行或载入。请在系统或原启动器核对并安全关闭旧引擎，再由本机引擎面板启动；本服务不会按旧 PID 终止进程。`, "local_engine_handoff_external");
     }
 
-    function start(driver: Driver, destination: Destination | null, signal?: AbortSignal): Promise<void> {
+    function start(driver: Driver, destination: Destination | null, signal?: AbortSignal, notify?: ProvisionNotify): Promise<void> {
         if (!destination) throw new LaunchError(409, "只能启动已配置的同机回环 HTTP 引擎");
         checkTarget(driver, destination);
         const slot = slots[driver];
@@ -549,6 +550,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     child.once("error", () => reject(new LaunchError(409, "无法启动已配置的引擎，请检查运行权限")));
                 });
                 child.unref();
+                notify?.("engine_spawned", { driver, pid: child.pid ?? null, base: destination.base });
             } finally { await log.close(); }
         }).catch(error => {
             if (slot.cancelled) return;
@@ -724,7 +726,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     const flights = new Map<string, Promise<void>>();
     const timeout = Number(env.COMFYUI2API_LAUNCH_TIMEOUT_MS);
     const timeoutMs = Number.isSafeInteger(timeout) && timeout >= 100 && timeout <= 600_000 ? timeout : 120_000;
-    async function ensureReady(driver: Driver, url: string, canStart: boolean) {
+    async function ensureReady(driver: Driver, url: string, canStart: boolean, notify?: ProvisionNotify) {
         const destination = targetOf(url, driver);
         if (!destination) return; // Remote and non-launchable endpoints retain normal execution.
         checkTarget(driver, destination);
@@ -745,11 +747,17 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 timer = setTimeout(() => { controller.abort(expired); reject(expired); }, timeoutMs);
             });
             const ready = async () => {
-                let state = rejectDraining(await probeTarget(destination.base, driver, { signal }));
+                // 提交前的首次探活用更长超时：忙于载入模型的 ComfyUI 响应可能远慢于常规探活，
+                // 误判离线会触发一次多余的启动尝试（端口占用 409）。
+                let state = rejectDraining(await probeTarget(destination.base, driver, { signal, timeoutMs: 4_000 }));
                 signal.throwIfAborted();
                 checkTarget(driver, destination);
+                let launched = false;
                 if (state === "online") return;
-                if (!state) await start(driver, destination, signal);
+                // 日志优先：触发启动前先把这条写进任务事件，再开始拉进程。
+                notify?.("engine_autostart", { driver, base: destination.base, phase: state ?? "offline", timeoutMs });
+                launched = true;
+                if (!state) await start(driver, destination, signal, notify);
                 // Tela may already be listening while loading; never start another process.
                 while (true) {
                     signal.throwIfAborted();
@@ -758,7 +766,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     if (slot.port === destination.port && slot.error && !slot.child && !slot.pending && !state)
                         throw new LaunchError(503, slot.error);
                     state = rejectDraining(await probeTarget(destination.base, driver, { signal }));
-                    if (state === "online") return;
+                    if (state === "online") { if (launched) notify?.("engine_ready", { driver, base: destination.base }); return; }
                     await new Promise(resolve => setTimeout(resolve, Math.min(200, timeoutMs)));
                 }
             };
@@ -855,11 +863,11 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         } finally { turn?.(); clearTimeout(timer); slot.waiting--; checkSettlement(); }
     }
 
-    async function prepareGeneration(driver: Driver, url: string, canControl: boolean, onDemand: boolean, signal: AbortSignal) {
+    async function prepareGeneration(driver: Driver, url: string, canControl: boolean, onDemand: boolean, signal: AbortSignal, notify?: ProvisionNotify) {
         const release = await acquire(driver, url, canControl, { onDemand, signal });
         try {
             signal.throwIfAborted();
-            if (onDemand || targetOf(url, driver) && slots[driver].evicted) await ensureReady(driver, url, canControl);
+            if (onDemand || targetOf(url, driver) && slots[driver].evicted) await ensureReady(driver, url, canControl, notify);
             signal.throwIfAborted();
             return release;
         } catch (err) { release(); throw err; }

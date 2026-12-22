@@ -377,9 +377,9 @@ export type EngineModel = {
     exposed?: boolean;
     tags?: string[];
     description?: string;
-    origin?: "workflow-seed" | "manual" | "canvas-sync" | "omni";
+    origin?: "workflow-seed" | "manual" | "canvas-sync" | "omni" | "tela" | "text";
     omni?: OmniConfig;
-    driver?: "comfyui" | "openai";
+    driver?: "comfyui" | "openai" | "tela" | "openai-chat";
     endpoint?: { baseUrl: string; apiFormat?: "openai" | "openai-chat"; upstreamModel?: string };
     hasApiKey?: boolean;
     createdAt: string;
@@ -391,6 +391,13 @@ export type EngineModel = {
     duration: { node_id: string; input: string; unit: string } | null;
     output_nodes: Array<{ id: string; classType: string }>;
     field_count: number;
+    /** 由 /v1/models 派生的只读目录行（Tela 预设 / default-text），不可编辑工作流/路由。 */
+    readonly?: boolean;
+    /** 只读目录行可切换对外暴露。 */
+    catalog_extra?: boolean;
+    /** 只读目录行是否可直接删除（Tela 预设）。 */
+    deletable?: boolean;
+    media_inputs?: string[];
 };
 export type LogSummary = { workflow: string; total: number; succeeded: number; failed: number; running: number; lastAt: string; lastStatus: string };
 
@@ -513,6 +520,11 @@ export const api = {
     ),
     workflow: (name: string) => call<WorkflowDetail>(`/api/workflows/${encodeURIComponent(name)}`),
     telaWorkflows: () => call<{ data: TelaPreset[]; enabled: boolean }>("/api/tela-workflows"),
+    telaCheckpoints: () => call<{ data: string[]; samplers: string[]; enabled: boolean; error?: string }>("/api/tela-workflows/checkpoints"),
+    updateTelaWorkflow: (id: string, patch: { title?: string; checkpoint?: string; defaults?: TelaPresetDefaults; loras?: Array<{ file: string; strength: number }> }) =>
+        call<{ preset: TelaPreset; enabled: boolean }>(`/api/tela-workflows/${encodeURIComponent(id)}`, {
+            method: "PUT", body: JSON.stringify(patch),
+        }),
     telaConversion: (name: string) => call<TelaConversion>(`/api/workflows/${encodeURIComponent(name)}/tela-conversion`),
     saveTelaConversion: (name: string, revision: string, checkpoint?: string) =>
         call<{ preset: TelaPreset; enabled: boolean }>(`/api/workflows/${encodeURIComponent(name)}/tela-conversion`, {

@@ -147,7 +147,9 @@ test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela 
         assert.deepEqual(stored.data[0].loras, preview.preset.loras);
         assert.equal(stored.enabled, true);
         const models = await (await request("/v1/models")).json();
-        assert.equal(models.data.find((item: { id: string }) => item.id === preset.id)?.driver, "tela");
+        assert.ok(!models.data.some((item: { id: string }) => item.id === preset.id), "Tela 预设不作为 model 暴露");
+        const telaRoutes = await (await request("/api/tela-workflows")).json();
+        assert.ok((telaRoutes.data as Array<{ id: string }>).some(row => row.id === preset.id));
         assert.equal((await request("/v1/videos", "POST", { model: preset.id, prompt: "test" })).status, 409);
         const live = await (await request(endpoint)).json();
         assert.equal(live.preset.checkpoint, sourceCheckpoint);

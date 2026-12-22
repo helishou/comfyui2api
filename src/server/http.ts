@@ -8,7 +8,7 @@ import { Readable } from "node:stream";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { RuntimeTask, WorkflowField } from "../contracts.js";
+import type { RuntimeTask, WorkflowField, ProvisionNotify } from "../contracts.js";
 import { effectiveComfyOfflineGraceMs, effectiveComfyOfflinePollMs } from "../comfyui/offline-recovery.js";
 import { effectiveProgressStallMs } from "../comfyui/progress-watchdog.js";
 import { retentionOf } from "../storage/retention.js";
@@ -28,9 +28,10 @@ import { videoPoster } from "./media-poster.js";
 import { serveArchivedMedia } from "./media-response.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import { isMocked, mockDelay, mockImageSize, mockMediaFile, recordMock } from "./debug-mode.js";
-import { applyReasoningEffort, channelById, DEFAULT_TEXT_MODEL_ID, forwardChat, resolveTextModel, textModelsExposed } from "./text-channels.js";
+import { applyReasoningEffort, channelById, forwardChat, resolveTextModel, textModelsExposed } from "./text-channels.js";
 import { compilePrompt, literalTriggerHits, resolveMaxInputChars, routeOmniModel, softTriggerHits, workflowLlmOf } from "./llm.js";
 import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel, ROUTE_UNSUPPORTED } from "../models/registry.js";
+import { publicCatalogExtras, publicTelaModel, telaCatalogItem } from "../models/catalog-extras.js";
 import { bindStyleRecipeStore } from "../models/style-recipe.js";
 import { videoWorkflowRevision } from "./video-workflow-revision.js";
 import { CONSOLE_HTML } from "./console.js";
@@ -123,16 +124,6 @@ class HttpError extends Error {
     }
 }
 
-const publicTelaModel = {
-    id: TELA_H3_MODEL, object: "model", created: 0, owned_by: "comfyui2api",
-    title: "Tela · MiniMax H3", capability: "video", model_type: "video", driver: "tela",
-    media_inputs: ["images", "videos", "audios"], routing: {}, workflows: [],
-    tags: ["video"], field_count: 0, duration: null,
-};
-
-const telaCatalogItem = (preset: TelaPreset) => ({
-    ...publicTelaModel, id: preset.id, title: preset.title, created: Math.floor(Date.parse(preset.createdAt) / 1000),
-});
 const telaRoles = [
     ["prompt", "提示词"], ["negative_prompt", "负面提示词"], ["size", "尺寸"],
     ["seconds", "时长"], ["frames", "帧数"], ["steps", "步数"], ["cfg", "提示词引导强度"], ["seed", "种子"], ["audio", "音频模式"], ["sampler", "采样器"], ["knots", "Sigma 序列"],
@@ -699,7 +690,7 @@ async function runAndWait(
     detail: WorkflowDetail,
     values: Record<string, unknown>,
     timeoutMs: number,
-    prepareComfy?: () => Promise<string>,
+    prepareComfy?: (notify?: ProvisionNotify) => Promise<string>,
     clientTaskId?: string,
 ) {
     const clientId = `comfyui2api-${crypto.randomUUID()}`;
@@ -739,7 +730,9 @@ function directLocalRequest(req: http.IncomingMessage, server: http.Server) {
 
 export function createEngineServer(engine: Engine, options: EngineServerOptions = {}) {
     const localEngines = localEngineApi(engine);
-    const onDemand = process.env.COMFYUI2API_LAUNCH_ON_DEMAND === "1";
+    // 生成请求默认按需启动已配置的本机引擎（ComfyUI 未启动时先拉起再提交，不再悬到执行超时）；
+    // 设 COMFYUI2API_LAUNCH_ON_DEMAND=0 关闭。启动授权仍要求 canStart。
+    const onDemand = process.env.COMFYUI2API_LAUNCH_ON_DEMAND !== "0";
     const batches = imageBatches(engine.db);
     const plans = imagePlans(engine.db);
     const submissions = videoSubmissions(engine.db);
@@ -863,9 +856,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         }
         let comfyAdmission: Promise<string> | undefined;
         let admissionFailure: unknown;
-        const prepareComfy = () => comfyAdmission ??= (async () => {
+        const prepareComfy = (notify?: ProvisionNotify) => comfyAdmission ??= (async () => {
             const target = engine.bridge.getUrl();
-            releases.push(await localEngines.prepareGeneration("comfyui", target, canStart, onDemand, pendingClient.signal));
+            releases.push(await localEngines.prepareGeneration("comfyui", target, canStart, onDemand && canStart, pendingClient.signal, notify));
             return target;
         })().catch(error => { admissionFailure = error; throw error; });
         const apiResult = await handleControlApi(engine, method, path, url, readJsonBody, prepareComfy, canStart);
@@ -894,35 +887,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (engine.tela) reserved.add(TELA_H3_MODEL);
             const data: unknown[] = models.map(model => publicModel(model) as Record<string, unknown>)
                 .filter(model => !reserved.has(String(model.id))).map(withModelType);
-            if (engine.tela) data.push(publicTelaModel, ...presets.map(telaCatalogItem));
-            // 文字模型默认不对外暴露（text.exposeModels 开关）：引擎对外的目录只有生图/视频/音频工作流。
-            // 打开后只放一个固定别名的文本模型 default-text，实际指向 llm.settings.defaultModel：
-            // 换模型只改引擎默认模型，画布和外部客户端的 model id 都不用动。
-            if (textModelsExposed(engine)) {
-                const text = resolveTextModel(engine, DEFAULT_TEXT_MODEL_ID);
-                if (text) {
-                    data.push(withModelType({
-                        id: DEFAULT_TEXT_MODEL_ID,
-                        object: "model",
-                        created: 0,
-                        owned_by: "comfyui2api",
-                        title: DEFAULT_TEXT_MODEL_ID,
-                        capability: "text",
-                        driver: "openai-chat",
-                        channel: text.channelName,
-                        upstream_model: text.upstreamModel,
-                        // 这个模型默认用哪个思考等级（渠道/模型级配置），"off" = 关闭，null = 不干预
-                        reasoning_effort: text.reasoningEffort || null,
-                        reasoning_off_style: text.reasoningOffStyle,
-                        media_inputs: [],
-                        routing: {},
-                        workflows: [],
-                        tags: ["text"],
-                        field_count: 0,
-                        duration: null,
-                    }));
-                }
-            }
+            // 与控制台 `/api/models` 共用同一份目录来源，避免前端看不到 Tela 预设 / default-text。
+            data.push(...publicCatalogExtras(engine).map(withModelType));
             return send(res, 200, { object: "list", data });
         }
 
