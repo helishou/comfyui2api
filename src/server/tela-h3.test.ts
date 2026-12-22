@@ -50,7 +50,7 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
             return json(state === "queued" ? 200 : 409, {deleted: state === "queued"});
         }
         if (req.url?.endsWith("/content")) return res.writeHead(200, {"content-type": "video/mp4"}).end(sample);
-        return json(200, {status: state, progress: 51, error: state === "failed" ? {message: "checkpoint unavailable"} : undefined});
+        return json(200, {id:req.url?.split("/").pop(), status: state, progress: 51, error: state === "failed" ? {message: "checkpoint unavailable"} : undefined});
     });
     const url = await listen(upstream);
     const dirs = { dataDir: dir, mediaDir: path.join(dir, "media") };
@@ -92,7 +92,7 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
         const runningCancel = await (await post("/v1/tasks/" + first.id + "/cancel", {})).json() as any;
         assert.equal(runningCancel.status, "running");
         assert.equal(runningCancel.remoteCancellation.state, "running_not_interruptible");
-        assert.equal(deleted, 0);
+        assert.equal(deleted, 1, "running DELETE was delivered and rejected natively with 409");
 
         await new Promise<void>(resolve => server.close(() => resolve()));
         engine.close();
@@ -156,7 +156,7 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
         assert.deepEqual(submitted[1].refs, [{data: "data:image/png;base64,AQ=="}]);
         assert.equal(submitted[1]["first-frame"], "data:image/png;base64,Ag==");
         assert.equal((await (await post("/api/tasks/" + second.id + "/cancel", {})).json() as {status: string}).status, "cancelled");
-        assert.equal(deleted, 1);
+        assert.equal(deleted, 2);
 
         state = "failed";
         const third = await (await post("/v1/videos", payload)).json() as {id: string};

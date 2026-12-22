@@ -98,9 +98,9 @@ export function createEngine(options: EngineBuildOptions = {}) {
          * （实测：21:19:28 标记取消，同一 prompt 一直跑到 21:27:26 才被外部中断）。
          * 所以这里按「谁在跟踪这个任务」分发，匹配不到才退化为只收敛状态。
          */
-        async requestCancelTask(id: string): Promise<RuntimeTask | undefined> {
+        async requestCancelTask(id: string, allowManagedExit = false): Promise<RuntimeTask | undefined> {
             const task = tasks.get(id);
-            if (task?.kind === TELA_TASK_KIND) return tela ? tela.cancel(task) : task;
+            if (task?.kind === TELA_TASK_KIND) return tela ? tela.cancel(task, allowManagedExit) : task;
             return this.cancelTask(id);
         },
         cancelTask(id: string): RuntimeTask | undefined {

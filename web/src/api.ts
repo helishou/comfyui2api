@@ -292,6 +292,7 @@ export type FlatNode = { id: string; classType: string; title?: string; outputLi
 export type GraphNodeValueInput = { name: string; kind: "text" | "number" | "boolean" | "combo"; value: string | number | boolean; options?: string[] };
 export type TaskMedia = { url: string; storage_key?: string; mime_type?: string; filename?: string };
 export type TaskSummary = {
+    remoteCancellation?: {state:string;message:string;mechanism?:"native_delete"|"managed_process_exit"};
     id: string;
     kind?: string;
     model?: string | null;

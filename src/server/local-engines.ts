@@ -8,6 +8,8 @@ import { EngineTurns } from "./local-engine-turns.js";
 import path from "node:path";
 
 import type { Engine } from "./engine.js";
+import {issuePrivateTelaKey, readPrivateTelaKey, forgetPrivateTelaKey} from "./managed-tela-identity.js";
+import type {ManagedTelaStop} from "../runtime/tela-h3.js";
 import { localEngineUpdate, updateResult, type UpdateDependencies, type UpdatePair } from "./local-engine-updates.js";
 import type { ApiResult } from "./workflow-api.js";
 import { createCustomCalls, defaultCustomCalls, UnknownHandoffError, type CallSpec, type CustomCalls } from "./custom-calls.js";
@@ -19,7 +21,7 @@ type Profile = { device: number | null; vram: "auto" | "low" | "high" | "none"; 
 type Phase = "disabled" | "offline" | "starting" | "online" | "stopping" | "unreachable" | "failed";
 type Destination = { base: string; port: number };
 type State = { port?: number; base?: string; instanceId?: string; child?: ChildProcess; pending?: Promise<void>;
-    startedAt?: number; error?: string; uses: number; waiting: number; evicted?: boolean; stopping?: boolean; stopLock?: "manual" | "coordination" | "handoff"; stopRequestedBy?: "manual" | "coordination" | "handoff"; seenOnline?: boolean; cancelled?: boolean; stoppingSince?: number; updating?: boolean; updatePort?: number };
+    startedAt?: number; error?: string; uses: number; waiting: number; evicted?: boolean; stopping?: boolean; stopLock?: "manual" | "coordination" | "handoff" | "cancel"; stopRequestedBy?: "manual" | "coordination" | "handoff" | "cancel"; privateInstance?: string; exitUnproven?: boolean; seenOnline?: boolean; cancelled?: boolean; stoppingSince?: number; updating?: boolean; updatePort?: number };
 const handoffs = new WeakMap<Engine, ReturnType<typeof createCustomCalls>>();
 const pendingReturnKey = "local-engines.tela-pending-return";
 type Slots = Record<Driver, State> & { admissions: number; unclassified: number; lane: EngineTurns; onDrained: Set<() => void> };
@@ -207,12 +209,12 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             return { destination, reason: error.message };
         }
     }
-    function hasWork(driver: Driver) {
+    function hasWork(driver: Driver, exceptId?:string) {
         for (const status of ["queued", "running"] as const) {
             for (let offset = 0;; offset += 100) {
                 const rows = engine.tasks.listSummaries({ status, offset, limit: 100 });
-                const match = rows.some(row => driver === "tela" ? row.executor === "tela" || row.kind === "tela:video"
-                    : row.executor === "comfyui" || row.kind === "workflow" || row.kind.startsWith("comfyui:"));
+                const match = rows.some(row => row.id!==exceptId && (driver === "tela" ? row.executor === "tela" || row.kind === "tela:video"
+                    : row.executor === "comfyui" || row.kind === "workflow" || row.kind.startsWith("comfyui:")));
                 if (match) return true;
                 if (rows.length < 100) break;
             }
@@ -274,7 +276,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
 
     // A Tela terminal arms the return. Later gateway admissions, task terminals and
     // actual child exits re-check it. No timeout is evidence that memory was released.
-    const settlingBlocked = () => slots.tela.waiting || slots.comfyui.waiting || slots.tela.pending || slots.comfyui.pending || stopProblem("tela") || stopProblem("comfyui");
+    const settlingBlocked = () => slots.tela.exitUnproven || slots.tela.stopLock==="cancel" || slots.tela.waiting || slots.comfyui.waiting || slots.tela.pending || slots.comfyui.pending || stopProblem("tela") || stopProblem("comfyui");
     function checkSettlement() {
         if (disposed || !settlementRequested) return;
         if (settling) { wakeAgain = true; return; }
@@ -397,6 +399,12 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     const processKey = (driver: Driver) => `local-engines.managed-child.${driver}`;
     type ManagedRecord = { instanceId: string; pid: number; base: string };
     const recordFor = (driver: Driver) => engine.settings.get(processKey(driver)) as ManagedRecord | undefined;
+    // Older gateways/externally started services have no private launch identity.
+    // A recovered capability restores reads, never the right to signal an old PID.
+    const oldTela=recordFor("tela");
+    if (engine.tela && oldTela?.base===target("tela")?.base && oldTela?.instanceId)
+        engine.tela.managedKey(readPrivateTelaKey(engine.dirs.dataDir,oldTela.instanceId));
+
     function guardOldChild(driver: Driver) {
         const old = recordFor(driver);
         if (!old || slots[driver].child && old.instanceId === slots[driver].instanceId) return;
@@ -460,6 +468,15 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     signal?.throwIfAborted();
                     checkTarget(driver, destination);
                 }
+                if (driver==="tela" && engine.tela) {
+                    const dedicated=env.COMFYUI2API_TELA_SHARED!=="1" && !engine.tela.hasConfiguredKey() &&
+                        !command.env.TELA_API_KEY && !command.args.some(a=>/^--api-key(?:=|$)/.test(a));
+                    const id=slot.instanceId!;
+                    const key=dedicated?issuePrivateTelaKey(engine.dirs.dataDir,id):undefined;
+                    slot.privateInstance=dedicated?id:undefined;
+                    if(key) command.env.TELA_API_KEY=key;
+                    engine.tela.managedKey(key);
+                }
                 const child = spawn(command.executable, command.args, { cwd: command.cwd, env: command.env, shell: false,
                     detached: true, windowsHide: true, stdio: ["ignore", log.fd, log.fd] });
                 slot.child = child;
@@ -481,6 +498,10 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     try {
                         if (recordFor(driver)?.instanceId === slot.instanceId) engine.settings.delete(processKey(driver));
                     } catch { /* A stopped gateway may already have closed its database. */ }
+                    if (driver==="tela" && slot.privateInstance) {
+                        forgetPrivateTelaKey(engine.dirs.dataDir,slot.privateInstance);
+                        engine.tela?.managedKey(undefined); slot.privateInstance=undefined;
+                    }
                     slot.child = undefined; slot.startedAt = undefined;
                     slot.error = slot.stopping ? undefined : message; slot.stopping = false;
                     if (coordinated && !slot.seenOnline && slot.error) {
@@ -512,7 +533,13 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             throw error;
         }).finally(() => {
             slot.pending = undefined;
-            if (!slot.child) slot.stopping = false;
+            if (!slot.child) {
+                slot.stopping = false;
+                if(driver==="tela"&&slot.privateInstance) {
+                    forgetPrivateTelaKey(engine.dirs.dataDir,slot.privateInstance); slot.privateInstance=undefined;
+                    engine.tela?.managedKey(undefined);
+                }
+            }
             if (coordinated && !slot.child && !slot.seenOnline) failedLaunch = true;
             restoreFailedLaunch();
             checkSettlement();
@@ -528,7 +555,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         if (slot.updating || other.updatePort === destination.port) throw new LaunchError(409, "引擎正在更新，请稍后重试。", "local_engine_updating");
         // An automatic stop still checking the queue can yield to new work.
         // Its last synchronous rejectBusy() will observe this lease before TERM.
-        if (slot.stopping || slot.stopLock === "manual" || slot.stopLock === "handoff") throw new LaunchError(409, unavailableStop(slot.stopping ? "stopping" : "checking"), "local_engine_stopping");
+        if (slot.stopping || slot.stopLock === "manual" || slot.stopLock === "handoff" || slot.stopLock === "cancel" || slot.exitUnproven) throw new LaunchError(409, unavailableStop(slot.stopping ? "stopping" : "checking"), "local_engine_stopping");
         slot.uses++;
         let released = false;
         return () => {
@@ -589,6 +616,65 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         }
     }
 
+    /** The exact ChildProcess object, original receipt + private launch capability, sole
+     * active native and gateway job, plus a closed admission gate are all mandatory.
+     * No PID lookup, process groups, taskkill, native disk deletion or paid replay. */
+    async function interruptTela(id:string,remote:string,instance:string,signal:AbortSignal):Promise<ManagedTelaStop> {
+        const slot=slots.tela, child=slot.child, dest=target("tela");
+        const same=()=>!!child&&slot.child===child&&slot.instanceId===instance&&slot.privateInstance===instance&&
+            !!dest&&slot.base===dest.base&&target("tela")?.base===dest.base&&!!child.pid&&child.exitCode===null&&child.signalCode===null;
+        const busy=()=>slots.unclassified>0||slot.uses>0||slot.updating||!!slot.pending||hasWork("tela",id);
+        if(!same() || !dest || !child || signal.aborted)return "identity";
+        if(slot.stopLock||slot.stopping||busy())return "busy";
+        slot.stopLock="cancel";
+        const endpoint=dest.base+"/v1/videos/"+encodeURIComponent(remote);
+        const probeSignal=AbortSignal.any([signal,AbortSignal.timeout(2500)]);
+        const query=(url:string,auth:boolean)=>fetch(url,{redirect:"error",cache:"no-store",signal:probeSignal,
+            headers:auth?engine.tela!.healthHeaders(dest.base):undefined});
+        const active=()=>["queued","running"].includes(engine.tasks.getSummary(id)?.status??"");
+        try {
+            const unauth=await query(endpoint,false);
+            await unauth.body?.cancel();
+            if(unauth.status!==401)return "identity"; // same-address foreign/open listener is not owned
+            const h=await query(dest.base+"/health",true);
+            if(!h.ok){await h.body?.cancel();return "unknown";}
+            const health=await h.json();
+            if(health?.ok!==true||!health.ready||!queueCount(health.jobs_queued)||!queueCount(health.jobs_in_progress))return "unknown";
+            if(health.jobs_queued!==0 || health.jobs_in_progress!==1)return "busy";
+            const res=await query(endpoint,true);
+            if(!res.ok){await res.body?.cancel();return "unknown";}
+            const job=await res.json();
+            if(job?.id!==remote||job.status!=="in_progress"||!same()||!active()||signal.aborted)return "identity";
+            if(busy())return "busy";
+            // Subscribe before signalling. An accepted signal is not exit evidence.
+            let exited=false;
+            const seenExit=()=>{exited=true;};
+            child.once("exit",seenExit);
+            try {
+                if(!child.kill("SIGTERM"))return "unknown";
+                slot.stopRequestedBy="cancel";slot.stopping=true;slot.stoppingSince=Date.now();slot.evicted=true;slot.exitUnproven=true;
+                const started=Date.now();let escalated=false;
+                while(Date.now()-started<4500&&!signal.aborted) {
+                    if(exited) {
+                        if(!await launchPortOccupied(dest)) {slot.exitUnproven=false;return "exited";}
+                    } else if(!escalated&&Date.now()-started>=800&&same()&&active()&&!busy()){
+                        // Only the same child handle after the grace window; a Windows direct .exe
+                        // is already terminated by TERM. Never signal descendants or a reused PID.
+                        escalated=true;child.kill("SIGKILL");
+                    }
+                    await delay(50);
+                }
+                return "exit_timeout";
+            } finally {child.off("exit",seenExit);}
+        } catch {return slot.exitUnproven?"exit_timeout":"unknown";}
+        finally {if(slot.stopLock==="cancel")slot.stopLock=undefined;checkSettlement();}
+    }
+    engine.tela?.bindManaged({capture:()=>{
+        const slot=slots.tela;
+        if(slot.stopLock==="cancel"||slot.stopping||slot.exitUnproven)throw new LaunchError(409,"原 Tela 正在退出，未提交新任务。","local_engine_stopping");
+        return slot.child && slot.base===target("tela")?.base ? slot.privateInstance : undefined;
+    },stop:interruptTela});
+
     const flights = new Map<string, Promise<void>>();
     const timeout = Number(env.COMFYUI2API_LAUNCH_TIMEOUT_MS);
     const timeoutMs = Number.isSafeInteger(timeout) && timeout >= 100 && timeout <= 600_000 ? timeout : 120_000;
@@ -648,6 +734,12 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             throw new LaunchError(409, new UnknownHandoffError().message, "local_engine_handoff_unknown");
         const dest = targetOf(url, driver);
         if (!dest) return () => {};
+        if(slots.tela.exitUnproven) {
+            const old=target("tela");
+            if(slots.tela.child || slots.tela.stopLock || !old || old.base!==slots.tela.base || await launchPortOccupied(old))
+                throw new LaunchError(409,"原 Tela 进程或监听端口尚未确认释放，本次未提交；请查看本机引擎日志。","local_engine_stopping");
+            slots.tela.exitUnproven=false;
+        }
         const peer = driver === "tela" ? "comfyui" : "tela";
         const slot = slots[driver], other = slots[peer];
         const peerDest = target(peer);

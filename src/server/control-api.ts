@@ -947,11 +947,11 @@ async function handleLlm(engine: Engine, method: string, path: string, url: URL,
     return null;
 }
 
-export async function handleControlApi(engine: Engine, method: string, path: string, url: URL, body: ControlBody, prepareComfy?: () => Promise<string>): Promise<ApiResult | null> {
+export async function handleControlApi(engine: Engine, method: string, path: string, url: URL, body: ControlBody, prepareComfy?: () => Promise<string>, allowManagedExit=false): Promise<ApiResult | null> {
     if (path === "/api/runs" || path.startsWith("/api/runs/")) return handleRunApi(engine, method, path, url, body, workflowFieldsOf);
     for (const handler of [handleDebug, handleTextChannels, handleLlm, handleSettings, handleStyleRecipes, handleInstances, handleComfyImport, handleStats, handleOutputGallery, handleLogs, handleRunningHub, handleModels]) {
         const result = await handler(engine, method, path, url, body);
         if (result) return result;
     }
-    return handleWorkflowApi(engine, method, path, url, body, prepareComfy);
+    return handleWorkflowApi(engine, method, path, url, body, prepareComfy, allowManagedExit);
 }

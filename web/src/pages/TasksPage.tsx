@@ -99,7 +99,7 @@ export function TasksPage() {
         try {
             if (mode === "cancel") {
                 const result = await api.cancelTask(row.taskId);
-                message.info(`任务当前状态：${runStatusLabel(result.status)}`);
+                message.info(result.remoteCancellation?.message || `任务当前状态：${runStatusLabel(result.status)}`);
             } else {
                 const result = await api.reclaimTask(row.taskId);
                 message.info(result.reclaim.status === "running" ? "已接回原任务，正在核对执行结果" : `无需接回，当前状态：${runStatusLabel(result.status)}`);

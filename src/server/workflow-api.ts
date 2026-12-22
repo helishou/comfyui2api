@@ -86,7 +86,7 @@ export function taskSummary(task: ReturnType<Engine["tasks"]["get"]> & object) {
 }
 
 /** 返回 null 表示这个路径不归本模块管，交给 /v1 与静态页。 */
-export async function handleWorkflowApi(engine: Engine, method: string, path: string, url: URL, body: () => Promise<Record<string, unknown>>, prepareComfy?: () => Promise<string>): Promise<ApiResult | null> {
+export async function handleWorkflowApi(engine: Engine, method: string, path: string, url: URL, body: () => Promise<Record<string, unknown>>, prepareComfy?: () => Promise<string>, allowManagedExit=false): Promise<ApiResult | null> {
     if (path === "/api/tela-workflows" && method === "GET") {
         return { status: 200, body: { data: listTelaPresets(engine.settings), enabled: Boolean(engine.tela) } };
     }
@@ -109,8 +109,8 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         const task = engine.tasks.getSummary(id);
         if (!task) return error(404, `任务不存在：${id}`);
         if (taskMatch[2] === "/cancel" && method === "POST") {
-            const cancelled = (await engine.requestCancelTask(id)) ?? task;
-            return { status: 200, body: taskSummary(cancelled) };
+            const cancelled = (await engine.requestCancelTask(id, allowManagedExit)) ?? task;
+            return { status: 200, body: { ...taskSummary(cancelled), ...(task.kind==="tela:video" ? {remoteCancellation:engine.tela?.cancellation(id)} : {}) } };
         }
         if (taskMatch[2] === "/reclaim" && method === "POST") {
             // 引擎判失败但 ComfyUI 可能已经跑完：优先核对原 prompt 回执，不重新提交。

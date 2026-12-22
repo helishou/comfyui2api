@@ -850,7 +850,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             releases.push(await localEngines.prepareGeneration("comfyui", target, canStart, onDemand, pendingClient.signal));
             return target;
         })().catch(error => { admissionFailure = error; throw error; });
-        const apiResult = await handleControlApi(engine, method, path, url, readJsonBody, prepareComfy);
+        const apiResult = await handleControlApi(engine, method, path, url, readJsonBody, prepareComfy, canStart);
         if (apiResult) {
             if ("body" in apiResult) return send(res, apiResult.status, apiResult.body);
             res.writeHead(apiResult.status, {
@@ -1546,7 +1546,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 // Canvas may lose the response after Tela deleted the job. Replaying that intent
                 // must not issue a second DELETE (a later completed record could otherwise be removed).
                 const existingIntent = req.headers["x-canvas-cancel-once"] === "1" && task.kind === TELA_TASK_KIND && engine.tela?.cancellation(id);
-                const cancelled = existingIntent ? task : (await engine.requestCancelTask(id)) ?? task;
+                const cancelled = existingIntent ? task : (await engine.requestCancelTask(id, canStart)) ?? task;
                 return send(res, 200, { id: cancelled.id, status: cancelled.status,
                     ...(task.kind === TELA_TASK_KIND && { remoteCancellation: engine.tela?.cancellation(id) }) });
             }

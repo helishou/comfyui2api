@@ -306,7 +306,7 @@ POST /v1/images/generations
 - 转换后的 FL2VA / I2VA 预设会公布 `required_frame_inputs`：指定首尾帧或仅首帧。推荐直接按 `first_frame`、`last_frame` 上传；也接受不混用具名帧、张数恰好匹配的有序 `images`（先首后尾）。缺帧返回 400，未提交生成。素材文件不进入预设。旧版预设请从原工作流重新转换。
 - 只有已识别活动输出链上的同名采样器和单阶段完整手动 Sigma 序列会迁移。请求可用 `sampler`、`knots` 覆盖；`knots` 与 `steps` 二选一。ComfyUI 调度器名称、自定义或多阶段采样器不会冒充等价配置，转换预览会说明差异。来源：[Tela H3 选项](https://github.com/sfumato-ai/tela/blob/fccaaa5341ef57205527d1e80ca2568691437f28/native/src/models/h3/options.cpp)、[公共采样器与 HTTP 策略](https://github.com/sfumato-ai/tela/blob/fccaaa5341ef57205527d1e80ca2568691437f28/native/src/engine/options.cpp)。
 - 用 `dry_run=true` 本地检查请求，不联网也不入队。直接调用 Tela 不使用 ComfyUI 工作流，不支持 `/v1/videos/pinned`。
-- 从 `GET /v1/videos/{id}` 查询进度或错误，从 `GET /v1/videos/{id}/content` 下载本地归档的 MP4。重启时根据原 Tela 回执继续查询，不自动重发生成请求。网关只尝试取消已确认仍在排队的 Tela 任务。原任务端点须明确回执 `deleted: true`；含 `id` 或 `object` 时必须对应原任务与 `video.deleted`。兼容只回 `{ "deleted": true }` 的旧适配器；空 2xx、`deleted: false` 或身份不符均不算取消，仍查询原任务。
+- 从 `GET /v1/videos/{id}` 查询进度或错误，从 `GET /v1/videos/{id}/content` 下载本地归档的 MP4。重启时根据原 Tela 回执继续查询，不自动重发生成请求。网关按原回执取消排队或运行中的任务。原任务端点须明确回执 `deleted: true`；含 `id` 或 `object` 时必须对应原任务与 `video.deleted`。排队任务兼容只回 `{ "deleted": true }` 的旧适配器；运行中任务要求完整原 ID 和删除对象；空 2xx、`deleted: false` 或身份不符均不算取消，仍查询原任务。
 
 
 #### 从 H3 工作流保存 Tela 预设
@@ -329,6 +329,10 @@ POST /v1/images/generations
 
 - ComfyUI：`COMFYUI2API_LAUNCH_COMFYUI_EXE` 为已安装的 Python 绝对路径（便携版可指向内置的 python.exe），`COMFYUI2API_LAUNCH_COMFYUI_ROOT` 为包含 main.py 的目录。使用控制台已选的本机 ComfyUI 地址作为端口来源。
 - Tela：`COMFYUI2API_LAUNCH_TELA_EXE` 为 Tela 可执行文件绝对路径，`COMFYUI2API_TELA_URL` 为同机服务地址；配置了可执行文件而未指定地址时，使用 `http://127.0.0.1:8765`。即使完全未配置 Tela，控制台也会检查默认端口是否已有 Tela；发现在线只更新状态，不自动注册生成模型或接管进程。已使用 Tela API key 的部署沿用 `COMFYUI2API_TELA_API_KEY`。
+
+**取消运行中的 Tela 视频。** 画布或控制台取消会先对原生精确 ID 调用 DELETE。部署支持原生中断时直接采信肯定回执。若 Tela 返回 409，且原任务属于网关亲自启动的专用进程、网关及上游都没有其他正在准备/排队/执行的工作，网关对同一子进程先请求退出，必要时终止它。只有看到真实退出且原端口已释放，才返回 `remoteCancellation.state=confirmed, mechanism=managed_process_exit`。后续生成按需重新启动；不补发原任务。收到 404、超时或无肯定回执不会触发强停。另有作业时保留队列、继续核实。Windows 仅操作配置的直接 .exe，不通过 taskkill 或按名称/进程树查杀。
+
+自行启动、远程或网关重启前的进程不能被接管。若要共享原生 Tela 给其他软件，请设置 `COMFYUI2API_TELA_SHARED=1`（已有服务端原生 API key 也保留共享行为）：可按原任务原生取消，但不允许强停进程。未设置共享时，由网关启动的专用 Tela 使用每次启动的新内部凭据；只从网关端点提交，画布无需配置这个凭据。凭据不写任务和配置接口；私有数据目录中的实例文件仅供网关重启后查询旧回执，不能据此结束旧 PID。不要把启动器指向会把 GPU 工作移交给独立守护进程的代理或外壳。
 - 高级参数由部署者在 `COMFYUI2API_LAUNCH_COMFYUI_ARGS` 或 `COMFYUI2API_LAUNCH_TELA_ARGS` 设置为 JSON 字符串数组（例如 Tela 的 `["--checkpoint","h3.safetensors"]`），不使用 shell。监听固定在 127.0.0.1，端口取现有引擎地址；网页不接受命令、路径或任意参数。远程引擎仍沿用独立部署。
 - 启动日志写在数据目录的 `engine-logs/comfyui.log` 和 `engine-logs/tela.log`。引擎独立运行，关闭控制台或重启 comfyui2api 不会主动关闭已启动的引擎。
 
@@ -376,7 +380,7 @@ POST /v1/images/generations
 
 控制台右上角的 ComfyUI、Tela 入口分别报告引擎状态。启动仍使用实例页的已保存设置和服务端固定启动配置。关闭与取消启动共用 `POST /api/local-engines/{comfyui|tela}/stop`，请求体为 `{"instanceId":"<状态接口返回的当前受管进程标识>"}`，遵循和启动相同的本机直连或 Bearer 授权规则。网关重启后不会接管仍存活的旧进程。
 
-只能关闭由当前网关启动、且仍匹配原地址和标识的子进程。正在准备、排队或执行任务时拒绝。启动预检阶段可取消；已创建子进程后，必须从 ComfyUI `/queue` 或 Tela `/health` 确认队列为空才能取消或关闭。状态未知时不发退出信号，也不按 PID、端口或进程名查找。确认空闲后，只对原子进程发一次退出请求；POSIX 使用 SIGTERM，[Windows 上 Node 会直接终止该进程](https://nodejs.org/api/child_process.html#subprocesskillsignal)，不保证优雅关机。接受退出请求后先显示“正在退出”，收到退出事件才允许重新启动。通过本服务提交的生成与关闭互斥；如有绕过网关直连上游的客户端，先暂停它们再关闭，因为这些客户端不受网关调度锁控制。
+面板的普通「关闭引擎」只能关闭由当前网关启动、且仍匹配原地址和标识的子进程。正在准备、排队或执行任务时拒绝。启动预检阶段可取消；已创建子进程后，必须从 ComfyUI `/queue` 或 Tela `/health` 确认队列为空才能取消或关闭。状态未知时不发退出信号，也不按 PID、端口或进程名查找。确认空闲后，只对原子进程发一次退出请求；POSIX 使用 SIGTERM，[Windows 上 Node 会直接终止该进程](https://nodejs.org/api/child_process.html#subprocesskillsignal)，不保证优雅关机。接受退出请求后先显示“正在退出”，收到退出事件才允许重新启动。通过本服务提交的生成与关闭互斥；如有绕过网关直连上游的客户端，先暂停它们再关闭，因为这些客户端不受网关调度锁控制。
 
 
 自动资源协调也等受管子进程真正退出后再发 `after`。受管进程未退出、队列不可确认或仍有生成请求准备提交时不归还；若引擎是独立启动的，网关不终止它，资源是否足够仍由接收 `after` 的服务判断。并发提交共享正在执行的 `before` 调用。Tela 健康检查报告 `draining` 时，按需生成立即返回 HTTP 409（`local_engine_stopping`），不会等满预热超时或提交任务。
