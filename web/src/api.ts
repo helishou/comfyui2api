@@ -615,8 +615,8 @@ export const api = {
     applyLocalEngineUpdate: (name: LocalEngineName, checked: CheckedVersions) => requestLocalEngineUpdate(name, checked),
     saveLocalEngineSettings: (name: LocalEngineName, profile: LocalEngineProfile) =>
         call<LocalEngineStatus>(`/api/local-engines/${name}/settings`, { method: "PUT", body: JSON.stringify(profile) }),
-    stopLocalEngine: (name: LocalEngineName, instanceId: string) =>
-        call<LocalEngineStatus>(`/api/local-engines/${name}/stop`, { method: "POST", body: JSON.stringify({ instanceId }) }),
+    stopLocalEngine: (name: LocalEngineName, instanceId: string, force = false) =>
+        call<LocalEngineStatus>(`/api/local-engines/${name}/stop`, { method: "POST", body: JSON.stringify(force ? { instanceId, force: true } : { instanceId }) }),
     confirmTelaReturn: (pendingReturnId: string) =>
         call<LocalEngineStatus>("/api/local-engines/tela/confirm-return", { method: "POST", body: JSON.stringify({ pendingReturnId }) }),
     startLocalEngine: (name: LocalEngineName) =>

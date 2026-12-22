@@ -222,10 +222,33 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         return false;
     }
 
+    // 强制关闭：操作者明确要求立即结束受管进程。先如实收敛受该引擎驱动的本机任务，
+    // 避免它们继续显示运行中并阻塞下一次引擎交接。
+    function settleForcedStop(driver: Driver, reason: string) {
+        try {
+            if (driver === "tela") {
+                engine.tela?.abandon(reason);
+                return;
+            }
+            const rows: Array<{ id: string }> = [];
+            for (const status of ["queued", "running"] as const) {
+                for (let offset = 0;; offset += 100) {
+                    const page = engine.tasks.listSummaries({ status, offset, limit: 100 });
+                    rows.push(...page.filter(row => row.executor === "comfyui" || row.kind === "workflow" || row.kind.startsWith("comfyui:")));
+                    if (page.length < 100) break;
+                }
+            }
+            for (const row of rows) {
+                try { engine.cancelTask(row.id); }
+                catch { /* 任务可能已在这期间收敛；进程仍按操作者要求退出。 */ }
+            }
+        } catch { /* 收账失败不能阻止已经确认的强制退出。 */ }
+    }
+
     function unavailableStop(reason: "busy" | "unknown" | "identity" | "external" | "checking" | "stopping") {
         return {
-            busy: "引擎还有正在准备、排队或执行的任务，暂不能关闭。",
-            unknown: "无法确认引擎队列为空，暂不能关闭。",
+            busy: "引擎还有正在准备、排队或执行的任务。",
+            unknown: "无法确认引擎队列为空。",
             identity: "当前引擎地址已变更，请在原启动器管理旧进程。",
             external: "这个进程不是本服务启动的，请用原启动器管理。",
             checking: "正在核对当前进程和引擎队列。",
@@ -567,9 +590,10 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         };
     }
 
-    async function stop(driver: Driver, expected: string, requestedBy: "manual" | "coordination" | "handoff" = "manual", signal?: AbortSignal) {
+    async function stop(driver: Driver, expected: string, requestedBy: "manual" | "coordination" | "handoff" = "manual", signal?: AbortSignal, force = false) {
         const slot = slots[driver];
         const destination = target(driver);
+        const forcedReason = "引擎已被手动强制关闭，任务已中断；如需继续请重新提交。";
         const checkIdentity = () => {
             if (!destination || slot.base !== destination.base || target(driver)?.base !== slot.base
                 || slot.instanceId !== expected || (!slot.child && !slot.pending)) {
@@ -577,12 +601,19 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             }
         };
         const rejectBusy = () => {
+            if (force) return;
             const problem = stopProblem(driver, requestedBy === "handoff");
             if (problem) throw new LaunchError(409, unavailableStop(problem), "local_engine_stop_" + problem);
         };
         checkIdentity();
-        if (slot.stopping) return;
-        if (slot.stopLock) throw new LaunchError(409, unavailableStop("checking"), "local_engine_stopping");
+        if (slot.stopping) {
+            if (!force) return;
+            const alive = slot.child;
+            if (alive && alive.exitCode === null && alive.signalCode === null) alive.kill("SIGKILL");
+            settleForcedStop(driver, forcedReason);
+            return;
+        }
+        if (slot.stopLock && !force) throw new LaunchError(409, unavailableStop("checking"), "local_engine_stopping");
         rejectBusy();
         const child = slot.child;
         // Reserve before the first await: no new gateway submission or launch can
@@ -595,24 +626,39 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 slot.cancelled = true;
                 slot.stopping = true;
                 slot.stoppingSince = Date.now();
+                if (force) settleForcedStop(driver, forcedReason);
                 return;
             }
-            const idle = await idleTarget(destination!, driver);
-            checkIdentity();
-            rejectBusy();
-            if (slot.child !== child || child.exitCode !== null || child.signalCode !== null || child.killed) {
-                throw new LaunchError(409, "原引擎进程已更换，未执行关闭。", "local_engine_not_owned");
+            if (force) {
+                // 操作者明确强制关闭：跳过队列放行条件，但进程所有权仍按同一子进程对象核对。
+                if (slot.child !== child || child.exitCode !== null || child.signalCode !== null || child.killed) {
+                    throw new LaunchError(409, "原引擎进程已更换，未执行关闭。", "local_engine_not_owned");
+                }
+            } else {
+                const idle = await idleTarget(destination!, driver);
+                checkIdentity();
+                rejectBusy();
+                if (slot.child !== child || child.exitCode !== null || child.signalCode !== null || child.killed) {
+                    throw new LaunchError(409, "原引擎进程已更换，未执行关闭。", "local_engine_not_owned");
+                }
+                if (idle !== true) throw new LaunchError(409, unavailableStop(idle === false ? "busy" : "unknown"),
+                    idle === false ? "local_engine_stop_busy" : "local_engine_stop_unknown");
+                signal?.throwIfAborted();
             }
-            if (idle !== true) throw new LaunchError(409, unavailableStop(idle === false ? "busy" : "unknown"),
-                idle === false ? "local_engine_stop_busy" : "local_engine_stop_unknown");
-            signal?.throwIfAborted();
             if (!child.kill("SIGTERM")) throw new LaunchError(409, "系统未接受退出请求，未强制关闭。", "local_engine_stop_failed");
             slot.stopRequestedBy = requestedBy;
             if (requestedBy === "handoff") slot.evicted = true;
             slot.stopping = true;
             slot.stoppingSince = Date.now();
+            if (force) {
+                // Windows 上 Node 的 SIGTERM 直接终止进程；其他平台若忽略信号，稍后升级 SIGKILL。
+                setTimeout(() => {
+                    if (slot.child === child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+                }, 1500).unref?.();
+                settleForcedStop(driver, forcedReason);
+            }
         } finally {
-            slot.stopLock = undefined;
+            if (slot.stopLock === requestedBy) slot.stopLock = undefined;
         }
     }
 
@@ -889,9 +935,11 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             }
             if (match[2] === "stop" && method === "POST") {
                 const input = await body();
-                if (Object.keys(input).length !== 1 || typeof input.instanceId !== "string")
-                    return errorResult(400, "关闭请求必须携带当前进程标识");
-                await stop(driver, input.instanceId);
+                const keys = Object.keys(input);
+                if (typeof input.instanceId !== "string" || keys.some(key => key !== "instanceId" && key !== "force")
+                    || (input.force !== undefined && typeof input.force !== "boolean"))
+                    return errorResult(400, "关闭请求必须携带当前进程标识，只能附加 force 布尔值");
+                await stop(driver, input.instanceId, "manual", undefined, input.force === true);
                 return { status: 200, body: await status(driver) };
             }
             return errorResult(405, "不支持的操作");

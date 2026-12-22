@@ -52,10 +52,10 @@ export function LocalEngineQuickControls({ revision, onOpenTokenSettings }: { re
         };
     }, [open, refresh, transitioning]);
 
-    async function change(driver: LocalEngineName, instanceId?: string) {
+    async function change(driver: LocalEngineName, instanceId?: string, force = false) {
         setBusy(driver);
         try {
-            if (instanceId) await api.stopLocalEngine(driver, instanceId);
+            if (instanceId) await api.stopLocalEngine(driver, instanceId, force);
             else await api.startLocalEngine(driver);
         } catch (error) { message.error((error as Error).message); }
         finally { await refresh(); setBusy(undefined); }
@@ -68,18 +68,22 @@ export function LocalEngineQuickControls({ revision, onOpenTokenSettings }: { re
             const locked = issue && issue !== "unavailable";
             const [label, badge] = row ? phases[row.phase] : [pending ? "检查中" : locked ? "已锁定" : "状态未知", "default"] as const;
             const running = row && (["starting", "online", "stopping"].includes(row.phase) || row.phase === "unreachable" && row.managed);
-            const stopLabel = row?.phase === "starting" ? "取消启动" : "关闭";
+            const stoppable = Boolean(row?.instanceId) && row?.phase !== "stopping";
+            const forceStop = Boolean(row?.instanceId) && !row?.canStop;
+            const stopLabel = row?.phase === "stopping" ? "正在退出" : row?.phase === "starting" && row?.canStop ? "取消启动" : forceStop ? "强制关闭" : "关闭";
             const description = row?.stopReason ?? row?.error ?? row?.reason ?? row?.notice;
             const confirmStop = () => {
-                if (!row?.instanceId || !row.canStop) return;
+                if (!stoppable || !row?.instanceId) return;
                 const id = row.instanceId;
                 modal.confirm({
-                    title: stopLabel + " " + names[driver] + "？",
-                    content: "确认后会重新检查该进程和队列。仅本服务启动且无任务时才会退出。",
-                    okText: stopLabel,
+                    title: (forceStop ? "强制关闭 " : stopLabel + " ") + names[driver] + "？",
+                    content: forceStop
+                        ? `${description ? description + " " : ""}强制关闭会立即终止本服务启动的 ${names[driver]} 进程，正在准备、排队或执行的任务会被中断，且不会自动重试。`
+                        : `确认后会核对本服务管理的${names[driver]}进程与队列，然后关闭引擎。`,
+                    okText: forceStop ? "强制关闭" : stopLabel,
                     cancelText: "返回",
                     okButtonProps: { danger: true },
-                    onOk: () => change(driver, id),
+                    onOk: () => change(driver, id, forceStop),
                 });
             };
             return <Popover key={driver} trigger="click" placement="bottomRight" title={names[driver]}
@@ -94,8 +98,8 @@ export function LocalEngineQuickControls({ revision, onOpenTokenSettings }: { re
                         <Button size="small" onClick={() => { setOpen(undefined); onOpenTokenSettings(); }}>打开接口设置</Button>}
                     {issue === "unavailable" && <Alert type="warning" message="无法读取引擎状态" showIcon />}
                     <Space wrap>
-                        {running ? <Button size="small" danger disabled={!row.canStop || busy !== undefined} loading={busy === driver}
-                            onClick={confirmStop}>{row.phase === "stopping" ? "正在退出" : stopLabel}</Button> :
+                        {running ? <Button size="small" danger disabled={!stoppable || busy !== undefined} loading={busy === driver}
+                            onClick={confirmStop}>{stopLabel}</Button> :
                             <Button size="small" type="primary" disabled={!row?.configured || Boolean(wait) || busy !== undefined} loading={busy === driver}
                                 onClick={() => void change(driver)}>启动 {names[driver]}</Button>}
                         <Button size="small" onClick={() => void refresh()}>刷新</Button>

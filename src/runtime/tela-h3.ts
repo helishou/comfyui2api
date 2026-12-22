@@ -393,6 +393,29 @@ export class TelaH3 {
         for (const controller of this.active.values()) controller.abort();
     }
 
+    /**
+     * 受管 Tela 进程被强制关闭：中止本地观测，并把未完成任务如实标为失败。
+     * 没有远端取消回执，所以不能标成已取消或已成功；原回执与远端结果保持未知。
+     */
+    abandon(message: string) {
+        for (const controller of this.active.values()) controller.abort();
+        this.active.clear();
+        const ids: string[] = [];
+        for (const status of ["queued", "running"] as const) {
+            for (let offset = 0;; offset += 100) {
+                const page = this.tasks.listSummaries({ kind: TELA_TASK_KIND, status, limit: 100, offset });
+                ids.push(...page.map(row => row.id));
+                if (page.length < 100) break;
+            }
+        }
+        for (const id of ids) {
+            const current = this.tasks.get(id);
+            if (!current || !["queued", "running"].includes(current.status)) continue;
+            this.update(id, { status: "failed", error: message,
+                result: { ...(current.result ?? {}), telaForcedStop: true } });
+        }
+    }
+
     private endpoint(id: string) { return `${this.base}/${encodeURIComponent(id)}`; }
 
     private request(url: string, init: RequestInit = {}) {

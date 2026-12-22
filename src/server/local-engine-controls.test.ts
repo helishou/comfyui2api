@@ -144,6 +144,29 @@ test("managed boot may be cancelled only when queue is known idle; real pending 
     await waitFor(async()=>(await status("tela")).phase==="offline");
 });
 
+test("forced stop closes a busy or unknown-queue managed engine and settles its unfinished tasks",async t=>{
+    const {engine,local,status,flag,clear}=await setup(t);
+    await flag("tela.ready");await flag("tela.busy");
+    assert.equal((await local("tela","start")).status,200);
+    const row=await waitFor(async()=>{const x=await status("tela");return x.phase==="online"&&x});
+    const task=engine.tasks.create("tela:video",{prompt:"fixture"},{seconds:5});
+    engine.tasks.update(task.id,{status:"running",executor:"tela"});
+    assert.equal((await status("tela")).canStop,false);
+    assert.equal((await local("tela","stop",{instanceId:row.instanceId})).status,409);
+    assert.equal((await local("tela","stop",{instanceId:row.instanceId,force:"yes"})).status,400);
+    assert.equal((await local("tela","stop",{instanceId:row.instanceId,force:true})).status,200);
+    await waitFor(async()=>(await status("tela")).phase==="offline");
+    const settled=engine.tasks.get(task.id);
+    assert.equal(settled?.status,"failed");
+    assert.match(settled?.error??"",/强制关闭/);
+    await clear("tela.busy");await flag("tela.unknown");
+    assert.equal((await local("tela","start")).status,200);
+    const again=await waitFor(async()=>{const x=await status("tela");return x.phase==="online"&&x});
+    assert.equal((await local("tela","stop",{instanceId:again.instanceId})).status,409);
+    assert.equal((await local("tela","stop",{instanceId:again.instanceId,force:true})).status,200);
+    await waitFor(async()=>(await status("tela")).phase==="offline");
+});
+
 test("ordinary ComfyUI request cannot enter while managed stop is observing the queue",async t=>{
     const {call,local,status,flag,read}=await setup(t);
     await flag("comfyui.ready");
