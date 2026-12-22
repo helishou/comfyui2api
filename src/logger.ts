@@ -28,3 +28,13 @@ export function createLogger(module: string) {
         transports: [fileTransport, consoleTransport],
     });
 }
+
+const shared = new Map<string, ReturnType<typeof createLogger>>();
+
+/** 同一进程里同一模块复用同一个 logger：多个调用点不会各自打开一份日志文件。 */
+export function sharedLogger(module: string) {
+    const key = `${engineDirs().dataDir}|${module}`;
+    let logger = shared.get(key);
+    if (!logger) shared.set(key, logger = createLogger(module));
+    return logger;
+}

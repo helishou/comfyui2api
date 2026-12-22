@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { PrefTable } from "../components/PrefTable";
 import {
     App as AntApp,
@@ -20,10 +21,14 @@ import {
 } from "antd";
 import { CopyOutlined, DeleteOutlined, EditOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 
-import { api, mediaUrl, type EngineModel, type RunSummary, type InputScenario, type ModelCapability, type WorkflowSummary } from "../api";
+import { api, mediaUrl, type EngineModel, type RunSummary, type InputScenario, type ModelCapability, type TelaPreset, type WorkflowSummary } from "../api";
 import { initialSceneRoutes, scenarioChoices, shortWorkflowName as shortName, UNSUPPORTED_ROUTE, workflowLabel } from "../lib/scene-routing";
 import { findModelCover } from "../lib/model-cover";
 import { sortRows, sortStateFrom, sortableColumn, type SortState } from "../lib/table-sort";
+import { OmniPage } from "./OmniPage";
+
+/** 全能模型在「全能模型」标签页单独配置，不再混在普通模型列表里重复列出。 */
+const isOmniModel = (row: EngineModel) => row.origin === "omni" || Boolean(row.omni);
 
 const CAPS: Array<{ value: "all" | ModelCapability; label: string }> = [
     { value: "all", label: "全部" },
@@ -71,8 +76,12 @@ function modelSortValue(row: EngineModel, key: string): unknown {
  */
 export function ModelsPage() {
     const { message } = AntApp.useApp();
+    const [searchParams, setSearchParams] = useSearchParams();
+    const tab = searchParams.get("tab") === "omni" ? "omni" : "models";
+    const setTab = (value: "models" | "omni") => setSearchParams(value === "omni" ? { tab: "omni" } : {}, { replace: true });
     const [rows, setRows] = useState<EngineModel[]>([]);
     const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
+    const [telaPresets, setTelaPresets] = useState<TelaPreset[]>([]);
     const [loading, setLoading] = useState(false);
     const [cap, setCap] = useState<"all" | ModelCapability>("all");
     const [keyword, setKeyword] = useState("");
@@ -85,10 +94,16 @@ export function ModelsPage() {
 
     const load = useCallback(() => {
         setLoading(true);
-        Promise.all([api.models(), api.workflows({ imageInputCounts: true }), api.runs({ limit: 200 }).catch(() => ({ data: [] as RunSummary[] }))])
-            .then(([models, library, history]) => {
+        Promise.all([
+            api.models(),
+            api.workflows({ imageInputCounts: true }),
+            api.telaWorkflows().catch(() => ({ data: [] as TelaPreset[], enabled: false })),
+            api.runs({ limit: 200 }).catch(() => ({ data: [] as RunSummary[] })),
+        ])
+            .then(([models, library, tela, history]) => {
                 setRows(models.data);
                 setWorkflows(library.data);
+                setTelaPresets(tela.data);
                 setLogs(history.data);
             })
             .catch((error: Error) => message.error(error.message))
@@ -101,6 +116,37 @@ export function ModelsPage() {
         () => workflows.map(item => ({ value: item.name, label: workflowLabel(item) })),
         [workflows],
     );
+
+    /** 场景路由候选：ComfyUI 工作流 + 同工作流转换出来的 Tela 版预设。 */
+    const routeCandidates = useMemo<WorkflowSummary[]>(() => [
+        ...workflows,
+        ...telaPresets.map(preset => ({
+            name: preset.id,
+            title: preset.title,
+            capability: "video" as ModelCapability,
+            // Tela H3 支持 0 张到多张参考图，不按 ComfyUI 工作流的固定槽位限制。
+            imageInputCounts: [0, 1, 2, 3, 4],
+            config: null,
+        })),
+    ], [workflows, telaPresets]);
+
+    /** 列表里展示路由目标名：Tela 预设显示可读标题而不是哈希 ID。 */
+    const shortRouteName = (name: string) => {
+        const preset = telaPresets.find(item => item.id === name);
+        return preset ? preset.title : shortName(name);
+    };
+
+    /** 下拉里按执行后端分组，方便直接选 ComfyUI 版或 Tela 版。 */
+    const routeOptionGroups = (options: Array<{ value: string; label: string; disabled?: boolean }>) => {
+        const unsupported = options.filter(item => item.value === UNSUPPORTED_ROUTE);
+        const comfy = options.filter(item => item.value !== UNSUPPORTED_ROUTE && !item.value.startsWith("tela-h3-preset-"));
+        const tela = options.filter(item => item.value !== UNSUPPORTED_ROUTE && item.value.startsWith("tela-h3-preset-"));
+        return [
+            ...unsupported,
+            ...(comfy.length ? [{ label: "ComfyUI 工作流", options: comfy }] : []),
+            ...(tela.length ? [{ label: "Tela 版", options: tela }] : []),
+        ];
+    };
 
     const patch = (id: string, change: Parameters<typeof api.saveModel>[1]) =>
         api.saveModel(id, change)
@@ -167,25 +213,28 @@ export function ModelsPage() {
             })
             .catch((error: Error) => message.error(error.message));
 
+    const regularRows = useMemo(() => rows.filter((row) => !isOmniModel(row)), [rows]);
+    const omniCount = rows.length - regularRows.length;
+
     const visible = useMemo(() => {
         const text = keyword.trim().toLowerCase();
-        return rows.filter((row) => {
+        return regularRows.filter((row) => {
             if (cap !== "all" && (row.capability_resolved ?? row.capability) !== cap) return false;
             if (!text) return true;
             return [row.name, row.alias ?? "", ...(row.workflows ?? []), row.description ?? ""].join(" ").toLowerCase().includes(text);
         });
-    }, [rows, cap, keyword]);
+    }, [regularRows, cap, keyword]);
 
     const sortedRows = useMemo(() => sortRows(visible, sort, modelSortValue), [visible, sort]);
 
     const counts = useMemo(() => {
-        const result: Record<string, number> = { all: rows.length };
-        for (const row of rows) {
+        const result: Record<string, number> = { all: regularRows.length };
+        for (const row of regularRows) {
             const key = row.capability_resolved ?? row.capability ?? "workflow";
             result[key] = (result[key] ?? 0) + 1;
         }
         return result;
-    }, [rows]);
+    }, [regularRows]);
 
     return (
         <div className="page">
@@ -194,26 +243,42 @@ export function ModelsPage() {
                     <Typography.Title level={4} style={{ margin: 0 }}>
                         模型
                     </Typography.Title>
-                    <span className="page-hint">多个模型可共用同一工作流；一个模型可按场景分派到不同工作流</span>
+                    <span className="page-hint">
+                        {tab === "omni"
+                            ? "按入参数量选默认工作流，再用 LLM 前置解析 + 触发词索引到具体工作流"
+                            : "多个模型可共用同一工作流；一个模型可按场景分派到不同工作流"}
+                    </span>
                 </div>
-                <Space size={8} wrap>
-                    <Input
-                        allowClear
-                        prefix={<SearchOutlined style={{ color: "#5b6472" }} />}
-                        placeholder="搜模型名 / 工作流"
-                        value={keyword}
-                        onChange={(event) => setKeyword(event.target.value)}
-                        style={{ width: 220 }}
-                    />
-                    <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
-                        刷新
-                    </Button>
-                    <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreating(true)}>
-                        新建模型
-                    </Button>
-                </Space>
+                {tab === "models" ? (
+                    <Space size={8} wrap>
+                        <Input
+                            allowClear
+                            prefix={<SearchOutlined style={{ color: "#5b6472" }} />}
+                            placeholder="搜模型名 / 工作流"
+                            value={keyword}
+                            onChange={(event) => setKeyword(event.target.value)}
+                            style={{ width: 220 }}
+                        />
+                        <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
+                            刷新
+                        </Button>
+                        <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreating(true)}>
+                            新建模型
+                        </Button>
+                    </Space>
+                ) : null}
             </div>
 
+            <Segmented
+                value={tab}
+                onChange={(value) => setTab(value as "models" | "omni")}
+                options={[
+                    { value: "models", label: `模型 ${regularRows.length}` },
+                    { value: "omni", label: `全能模型 ${omniCount}` },
+                ]}
+            />
+
+            {tab === "models" ? (
             <div className="card">
                 <div className="card-toolbar">
                     <Segmented
@@ -248,7 +313,7 @@ export function ModelsPage() {
                         </span>
                     ) : (
                         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                            {visible.length === rows.length ? `共 ${rows.length} 条` : `筛选出 ${visible.length} 条 / 共 ${rows.length}`}
+                            {visible.length === regularRows.length ? `共 ${regularRows.length} 条` : `筛选出 ${visible.length} 条 / 共 ${regularRows.length}`}
                         </Typography.Text>
                     )}
                 </div>
@@ -358,9 +423,9 @@ export function ModelsPage() {
                                     );
                                 }
                                 return (
-                                    <Tooltip title={list.join("、")} mouseEnterDelay={0.3}>
+                                    <Tooltip title={list.map(shortRouteName).join("、")} mouseEnterDelay={0.3}>
                                         <Space size={4}>
-                                            <span className="wf-name">{first ? shortName(first) : "—"}</span>
+                                            <span className="wf-name">{first ? shortRouteName(first) : "—"}</span>
                                             {list.length > 1 ? <Tag className="mini-tag">{`+${list.length - 1}`}</Tag> : null}
                                             {(row.missing ?? []).length ? (
                                                 <Tag className="mini-tag" color="red">
@@ -469,6 +534,7 @@ export function ModelsPage() {
                     ]}
                 />
             </div>
+            ) : <OmniPage embedded />}
 
             <Modal open={creating} title="新建模型" onCancel={() => setCreating(false)} onOk={create} okText="创建" destroyOnHidden width={520}>
                 <Form form={form} layout="vertical" initialValues={{ exposed: true }}>
@@ -552,11 +618,11 @@ export function ModelsPage() {
                         <section className="panel">
                             <div className="panel-title">场景路由</div>
                             <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 10 }}>
-                                按模型输出和参考图张数筛选：纯文本 0 张，单图 1 张，多图 2 张及以上。
+                                按模型输出和参考图张数筛选：纯文本 0 张，单图 1 张，多图 2 张及以上。每个场景可直接选 ComfyUI 工作流或对应 Tela 版预设。
                             </Typography.Paragraph>
                             {SCENARIOS.map((scenario) => {
                                 const current = opened.routing_resolved?.[scenario];
-                                const choices = scenarioChoices(workflows, scenario, opened.capability_resolved ?? opened.capability, current);
+                                const choices = scenarioChoices(routeCandidates, scenario, opened.capability_resolved ?? opened.capability, current);
                                 const hints = [
                                     choices.legacy && `原配置已保留：${choices.legacy}。可替换或清除。`,
                                     !choices.compatible && (choices.unknownOutputs ? "没有已确认输出匹配的工作流。" : "没有匹配的工作流。"),
@@ -574,7 +640,7 @@ export function ModelsPage() {
                                                 style={{ width: "100%" }}
                                                 value={current && current !== UNSUPPORTED_ROUTE ? current : undefined}
                                                 onChange={(workflow) => patch(opened.id, { routing: { ...opened.routing, [scenario]: workflow || UNSUPPORTED_ROUTE } })}
-                                                options={choices.options}
+                                                options={routeOptionGroups(choices.options)}
                                                 showSearch
                                                 optionFilterProp="label"
                                                 allowClear

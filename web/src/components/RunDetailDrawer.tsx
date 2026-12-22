@@ -3,7 +3,7 @@ import { Alert, App as AntApp, Button, Drawer, Empty, Progress, Select, Spin, Ta
 import { CopyOutlined, LinkOutlined, ReloadOutlined } from "@ant-design/icons";
 import { useSearchParams } from "react-router-dom";
 import { api, type RunDetail } from "../api";
-import { formatDuration } from "../lib/format-duration";
+import { formatDuration, formatElapsed } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
 import { runStatusColor, runStatusLabel, runTitle, type TelaPresetName } from "../lib/run-history";
 import { diagnosticJson, diagnosticText, contentSource, telaInputNote, runAdvice } from "../lib/run-diagnostics";
@@ -11,6 +11,7 @@ import { loraInstruction, parameterText, taskParameterView } from "../lib/task-p
 import { runDetailPath } from "../lib/task-views";
 import { readTaskDetailTab, type TaskDetailTab } from "../lib/task-history-location";
 import { useRunResource } from "../hooks/use-run-resource";
+import { useNow } from "../hooks/use-now";
 import { DiagnosticDisclosure, ExecutionTimeline } from "./RunDiagnostics";
 import { RunInputLayout, RunInputSpecs, RunLogPanel, RunLogDiagnostics, RunPrompt } from "./RunLogPanel";
 import { TelaRunPreview } from "./TelaRunPreview";
@@ -99,6 +100,8 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
     };
     const events = detail.task?.events ?? [];
     const id = detail.taskId || detail.runtimeTaskId;
+    const live = detail.status === "running" || detail.status === "queued";
+    const now = useNow(live);
     const failure = detail.status === "failed";
     const errorText = detail.error ? diagnosticText(detail.error) : null;
     const advice = runAdvice(detail.status, detail.error);
@@ -127,7 +130,8 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
             <div className="run-detail-meta">
                 {workflowDisplay && workflowDisplay !== title.name && <span title={workflowDisplay}>{workflowDisplay}</span>}
                 <span>提交于 {formatLocalTime(detail.createdAt)}</span>
-                {detail.durationMs != null && <span>耗时 {formatDuration(detail.durationMs)}</span>}
+                {live ? <span>耗时 {formatElapsed(now - new Date(detail.createdAt).getTime())}</span>
+                    : detail.durationMs != null && <span>耗时 {formatDuration(detail.durationMs)}</span>}
             </div>
             {detail.progress != null && ["running", "queued"].includes(detail.status) &&
                 <Progress size="small" aria-label="执行进度" percent={Math.min(100, Math.max(0, Math.round(detail.progress * 100)))} />}

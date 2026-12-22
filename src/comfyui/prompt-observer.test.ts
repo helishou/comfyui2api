@@ -102,6 +102,26 @@ test("排队轮询不重复查 history；非目标历史和完整文件的运行
     assert.deepEqual(app.events, ["task.updated", "task.completed"]);
 });
 
+test("WS 节点生命周期写入执行记录：步骤、节点类型、缓存与带节点的进度", { timeout: 5000 }, async t => {
+    const app = fixture(t, () => undefined);
+    const running = app.run([]);
+    await app.submitted;
+    await tick();
+    app.send("execution_start");
+    app.send("execution_cached", { nodes: ["1", "2"] });
+    app.send("execution_cached", { nodes: ["1", "2"] });
+    app.send("executing", { node: "9" });
+    app.send("executing", { node: "9" });
+    app.send("progress", { value: 1, max: 2, node: "9" });
+    app.send("execution_success", { output: good });
+    await running;
+    const rows = app.tasks.events(id);
+    assert.deepEqual(rows.filter(e => e.type === "execution_node_started").map(e => [e.payload.step, e.payload.nodeId, e.payload.nodeType]),
+        [[1, "9", "SaveImage"]]);
+    assert.deepEqual(rows.filter(e => e.type === "execution_cached").map(e => [e.payload.count, e.payload.nodes]), [[2, ["1", "2"]]]);
+    assert.deepEqual(rows.filter(e => e.type === "progress").map(e => [e.payload.value, e.payload.nodeId]), [[1, "9"]]);
+});
+
 test("预设的多个同名节点、重复执行、外来回执和迟到帧不会丢产物或重复归档", { timeout: 5000 }, async t => {
     const app = fixture(t, () => undefined);
     await app.preset();

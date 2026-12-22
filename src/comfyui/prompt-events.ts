@@ -3,11 +3,43 @@ import type { Outputs, PromptEvidence } from "./prompt-result.js";
 
 type SocketMessage = Record<string, unknown> & { type?: string; data?: Record<string, unknown> };
 
+/** 工作流图里一个节点的可读信息：类型、标题和它会加载的模型文件。 */
+export type PromptNodeInfo = { type?: string; title?: string; models?: string[] };
+
 export type PromptCallbacks = {
     onPreview?: (message: unknown, promptId: string) => void;
     onNode?: (node: string, output: unknown, promptId: string) => void;
-    onProgress?: (progress: number, value: number, total: number, promptId: string) => void;
+    onProgress?: (progress: number, value: number, total: number, promptId: string, node?: string) => void;
+    /** 节点生命周期：只用于执行记录与引擎日志，不改变产物归属。 */
+    onExecutionStart?: (promptId: string) => void;
+    onNodeStart?: (node: string, promptId: string) => void;
+    onNodesCached?: (nodes: string[], promptId: string) => void;
 };
+
+const MODEL_FILE = /\.(?:safetensors|ckpt|pt|pth|bin|gguf|onnx)$/i;
+
+/** 从 ComfyUI API 格式的工作流推导节点信息，供执行记录显示「第几步、加载了什么」。 */
+export function describeWorkflowNodes(workflow: unknown): Record<string, PromptNodeInfo> {
+    const nodes: Record<string, PromptNodeInfo> = {};
+    if (!workflow || typeof workflow !== "object" || Array.isArray(workflow)) return nodes;
+    for (const [id, raw] of Object.entries(workflow as Record<string, unknown>)) {
+        if (!raw || typeof raw !== "object") continue;
+        const node = raw as { class_type?: unknown; _meta?: { title?: unknown }; inputs?: unknown };
+        const info: PromptNodeInfo = {};
+        if (typeof node.class_type === "string" && node.class_type) info.type = node.class_type;
+        const title = node._meta?.title;
+        if (typeof title === "string" && title && title !== info.type) info.title = title.slice(0, 200);
+        const models = new Set<string>();
+        if (node.inputs && typeof node.inputs === "object") {
+            for (const value of Object.values(node.inputs as Record<string, unknown>)) {
+                if (typeof value === "string" && MODEL_FILE.test(value)) models.add(value.slice(0, 200));
+            }
+        }
+        if (models.size) info.models = [...models].slice(0, 8);
+        if (info.type || info.title || info.models) nodes[id] = info;
+    }
+    return nodes;
+}
 
 /** 一个观察者一份证据。WS 不下载正式产物，也不写终态；连接断开后由同一观察者读 history。 */
 export class PromptEvents {
@@ -19,6 +51,8 @@ export class PromptEvents {
     private readonly outputs: Outputs = Object.create(null);
     private wholeGraph?: Outputs;
     private failure?: Error;
+    private lastNode?: string;
+    private cachedReported = false;
     completedAt?: number;
     lastActivityAt = Date.now();
     progress = 0.05;
@@ -74,12 +108,25 @@ export class PromptEvents {
         this.clock?.markRunning();
         const now = Date.now();
         switch (message.type) {
+            case "execution_start":
+                callbacks.onExecutionStart?.(promptId);
+                break;
+            case "execution_cached": {
+                // ComfyUI 一次列出全部命中缓存的节点；重复消息不重复记账。
+                const nodes = Array.isArray(data.nodes) ? data.nodes.map(String) : [];
+                if (nodes.length && !this.cachedReported) {
+                    this.cachedReported = true;
+                    callbacks.onNodesCached?.(nodes, promptId);
+                }
+                break;
+            }
             case "progress": {
                 const value = Number(data.value);
                 const total = Number(data.max);
+                const node = data.node != null ? String(data.node) : undefined;
                 if (Number.isFinite(value) && Number.isFinite(total) && total > 0) {
                     this.progress = Math.min(0.95, Math.max(0.05, 0.05 + 0.9 * (value / total)));
-                    callbacks.onProgress?.(this.progress, value, total, promptId);
+                    callbacks.onProgress?.(this.progress, value, total, promptId, node);
                 }
                 break;
             }
@@ -91,7 +138,13 @@ export class PromptEvents {
                 }
                 break;
             case "executing":
-                if (this.preset && data.node === null) this.complete(now);
+                if (data.node === null) {
+                    if (this.preset) this.complete(now);
+                } else if (data.node != null && String(data.node) !== this.lastNode) {
+                    // 每个节点开始执行时只记一次，重连后的重复帧不重复记账。
+                    this.lastNode = String(data.node);
+                    callbacks.onNodeStart?.(this.lastNode, promptId);
+                }
                 break;
             case "execution_success":
                 if (data.output && typeof data.output === "object" && Object.keys(data.output).length) {

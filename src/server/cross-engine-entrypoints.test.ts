@@ -6,7 +6,7 @@ import os from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { createModel } from "../models/registry.js";
+import { createModel, updateModel } from "../models/registry.js";
 import { saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
@@ -122,4 +122,30 @@ test("an HTTP disconnect or expired handoff leaves an exact not-submitted video 
     assert.equal(await outcome(timeoutId),"not_submitted");
     e.tasks.update(peer.id,{status:"succeeded"});await delay(250);
     assert.deepEqual(generation,[]);assert.equal(e.tasks.list().length,1);
+});
+
+test("a scenario route pointing to a Tela preset selects the Tela backend while keeping the public model name", async t => {
+    const {e,preset,name,req} = await pair(t);
+    updateModel(e,"matrix-model",{routing:{text:name,single:name,multi:preset}});
+    const comfy = await req("/v1/videos",{model:"matrix-model",prompt:"fixture",dry_run:true});
+    assert.equal(comfy.status,200);
+    assert.equal((await comfy.json()).workflow,name,"纯文本场景仍走 ComfyUI 版");
+
+    const pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const tela = await req("/v1/videos",{model:"matrix-model",prompt:"fixture",images:[pixel,pixel],dry_run:true});
+    assert.equal(tela.status,200);
+    const body = await tela.json();
+    assert.equal(body.model,"matrix-model","调用方看到的模型名不变");
+    assert.equal(body.workflow,null,"多图场景已进入 Tela 分支");
+    assert.equal(body.values.checkpoint,"fixture.safetensors");
+
+    const plan = await req("/v1/models/matrix-model?video_workflow_plan=1&reference_count=2");
+    assert.equal(plan.status,200);
+    const planned = await plan.json();
+    assert.equal(planned.id,preset);
+    assert.equal(planned.driver,"tela");
+
+    const comfyPlan = await req("/v1/models/matrix-model?video_workflow_plan=1&reference_count=0");
+    assert.equal(comfyPlan.status,200);
+    assert.match((await comfyPlan.json()).workflow_revision,/^v1:[a-f0-9]{64}$/);
 });

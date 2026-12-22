@@ -12,7 +12,8 @@ import { PrefTable } from "../components/PrefTable";
 import { RunDetailDrawer } from "../components/RunDetailDrawer";
 import { OutputPreview } from "../components/RunMediaPreview";
 import { useRunResource } from "../hooks/use-run-resource";
-import { formatDuration } from "../lib/format-duration";
+import { useNow } from "../hooks/use-now";
+import { formatDuration, formatElapsed } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
 import { canClearRunLogs, RUN_STATUS_OPTIONS, runStatusColor, runStatusLabel, runTitle, shortName, telaPresetLabel, type TelaPresetName } from "../lib/run-history";
 import { sortableColumn, sortRows, sortStateFrom, type SortState } from "../lib/table-sort";
@@ -53,6 +54,9 @@ export function TasksPage() {
     const summary = useRunResource(api.runsSummary, { enabled: filtersOpen || summaryOpen, auto: auto && summaryOpen, revision });
     const rows = list.data?.data ?? [];
     const total = list.data?.total ?? 0;
+    // 只有列表里存在进行中的任务时才走时钟，静止的列表不产生每秒渲染。
+    const ticking = rows.some((row) => row.status === "running" || row.status === "queued");
+    const now = useNow(ticking);
     const selectedRows = rows.filter((row) => selected.includes(row.id));
     const advancedFilterCount = Number(Boolean(filters.model)) + Number(Boolean(filters.platform)) + Number(Boolean(filters.from || filters.to));
     const removable = selectedRows.length > 0 && selectedRows.every(canClearRunLogs);
@@ -241,7 +245,9 @@ export function TasksPage() {
                     {row.outputCount > row.previewOutputs.length && <Button type="link" size="small" onClick={() => open(row.id, "outputs")}>+{row.outputCount - row.previewOutputs.length}</Button>}
                     {!row.outputCount && "—"}
                 </Space> },
-                { title: "耗时", width: 86, ...sortableColumn("durationMs", sort), render: (_, row) => formatDuration(row.durationMs) },
+                { title: "耗时", width: 86, ...sortableColumn("durationMs", sort), render: (_, row) => row.status === "running" || row.status === "queued"
+                    ? formatElapsed(now - new Date(row.createdAt).getTime())
+                    : formatDuration(row.durationMs) },
                 { key: "actions", title: "操作", width: compact ? 94 : 146, render: (_, row) => <Space size={2} wrap>
                     <Button size="small" type="link" onClick={() => open(row.id)}>详情</Button>
                     {row.canCancel && row.taskId && <Popconfirm title="取消这次执行？" description={shortName(runTitle(row, telaPresets).name)} onConfirm={() => action(row, "cancel")} okText="取消执行" cancelText="保留">

@@ -23,7 +23,7 @@ import { assertH3LatentUpscalerReady } from "./h3-latent-upscaler-preflight.js";
 import { H3_CONTINUATION_NODE_ID, h3ContinuationFolder, stageH3ContinuationSeed, type H3ContinuationIdentity } from "./continuation-seed.js";
 import { listLocalLoras } from "./local-lora-catalog.js";
 import { durationToFrames } from "../workflows/duration.js";
-import { createLogger } from "../logger.js";
+import { sharedLogger } from "../logger.js";
 import { watchSlowOperation } from "../runtime/slow-operation.js";
 import { mediaToolPath } from "../runtime/media-tools.js";
 import { holdUnknownSubmission, isDefiniteRejection, readSubmission, submissionDecision, writeSubmission } from "../runtime/submission-outcome.js";
@@ -31,6 +31,7 @@ import { holdUnknownSubmission, isDefiniteRejection, readSubmission, submissionD
 import { comfyFailurePatch, MissingRequiredNodeError } from "./required-node.js";
 import { findComfyPromptByClientId, lookupComfyPrompt, submitTrackedPrompt, type ComfyPromptMatch } from "./prompt-client.js";
 import { ComfyExecution, observePrompt } from "./prompt-observer.js";
+import { describeWorkflowNodes } from "./prompt-events.js";
 import { decodeKjPreviewMessage } from "../workflows/live-preview.js";
 
 // 保持已有的 comfyui/bridge 包入口。
@@ -39,8 +40,6 @@ export {
     formatComfyNodeErrors, formatComfyPromptErrorDetails, readComfyHistory, submitComfyPrompt,
     type CollectedMedia, type ComfyHistoryRead, type ComfyPromptSubmission,
 } from "./prompt-client.js";
-
-let slowOperationLogger: ReturnType<typeof createLogger> | undefined;
 
 /** ComfyUI Bridge 的总后台侧依赖：任务走 task store，URL 走 setting store。 */
 export type ComfyUiDeps = {
@@ -751,6 +750,7 @@ export class ComfyUiBackend {
             const actualSubmission = preset === "minimax-h3" ? summarizeH3Workflow(workflow, "") : undefined;
             const result = await observePrompt({
                 taskId: task.id, execution, ...this.deps,
+                nodes: describeWorkflowNodes(workflow),
                 timeoutMs: resolveComfyTimeoutMs(params.maxExecutionMs),
                 stallMs: params.stallTimeoutMs === undefined
                     ? effectiveProgressStallMs(this.deps.settings)
@@ -761,9 +761,8 @@ export class ComfyUiBackend {
                     const { dataUrl, step, total, mime } = frame;
                     this.livePreviews.set(task.id, { promptId, dataUrl, step, total, mime });
                 },
-                onProgress: (progress, value, total, promptId) => {
+                onProgress: (progress) => {
                     this.updateTask(task.id, { progress });
-                    this.deps.tasks.addEvent(task.id, "progress", { promptId, value, total, progress });
                 },
                 submit: async connect => {
                     const body = await submitTrackedPrompt({
@@ -799,7 +798,7 @@ export class ComfyUiBackend {
         // /interrupt 与 /queue delete 都是服务端标志位，客户端超时放弃不影响其最终生效；
         // 但取消 Promise 必须有上限，否则 execute 的清理 await 与 h3 队列槽位会被永久占用。
         const cancelFetch = async (label: "queue-delete" | "interrupt", path: string, body: string) => {
-            const finish = watchSlowOperation(slowOperationLogger ??= createLogger("comfyui"), `comfy.cancel.${label}`);
+            const finish = watchSlowOperation(sharedLogger("comfyui"), `comfy.cancel.${label}`);
             try {
                 const response = await fetch(`${url}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body, signal: AbortSignal.timeout(5_000) });
                 finish(`http-${response.status}`);

@@ -6,6 +6,9 @@ import { retainRunInput, type LoggedInput } from "../workflows/input-references.
 import { safeSettings } from "./generation-settings.js";
 import { telaRefOptions, telaRequestParameters, type TelaRefOptions } from "./tela-request-parameters.js";
 import { normalizeTelaKnots, TELA_SAMPLERS, type TelaFrame } from "./tela-options.js";
+import { sharedLogger } from "../logger.js";
+
+const telaLog = () => sharedLogger("tela");
 
 import { TELA_DATA as DATA, telaMediaInput, type TelaPart } from "./tela-media.js";
 
@@ -118,7 +121,11 @@ export function readTelaInputSnapshot(value: unknown, media: MediaStore): TelaLo
 }
 
 export type TelaOptions = { url: string; model?: string; key?: string };
-type RemoteState = { id?: unknown; status?: string; progress?: number; error?: { message?: string } | string };
+type RemoteState = {
+    id?: unknown; status?: string; progress?: number; error?: { message?: string } | string;
+    /** 运行中任务的可读进度：已用秒数、帧数与实际加载的模型。旧适配器可能不返回。 */
+    elapsed_s?: number; frames?: number; model?: string;
+};
 
 // Node fetch can fail before headers, or while reading an accepted response body.
 function interruptedRead(error: unknown) {
@@ -147,6 +154,7 @@ export class TelaH3 {
     hasConfiguredKey() { return !!this.options.key; }
     private readonly active = new Map<string, AbortController>();
     private readonly cancelling = new Map<string, Promise<RuntimeTask>>();
+    private readonly previewSteps = new Map<string, number>();
     private readonly shutdown = new AbortController();
     private readonly base: string;
     constructor(private readonly options: TelaOptions, private readonly tasks: TaskStore, private readonly media: MediaStore,
@@ -268,6 +276,17 @@ export class TelaH3 {
         for (const key of ["x-tela-preview-step", "x-tela-preview-steps", "x-tela-preview-seq"]) {
             const value = response.headers.get(key);
             if (value && /^\d{1,12}$/.test(value)) headers[key] = value;
+        }
+        // 预览头带着当前采样步数：顺手写一条执行记录，运行中能看到第几步；跨 5 步或收尾步才记，避免刷屏。
+        const step = Number(headers["x-tela-preview-step"]);
+        const steps = Number(headers["x-tela-preview-steps"]);
+        if (Number.isFinite(step) && Number.isFinite(steps) && steps > 0) {
+            const last = this.previewSteps.get(task.id) ?? -1;
+            if (step > last && (last < 0 || step - last >= 5 || step === steps)) {
+                this.previewSteps.set(task.id, step);
+                this.tasks.addEvent(task.id, "tela.preview_step", { step, steps });
+                telaLog().info(`Tela 采样第 ${step}/${steps} 步`);
+            }
         }
         return { bytes, mime: "image/png", headers };
     }
@@ -453,7 +472,7 @@ export class TelaH3 {
                     this.cancelState(id, "unconfirmed", "未能核实原 Tela 任务的最终取消状态，未再次提交生成。", intent.taskId);
                 this.update(id, { status: "failed", error: error instanceof Error ? error.message : String(error) });
             }
-        }).finally(() => { this.active.delete(id); this.cancelCache.delete(id); this.forceGrants.delete(id); this.nextForce.delete(id); });
+        }).finally(() => { this.active.delete(id); this.cancelCache.delete(id); this.forceGrants.delete(id); this.nextForce.delete(id); this.previewSteps.delete(id); });
     }
 
     private async execute(id: string, signal: AbortSignal, input?: Record<string, unknown>) {
@@ -494,6 +513,9 @@ export class TelaH3 {
         let reportedOutage = false;
         let consecutiveMissing = 0;
         let missingSince = 0;
+        // 进度事件按 10% 分桶，模型只在变化时记一次：轮询每秒一次，不能每次都写库。
+        let reportedModel: string | undefined;
+        let reportedBucket = -1;
         while (Date.now() < deadline) {
             let job: RemoteState | null;
             try {
@@ -589,6 +611,26 @@ export class TelaH3 {
             const previous = this.tasks.getState?.(id)?.progress ?? this.tasks.get(id)?.progress ?? 0;
             const reported = Number.isFinite(job.progress) ? Math.min(0.99, Math.max(0, Number(job.progress) / 100)) : 0;
             if (reported > previous) this.update(id, { progress: reported });
+            // 把「第几步、加载了什么」写进执行记录：远端元数据只在变化时落库。
+            const model = typeof job.model === "string" && job.model ? job.model : undefined;
+            if (model && model !== reportedModel) {
+                reportedModel = model;
+                this.tasks.addEvent(id, "tela.model", { taskId: remote, model });
+                telaLog().info(`Tela 模型 ${model}`);
+            }
+            const elapsed = Number(job.elapsed_s);
+            const frames = Number(job.frames);
+            const percent = Number.isFinite(job.progress) ? Math.min(100, Math.max(0, Math.round(Number(job.progress)))) : undefined;
+            const bucket = percent === undefined ? -1 : Math.floor(percent / 10);
+            if (bucket > reportedBucket) {
+                reportedBucket = bucket;
+                this.tasks.addEvent(id, "tela.progress", {
+                    taskId: remote, ...(percent !== undefined ? { progress: percent } : {}),
+                    ...(Number.isFinite(elapsed) ? { elapsedS: Math.round(elapsed) } : {}),
+                    ...(Number.isFinite(frames) ? { frames } : {}),
+                });
+                telaLog().info(`Tela 进度 ${percent ?? "?"}%${Number.isFinite(elapsed) ? ` · 已用 ${Math.round(elapsed)}s` : ""}${Number.isFinite(frames) ? ` · ${frames} 帧` : ""}`);
+            }
             await sleep(this.pollMs, undefined, { signal });
         }
         throw new Error(`Tela 等待超时；原任务 ${remote} 可能仍在执行，请先检查 Tela 队列`);

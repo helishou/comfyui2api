@@ -58,3 +58,18 @@ test("malformed legacy fields and unknown event kinds retain a usable, bounded, 
     assert.deepEqual(describeEvent(make("progress", { value: 1, total: 0 })).facts, []);
     assert.equal(describeEvent(make("oom_retry_exhausted", { originalError: "Bearer private-key" })).reason, "Bearer [已隐藏]");
 });
+test("node and Tela activity events show step, model and progress as bounded facts", () => {
+    const node = describeEvent(make("execution_node_started", { step: 3, nodeId: "12", nodeType: "CheckpointLoaderSimple", nodeName: "加载模型", models: ["h3.safetensors"] }));
+    assert.equal(node.level, "info");
+    assert.equal(node.label, "节点开始");
+    assert.deepEqual(node.facts, ["第 3 步", "节点 12", "加载模型", "CheckpointLoaderSimple", "模型 h3.safetensors"]);
+    const cached = describeEvent(make("execution_cached", { count: 4, nodes: ["1", "2"], models: ["a.safetensors", "b.safetensors"] }));
+    assert.equal(cached.label, "命中缓存");
+    assert.deepEqual(cached.facts, ["已缓存 4 个节点", "模型 a.safetensors", "模型 b.safetensors"]);
+    assert.deepEqual(describeEvent(make("tela.model", { model: "minimax_h3.safetensors" })).facts, ["模型 minimax_h3.safetensors"]);
+    assert.deepEqual(describeEvent(make("tela.progress", { progress: 45, elapsedS: 21, frames: 120 })).facts, ["45%", "已用 21 s", "120 帧"]);
+    assert.deepEqual(describeEvent(make("tela.preview_step", { step: 4, steps: 12 })).facts, ["4 / 12 步"]);
+    assert.equal(describeEvent(make("tela.progress", { progress: 45 })).label, "Tela 进度");
+    assert.deepEqual(matchEvents([node, cached], "节点开始").matches, [node]);
+    assert.deepEqual(matchEvents([node, cached], "h3.safetensors").matches, [node]);
+});

@@ -305,6 +305,9 @@ async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 
     const resolved = resolveModel(engine, name, referenceCount);
     if (resolved.ok) {
         let workflow = resolved.workflow;
+        if (isTelaPresetId(workflow) || workflow === TELA_H3_MODEL) {
+            throw new HttpError(409, "该场景路由指向 Tela 版，仅支持视频接口", { code: "route_tela_preset" });
+        }
         let omniInfo: Awaited<ReturnType<typeof resolveWorkflow>>["omni"];
         const omni = resolved.model.omni;
         if (omni?.enabled) {
@@ -419,6 +422,21 @@ async function resolveWorkflowForRequest(engine: Engine, model: unknown, referen
         if (!isMocked(engine) || code !== "route_unsupported" || referenceCount === 0) throw error;
         return resolveWorkflow(engine, model, 0);
     }
+}
+
+/**
+ * 模型名 + 参考图张数 → 实际执行目标（ComfyUI 工作流名或 Tela 模型/预设 ID）。
+ * 让同一个模型可以按场景在 ComfyUI 版和 Tela 版之间切换，而不用改调用方的 model。
+ */
+function telaTargetFromModelRoute(engine: Engine, model: unknown, referenceCount: number): string | null {
+    const raw = String(model ?? "").trim();
+    if (!raw) return null;
+    if (isTelaPresetId(raw) || raw === TELA_H3_MODEL) return raw;
+    const name = raw.includes("::") ? raw.split("::").slice(1).join("::") : raw;
+    const resolved = resolveModel(engine, name, referenceCount);
+    if (!resolved.ok) return null;
+    const target = resolved.workflow;
+    return isTelaPresetId(target) || target === TELA_H3_MODEL ? target : null;
 }
 
 /** 模型自带的参数覆盖只作为默认值：请求里显式给的值优先。 */
@@ -921,6 +939,14 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 const rawCount = url.searchParams.get("reference_count") ?? "0";
                 const count = Number(rawCount);
                 if (!/^\d+$/.test(rawCount) || !Number.isSafeInteger(count)) throw new HttpError(400, "reference_count 必须是非负整数");
+                const telaTarget = telaTargetFromModelRoute(engine, id, count);
+                if (telaTarget) {
+                    if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
+                    const targetPreset = isTelaPresetId(telaTarget)
+                        ? listTelaPresets(engine.settings).find(row => row.id === telaTarget)
+                        : undefined;
+                    return send(res, 200, telaModelDetail(targetPreset));
+                }
                 // No prompt, no LLM, no media processing and no task. Discovery reflects
                 // the same reference-count scenario as POST, not a catalog's first workflow.
                 const resolved = await resolveWorkflow(engine, id, count);
@@ -1153,8 +1179,12 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             }
             let invokingExecutor = false;
             try {
-                const preset = isTelaPresetId(model) ? listTelaPresets(engine.settings).find(row => row.id === model) : undefined;
-                if (preset || model === TELA_H3_MODEL && engine.tela) {
+                const count = uploads.length + jsonReferenceCount(json);
+                const telaTarget = telaTargetFromModelRoute(engine, model, count);
+                const preset = telaTarget && isTelaPresetId(telaTarget)
+                    ? listTelaPresets(engine.settings).find(row => row.id === telaTarget)
+                    : undefined;
+                if (telaTarget) {
                     if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
                     if (pinned) throw new HttpError(409, "Tela H3 不使用 ComfyUI 工作流版本", { code: "workflow_revision_unavailable" });
                     if (preset && preset.loras === undefined) throw new HttpError(409,
@@ -1180,14 +1210,13 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     await localEngines.fireCustomBefore();
                     pendingClient.signal.throwIfAborted();
                     invokingExecutor = true;
-                    const task = engine.tela.run(input, model, preset?.checkpoint, reservation?.row.task_id);
+                    const task = engine.tela.run(input, telaTarget, preset?.checkpoint, reservation?.row.task_id);
                     return send(res, 200, { id: task.id, object: "video", status: "queued", model,
                         seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });
                 }
                 if (pinned && (typeof json.expected_workflow_revision !== "string" || !/^v1:[a-f0-9]{64}$/.test(json.expected_workflow_revision))) {
                     throw new HttpError(400, "缺少有效的 expected_workflow_revision", { code: "invalid_workflow_revision" });
                 }
-                const count = uploads.length + jsonReferenceCount(json);
                 const prompt = String(json.prompt ?? "");
                 const resolved = pinned ? await resolveWorkflow(engine, json.model, count, prompt, true)
                     : await resolveWorkflowForRequest(engine, json.model, count, prompt);

@@ -257,7 +257,7 @@ export function StatsPage() {
                             ))}
                         </Space>
                         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                            「走场景默认」越低越好：它表示提示词没命中任何触发词，直接落回了场景默认工作流。要压低它，去「全能模型 → 索引体检」补触发词或写路由规则。
+                            「走场景默认」越低越好：它表示提示词没命中任何触发词，直接落回了场景默认工作流。要压低它，去「模型 → 全能模型 → 索引体检」补触发词或写路由规则。
                             注：弱命中与规则判定是 2026-11-25 才有的方式，更早的日志只会落在字面命中或场景默认。
                         </Typography.Text>
                         <PrefTable<RoutingModelRow>

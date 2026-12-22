@@ -57,7 +57,7 @@ function draftFromModel(model: EngineModel, workflows: WorkflowSummary[]): Draft
     };
 }
 
-export function OmniPage() {
+export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
     const { message } = AntApp.useApp();
     const [models, setModels] = useState<EngineModel[]>([]);
     const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
@@ -566,15 +566,21 @@ export function OmniPage() {
 
     return (
         <div className="engine-page">
-            <div className="page-header">
-                <div>
-                    <Typography.Title level={4} style={{ margin: 0 }}>全能模型</Typography.Title>
-                    <Typography.Text type="secondary">按入参数量选默认工作流，再用 LLM 前置解析 + 触发词索引到具体工作流。</Typography.Text>
+            {!embedded ? (
+                <div className="page-header">
+                    <div>
+                        <Typography.Title level={4} style={{ margin: 0 }}>全能模型</Typography.Title>
+                        <Typography.Text type="secondary">按入参数量选默认工作流，再用 LLM 前置解析 + 触发词索引到具体工作流。</Typography.Text>
+                    </div>
+                    <Space>
+                        <Button icon={<PlusOutlined />} onClick={() => pick(null)}>新建全能模型</Button>
+                    </Space>
                 </div>
-                <Space>
+            ) : (
+                <div style={{ display: "flex", justifyContent: "flex-end" }}>
                     <Button icon={<PlusOutlined />} onClick={() => pick(null)}>新建全能模型</Button>
-                </Space>
-            </div>
+                </div>
+            )}
 
             <div style={{ display: "grid", gridTemplateColumns: "minmax(200px, 260px) minmax(0, 1fr)", gap: 12, alignItems: "start" }}>
                 <Card size="small" title={`模型列表（${models.length}）`}>

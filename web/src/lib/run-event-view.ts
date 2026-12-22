@@ -52,10 +52,28 @@ export function describeEvent(event: RunEvent) {
         if (p.fallbackToAllOutputs === true) facts.push("已改用全部输出节点");
     }
     const node = excerpt(p.nodeId ?? p.node ?? p.requestedNodeId, 100);
+    if (event.type === "execution_node_started" && typeof p.step === "number" && Number.isFinite(p.step)) facts.push("第 " + p.step + " 步");
     if (node) facts.push("节点 " + node);
     const nodeName = excerpt(p.nodeName, 160), nodeType = excerpt(p.nodeType, 160);
     if (nodeName) facts.push(nodeName);
     if (nodeType && nodeType !== nodeName) facts.push(nodeType);
+    const models = (value: unknown) => {
+        if (!Array.isArray(value)) return;
+        for (const item of value.slice(0, 4)) { const text = excerpt(item, 120); if (text) facts.push("模型 " + text); }
+        if (value.length > 4) facts.push(`等 ${value.length} 个模型`);
+    };
+    if (event.type === "execution_node_started") models(p.models);
+    if (event.type === "execution_cached") {
+        if (typeof p.count === "number") facts.push("已缓存 " + p.count + " 个节点");
+        models(p.models);
+    }
+    if (event.type === "tela.model") { const text = excerpt(p.model, 160); if (text) facts.push("模型 " + text); }
+    if (event.type === "tela.progress") {
+        if (typeof p.progress === "number") facts.push(p.progress + "%");
+        if (typeof p.elapsedS === "number") facts.push("已用 " + p.elapsedS + " s");
+        if (typeof p.frames === "number") facts.push(p.frames + " 帧");
+    }
+    if (event.type === "tela.preview_step" && typeof p.step === "number" && typeof p.steps === "number") facts.push(p.step + " / " + p.steps + " 步");
     if (event.type === "ws_execution_error") {
         const kind = excerpt(p.exceptionType, 200);
         if (kind) facts.push(kind);

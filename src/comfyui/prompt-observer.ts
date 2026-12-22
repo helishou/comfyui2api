@@ -1,9 +1,10 @@
-import type { SettingStore } from "../contracts.js";
+import type { SettingStore, TaskStore } from "../contracts.js";
+import { sharedLogger } from "../logger.js";
 import { ComfyExecutionClock, comfyTimeoutMessage, readComfyQueueState } from "./execution-clock.js";
 import { effectiveComfyOfflineGraceMs, effectiveComfyOfflinePollMs, observeComfyOfflineRecovery } from "./offline-recovery.js";
 import { h3WatchdogState, isExecutionStalled } from "./progress-watchdog.js";
 import { ComfyUnavailableError, exactHistoryEntry, findMatchingPrompt, lookupComfyPrompt, readComfyHistory, type ComfyPromptMatch } from "./prompt-client.js";
-import { PromptEvents, type PromptCallbacks } from "./prompt-events.js";
+import { PromptEvents, type PromptCallbacks, type PromptNodeInfo } from "./prompt-events.js";
 import { collectPromptResult, type PromptContext } from "./prompt-result.js";
 
 /** 跟踪从提交前到取消回执结束的所有权。没有 promptId 时禁止中断整台实例。 */
@@ -30,6 +31,8 @@ type Observation = Omit<PromptContext, "signal" | "comfyUrl"> & PromptCallbacks 
     execution: ComfyExecution;
     settings?: Pick<SettingStore, "get">;
     stallMs?: number;
+    /** 工作流图推导的节点信息：节点事件据此显示类型、标题和加载的模型。 */
+    nodes?: Record<string, PromptNodeInfo>;
 } & (
     | { submit: (connect: () => void) => Promise<string>; timeoutMs: number }
     | { submit?: never; timeoutMs?: never; initialItem?: ComfyPromptMatch["item"] }
@@ -38,6 +41,37 @@ type Observation = Omit<PromptContext, "signal" | "comfyUrl"> & PromptCallbacks 
 const POLL_MS = 1500;
 const RECOVERY_POLL_MS = 2000;
 const MEDIA_GRACE_MS = 60_000;
+
+/** 节点生命周期 → 执行记录 + 引擎日志：先记「第几步、什么节点、加载了什么模型」。 */
+function promptActivity(tasks: Pick<TaskStore, "addEvent">, taskId: string, nodes?: Record<string, PromptNodeInfo>) {
+    const log = sharedLogger("comfyui");
+    let step = 0;
+    return {
+        started(promptId: string) {
+            log.info(`开始执行 promptId=${promptId}`);
+        },
+        nodeStarted(nodeId: string, promptId: string) {
+            const info = nodes?.[nodeId];
+            const models = info?.models ?? [];
+            step += 1;
+            tasks.addEvent(taskId, "execution_node_started", {
+                promptId, step, nodeId,
+                ...(info?.type ? { nodeType: info.type } : {}),
+                ...(info?.title ? { nodeName: info.title } : {}),
+                ...(models.length ? { models } : {}),
+            });
+            log.info(`第 ${step} 步 · 节点 ${nodeId}${info?.type ? ` (${info.type})` : ""}${info?.title ? ` ${info.title}` : ""}${models.length ? ` · 模型 ${models.join("、")}` : ""}`);
+        },
+        cached(nodeIds: string[], promptId: string) {
+            const models = [...new Set(nodeIds.flatMap(nodeId => nodes?.[nodeId]?.models ?? []))];
+            tasks.addEvent(taskId, "execution_cached", {
+                promptId, count: nodeIds.length, nodes: nodeIds.slice(0, 12),
+                ...(models.length ? { models: models.slice(0, 8) } : {}),
+            });
+            log.info(`命中缓存 ${nodeIds.length} 个节点${models.length ? ` · 模型 ${models.join("、")}` : ""}`);
+        },
+    };
+}
 
 async function checkStall(context: PromptContext, promptId: string, events: PromptEvents, stallMs: number, execution: ComfyExecution) {
     const { comfyUrl, taskId, tasks, signal } = context;
@@ -58,7 +92,26 @@ export async function observePrompt(options: Observation) {
     const { execution, taskId, submit } = options;
     const signal = execution.controller.signal;
     signal.throwIfAborted();
-    const events = new PromptEvents(signal, options.outputNodes === undefined, options);
+    const activity = promptActivity(options.tasks, taskId, options.nodes);
+    const events = new PromptEvents(signal, options.outputNodes === undefined, {
+        ...options,
+        onExecutionStart: promptId => {
+            activity.started(promptId);
+            options.onExecutionStart?.(promptId);
+        },
+        onNodeStart: (node, promptId) => {
+            activity.nodeStarted(node, promptId);
+            options.onNodeStart?.(node, promptId);
+        },
+        onNodesCached: (nodes, promptId) => {
+            activity.cached(nodes, promptId);
+            options.onNodesCached?.(nodes, promptId);
+        },
+        onProgress: (progress, value, total, promptId, node) => {
+            options.tasks.addEvent(taskId, "progress", { promptId, value, total, progress, ...(node ? { nodeId: node } : {}) });
+            options.onProgress?.(progress, value, total, promptId, node);
+        },
+    });
     try {
         if (submit) {
             // OOM 重试/分段不能沿用上一段的取消目标。WS 必须先于 /prompt 建立。

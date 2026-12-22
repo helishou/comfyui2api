@@ -9,3 +9,9 @@ export function formatDuration(ms?: number | null) {
     if (seconds === 60) { minutes += 1; seconds = 0; }
     return `${minutes} 分 ${seconds} 秒`;
 }
+
+/** 运行中的耗时：从提交时间起算，刚开始也要显示 0.0 s 而不是「—」。 */
+export function formatElapsed(ms: number) {
+    const value = Math.max(0, Number.isFinite(ms) ? ms : 0);
+    return value < 1000 ? `${(value / 1000).toFixed(1)} s` : formatDuration(value);
+}

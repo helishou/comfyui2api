@@ -3,7 +3,6 @@ import { App as AntApp, Button, Input, Layout, Menu, Popover, Space, Spin, Switc
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import {
     ApiOutlined,
-    AppstoreOutlined,
     BarChartOutlined,
     BugOutlined,
     CloudServerOutlined,
@@ -40,7 +39,6 @@ const TextModelsPage = lazy(() => import("./pages/TextModelsPage").then(module =
 const InstancesPage = lazy(() => import("./pages/InstancesPage").then(module => ({ default: module.InstancesPage })));
 const StatsPage = lazy(() => import("./pages/StatsPage").then(module => ({ default: module.StatsPage })));
 const ModelsPage = lazy(() => import("./pages/ModelsPage").then(module => ({ default: module.ModelsPage })));
-const OmniPage = lazy(() => import("./pages/OmniPage").then(module => ({ default: module.OmniPage })));
 const SettingsPage = lazy(() => import("./pages/SettingsPage").then(module => ({ default: module.SettingsPage })));
 const OutputGalleryPage = lazy(() => import("./pages/OutputGalleryPage"));
 
@@ -52,7 +50,6 @@ const NAV = [
     { key: "output-gallery", path: OUTPUT_GALLERY_PATH, icon: <PictureOutlined />, label: "输出图库", group: "工作台" },
     { key: "stats", path: "/stats", icon: <BarChartOutlined />, label: "统计", group: "工作台" },
     { key: "models", path: "/models", icon: <ClusterOutlined />, label: "模型", group: "模型与资源" },
-    { key: "omni", path: "/omni", icon: <AppstoreOutlined />, label: "全能模型", group: "模型与资源" },
     { key: "text", path: "/text", icon: <MessageOutlined />, label: "文字模型", group: "模型与资源" },
     { key: "runninghub", path: "/runninghub", icon: <CloudServerOutlined />, label: "RunningHub", group: "模型与资源" },
     { key: "instances", path: "/instances", icon: <ApiOutlined />, label: "实例", group: "系统" },
@@ -63,6 +60,7 @@ const NAV = [
 // Keep each destination discoverable in global search without duplicating the sidebar.
 const PALETTE_ROUTES = [
     ...NAV.map(({ key, path, label }) => ({ key, path, label })),
+    { key: "omni", path: "/models?tab=omni", label: "全能模型" },
     { key: "sync", path: "/library?tab=sync", label: "同步对比" },
 ];
 
@@ -258,7 +256,7 @@ export function App() {
                         <Route path="/w/:name" element={<WorkflowPage key={nonce} />} />
                         <Route path="/try" element={<PlaygroundPage key={nonce} />} />
                         <Route path="/models" element={<ModelsPage key={nonce} />} />
-                        <Route path="/omni" element={<OmniPage key={nonce} />} />
+                        <Route path="/omni" element={<Navigate replace to="/models?tab=omni" />} />
                         <Route path={TASKS_PATH} element={<TasksPage key={nonce} />} />
                         <Route path={LEGACY_LOGS_PATH} element={<Navigate replace to={legacyHistoryLocation(location)} />} />
                         <Route path={OUTPUT_GALLERY_PATH} element={<OutputGalleryPage key={nonce} />} />

@@ -10,6 +10,7 @@ import type { ComfyUiBackend } from "../comfyui/bridge.js";
 import { MissingRequiredNodeError, comfyFailurePatch } from "../comfyui/required-node.js";
 import { submitTrackedPrompt } from "../comfyui/prompt-client.js";
 import { ComfyExecution, observePrompt } from "../comfyui/prompt-observer.js";
+import { describeWorkflowNodes } from "../comfyui/prompt-events.js";
 import type { MediaStore, TaskStore } from "../contracts.js";
 import type { EngineEventBus } from "../events.js";
 import { redactInlineMedia } from "../runtime/redact-inline-media.js";
@@ -1841,6 +1842,7 @@ export class WorkflowExecutor {
         try {
             return await observePrompt({
                 taskId: task.id, execution, outputNodes, media: this.media, tasks: this.tasks,
+                nodes: describeWorkflowNodes(workflow),
                 timeoutMs: resolveComfyTimeoutMs(process.env.COMFY_WORKFLOW_TIMEOUT_MS),
                 onNode: (nodeId, output, promptId) => {
                     if (previewNodeId && nodeId === previewNodeId) captureNodePreview(output, promptId);

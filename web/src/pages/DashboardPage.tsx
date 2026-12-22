@@ -107,7 +107,7 @@ export function DashboardPage() {
                 </div>
                 <Space>
                     <Button icon={<ExperimentOutlined />}><Link to="/try">去试用</Link></Button>
-                    <Button type="primary" icon={<AppstoreOutlined />}><Link to="/omni" style={{ color: "inherit" }}>全能模型</Link></Button>
+                    <Button type="primary" icon={<AppstoreOutlined />}><Link to="/models?tab=omni" style={{ color: "inherit" }}>全能模型</Link></Button>
                 </Space>
             </div>
 
