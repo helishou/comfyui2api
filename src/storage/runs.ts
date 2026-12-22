@@ -7,6 +7,7 @@ export type RunFilter = { status?: string; model?: string; platform?: string; q?
 export type RunRow = {
     id: string; taskId: string | null; runtimeTaskId: string | null; logId: string | null; logCount: number;
     kind: string | null; status: string; progress: number | null; model: string | null; workflow: string | null;
+    telaObservation?: "checking"|"archived"|null;
     platform: string | null; prompt: string | null; error: string | null;
     createdAt: string; updatedAt: string; durationMs: number | null; reclaimTarget: number;
 };
@@ -35,6 +36,9 @@ function runs(keyClause = "") {
             coalesce(nullif(l.platform,''),nullif(t.executor,''),t.kind) AS platform,
             substr(coalesce(nullif(l.prompt,''), h.prompt_hint),1,512) AS prompt,
             substr(CASE WHEN t.id IS NULL THEN l.error WHEN t.status='failed' THEN coalesce(t.error,l.error) ELSE t.error END,1,512) AS error,
+            CASE WHEN t.kind='tela:video' AND t.status='failed' AND json_valid(t.result_json) THEN
+                CASE WHEN json_extract(t.result_json,'$.telaObservationArchived')=1 THEN
+                    CASE WHEN json_type(t.result_json,'$.telaRecovery.nextAt')='integer' THEN 'checking' ELSE 'archived' END END END AS telaObservation,
             coalesce(t.created_at,o.first_at) AS createdAt,
             CASE WHEN l.updated_at > coalesce(t.updated_at,'') THEN l.updated_at ELSE t.updated_at END AS updatedAt,
             coalesce(nullif(l.duration_ms,0), CASE WHEN t.status IN ('succeeded','failed','cancelled') THEN
@@ -120,8 +124,8 @@ function refsFor(db: EngineDatabase, ids: string[]) {
 }
 
 function item(row: RunRow, outputs: RunOutput[]) {
-    const { reclaimTarget, ...value } = row;
-    return { ...value, outputCount: outputs.length, previewOutputs: outputs.slice(0,3),
+    const { reclaimTarget, telaObservation, ...value } = row;
+    return { ...value, ...(telaObservation?{telaObservation}:{}), outputCount: outputs.length, previewOutputs: outputs.slice(0,3),
         canCancel: Boolean(value.taskId && active(value.status)),
         canReclaim: Boolean(reclaimTarget && ["failed","cancelled"].includes(value.status)) };
 }

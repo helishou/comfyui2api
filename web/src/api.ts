@@ -457,6 +457,7 @@ export type RunOutput = { url: string; mimeType?: string; storageKey?: string; n
 export type RunStatus = "awaiting_confirmation" | "queued" | "running" | "succeeded" | "failed" | "cancelled";
 /** id is the opaque identity of an execution, not necessarily a task or a log ID. */
 export type RunSummary = {
+    telaObservation?: "checking"|"archived";
     id: string; taskId: string | null; runtimeTaskId: string | null; logId: string | null;
     kind: string | null; status: RunStatus; progress: number | null; model: string | null;
     workflow: string | null; platform: string | null; prompt: string | null; error: string | null;

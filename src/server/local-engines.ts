@@ -323,7 +323,10 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     slots.onDrained.add(recheckAfterAdmissions);
     const unsubscribeCalls = engine.bus.subscribe((event) => {
         if (event.type !== "task.updated" && event.type !== "task.completed" && event.type !== "task.failed") return;
-        const task = event.payload as { kind?: string; executor?: string; status?: string } | null;
+        const task = event.payload as { kind?: string; executor?: string; status?: string; result?: { telaObservationArchived?: boolean } } | null;
+        // A local observation timeout is not evidence that native work or GPU use
+        // ended. Only a real terminal receipt (including one recovered later) arms after.
+        if(task?.result?.telaObservationArchived===true)return;
         if (!task || !["succeeded", "failed", "cancelled"].includes(String(task.status))) return;
         if (failedLaunch) return restoreFailedLaunch();
         if ((task.kind === TELA_TASK_KIND || task.executor === "tela") && calls.state === "active") settlementRequested = true;
@@ -673,6 +676,11 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         const slot=slots.tela;
         if(slot.stopLock==="cancel"||slot.stopping||slot.exitUnproven)throw new LaunchError(409,"原 Tela 正在退出，未提交新任务。","local_engine_stopping");
         return slot.child && slot.base===target("tela")?.base ? slot.privateInstance : undefined;
+    },identity:instance=>{
+        const slot=slots.tela;
+        if(slot.child && slot.instanceId===instance && slot.privateInstance===instance) return "same";
+        const record=recordFor("tela");
+        return !slot.child && record?.instanceId===instance && record.base===target("tela")?.base ? "recovered":"gone";
     },stop:interruptTela});
 
     const flights = new Map<string, Promise<void>>();

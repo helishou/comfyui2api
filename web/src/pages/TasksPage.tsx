@@ -227,8 +227,8 @@ export function TasksPage() {
                         </div>}</div>;
                 } },
                 { title: "状态 / 进度", width: compact ? 90 : 116, ...sortableColumn("status", sort), render: (_, row) => <div>
-                    <Tooltip title={row.error || undefined}><Tag color={row.status === "running" && row.kind === "tela:video" && row.error ? "warning" : runStatusColor(row.status)}>
-                        {row.status === "running" && row.kind === "tela:video" && row.error ? "核对中" : runStatusLabel(row.status)}</Tag></Tooltip>
+                    <Tooltip title={row.error || undefined}><Tag color={row.telaObservation || row.status === "running" && row.kind === "tela:video" && row.error ? "warning" : runStatusColor(row.status)}>
+                        {row.telaObservation==="checking"?"后台复查":row.telaObservation==="archived"?"结果未核实":row.status === "running" && row.kind === "tela:video" && row.error ? "核对中" : runStatusLabel(row.status)}</Tag></Tooltip>
                     {(row.status === "running" || row.status === "queued") && row.progress != null &&
                         <Progress size="small" percent={Math.round(row.progress * 100)} status={row.error ? "normal" : "active"} />}
                 </div> },
