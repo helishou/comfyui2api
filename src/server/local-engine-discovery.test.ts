@@ -10,11 +10,11 @@ import { localEngineApi } from "./local-engines.js";
 const defaultBase = "http://127.0.0.1:8765";
 const currentHealth = { ok: true, ready: true, status: "ok", version: "fixture", jobs_queued: 0, jobs_in_progress: 0 };
 
-async function fixture(t: TestContext, url?: string) {
+async function fixture(t: TestContext, url?: string, key?: string) {
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "tela-discovery-"));
     // No ComfyUI discovery on this remote fixture. Intercept HTTP so a real
     // user's default Tela port is never contacted or reserved by the tests.
-    const engine = createEngine({ dirs: { dataDir }, comfyUrl: "https://comfy.invalid", tela: url ? { url } : undefined });
+    const engine = createEngine({ dirs: { dataDir }, comfyUrl: "https://comfy.invalid", tela: url ? { url, key } : undefined });
     t.after(async () => { engine.close(); await fs.rm(dataDir, { recursive: true, force: true }); });
     const ctl = localEngineApi(engine, { COMFYUI2API_LAUNCH_TELA_EXE: process.execPath });
     const probes: Array<{ url: string; method: string; auth: string | null }> = [];
@@ -83,3 +83,18 @@ for (const url of ["https://tela.invalid", "http://127.0.0.1:28765/custom-path"]
         assert.deepEqual(probes, []);
     });
 }
+
+test("configured Tela uses the same authentication as generation and does not report active unverified work as offline", async t => {
+    const { engine, read, probes, setReply } = await fixture(t, "http://127.0.0.1:28765/v1", "fixture-secret");
+    assert.equal((await read()).phase, "online");
+    assert.equal(probes.at(-1)?.auth, "Bearer fixture-secret");
+    const task = engine.tasks.create("tela:video", {}, {});
+    engine.tasks.update(task.id, { status: "running", executor: "tela", progress: 0.49 });
+    setReply(() => { throw new TypeError("fetch failed"); });
+    const unavailable = await read();
+    assert.equal(unavailable.phase, "unreachable");
+    assert.equal(unavailable.managed, false);
+    assert.equal(unavailable.canStop, false);
+    engine.tasks.update(task.id, { status: "failed" });
+    assert.equal((await read()).phase, "offline");
+});

@@ -86,12 +86,12 @@ function targetOf(raw: string | undefined, driver: Driver) {
 const queueCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
 type Health = { phase: "online" | "starting" | "stopping"; idle?: boolean };
-type ProbeOptions = { signal?: AbortSignal; discovering?: boolean };
+type ProbeOptions = { signal?: AbortSignal; discovering?: boolean; timeoutMs?: number; headers?: HeadersInit };
 async function observeHealth(base: string, driver: Driver, opts: ProbeOptions = {}): Promise<Health | null> {
-    const { signal, discovering } = opts;
+    const { signal, discovering, timeoutMs = 900, headers } = opts;
     try {
         const response = await fetch(base + (driver === "tela" ? "/health" : "/system_stats"), {
-            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(900)]) : AbortSignal.timeout(900), redirect: "error",
+            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs), redirect: "error", headers,
         });
         if (!response.ok) { await response.body?.cancel(); return null; }
         const body = await response.json();
@@ -178,6 +178,11 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     let shared = engineSlots.get(engine);
     if (!shared) { shared = { comfyui: { uses: 0 }, tela: { uses: 0 }, admissions: 0, onDrained: new Set() }; engineSlots.set(engine, shared); }
     const slots = shared;
+    const optionsFor = (base: string, driver: Driver, options?: ProbeOptions): ProbeOptions => ({ ...options,
+        ...(driver === "tela" ? { headers: engine.tela?.healthHeaders(base) } : {}) });
+    const probeTarget = (base: string, driver: Driver, options?: ProbeOptions) => probe(base, driver, optionsFor(base, driver, options));
+    const observeTarget = (base: string, driver: Driver, options?: ProbeOptions) => observeHealth(base, driver, optionsFor(base, driver, options));
+    const idleTarget = (destination: Destination, driver: Driver) => driver === "tela" ? observeTarget(destination.base, driver).then(health => health?.idle ?? null) : idleQueue(destination, driver);
     const target = (driver: Driver) => targetOf(driver === "comfyui" ? engine.bridge.getUrl() : engine.tela?.serviceUrl(), driver);
     // ComfyUI considers itself ready only when the actual system-stats endpoint responds.
     const profileOf = (driver: Driver): Profile => {
@@ -324,14 +329,15 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         const discovering = driver === "tela" && !engine.tela;
         const probeBase = discovering ? defaultTelaBase : destination?.base;
         const probeInstance = slot.instanceId, probeChild = slot.child;
-        const health = probeBase ? await observeHealth(probeBase, driver, { discovering }) : null;
+        const activeTasks = hasWork(driver);
+        const health = probeBase ? await observeTarget(probeBase, driver, { discovering, timeoutMs: activeTasks ? 2500 : 900 }) : null;
         const actual = health?.phase ?? null;
         const same = destination?.base === slot.base;
         const owns = same && !!(slot.child || slot.pending);
         const instanceId = slot.instanceId;
         if (owns && actual === "online") slot.seenOnline = true;
         const phase: Phase = owns && slot.stopping ? "stopping"
-            : actual ?? (owns ? slot.seenOnline ? "unreachable" : "starting" : reason ? "disabled" : same && slot.error ? "failed" : "offline");
+            : actual ?? (owns ? slot.seenOnline ? "unreachable" : "starting" : reason ? "disabled" : same && slot.error ? "failed" : activeTasks ? "unreachable" : "offline");
         let blocked: Parameters<typeof unavailableStop>[0] | undefined;
         if (!same && (slot.child || slot.pending)) blocked = "identity";
         else if (!owns && actual) blocked = "external";
@@ -342,7 +348,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 // Never lend an observation to a different process; stop() always checks afresh.
                 const idle = driver === "tela"
                     ? (probeChild === slot.child && probeInstance === slot.instanceId ? health?.idle : null)
-                    : await idleQueue(destination, driver);
+                    : await idleTarget(destination, driver);
                 if (idle !== true) blocked = idle === false ? "busy" : "unknown";
             }
         }
@@ -362,7 +368,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 && !((other.pending || other.child) && other.port === destination.port) && other.updatePort !== destination.port && !(await launchPortOccupied(destination))))
             && target(driver)?.base === destination.base;
         return { driver, phase, configured: !reason, ...(canStartOnDemand === undefined ? {} : { onDemand }),
-            reason: launchReason, notice, error: phase === "failed" ? slot.error : undefined,
+            reason: launchReason, notice: phase === "unreachable" && activeTasks ? "引擎健康检查未响应；仍有本地任务等待核实，进度可能是上次记录。系统会继续查询原任务。" : notice, error: phase === "failed" ? slot.error : undefined,
             managed, instanceId: managed ? slot.instanceId : undefined, canStop: managed && !blocked,
             stopReason: slowExit ? "进程还未退出，未再次发送终止请求；请检查引擎或原启动器。" : blocked ? unavailableStop(blocked) : undefined,
             url: probeBase, profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram } : { device: profile.device, idleUnload: profile.idleUnload, calls: profile.calls },
@@ -401,7 +407,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         const launching = Promise.resolve().then(async () => {
             const { command, reason } = await config(driver, destination);
             if (!command) throw new LaunchError(409, reason ?? "引擎未配置", "local_engine_not_configured");
-            if (rejectDraining(await probe(destination.base, driver, { signal }))) return;
+            if (rejectDraining(await probeTarget(destination.base, driver, { signal }))) return;
             // The launcher binds v4; localhost clients may prefer ::1. Neither may have a foreign listener.
             if (await launchPortOccupied(destination)) throw new LaunchError(409, "端口已被占用，未重复启动");
             const logDir = path.join(engine.dirs.dataDir, "engine-logs");
@@ -419,7 +425,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     // process. The first socket check no longer describes the spawn boundary.
                     if (!slot.cancelled && !signal?.aborted && await launchPortOccupied(destination)) {
                         checkTarget(driver, destination);
-                        if (rejectDraining(await probe(destination.base, driver, { signal }))) return;
+                        if (rejectDraining(await probeTarget(destination.base, driver, { signal }))) return;
                         throw new LaunchError(409, "端口已被占用，未重复启动");
                     }
                     if (slot.cancelled) return;
@@ -531,7 +537,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 slot.stoppingSince = Date.now();
                 return;
             }
-            const idle = await idleQueue(destination!, driver);
+            const idle = await idleTarget(destination!, driver);
             checkIdentity();
             rejectBusy();
             if (slot.child !== child || child.exitCode !== null || child.signalCode !== null || child.killed) {
@@ -558,7 +564,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         // A caller without launch authority can use an already-ready upstream, but
         // cannot initiate startup or join an unrelated authorized launch.
         if (!canStart) {
-            if (await probe(destination.base, driver) === "online") { checkTarget(driver, destination); return; }
+            if (await probeTarget(destination.base, driver) === "online") { checkTarget(driver, destination); return; }
             throw new LaunchError(403, "按需启动需要经授权的本机连接或 Authorization: Bearer 请求头", "local_engine_start_unauthorized");
         }
         const key = driver + ":" + destination.base;
@@ -572,7 +578,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 timer = setTimeout(() => { controller.abort(expired); reject(expired); }, timeoutMs);
             });
             const ready = async () => {
-                let state = rejectDraining(await probe(destination.base, driver, { signal }));
+                let state = rejectDraining(await probeTarget(destination.base, driver, { signal }));
                 signal.throwIfAborted();
                 checkTarget(driver, destination);
                 if (state === "online") return;
@@ -584,7 +590,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     const slot = slots[driver];
                     if (slot.port === destination.port && slot.error && !slot.child && !slot.pending && !state)
                         throw new LaunchError(503, slot.error);
-                    state = rejectDraining(await probe(destination.base, driver, { signal }));
+                    state = rejectDraining(await probeTarget(destination.base, driver, { signal }));
                     if (state === "online") return;
                     await new Promise(resolve => setTimeout(resolve, Math.min(200, timeoutMs)));
                 }

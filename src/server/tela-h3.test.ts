@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { TELA_TASK_KIND } from "../runtime/tela-h3.js";
+import { TelaH3, TELA_TASK_KIND } from "../runtime/tela-h3.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
 import { playgroundBody, playgroundRequest } from "../../web/src/lib/playground-request.js";
@@ -379,4 +379,45 @@ test("Tela ignores a status reply for a different job and recovers the original 
     await eventually(() => engine.tasks.get(id)?.status === "succeeded");
     assert.equal(downloads, 1);
     assert.equal(posts, 1);
+});
+
+test("Tela unreachable tracking is visibly uncertain, retires boundedly, and never resubmits", async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tela-status-outage-"));
+    let state = "healthy", posts = 0, reads = 0;
+    const upstream = http.createServer((req, res) => {
+        if (req.method === "POST") { req.resume(); posts++; return res.end(JSON.stringify({ id: "original" })); }
+        if (req.url === "/health") return res.writeHead(state === "outage" ? 503 : 200).end(JSON.stringify({ ok: true, ready: true, jobs_queued: 0, jobs_in_progress: 1 }));
+        if (req.url === "/v1/videos/original/content") return res.writeHead(200, { "content-type": "video/mp4" }).end(sample);
+        reads++;
+        if (state === "outage") return res.writeHead(503).end();
+        return res.end(JSON.stringify({ id: "original", status: state === "completed" ? "completed" : "in_progress", progress: 49 }));
+    });
+    const origin = await listen(upstream);
+    const engine = createEngine({ dirs: { dataDir: dir }, tela: { url: origin } });
+    const tracker = new TelaH3({ url: origin }, engine.tasks, engine.media, () => {}, 10,
+        { firstRetryMs: 20, retryMs: 20, minUnavailableMs: 80 });
+    const server = createEngineServer(engine, { token: "fixture" });
+    const base = await listen(server);
+    t.after(async () => {
+        tracker.close(); engine.close(); server.closeAllConnections(); upstream.closeAllConnections();
+        await Promise.all([server, upstream].map(s => new Promise<void>(done => s.close(() => done()))));
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const get = async (route: string) => (await fetch(base + route, { headers: { authorization: "Bearer fixture" } })).json() as Promise<any>;
+    const id = tracker.run({ prompt: "outage", size: "864x480", seconds: 5 }).id;
+    await eventually(() => engine.tasks.get(id)?.progress === 0.49);
+    state = "outage";
+    await eventually(() => engine.tasks.events(id).some(row => row.type === "tela.status_unreachable"));
+    const active = await get("/api/runs/" + encodeURIComponent("task:" + id));
+    assert.equal(active.status, "running");
+    assert.match(active.error, /核对原任务/);
+    assert.equal(active.progress, 0.49);
+    await eventually(() => engine.tasks.get(id)?.status === "failed");
+    const archived = await get("/v1/videos/" + id);
+    assert.equal(archived.error.code, "tela_observation_archived");
+    assert.equal(archived.status, "failed");
+    assert.equal(engine.tasks.get(id)?.result?.remoteTaskId, "original");
+    assert.equal(posts, 1);
+    assert.ok(reads >= 4);
+    assert.equal(engine.tasks.events(id).filter(e => e.type === "tela.observation_archived").length, 1);
 });

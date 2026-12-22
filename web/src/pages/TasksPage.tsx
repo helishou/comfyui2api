@@ -227,9 +227,10 @@ export function TasksPage() {
                         </div>}</div>;
                 } },
                 { title: "状态 / 进度", width: compact ? 90 : 116, ...sortableColumn("status", sort), render: (_, row) => <div>
-                    <Tooltip title={row.error || undefined}><Tag color={runStatusColor(row.status)}>{runStatusLabel(row.status)}</Tag></Tooltip>
+                    <Tooltip title={row.error || undefined}><Tag color={row.status === "running" && row.kind === "tela:video" && row.error ? "warning" : runStatusColor(row.status)}>
+                        {row.status === "running" && row.kind === "tela:video" && row.error ? "核对中" : runStatusLabel(row.status)}</Tag></Tooltip>
                     {(row.status === "running" || row.status === "queued") && row.progress != null &&
-                        <Progress size="small" percent={Math.round(row.progress * 100)} />}
+                        <Progress size="small" percent={Math.round(row.progress * 100)} status={row.error ? "normal" : "active"} />}
                 </div> },
                 { title: "提交时间", width: 165, ...sortableColumn("createdAt", sort), render: (_, row) => formatLocalTime(row.createdAt) },
                 { title: "平台", width: 98, dataIndex: "platform", ...sortableColumn("platform", sort), render: (value: string | null) => value || "—" },

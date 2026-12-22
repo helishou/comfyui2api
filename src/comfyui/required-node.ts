@@ -16,6 +16,7 @@ export function comfyFailurePatch(error: unknown, result: () => Record<string, u
 }
 
 export function videoFailureCode(task: { status: string; error: string | null; result: Record<string, unknown> | null }) {
+    if (task.status === "failed" && task.result?.telaObservationArchived === true) return "tela_observation_archived";
     const failure = task.result?.comfyFailure as { code?: unknown; message?: unknown } | undefined;
     return task.status === "failed" && failure?.code === MISSING_REQUIRED_NODE && failure.message === task.error
         ? MISSING_REQUIRED_NODE : "generation_failed";

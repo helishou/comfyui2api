@@ -118,7 +118,7 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
                 {row.callsHandoff.state === "active" ? "自定义调用：等待任务终态" : row.callsHandoff.state === "after-unknown" ? "交接暂停：after 结果未知" : "自定义调用：after 触发中"}</Tag>}
         </Space>}
             extra={<Button type="primary" onClick={() => void start()} loading={busy === "start"}
-                disabled={!row.configured || ["online", "starting", "stopping", "unreachable"].includes(row.phase) || Boolean(draft || busy)}>启动 {labels[row.driver]}</Button>}>
+                disabled={!row.configured || (["online", "starting", "stopping"].includes(row.phase) || row.phase === "unreachable" && row.managed) || Boolean(draft || busy)}>启动 {labels[row.driver]}</Button>}>
             <Space direction="vertical" size={10} style={{ width: "100%" }}>
                 <Space wrap size={12}>
                     <Space size={4}>

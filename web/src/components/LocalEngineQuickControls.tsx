@@ -64,7 +64,7 @@ export function LocalEngineQuickControls({ revision, onOpenTokenSettings }: { re
             const row = rows.find(item => item.driver === driver);
             const locked = issue && issue !== "unavailable";
             const [label, badge] = row ? phases[row.phase] : [pending ? "检查中" : locked ? "已锁定" : "状态未知", "default"] as const;
-            const running = row && ["starting", "online", "stopping", "unreachable"].includes(row.phase);
+            const running = row && (["starting", "online", "stopping"].includes(row.phase) || row.phase === "unreachable" && row.managed);
             const stopLabel = row?.phase === "starting" ? "取消启动" : "关闭";
             const description = row?.stopReason ?? row?.error ?? row?.reason ?? row?.notice;
             const confirmStop = () => {

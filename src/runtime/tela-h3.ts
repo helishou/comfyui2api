@@ -136,7 +136,8 @@ export class TelaH3 {
     private readonly shutdown = new AbortController();
     private readonly base: string;
     constructor(private readonly options: TelaOptions, private readonly tasks: TaskStore, private readonly media: MediaStore,
-        private readonly publish: (task: RuntimeTask) => void, private readonly pollMs = 1000) {
+        private readonly publish: (task: RuntimeTask) => void, private readonly pollMs = 1000,
+        private readonly observationPolicy = { firstRetryMs: 2500, retryMs: 10_000, minUnavailableMs: 30_000 }) {
         const url = new URL(options.url);
         if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
             throw new Error("Tela H3 地址必须是没有凭据或查询参数的 HTTP(S) 地址");
@@ -146,6 +147,14 @@ export class TelaH3 {
 
     // Probes and generation must always refer to the same immutable dispatch endpoint.
     serviceUrl() { return this.base.slice(0, -"/v1/videos".length); }
+
+    /** The same configured credential is used for read-only health probes at this exact listener. */
+    healthHeaders(base: string): HeadersInit | undefined {
+        const configured = new URL(this.serviceUrl());
+        const observed = new URL(base);
+        const same = configured.origin === observed.origin && configured.pathname.replace(/\/$/, "") === observed.pathname.replace(/\/$/, "");
+        return same && this.options.key ? { authorization: `Bearer ${this.options.key}` } : undefined;
+    }
 
     async videoCheckpoints(): Promise<string[]> {
         const response = await this.request(this.base.replace(/\/videos$/, "/models"), { signal: AbortSignal.timeout(4000) });
@@ -366,6 +375,8 @@ export class TelaH3 {
         const endpoint = this.endpoint(remote);
         const deadline = Date.now() + 60 * 60_000;
         let reportedOutage = false;
+        let consecutiveMissing = 0;
+        let missingSince = 0;
         while (Date.now() < deadline) {
             let job: RemoteState | null;
             try {
@@ -405,13 +416,30 @@ export class TelaH3 {
             // lookup failure, never as a terminal receipt or progress for this task.
             // Older Tela-compatible adapters may omit the id entirely.
             if (!job || (job.id !== undefined && job.id !== remote)) {
-                if (!job && !reportedOutage) {
+                if (signal.aborted) return;
+                if (!reportedOutage) {
                     reportedOutage = true;
+                    missingSince = Date.now();
                     this.tasks.addEvent(id, "tela.status_unreachable", { taskId: remote, origin: this.base,
                         message: "暂时无法读取原任务状态；保留回执并继续查询，未重新提交" });
+                    this.update(id, { error: "Tela 状态暂不可达；正在核对原任务，进度为上次记录" });
                 }
-                await sleep(Math.max(2500, this.pollMs), undefined, { signal });
+                if (++consecutiveMissing >= 3 && Date.now() - missingSince >= this.observationPolicy.minUnavailableMs) {
+                    // This only retires the local observer. Never claim that the remote
+                    // job failed or never ran, and never submit again here.
+                    this.tasks.addEvent(id, "tela.observation_archived", { taskId: remote, origin: this.base, checks: consecutiveMissing });
+                    this.update(id, { status: "failed", error: `Tela 原任务 ${remote} 持续无法核实（${consecutiveMissing} 次检查）；已结束本地等待，保留原回执，远端结果未知`,
+                        result: { ...this.tasks.get(id)?.result, telaObservationArchived: true, remoteTaskId: remote } });
+                    return;
+                }
+                await sleep(Math.max(consecutiveMissing === 1 ? this.observationPolicy.firstRetryMs : this.observationPolicy.retryMs, this.pollMs), undefined, { signal });
                 continue;
+            }
+            consecutiveMissing = 0;
+            if (reportedOutage) {
+                reportedOutage = false;
+                this.tasks.addEvent(id, "tela.status_reachable", { taskId: remote, origin: this.base });
+                this.update(id, { error: null });
             }
             if (job.status === "completed") {
                 this.tasks.addEvent(id, "tela.output_ready", { taskId: remote, origin: this.base });
@@ -464,7 +492,7 @@ export class TelaH3 {
                         return "video/mp4";
                     } });
                 if (signal.aborted) return;
-                this.update(id, { status: "succeeded", progress: 1, result: {
+                this.update(id, { status: "succeeded", progress: 1, error: null, result: {
                     remoteTaskId: remote, media: [{ storageKey: stored.storageKey, url: this.media.url(stored), mimeType: stored.mimeType, filename }],
                 } });
                 return;
