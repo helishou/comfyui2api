@@ -57,6 +57,31 @@ export function mediaUrl(url: string): string {
 }
 
 export type LocalEngineName = "comfyui" | "tela";
+export type LocalEngineUpdate = {
+    driver: LocalEngineName;
+    status: "current" | "available" | "unsupported" | "blocked" | "updated" | "unknown";
+    currentVersion?: string;
+    latestVersion?: string;
+    message: string;
+    canUpdate: boolean;
+    releaseUrl?: string;
+};
+type CheckedVersions = { currentVersion: string; latestVersion: string };
+
+/** Older gateways may serve the SPA for an unknown GET. Never treat that as an update result. */
+async function requestLocalEngineUpdate(driver: LocalEngineName, checked?: CheckedVersions): Promise<LocalEngineUpdate> {
+    const result = await call<LocalEngineUpdate | null>(`/api/local-engines/${driver}/update`, {
+        method: checked ? "POST" : "GET", cache: "no-store", body: checked ? JSON.stringify(checked) : undefined,
+    });
+    if (!result || result.driver !== driver ||
+        !["current", "available", "unsupported", "blocked", "updated", "unknown"].includes(result.status) ||
+        typeof result.message !== "string" || typeof result.canUpdate !== "boolean" ||
+        [result.currentVersion, result.latestVersion, result.releaseUrl].some(value => value !== undefined && typeof value !== "string")) {
+        throw new Error("服务端未返回有效的引擎版本信息，请检查 comfyui2api 版本并重新检查更新");
+    }
+    return result;
+}
+
 export type CustomCallSpec = { method: "GET" | "POST"; url: string };
 export type CustomCallsProfile = { enabled: boolean; before?: CustomCallSpec; after?: CustomCallSpec };
 export const customCallsDefaults: CustomCallsProfile = { enabled: false };
@@ -584,6 +609,8 @@ export const api = {
     reclaimTask: (id: string) => call<TaskSummary & { reclaim: { status: "running" | "noop" } }>(`/api/tasks/${encodeURIComponent(id)}/reclaim`, { method: "POST" }),
 
     localEngines: () => call<{ data: LocalEngineStatus[] }>("/api/local-engines"),
+    checkLocalEngineUpdate: (name: LocalEngineName) => requestLocalEngineUpdate(name),
+    applyLocalEngineUpdate: (name: LocalEngineName, checked: CheckedVersions) => requestLocalEngineUpdate(name, checked),
     saveLocalEngineSettings: (name: LocalEngineName, profile: LocalEngineProfile) =>
         call<LocalEngineStatus>(`/api/local-engines/${name}/settings`, { method: "PUT", body: JSON.stringify(profile) }),
     stopLocalEngine: (name: LocalEngineName, instanceId: string) =>

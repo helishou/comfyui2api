@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Card, Input, InputNumber, Select, Space, Switch, Tag, Typography } from "antd";
 
-import { api, getToken, customCallsDefaults, type LocalEngineName, type LocalEngineProfile, type LocalEngineStatus } from "../api";
+import { api, getToken, customCallsDefaults, type LocalEngineName, type LocalEngineProfile, type LocalEngineStatus, type LocalEngineUpdate } from "../api";
 import { localEngineAccessIssue, type AccessIssue } from "../lib/local-engine-access";
 
 const labels = { comfyui: "ComfyUI", tela: "Tela" } as const;
@@ -15,10 +15,70 @@ const phases = {
     failed: { text: "启动失败", color: "error" },
 } as const;
 
+type EngineAction = "save" | "start" | "check" | "update";
+const updateLabels = {
+    current: ["已是最新", "success"], available: ["发现更新", "processing"], unsupported: ["不支持直接更新", "default"],
+    blocked: ["暂不可更新", "warning"], unknown: ["版本未确认", "warning"], updated: ["已更新", "success"],
+} as const;
+
+const displayVersion = (value: string) => /^[a-f0-9]{40}$/i.test(value) ? value.slice(0, 12) : value;
+
+function EngineUpdateControls({ driver, busy, setBusy, refresh }: {
+    driver: LocalEngineName; busy: EngineAction | null; setBusy: (value: EngineAction | null) => void; refresh: () => Promise<void>;
+}) {
+    const [view, setView] = useState<{ source: "check" | "update"; result: LocalEngineUpdate }>();
+    const result = view?.result;
+    const [error, setError] = useState("");
+    const pending = useRef(false);
+    const checked = view?.source === "check" && result?.status === "available" && result.canUpdate && result.currentVersion && result.latestVersion
+        ? { currentVersion: result.currentVersion, latestVersion: result.latestVersion } : undefined;
+    async function run(action: "check" | "update") {
+        if (pending.current || busy || (action === "update" && !checked)) return;
+        pending.current = true;
+        setBusy(action);
+        setView(undefined);
+        setError("");
+        try {
+            const next = action === "update" && checked ? await api.applyLocalEngineUpdate(driver, checked) : await api.checkLocalEngineUpdate(driver);
+            setView({ source: action, result: next });
+            if (action === "update") await refresh();
+        } catch (cause) {
+            const detail = cause instanceof Error ? cause.message : String(cause);
+            setError((action === "update" ? "未确认更新结果，请重新检查：" : "检查更新失败：") + detail);
+        } finally {
+            pending.current = false;
+            setBusy(null);
+        }
+    }
+    const latest = result?.currentVersion === result?.latestVersion ? undefined : result?.latestVersion;
+    const releaseUrl = result?.releaseUrl?.startsWith("https://") ? result.releaseUrl : undefined;
+    return <div aria-label={labels[driver] + " 版本更新"} role="group" style={{ overflowWrap: "anywhere" }}>
+        <Space wrap size={[8, 4]}>
+            <Button size="small" aria-label={"检查 " + labels[driver] + " 更新"} disabled={Boolean(busy)} loading={busy === "check"} onClick={() => void run("check")}>检查更新</Button>
+            {(checked || busy === "update") && <Button type="primary" size="small" aria-label={"立即更新 " + labels[driver]}
+                disabled={Boolean(busy)} loading={busy === "update"} onClick={() => void run("update")}>立即更新</Button>}
+            <Space wrap size={[6, 2]} role="status" aria-live="polite">
+                {busy === "check" ? "正在检查版本…" : busy === "update" ? "正在更新…" : null}
+                {result && <>
+                    <Tag color={updateLabels[result.status][1]}>{updateLabels[result.status][0]}</Tag>
+                    {result.currentVersion && <Typography.Text title={result.currentVersion}>当前：{displayVersion(result.currentVersion)}</Typography.Text>}
+                    {latest && <Typography.Text title={latest}>最新：{displayVersion(latest)}</Typography.Text>}
+                </>}
+            </Space>
+        </Space>
+        {error && <div role="alert"><Typography.Text type="danger">{error}</Typography.Text></div>}
+        {result && <div aria-live="polite"><Typography.Text type="secondary">{result.message}
+            {view?.source === "update" && result.status === "available" ? " 请重新检查后再更新。" : ""}
+        </Typography.Text>
+            {releaseUrl && <> · <a href={releaseUrl} target="_blank" rel="noopener noreferrer">查看上游版本</a></>}
+        </div>}
+    </div>;
+}
+
 function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => Promise<void> }) {
     const { message } = App.useApp();
     const [draft, setDraft] = useState<LocalEngineProfile | null>(null);
-    const [busy, setBusy] = useState<"save" | "start" | null>(null);
+    const [busy, setBusy] = useState<EngineAction | null>(null);
     const profile = draft ?? row.profile;
     const calls = profile.calls ?? customCallsDefaults;
     function edit(update: Partial<LocalEngineProfile>) {
@@ -73,6 +133,8 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
                     )}
                     <Button onClick={() => void save()} loading={busy === "save"} disabled={!draft || Boolean(busy)}>保存设置</Button>
                 </Space>
+                <EngineUpdateControls key={JSON.stringify([row.driver, row.configured, row.url, row.instanceId, row.phase])}
+                    driver={row.driver} busy={busy} setBusy={setBusy} refresh={refresh} />
                 {row.driver === "tela" && (
                     <Space wrap size={12}>
                         <Space size={6} title="在引擎生命周期点触发你配置的 HTTP 调用：before 在启动/提交任务前；一批任务跑完后先停掉受管的 tela 与 comfyui（释放内存），再触发 after。引擎不做资源判断，载不载由对端当场决定（如 strata /router/load 内存闸门）；失败只记日志，需要时由托盘手动恢复。">
@@ -147,8 +209,8 @@ export function LocalEngineControls({ onOpenTokenSettings }: { onOpenTokenSettin
     const locked = view.issue === "server-token" || view.issue === "browser-token" || view.issue === "wrong-token";
     return (
         <Space direction="vertical" size={8} style={{ width: "100%" }}>
-            <Space><Typography.Title level={5} style={{ margin: 0 }}>本机引擎启动</Typography.Title><Button size="small" onClick={() => void refresh()}>刷新状态</Button></Space>
-            <Typography.Text type="secondary">启动 comfyui2api 所在主机上的已安装引擎。保存参数不会重启运行中的引擎；只有通过引擎健康检查才会显示在线。</Typography.Text>
+            <Space><Typography.Title level={5} style={{ margin: 0 }}>本机引擎</Typography.Title><Button size="small" onClick={() => void refresh()}>刷新状态</Button></Space>
+            <Typography.Text type="secondary">启动 comfyui2api 所在主机上的已安装引擎。保存参数不会重启运行中的引擎；只有通过引擎健康检查才会显示在线。检查更新不会安装软件。支持直接更新时，检查结果里会显示“立即更新”。</Typography.Text>
             {view.issue && <Alert type="warning" showIcon message={accessMessages[view.issue]}
                 action={(view.issue === "browser-token" || view.issue === "wrong-token") && <Button size="small" onClick={onOpenTokenSettings}>打开接口设置</Button>} />}
             {drivers.map(driver => {

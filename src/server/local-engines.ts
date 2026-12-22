@@ -6,6 +6,7 @@ import net from "node:net";
 import path from "node:path";
 
 import type { Engine } from "./engine.js";
+import { localEngineUpdate, updateResult, type UpdateDependencies, type UpdatePair } from "./local-engine-updates.js";
 import type { ApiResult } from "./workflow-api.js";
 import { createCustomCalls, defaultCustomCalls, type CallSpec, type CustomCalls } from "./custom-calls.js";
 import { TELA_TASK_KIND } from "../runtime/tela-h3.js";
@@ -16,7 +17,7 @@ type Profile = { device: number | null; vram: "auto" | "low" | "high" | "none"; 
 type Phase = "disabled" | "offline" | "starting" | "online" | "stopping" | "unreachable" | "failed";
 type Destination = { base: string; port: number };
 type State = { port?: number; base?: string; instanceId?: string; child?: ChildProcess; pending?: Promise<void>;
-    startedAt?: number; error?: string; uses: number; stopping?: boolean; stopLock?: boolean; seenOnline?: boolean; cancelled?: boolean; stoppingSince?: number };
+    startedAt?: number; error?: string; uses: number; stopping?: boolean; stopLock?: boolean; seenOnline?: boolean; cancelled?: boolean; stoppingSince?: number; updating?: boolean; updatePort?: number };
 const engineSlots = new WeakMap<Engine, Record<Driver, State>>();
 // This documented server address is a read-only discovery hint, never a launch or dispatch target.
 const defaultTelaBase = "http://127.0.0.1:8765";
@@ -170,7 +171,7 @@ async function requireFile(file: string, mode: number, hint: string) {
     } catch { throw new LaunchError(409, hint); }
 }
 
-export function localEngineApi(engine: Engine, env = process.env) {
+export function localEngineApi(engine: Engine, env = process.env, updateDependencies?: Partial<UpdateDependencies>) {
     let shared = engineSlots.get(engine);
     if (!shared) { shared = { comfyui: { uses: 0 }, tela: { uses: 0 } }; engineSlots.set(engine, shared); }
     const slots = shared;
@@ -325,9 +326,9 @@ export function localEngineApi(engine: Engine, env = process.env) {
             ? "默认端口已检测到外部 Tela。若要提交生成任务，请为服务端设置 COMFYUI2API_TELA_URL；当前进程由原启动器管理。"
             : reason;
         const other = slots[driver === "tela" ? "comfyui" : "tela"];
-        const onDemand = canStartOnDemand === true && !reason && !!destination && !slot.stopLock && !slot.stopping
+        const onDemand = canStartOnDemand === true && !reason && !!destination && !slot.updating && !slot.stopLock && !slot.stopping
             && (phase === "starting" || (phase === "offline" && !slot.pending && !slot.child
-                && !((other.pending || other.child) && other.port === destination.port) && !(await launchPortOccupied(destination))))
+                && !((other.pending || other.child) && other.port === destination.port) && other.updatePort !== destination.port && !(await launchPortOccupied(destination))))
             && target(driver)?.base === destination.base;
         return { driver, phase, configured: !reason, ...(canStartOnDemand === undefined ? {} : { onDemand }),
             reason: launchReason, notice, error: phase === "failed" ? slot.error : undefined,
@@ -349,13 +350,14 @@ export function localEngineApi(engine: Engine, env = process.env) {
         if (!destination) throw new LaunchError(409, "只能启动已配置的同机回环 HTTP 引擎");
         checkTarget(driver, destination);
         const slot = slots[driver];
+        if (slot.updating) throw new LaunchError(409, "引擎正在更新，请稍后重试。", "local_engine_updating");
         if (slot.stopping || slot.stopLock) throw new LaunchError(409, unavailableStop(slot.stopping ? "stopping" : "checking"), "local_engine_stopping");
         if (slot.pending || slot.child) {
             if (slot.base !== destination.base) throw new LaunchError(409, "原地址的引擎仍在启动或运行，未启动其他端口");
             return slot.pending ?? Promise.resolve();
         }
         const other = slots[driver === "comfyui" ? "tela" : "comfyui"];
-        if ((other.pending || other.child) && other.port === destination.port) throw new LaunchError(409, "另一个引擎正在使用该端口");
+        if (other.updatePort === destination.port || ((other.pending || other.child) && other.port === destination.port)) throw new LaunchError(409, "另一个引擎正在使用该端口");
         // Reserve before the first await, including against the other driver and manual starts.
         slot.port = destination.port;
         slot.base = destination.base;
@@ -433,7 +435,8 @@ export function localEngineApi(engine: Engine, env = process.env) {
     function beginUse(driver: Driver, url: string): () => void {
         const destination = targetOf(url, driver);
         if (!destination) return () => {};
-        const slot = slots[driver];
+        const slot = slots[driver], other = slots[driver === "tela" ? "comfyui" : "tela"];
+        if (slot.updating || other.updatePort === destination.port) throw new LaunchError(409, "引擎正在更新，请稍后重试。", "local_engine_updating");
         if (slot.stopping || slot.stopLock) throw new LaunchError(409, unavailableStop(slot.stopping ? "stopping" : "checking"), "local_engine_stopping");
         slot.uses++;
         let released = false;
@@ -541,6 +544,28 @@ export function localEngineApi(engine: Engine, env = process.env) {
         if (slots[driver].base === destination.base && slots[driver].child) slots[driver].seenOnline = true;
     }
 
+    async function update(driver: Driver, expected?: UpdatePair) {
+        const slot = slots[driver], other = slots[driver === "tela" ? "comfyui" : "tela"];
+        const destination = target(driver);
+        if (slot.updating) return updateResult(driver, "blocked", "此引擎正在更新，请稍后重新检查。");
+        // Reserve before the first await, shared by all controllers for this engine.
+        if (expected) { slot.updating = true; slot.updatePort = destination?.port; }
+        async function blocked() {
+            if (!destination || target(driver)?.base !== destination.base) return "需要稳定的同机回环目标；请先核对服务端引擎地址。";
+            if ((!expected && slot.updating) || slot.child || slot.pending || slot.stopLock || slot.stopping
+                || other.updatePort === destination.port || ((other.child || other.pending) && other.port === destination.port))
+                return "引擎或端口正在使用，请等待启动/退出完成并停止引擎后重新检查。";
+            if (stopProblem(driver)) return "任务正在准备、排队、执行，或无法确认队列为空；请稍后重新检查。";
+            if (await launchPortOccupied(destination)) return "端口上仍有进程。请先用原启动器停止引擎，再重新检查。";
+            if (target(driver)?.base !== destination.base || stopProblem(driver)) return "引擎地址或任务状态已改变，请重新检查。";
+            return undefined;
+        }
+        try {
+            return await localEngineUpdate(driver, { env, expected, localBase: destination?.base ?? (driver === "tela" && !engine.tela ? defaultTelaBase : undefined),
+                beforeWrite: blocked, dependencies: updateDependencies });
+        } finally { if (expected) { slot.updating = false; slot.updatePort = undefined; } }
+    }
+
     async function handle(method: string, pathname: string, body: () => Promise<Record<string, unknown>>,
         capabilities?: { onDemand: boolean; generationEnabled: boolean }): Promise<JsonResult> {
         try {
@@ -550,9 +575,20 @@ export function localEngineApi(engine: Engine, env = process.env) {
                 const rows = await Promise.all((["comfyui", "tela"] as const).map(driver => status(driver, capabilities?.onDemand)));
                 return { status: 200, body: { data: rows.map(row => ({ ...row, generationEnabled: capabilities?.generationEnabled })) } };
             }
-            const match = /^\/api\/local-engines\/(comfyui|tela)\/(settings|start|stop)$/.exec(pathname);
+            const match = /^\/api\/local-engines\/(comfyui|tela)\/(settings|start|stop|update)$/.exec(pathname);
             if (!match) return errorResult(404, "启动入口不存在");
             const driver = match[1] as Driver;
+            if (match[2] === "update" && (method === "GET" || method === "POST")) {
+                let expected: UpdatePair | undefined;
+                if (method === "POST") {
+                    const input = await body();
+                    if (Object.keys(input).length !== 2 || typeof input.currentVersion !== "string" || typeof input.latestVersion !== "string"
+                        || !/^(?:[a-f0-9]{40}|v[0-9.]{1,32})$/.test(input.currentVersion) || !/^(?:[a-f0-9]{40}|v[0-9.]{1,32})$/.test(input.latestVersion))
+                        return errorResult(400, "更新请求必须且只能携带上次检查获得的 currentVersion 和 latestVersion");
+                    expected = { currentVersion: input.currentVersion, latestVersion: input.latestVersion };
+                }
+                return { status: 200, body: await update(driver, expected) };
+            }
             if (match[2] === "settings" && method === "PUT") {
                 engine.settings.set(`local-engines.${driver}`, parseProfile(driver, await body()));
                 return { status: 200, body: await status(driver) };
