@@ -29,7 +29,10 @@ const tela = require("node:path").basename(process.argv[1]) === "serve";
 const name = tela ? "tela" : "comfyui", args=process.argv.slice(2), opt=k=>args[args.indexOf(k)+1];
 const port=Number(tela ? opt("--listen").split(":").at(-1) : opt("--port"));
 const exists=k=>fs.existsSync(name+"."+k), log=k=>fs.appendFileSync(name+"."+k,"1\n");
+const peer=name==="comfyui"?"tela":"comfyui";
+if(fs.existsSync(peer+".pid")) try { process.kill(Number(fs.readFileSync(peer+".pid","utf8")),0); log("overlap"); } catch {}
 fs.writeFileSync(name+".pid",String(process.pid));
+log("starts");
 const server=http.createServer((req,res)=>{
     const json=body=>res.end(JSON.stringify(body)), ready=exists("ready"), busy=exists("busy"), unknown=exists("unknown");
     if(req.url==="/system_stats") return ready?json({system:{},devices:[]}):res.writeHead(503).end();
@@ -44,7 +47,8 @@ const server=http.createServer((req,res)=>{
     if(tela) return json({status:"in_progress"});
     return json({});
 });
-server.listen(port,"127.0.0.1");
+if(exists("delayexit")) process.once("SIGTERM",()=>{log("term");server.close();setTimeout(()=>process.exit(0),500);});
+if(exists("slowbind")) setTimeout(()=>server.listen(port,"127.0.0.1"),1500); else server.listen(port,"127.0.0.1");
 setTimeout(()=>process.exit(0),30_000).unref();
 `;
 
@@ -75,7 +79,7 @@ async function setup(t: import("node:test").TestContext, onDemand = false, passw
     });
     await fs.mkdir(path.join(root,"workflows"),{recursive:true});
     await fs.writeFile(path.join(root,"workflows","pipe.json"),'{"1":{"class_type":"SaveImage","inputs":{"filename_prefix":"x"}}}');
-    return {engine,call,local,read,status,flag,clear,comfy,tela,url};
+    return {engine,call,local,read,status,flag,clear,comfy,tela,url,root};
 }
 
 test("only exact managed child may stop; browser token and request shape unchanged",async t=>{
@@ -236,17 +240,18 @@ test("a finished Tela batch waits for an in-flight ComfyUI lease and its later t
     const gate = localEngineApi(engine);
     t.after(()=>gate.disposeCustomCalls());
     const release = gate.beginUse("comfyui", comfy);
-    const result = await call("/v1/videos", { model: "tela-h3", prompt: "test" });
+    const pending = call("/v1/videos", { model: "tela-h3", prompt: "test" });
+    await sleep(50);
+    assert.deepEqual(hits, []); // No before hook or Tela job while a ComfyUI admission is real.
+    const task = engine.tasks.create("workflow", {}, {});
+    release();
+    await sleep(50);
+    assert.deepEqual(hits, []);
+    engine.cancelTask(task.id);
+    const result = await pending;
     assert.equal(result.status, 200);
     const id = (await result.json()).id;
     await waitFor(async () => engine.tasks.get(id)?.status === "failed");
-    // No upstream listening: real failed Tela task, but a ComfyUI submission already holds a lease.
-    assert.deepEqual(hits, ["/before"]);
-    const task = engine.tasks.create("workflow", {}, {});
-    release();
-    await sleep(30);
-    assert.deepEqual(hits, ["/before"]);
-    engine.cancelTask(task.id);
     await waitFor(async () => hits.includes("/after"));
     assert.deepEqual(hits, ["/before", "/after"]);
 });
@@ -319,4 +324,90 @@ test("a foreign listener acquiring the target while the before hook is held cann
     assert.match((await result.json()).error.message, /端口已被占用/);
     assert.equal((await status("tela")).managed, false);
     assert.equal(await read("tela.pid"), "");
+});
+
+test("interleaved real HTTP submissions wait for the whole job, upstream queue, then actual child exit in both directions", async t => {
+    const {engine,call,read,status,flag,clear}=await setup(t,true);
+    await flag("comfyui.ready"); await flag("tela.ready");
+    if(process.platform!=="win32") { await flag("tela.delayexit"); await flag("comfyui.delayexit"); }
+    const first=await call("/v1/videos",{model:"tela-h3",prompt:"first"});
+    assert.equal(first.status,200);
+    const firstId=(await first.json()).id;
+    await waitFor(async()=>Boolean(await read("tela.submit")));
+    await flag("tela.busy");
+    const second=call("/v1/videos",{model:"pipe.json",prompt:"second"});
+    await waitFor(async()=>(await status("comfyui")).resourceHandoff.waiting===1);
+    const third=call("/v1/videos",{model:"tela-h3",prompt:"third"});
+    await waitFor(async()=>(await status("tela")).resourceHandoff.waiting===1);
+    assert.equal(await read("comfyui.pid"), "");
+    engine.tasks.update(firstId,{status:"succeeded"});
+    await sleep(260);
+    assert.equal(await read("comfyui.pid"), ""); assert.equal(await read("tela.term"), "");
+    await clear("tela.busy");
+    if(process.platform!=="win32") {
+        await waitFor(async()=>Boolean(await read("tela.term")));
+        assert.equal(await read("comfyui.pid"),""); // listener is closed, but memory-owning child is alive
+    }
+    const response=await second; assert.equal(response.status,202);
+    const secondId=(await response.json()).id;
+    await waitFor(async()=>Boolean(await read("comfyui.submit")));
+    assert.equal(await read("tela.starts"),"1\n");
+    engine.cancelTask(secondId);
+    const last=await third; assert.equal(last.status,200);
+    await waitFor(async()=>(await read("tela.submit")).length===4);
+    assert.equal(await read("tela.starts"),"1\n1\n");
+    assert.equal(await read("tela.overlap"),""); assert.equal(await read("comfyui.overlap"),"");
+});
+
+test("aborting an HTTP request while waiting removes its turn and never submits or evicts later", async t => {
+    const {local,url,engine,flag,status,read}=await setup(t,true);
+    await flag("tela.ready"); await local("tela","start");
+    const row=await waitFor(async()=>{const s=await status("tela"); return s.phase==="online" && s;});
+    const live=engine.tasks.create("tela:video",{},{}); const cancel=new AbortController();
+    const req=fetch(url+"/v1/videos",{method:"POST",signal:cancel.signal,headers:{"content-type":"application/json","authorization":"Bearer secret"},body:JSON.stringify({model:"pipe.json",prompt:"cancelled"})});
+    await waitFor(async()=>(await status("comfyui")).resourceHandoff.waiting===1);
+    cancel.abort(); await assert.rejects(req);
+    await waitFor(async()=>(await status("comfyui")).resourceHandoff.waiting===0);
+    engine.tasks.update(live.id,{status:"cancelled"});
+    await sleep(250); assert.equal((await status("tela")).instanceId,row.instanceId);
+    assert.equal(await read("comfyui.pid"),""); assert.equal(await read("comfyui.submit"),"");
+});
+
+test("a restarted gateway never adopts or kills an old managed child that is warming up with its port closed",async t=>{
+    const {engine,local,comfy,tela,root,read,flag}=await setup(t,true);
+    await flag("tela.slowbind");
+    const first=await local("tela","start"); assert.equal(first.status,200);
+    await waitFor(async()=>Boolean(await read("tela.pid")));
+    assert.equal(await fetch(tela+"/health").then(()=>true,()=>false),false);
+    const second=createEngine({dirs:{dataDir:root},comfyUrl:comfy,tela:{url:tela}});
+    const api=localEngineApi(second); t.after(()=>{api.disposeCustomCalls();second.close();});
+    const blocked=await api("POST","/api/local-engines/comfyui/start",async()=>({}));
+    assert.equal(blocked.status,409); assert.equal((blocked.body as {error:{code:string}}).error.code,"local_engine_handoff_external");
+    assert.equal(await read("comfyui.pid"),"");
+    assert.equal(engine.tasks.list().length,0);
+});
+
+test("same driver can share leases but a later burst cannot starve the waiting opposite driver",async t=>{
+    const {engine,comfy,tela}=await setup(t);
+    const first=localEngineApi(engine), second=localEngineApi(engine);
+    t.after(()=>{first.disposeCustomCalls();second.disposeCustomCalls();});
+    const observed:string[]=[];
+    const a=await first.acquire("comfyui",comfy,true);
+    const a2=await second.acquire("comfyui",comfy,true); // not necessary to serialize the whole workload
+    const peer=second.acquire("tela",tela,true).then(release=>{observed.push("tela");return release;});
+    const burst=Array.from({length:24},(_,i)=>first.acquire("comfyui",comfy,true).then(release=>{observed.push("comfy"+i);release();}));
+    a(); await sleep(100); assert.deepEqual(observed,[]); a2();
+    const release=await peer; assert.deepEqual(observed,["tela"]);
+    release(); await Promise.all(burst);
+    assert.deepEqual(observed,["tela",...Array.from({length:24},(_,i)=>"comfy"+i)]);
+});
+
+test("unverifiable queue on a ready managed peer is actionable, bounded, and never evicted",async t=>{
+    const {local,flag,status,read}=await setup(t,true);
+    await flag("tela.ready"); await flag("tela.unknown");
+    assert.equal((await local("tela","start")).status,200);
+    const first=await waitFor(async()=>{const s=await status("tela");return s.phase==="online"&&s;});
+    const blocked=await local("comfyui","start");
+    assert.equal(blocked.status,409);assert.equal((await blocked.json()).error.code,"local_engine_handoff_queue_unknown");
+    assert.equal((await status("tela")).instanceId,first.instanceId);assert.equal(await read("comfyui.pid"),"");
 });

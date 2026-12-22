@@ -18,6 +18,14 @@ async function listen(server: Server) {
     return address.port;
 }
 
+// Tela-only fixture: its live listener is not also an independent ComfyUI.
+async function offlineComfyAddress() {
+    const peer = createServer();
+    const port = await listen(peer);
+    await new Promise<void>(done => peer.close(() => done()));
+    return "http://127.0.0.1:" + port;
+}
+
 async function until(ready: () => Promise<boolean> | boolean, label: string) {
     const deadline = Date.now() + 12_000;
     while (!(await ready())) {
@@ -252,20 +260,21 @@ test("Tela CLI recovers a completed output after 503, restart and a truncated do
         return json(404, {});
     });
     const tela = "http://127.0.0.1:" + await listen(upstream);
+    const comfy = await offlineComfyAddress();
     const requestId = "10000000-0000-4000-8000-000000000001";
     const submit = (base: string) => fetch(base + "/v1/videos", { method: "POST", headers: {
         "content-type": "application/json", "x-canvas-video-request-id": requestId,
     }, body: JSON.stringify({ model: "tela-h3", prompt: "synthetic" }) });
     let cli: Awaited<ReturnType<typeof startCli>> | undefined;
     try {
-        cli = await startCli(dir, tela, tela);
+        cli = await startCli(dir, comfy, tela);
         const created = await submit(cli.base);
         assert.equal(created.status, 200);
         const { id } = await created.json() as { id: string };
         await until(() => beforeRestart > 0, "first content GET");
         await cli.stop(); cli = undefined;
         restarted = true;
-        cli = await startCli(dir, tela, tela);
+        cli = await startCli(dir, comfy, tela);
         const { call, base } = cli;
         const cancel = await call("/v1/tasks/" + id + "/cancel", {});
         release();
@@ -323,9 +332,10 @@ test("Tela CLI never repeats an ambiguous POST; definite rejection and invalid c
         return res.writeHead(404).end();
     });
     const tela = "http://127.0.0.1:" + await listen(upstream);
+    const comfy = await offlineComfyAddress();
     let cli: Awaited<ReturnType<typeof startCli>> | undefined;
     try {
-        cli = await startCli(dir, tela, tela);
+        cli = await startCli(dir, comfy, tela);
         const cases = [
             ["lost", /提交结果未知/], ["truncated", /提交结果未知（HTTP 202）/], ["proxy", /提交结果未知（HTTP 504）/],
             ["missing-id", /提交结果未知：未返回任务 ID/], ["rejected", /提交失败（HTTP 400）：unsupported field/],
@@ -345,7 +355,7 @@ test("Tela CLI never repeats an ambiguous POST; definite rejection and invalid c
             rows.push({ id, key, send });
         }
         await cli.stop(); cli = undefined;
-        cli = await startCli(dir, tela, tela);
+        cli = await startCli(dir, comfy, tela);
         for (const { id, key, send } of rows) {
             const replay = await send(cli.base);
             assert.equal(replay.status, 202); assert.equal((await replay.json()).id, id);

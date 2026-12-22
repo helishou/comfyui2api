@@ -99,6 +99,7 @@ export type LocalEngineStatus = {
     error?: string;
     notice?: string;
     profile: LocalEngineProfile;
+    resourceHandoff?: { waiting: number; peer: LocalEngineName };
     callsHandoff?: { state: "idle" | "active" | "calling-after" | "after-unknown"; pendingReturnId?: string };
 };
 

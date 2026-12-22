@@ -38,6 +38,7 @@ const srv=http.createServer((req,res) => {
    }
    return reply();
  }
+ if(req.url==="/queue" && !tela) return json({queue_running:[],queue_pending:[]});
  if(req.url==="/system_stats" && !tela) return ready ? json({system:{},devices:[]}) : json({},503);
  if(req.method==="POST" && req.url===(tela?"/v1/videos":"/prompt")){
    const parts=[];req.on("data",p=>parts.push(p));req.on("end",()=>{ fs.appendFileSync(name+".posts",JSON.stringify({ready,body:JSON.parse(Buffer.concat(parts))})+"\\n"); json(tela?{id:"v"+(++serial)}:{prompt_id:"p"+(++serial)}); }); return;
@@ -112,7 +113,8 @@ test("production Comfy and Tela requests single-flight startup, wait for readine
     await until(async()=>(await read("comfyui.pids")).length===1);
     assert.deepEqual(await read("tela.pids"),[]);
     const vids=[call("/v1/videos",video),call("/v1/videos",{...video,prompt:"second video"})];
-    await until(async()=>(await read("tela.pids")).length===1);
+    await until(async()=>(await (await call("/api/local-engines")).json()).data.find((r:any)=>r.driver==="tela").resourceHandoff.waiting===2);
+    assert.deepEqual(await read("tela.pids"),[],"opposite driver must not warm up alongside ComfyUI");
     for(const driver of ["comfyui","tela"]) assert.deepEqual(await read(driver+".posts"),[]);
     assert.equal(engine.tasks.list().length,0);
     assert.equal((await call("/api/tasks?activity=1",undefined,false)).status,401);

@@ -4,6 +4,8 @@ import { Alert, App, Button, Card, Input, InputNumber, Popconfirm, Select, Space
 import { api, getToken, customCallsDefaults, type LocalEngineName, type LocalEngineProfile, type LocalEngineStatus, type LocalEngineUpdate } from "../api";
 import { localEngineAccessIssue, type AccessIssue } from "../lib/local-engine-access";
 
+import { localEngineWait } from "../lib/local-engine-wait";
+
 const labels = { comfyui: "ComfyUI", tela: "Tela" } as const;
 const phases = {
     disabled: { text: "未配置启动", color: "default" },
@@ -112,14 +114,17 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
         finally { await refresh(); setBusy(null); }
     }
     const { text, color } = phases[row.phase];
+    const wait = localEngineWait(row);
     return (
         <Card size="small" title={<Space>{labels[row.driver]}<Tag color={color}>{text}</Tag>
+            {wait && <Tag color="processing">{wait.label}</Tag>}
             {row.callsHandoff && row.callsHandoff.state !== "idle" && <Tag color={row.callsHandoff.state === "calling-after" ? "processing" : "warning"}>
                 {row.callsHandoff.state === "active" ? "自定义调用：等待任务终态" : row.callsHandoff.state === "after-unknown" ? "交接暂停：after 结果未知" : "自定义调用：after 触发中"}</Tag>}
         </Space>}
             extra={<Button type="primary" onClick={() => void start()} loading={busy === "start"}
-                disabled={!row.configured || (["online", "starting", "stopping"].includes(row.phase) || row.phase === "unreachable" && row.managed) || Boolean(draft || busy)}>启动 {labels[row.driver]}</Button>}>
+                disabled={!row.configured || Boolean(wait) || (["online", "starting", "stopping"].includes(row.phase) || row.phase === "unreachable" && row.managed) || Boolean(draft || busy)}>启动 {labels[row.driver]}</Button>}>
             <Space direction="vertical" size={10} style={{ width: "100%" }}>
+                {wait && <Alert type="info" message={wait.detail} showIcon />}
                 <Space wrap size={12}>
                     <Space size={4}>
                         <label htmlFor={row.driver + "-gpu"}>GPU 编号</label>
@@ -213,13 +218,14 @@ export function LocalEngineControls({ onOpenTokenSettings }: { onOpenTokenSettin
             if (ticket === sequence.current) setView({ rows: [], issue: localEngineAccessIssue(cause, sentToken) });
         }
     }, []);
-    const starting = view.rows.some(row => row.phase === "starting" || row.phase === "stopping");
+    const transitioning = view.rows.some(row => row.phase === "starting" || row.phase === "stopping" || Boolean(localEngineWait(row)));
     useEffect(() => { void refresh(); return () => { sequence.current++; }; }, [refresh]);
     useEffect(() => {
-        if (!starting) return;
-        const id = setInterval(() => void refresh(), 2500);
-        return () => clearInterval(id);
-    }, [refresh, starting]);
+        const update = () => { if (!document.hidden) void refresh(); };
+        const id = setInterval(update, transitioning ? 2500 : 10_000);
+        document.addEventListener("visibilitychange", update);
+        return () => { clearInterval(id); document.removeEventListener("visibilitychange", update); };
+    }, [refresh, transitioning]);
     const locked = view.issue === "server-token" || view.issue === "browser-token" || view.issue === "wrong-token";
     return (
         <Space direction="vertical" size={8} style={{ width: "100%" }}>

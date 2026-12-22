@@ -4,6 +4,8 @@ import { Link } from "react-router-dom";
 import { api, getToken, type LocalEngineName, type LocalEngineStatus } from "../api";
 import { localEngineAccessIssue } from "../lib/local-engine-access";
 
+import { localEngineWait } from "../lib/local-engine-wait";
+
 const names = { comfyui: "ComfyUI", tela: "Tela" };
 const phases = {
     disabled: ["未配置", "default"], offline: ["离线", "default"], starting: ["启动中", "processing"],
@@ -39,7 +41,7 @@ export function LocalEngineQuickControls({ revision, onOpenTokenSettings }: { re
         void refresh();
         return () => { sequence.current++; };
     }, [refresh, revision]);
-    const transitioning = rows.some(row => row.phase === "starting" || row.phase === "stopping");
+    const transitioning = rows.some(row => row.phase === "starting" || row.phase === "stopping" || Boolean(localEngineWait(row)));
     useEffect(() => {
         const updateVisible = () => { if (!document.hidden) void refresh(); };
         const timer = setInterval(updateVisible, open || transitioning ? 2500 : 10_000);
@@ -62,6 +64,7 @@ export function LocalEngineQuickControls({ revision, onOpenTokenSettings }: { re
     return <div className="engine-quick-controls" aria-label="本机引擎">
         {(["comfyui", "tela"] as const).map(driver => {
             const row = rows.find(item => item.driver === driver);
+            const wait = localEngineWait(row);
             const locked = issue && issue !== "unavailable";
             const [label, badge] = row ? phases[row.phase] : [pending ? "检查中" : locked ? "已锁定" : "状态未知", "default"] as const;
             const running = row && (["starting", "online", "stopping"].includes(row.phase) || row.phase === "unreachable" && row.managed);
@@ -84,6 +87,7 @@ export function LocalEngineQuickControls({ revision, onOpenTokenSettings }: { re
                 content={<Space direction="vertical" className="engine-quick-panel" size={8}>
                     <Typography.Text><Badge status={badge} text={label} /></Typography.Text>
                     {row?.url ? <Typography.Text type="secondary" className="engine-quick-address">{row.url}</Typography.Text> : null}
+                    {wait && <Alert type="info" showIcon message={wait.label} description={wait.detail} />}
                     {description ? <Alert type={row?.error ? "error" : "info"} message={description} showIcon /> : null}
                     {issue === "server-token" && <Alert type="warning" message="请通过 127.0.0.1 直连本机控制台。远程访问需要服务端令牌。" showIcon />}
                     {(issue === "browser-token" || issue === "wrong-token") &&
@@ -92,14 +96,14 @@ export function LocalEngineQuickControls({ revision, onOpenTokenSettings }: { re
                     <Space wrap>
                         {running ? <Button size="small" danger disabled={!row.canStop || busy !== undefined} loading={busy === driver}
                             onClick={confirmStop}>{row.phase === "stopping" ? "正在退出" : stopLabel}</Button> :
-                            <Button size="small" type="primary" disabled={!row?.configured || busy !== undefined} loading={busy === driver}
+                            <Button size="small" type="primary" disabled={!row?.configured || Boolean(wait) || busy !== undefined} loading={busy === driver}
                                 onClick={() => void change(driver)}>启动 {names[driver]}</Button>}
                         <Button size="small" onClick={() => void refresh()}>刷新</Button>
                         <Link to="/instances" onClick={() => setOpen(undefined)}>实例设置</Link>
                     </Space>
                 </Space>}>
-                <Button size="small" aria-label={names[driver] + " · " + label} aria-expanded={open === driver} className="engine-quick-button">
-                    <Badge status={badge} /><span>{names[driver]}</span>
+                <Button size="small" aria-label={[names[driver], label, wait?.label].filter(Boolean).join(" · ")} aria-expanded={open === driver} className="engine-quick-button">
+                    <Badge status={wait ? "processing" : badge} /><span>{names[driver]}{wait ? " · " + wait.label : ""}</span>
                 </Button>
             </Popover>;
         })}

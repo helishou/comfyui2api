@@ -783,9 +783,19 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             res.setHeader("Cache-Control", "no-store");
             return send(res, 200, { object: "engine.activity.v1", busy });
         }
+        const pendingClient = new AbortController();
+        const disconnected = () => {
+            if (!res.writableEnded) pendingClient.abort(new LaunchError(499, "客户端已取消等待，未提交任务。", "local_engine_handoff_cancelled"));
+        };
+        res.once("close", disconnected);
+        releases.push(() => res.off("close", disconnected));
+        if (req.destroyed && !req.complete || res.destroyed) disconnected();
         if (method === "POST" && (/^\/v1\/(?:images\/(?:generations|edits)|videos(?:\/pinned)?|audio\/speech)$/.test(path)
             || /^\/api\/workflows\/.+\/run$/.test(path))) {
-            releases.push(localEngines.beginMediaSubmission());
+            const admission = localEngines.beginMediaSubmission();
+            releases.push(admission);
+            if (req.readableEnded) admission.classified();
+            else req.once("end", admission.classified);
         }
 
         // 控制台上传媒体（运行面板的图/视频/音频选择器）：原始字节 + x-filename
@@ -829,16 +839,17 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (!bearer && method !== "GET" && req.headers["x-comfyui2api-local-engine"] !== "1") {
                 throw new HttpError(403, "请从本机控制台操作引擎", { code: "local_engine_control_header_required" });
             }
-            const result = await localEngines(method, path, readJsonBody, { onDemand: onDemand && canStart, generationEnabled: !isMocked(engine) });
+            const result = await localEngines(method, path, readJsonBody, { onDemand: onDemand && canStart, generationEnabled: !isMocked(engine), signal: pendingClient.signal });
             res.setHeader("Cache-Control", "no-store");
             return send(res, result.status, result.body);
         }
-        const prepareComfy = async () => {
+        let comfyAdmission: Promise<string> | undefined;
+        let admissionFailure: unknown;
+        const prepareComfy = () => comfyAdmission ??= (async () => {
             const target = engine.bridge.getUrl();
-            releases.push(localEngines.beginUse("comfyui", target));
-            if (onDemand) await localEngines.ensureReady("comfyui", target, canStart);
+            releases.push(await localEngines.prepareGeneration("comfyui", target, canStart, onDemand, pendingClient.signal));
             return target;
-        };
+        })().catch(error => { admissionFailure = error; throw error; });
         const apiResult = await handleControlApi(engine, method, path, url, readJsonBody, prepareComfy);
         if (apiResult) {
             if ("body" in apiResult) return send(res, apiResult.status, apiResult.body);
@@ -1164,10 +1175,10 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     }
                     if (isMocked(engine)) throw new HttpError(409, "调试模式不提交真实 Tela 任务", { code: "mock_mode_enabled" });
                     const target = engine.tela.serviceUrl();
-                    releases.push(localEngines.beginUse("tela", target));
-                    if (onDemand) await localEngines.ensureReady("tela", target, canStart);
+                    releases.push(await localEngines.prepareGeneration("tela", target, canStart, onDemand, pendingClient.signal));
                     // 外部已启动的 Tela 没有经过引擎的启动调用点，提交任务前补一次（幂等）。
                     await localEngines.fireCustomBefore();
+                    pendingClient.signal.throwIfAborted();
                     invokingExecutor = true;
                     const task = engine.tela.run(input, model, preset?.checkpoint, reservation?.row.task_id);
                     return send(res, 200, { id: task.id, object: "video", status: "queued", model,
@@ -1254,7 +1265,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 // Only this reservation's pre-execution failure can prove that
                 // generation did not start. A missing task after entering an
                 // executor never makes a reservation safe to replay.
-                if (reservation && (!invokingExecutor || (error instanceof LaunchError && error.code === "local_engine_start_failed"))) {
+                if (reservation && (!invokingExecutor || (admissionFailure !== undefined && error === admissionFailure) || (error instanceof LaunchError && error.code === "local_engine_start_failed"))) {
                     submissions.rejectBeforeExecution(reservation.row.request_id);
                 }
                 throw error;

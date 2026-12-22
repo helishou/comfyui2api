@@ -3,6 +3,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, constants } from "node:fs";
 import fs from "node:fs/promises";
 import net from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
+import { EngineTurns } from "./local-engine-turns.js";
 import path from "node:path";
 
 import type { Engine } from "./engine.js";
@@ -17,10 +19,10 @@ type Profile = { device: number | null; vram: "auto" | "low" | "high" | "none"; 
 type Phase = "disabled" | "offline" | "starting" | "online" | "stopping" | "unreachable" | "failed";
 type Destination = { base: string; port: number };
 type State = { port?: number; base?: string; instanceId?: string; child?: ChildProcess; pending?: Promise<void>;
-    startedAt?: number; error?: string; uses: number; stopping?: boolean; stopLock?: "manual" | "coordination"; stopRequestedBy?: "manual" | "coordination"; seenOnline?: boolean; cancelled?: boolean; stoppingSince?: number; updating?: boolean; updatePort?: number };
+    startedAt?: number; error?: string; uses: number; waiting: number; evicted?: boolean; stopping?: boolean; stopLock?: "manual" | "coordination" | "handoff"; stopRequestedBy?: "manual" | "coordination" | "handoff"; seenOnline?: boolean; cancelled?: boolean; stoppingSince?: number; updating?: boolean; updatePort?: number };
 const handoffs = new WeakMap<Engine, ReturnType<typeof createCustomCalls>>();
 const pendingReturnKey = "local-engines.tela-pending-return";
-type Slots = Record<Driver, State> & { admissions: number; onDrained: Set<() => void> };
+type Slots = Record<Driver, State> & { admissions: number; unclassified: number; lane: EngineTurns; onDrained: Set<() => void> };
 const engineSlots = new WeakMap<Engine, Slots>();
 // This documented server address is a read-only discovery hint, never a launch or dispatch target.
 const defaultTelaBase = "http://127.0.0.1:8765";
@@ -176,7 +178,7 @@ async function requireFile(file: string, mode: number, hint: string) {
 
 export function localEngineApi(engine: Engine, env = process.env, updateDependencies?: Partial<UpdateDependencies>) {
     let shared = engineSlots.get(engine);
-    if (!shared) { shared = { comfyui: { uses: 0 }, tela: { uses: 0 }, admissions: 0, onDrained: new Set() }; engineSlots.set(engine, shared); }
+    if (!shared) { shared = { comfyui: { uses: 0, waiting: 0 }, tela: { uses: 0, waiting: 0 }, admissions: 0, unclassified: 0, lane: new EngineTurns(), onDrained: new Set() }; engineSlots.set(engine, shared); }
     const slots = shared;
     const optionsFor = (base: string, driver: Driver, options?: ProbeOptions): ProbeOptions => ({ ...options,
         ...(driver === "tela" ? { headers: engine.tela?.healthHeaders(base) } : {}) });
@@ -229,8 +231,8 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         }[reason];
     }
 
-    const stopProblem = (driver: Driver): "busy" | "unknown" | undefined => {
-        try { return slots.admissions || slots[driver].uses || hasWork(driver) ? "busy" : undefined; }
+    const stopProblem = (driver: Driver, handoff = false): "busy" | "unknown" | undefined => {
+        try { return (handoff ? slots.unclassified : slots.admissions) || slots[driver].uses || hasWork(driver) ? "busy" : undefined; }
         catch { return "unknown"; }
     };
 
@@ -272,7 +274,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
 
     // A Tela terminal arms the return. Later gateway admissions, task terminals and
     // actual child exits re-check it. No timeout is evidence that memory was released.
-    const settlingBlocked = () => slots.tela.pending || slots.comfyui.pending || stopProblem("tela") || stopProblem("comfyui");
+    const settlingBlocked = () => slots.tela.waiting || slots.comfyui.waiting || slots.tela.pending || slots.comfyui.pending || stopProblem("tela") || stopProblem("comfyui");
     function checkSettlement() {
         if (disposed || !settlementRequested) return;
         if (settling) { wakeAgain = true; return; }
@@ -304,12 +306,17 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     // barrier with every gateway and the activity probe for this engine.
     function beginMediaSubmission() {
         slots.admissions++;
-        let released = false;
-        return () => {
+        slots.unclassified++;
+        let unknown = true, released = false;
+        // A fully read request still owns the global maintenance/after barrier.
+        // From here every new local submission must pass through the same FIFO.
+        const classified = () => { if (unknown) { unknown = false; slots.unclassified--; } };
+        return Object.assign(() => {
             if (released) return;
             released = true;
+            classified();
             if (--slots.admissions === 0) for (const wake of slots.onDrained) wake();
-        };
+        }, { classified });
     }
     slots.onDrained.add(recheckAfterAdmissions);
     const unsubscribeCalls = engine.bus.subscribe((event) => {
@@ -367,7 +374,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             && (phase === "starting" || (phase === "offline" && !slot.pending && !slot.child
                 && !((other.pending || other.child) && other.port === destination.port) && other.updatePort !== destination.port && !(await launchPortOccupied(destination))))
             && target(driver)?.base === destination.base;
-        return { driver, phase, configured: !reason, ...(canStartOnDemand === undefined ? {} : { onDemand }),
+        return { driver, phase, resourceHandoff: { waiting: slot.waiting, peer: driver === "tela" ? "comfyui" : "tela" }, configured: !reason, ...(canStartOnDemand === undefined ? {} : { onDemand }),
             reason: launchReason, notice: phase === "unreachable" && activeTasks ? "引擎健康检查未响应；仍有本地任务等待核实，进度可能是上次记录。系统会继续查询原任务。" : notice, error: phase === "failed" ? slot.error : undefined,
             managed, instanceId: managed ? slot.instanceId : undefined, canStop: managed && !blocked,
             stopReason: slowExit ? "进程还未退出，未再次发送终止请求；请检查引擎或原启动器。" : blocked ? unavailableStop(blocked) : undefined,
@@ -381,6 +388,26 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
 
     function checkTarget(driver: Driver, expected: Destination) {
         if (target(driver)?.base !== expected.base) throw new LaunchError(409, "引擎地址已变更，本次未提交，请重试", "local_engine_target_changed");
+    }
+
+    // A detached child can be alive but not listening while models load, also
+    // after its gateway restarts. PID liveness is only a reason to REFUSE, never
+    // an ownership proof or a signal target. The only termination path uses the
+    // ChildProcess object returned to this gateway by spawn().
+    const processKey = (driver: Driver) => `local-engines.managed-child.${driver}`;
+    type ManagedRecord = { instanceId: string; pid: number; base: string };
+    const recordFor = (driver: Driver) => engine.settings.get(processKey(driver)) as ManagedRecord | undefined;
+    function guardOldChild(driver: Driver) {
+        const old = recordFor(driver);
+        if (!old || slots[driver].child && old.instanceId === slots[driver].instanceId) return;
+        if (Number.isSafeInteger(old.pid) && old.pid > 0) {
+            try { process.kill(old.pid, 0); }
+            catch (error) {
+                if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+                // Unknown access/PID reuse: never adopt or kill the process.
+            }
+        }
+        throw new LaunchError(409, `${driver} 的上次启动进程可能仍在运行或载入。请在系统或原启动器核对并安全关闭旧引擎，再由本机引擎面板启动；本服务不会按旧 PID 终止进程。`, "local_engine_handoff_external");
     }
 
     function start(driver: Driver, destination: Destination | null, signal?: AbortSignal): Promise<void> {
@@ -410,6 +437,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             if (rejectDraining(await probeTarget(destination.base, driver, { signal }))) return;
             // The launcher binds v4; localhost clients may prefer ::1. Neither may have a foreign listener.
             if (await launchPortOccupied(destination)) throw new LaunchError(409, "端口已被占用，未重复启动");
+            guardOldChild(driver);
             const logDir = path.join(engine.dirs.dataDir, "engine-logs");
             await fs.mkdir(logDir, { recursive: true });
             const log = await fs.open(path.join(logDir, `${driver}.log`), "a", 0o600);
@@ -435,6 +463,8 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 const child = spawn(command.executable, command.args, { cwd: command.cwd, env: command.env, shell: false,
                     detached: true, windowsHide: true, stdio: ["ignore", log.fd, log.fd] });
                 slot.child = child;
+                if (child.pid) engine.settings.set(processKey(driver), { instanceId: slot.instanceId, pid: child.pid, base: destination.base });
+                slot.evicted = false;
                 if (driver === "tela") failedLaunch = false;
                 slot.startedAt = Date.now();
                 const recordExit = (event: "exit" | "spawn-error", code: number | null, signal: NodeJS.Signals | null) => {
@@ -448,6 +478,9 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 };
                 const ended = (message: string) => {
                     if (slot.child !== child) return;
+                    try {
+                        if (recordFor(driver)?.instanceId === slot.instanceId) engine.settings.delete(processKey(driver));
+                    } catch { /* A stopped gateway may already have closed its database. */ }
                     slot.child = undefined; slot.startedAt = undefined;
                     slot.error = slot.stopping ? undefined : message; slot.stopping = false;
                     if (coordinated && !slot.seenOnline && slot.error) {
@@ -495,7 +528,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         if (slot.updating || other.updatePort === destination.port) throw new LaunchError(409, "引擎正在更新，请稍后重试。", "local_engine_updating");
         // An automatic stop still checking the queue can yield to new work.
         // Its last synchronous rejectBusy() will observe this lease before TERM.
-        if (slot.stopping || slot.stopLock === "manual") throw new LaunchError(409, unavailableStop(slot.stopping ? "stopping" : "checking"), "local_engine_stopping");
+        if (slot.stopping || slot.stopLock === "manual" || slot.stopLock === "handoff") throw new LaunchError(409, unavailableStop(slot.stopping ? "stopping" : "checking"), "local_engine_stopping");
         slot.uses++;
         let released = false;
         return () => {
@@ -507,7 +540,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         };
     }
 
-    async function stop(driver: Driver, expected: string, requestedBy: "manual" | "coordination" = "manual") {
+    async function stop(driver: Driver, expected: string, requestedBy: "manual" | "coordination" | "handoff" = "manual", signal?: AbortSignal) {
         const slot = slots[driver];
         const destination = target(driver);
         const checkIdentity = () => {
@@ -517,7 +550,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             }
         };
         const rejectBusy = () => {
-            const problem = stopProblem(driver);
+            const problem = stopProblem(driver, requestedBy === "handoff");
             if (problem) throw new LaunchError(409, unavailableStop(problem), "local_engine_stop_" + problem);
         };
         checkIdentity();
@@ -545,8 +578,10 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             }
             if (idle !== true) throw new LaunchError(409, unavailableStop(idle === false ? "busy" : "unknown"),
                 idle === false ? "local_engine_stop_busy" : "local_engine_stop_unknown");
+            signal?.throwIfAborted();
             if (!child.kill("SIGTERM")) throw new LaunchError(409, "系统未接受退出请求，未强制关闭。", "local_engine_stop_failed");
             slot.stopRequestedBy = requestedBy;
+            if (requestedBy === "handoff") slot.evicted = true;
             slot.stopping = true;
             slot.stoppingSince = Date.now();
         } finally {
@@ -603,6 +638,95 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         if (slots[driver].base === destination.base && slots[driver].child) slots[driver].seenOnline = true;
     }
 
+    // Only engines configured on this gateway's loopback share this resource lane.
+    // Never adopt a listener, infer memory release from health, or issue /free to
+    // a process whose host memory/exit cannot be verified.
+    async function acquire(driver: Driver, url: string, canControl: boolean, opts: {
+        signal?: AbortSignal; manual?: boolean; onDemand?: boolean;
+    } = {}): Promise<() => void> {
+        if (driver === "tela" && calls.state === "after-unknown" && profileOf("tela").calls?.enabled)
+            throw new LaunchError(409, new UnknownHandoffError().message, "local_engine_handoff_unknown");
+        const dest = targetOf(url, driver);
+        if (!dest) return () => {};
+        const peer = driver === "tela" ? "comfyui" : "tela";
+        const slot = slots[driver], other = slots[peer];
+        const peerDest = target(peer);
+        checkTarget(driver, dest);
+        if (!peerDest && !other.child && !other.pending) { guardOldChild(peer); return beginUse(driver, url); }
+        if (!peerDest || (other.child || other.pending) && other.base !== peerDest.base)
+            throw new LaunchError(409, "另一个受管引擎的地址已变更，请先在原启动器停止旧进程。", "local_engine_handoff_identity");
+        const peerName = peer === "tela" ? "Tela" : "ComfyUI";
+        const controller = new AbortController();
+        const waitMs = Number(env.COMFYUI2API_HANDOFF_TIMEOUT_MS);
+        const limit = Number.isSafeInteger(waitMs) && waitMs >= 100 && waitMs <= 3_600_000 ? waitMs : 600_000;
+        const expired = new LaunchError(504, `等待 ${peerName} 任务完成、队列清空或原进程退出超时；未提交新任务。请查看引擎任务和日志。`, "local_engine_handoff_timeout");
+        const timer = setTimeout(() => controller.abort(expired), limit);
+        const signal = opts.signal ? AbortSignal.any([controller.signal, opts.signal]) : controller.signal;
+        const check = () => {
+            signal.throwIfAborted();
+            checkTarget(driver, dest);
+            if (target(peer)?.base !== peerDest.base || (other.child || other.pending) && other.base !== peerDest.base)
+                throw new LaunchError(409, "交接期间引擎地址已改变，请核对本机引擎设置后再提交。", "local_engine_handoff_identity");
+        };
+        const pause = async () => { try { await delay(180, undefined, { signal }); } catch { signal.throwIfAborted(); } };
+        slot.waiting++;
+        let turn: (() => void) | undefined;
+        try {
+            turn = await slots.lane.take(signal);
+            for (;;) {
+                check();
+                if (other.updating) throw new LaunchError(409, `${peerName} 正在更新，请稍后再试。`, "local_engine_updating");
+                if (other.stopping && Date.now() - (other.stoppingSince ?? Date.now()) > 30_000)
+                    throw new LaunchError(504, `${peerName} 已收到退出请求但进程仍在，未启动新引擎；请查看其启动器和日志。`, "local_engine_handoff_exit_timeout");
+                if (other.pending || other.stopLock || other.stopping || slot.stopping && slot.stopRequestedBy === "handoff") { await pause(); continue; }
+                // Protect the gap before a local task row exists and the entire
+                // lifetime of accepted/long-video jobs after this HTTP request.
+                if (other.uses || hasWork(peer)) { await pause(); continue; }
+                if (!other.child) {
+                    guardOldChild(peer);
+                    if (await launchPortOccupied(peerDest)) {
+                        check();
+                        throw new LaunchError(409, `${peerName} 的本机端口由本服务以外的进程占用，无法核实显存和内存已释放。请在原启动器安全结束该进程，并在「本机引擎」配置两端启动器以便自动交接。`, "local_engine_handoff_external");
+                    }
+                    check();
+                    if (other.child || other.pending || other.uses || hasWork(peer)) continue;
+                    return beginUse(driver, url);
+                }
+                if (!canControl) throw new LaunchError(403, `切换前需要关闭受管的 ${peerName}；请从本机控制台或使用网关 Bearer 授权提交。`, "local_engine_handoff_unauthorized");
+                // Do not evict a usable engine for a target that cannot be used.
+                if (!rejectDraining(await probeTarget(dest.base, driver, { signal }))) {
+                    if (!opts.manual && !opts.onDemand && !slot.evicted)
+                        throw new LaunchError(409, "目标引擎离线；请先在本机引擎面板启动，或启用按需启动后再试。", "local_engine_handoff_start_disabled");
+                    const preflight = await config(driver, dest);
+                    if (!preflight.command) throw new LaunchError(409, preflight.reason ?? "请配置本机引擎启动器。", "local_engine_not_configured");
+                    if (await launchPortOccupied(dest)) throw new LaunchError(409, "目标端口已被占用；未停止另一个引擎。", "local_engine_handoff_identity");
+                }
+                check();
+                if (slots.unclassified || other.uses || hasWork(peer)) { await pause(); continue; }
+                const id = other.instanceId;
+                if (id && other.child) {
+                    try { await stop(peer, id, "handoff", signal); }
+                    catch (err) {
+                        if (!(err instanceof LaunchError) || !["local_engine_stop_busy", "local_engine_stopping", "local_engine_stop_unknown"].includes(err.code)) throw err;
+                        if (err.code === "local_engine_stop_unknown" && (other.seenOnline || await probeTarget(peerDest.base, peer, { signal }) === "online"))
+                            throw new LaunchError(409, `无法从 ${peerName} 核实队列为空，未停止进程或提交任务；请检查原引擎的队列接口与授权。`, "local_engine_handoff_queue_unknown");
+                    }
+                }
+                await pause();
+            }
+        } finally { turn?.(); clearTimeout(timer); slot.waiting--; checkSettlement(); }
+    }
+
+    async function prepareGeneration(driver: Driver, url: string, canControl: boolean, onDemand: boolean, signal: AbortSignal) {
+        const release = await acquire(driver, url, canControl, { onDemand, signal });
+        try {
+            signal.throwIfAborted();
+            if (onDemand || targetOf(url, driver) && slots[driver].evicted) await ensureReady(driver, url, canControl);
+            signal.throwIfAborted();
+            return release;
+        } catch (err) { release(); throw err; }
+    }
+
     async function update(driver: Driver, expected?: UpdatePair) {
         const slot = slots[driver], other = slots[driver === "tela" ? "comfyui" : "tela"];
         const destination = target(driver);
@@ -626,7 +750,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     }
 
     async function handle(method: string, pathname: string, body: () => Promise<Record<string, unknown>>,
-        capabilities?: { onDemand: boolean; generationEnabled: boolean }): Promise<JsonResult> {
+        capabilities?: { onDemand: boolean; generationEnabled: boolean; signal?: AbortSignal }): Promise<JsonResult> {
         try {
             if (method === "GET" && pathname === "/api/local-engines") {
                 // Read-only evidence: an idle worker is only startable when the actual dispatch
@@ -663,7 +787,12 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             if (match[2] === "start" && method === "POST") {
                 const input = await body();
                 if (Object.keys(input).length) return errorResult(400, "启动请求不得携带命令或参数；请先保存启动设置");
-                await start(driver, target(driver));
+                const dest = target(driver);
+                if (!dest) throw new LaunchError(409, "只能启动已配置的同机回环 HTTP 引擎");
+                const release = await acquire(driver, dest.base, true, { manual: true, signal: capabilities?.signal });
+                let launched: Promise<void>;
+                try { launched = start(driver, dest, capabilities?.signal); } finally { release(); }
+                await launched;
                 return { status: 200, body: await status(driver) };
             }
             if (match[2] === "stop" && method === "POST") {
@@ -679,5 +808,5 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             throw error;
         }
     }
-    return Object.assign(handle, { ensureReady, beginUse, beginMediaSubmission, preparingMedia: () => slots.admissions > 0, fireCustomBefore, disposeCustomCalls: () => { disposed = true; slots.onDrained.delete(recheckAfterAdmissions); unsubscribeCalls(); } });
+    return Object.assign(handle, { ensureReady, beginUse, acquire, prepareGeneration, beginMediaSubmission, preparingMedia: () => slots.admissions > 0, fireCustomBefore, disposeCustomCalls: () => { disposed = true; slots.onDrained.delete(recheckAfterAdmissions); unsubscribeCalls(); } });
 }

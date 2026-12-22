@@ -52,7 +52,7 @@ const value = flag => args[args.indexOf(flag) + 1];
 const port = Number(tela ? value("--listen").split(":").at(-1) : value("--port"));
 const pidFile = path.join(process.cwd(), (tela ? "tela" : "comfy") + ".pid");
 fs.appendFileSync(pidFile, process.pid + "\\n");
-http.createServer((req, res) => res.end(JSON.stringify(tela ? { ok: true, ready: true, args } : { system: {}, devices: [], args }))).listen(port, "127.0.0.1");
+http.createServer((req, res) => res.end(JSON.stringify(tela ? { ok: true, ready: true, jobs_queued:0, jobs_in_progress:0, args } : req.url === "/queue" ? {queue_running:[],queue_pending:[]} : { system: {}, devices: [], args }))).listen(port, "127.0.0.1");
 setTimeout(() => process.exit(0), 10000).unref();`;
     const comfy = http.createServer((_req, res) => { res.statusCode = 404; res.end(); });
     const tela = http.createServer((_req, res) => { res.statusCode = 404; res.end(); });
@@ -87,29 +87,31 @@ setTimeout(() => process.exit(0), 10000).unref();`;
         assert.equal((await api("/comfyui/settings", "PUT", { device: 1, vram: "low" })).status, 200);
         assert.equal((await api("/tela/settings", "PUT", { device: 2, idleUnload: 30, calls: { enabled: true,
             before: { method: "POST", url: routerUrl + "/before" }, after: { method: "POST", url: routerUrl + "/after" } } })).status, 200);
-        assert.equal((await api("/tela/start", "POST")).status, 409); // Port belongs to another service.
+        await close(comfy);
+        assert.equal((await api("/tela/start", "POST")).status, 409); // Target port belongs to another service.
         const failed = (await (await api("")).json()).data.find((v: { driver: string }) => v.driver === "tela");
         assert.equal(failed.phase, "failed");
         assert.match(failed.error, /端口已被占用/);
         assert.deepEqual(hits, []);
-        await Promise.all([close(comfy), close(tela)]);
+        await close(tela);
         for (const key of ["tela", "comfyui"]) {
             const responses = await Promise.all([api(`/${key}/start`, "POST"), api(`/${key}/start`, "POST")]);
             assert.deepEqual(responses.map(r => r.status), [200, 200]);
+            let phases: string[] = [];
+            for (let i=0; i<40; i++) {
+                phases = (await (await api("")).json()).data.map((r: { phase: string }) => r.phase);
+                if (phases[key === "tela" ? 1 : 0] === "online") break;
+                await wait(50);
+            }
+            // The previous managed process exited before this one was launched.
+            assert.deepEqual(phases, key === "tela" ? ["offline","online"] : ["online","offline"]);
+            const args = (await (await fetch(key === "tela" ? telaUrl : comfyUrl)).json()).args;
+            if (key === "tela") {
+                assert.deepEqual(args.slice(-4), ["--device","2","--idle-unload-seconds","30"]);
+                assert.equal(args[2], "with space.safetensors");
+            } else assert.deepEqual(args.slice(-3), ["--cuda-device","1","--lowvram"]);
         }
-        let phases: string[] = [];
-        for (let i=0; i<30; i++) {
-            phases = (await (await api("")).json()).data.map((r: { phase: string }) => r.phase);
-            if (phases.every(p => p === "online")) break;
-            await wait(50);
-        }
-        assert.deepEqual(phases, ["online", "online"]);
         assert.deepEqual(hits, ["/before"]);
-        const args1 = (await (await fetch(comfyUrl)).json()).args;
-        const args2 = (await (await fetch(telaUrl)).json()).args;
-        assert.deepEqual(args1.slice(-3), ["--cuda-device", "1", "--lowvram"]);
-        assert.deepEqual(args2.slice(-4), ["--device", "2", "--idle-unload-seconds", "30"]);
-        assert.equal(args2[2], "with space.safetensors");
         for (const name of ["tela", "comfy"]) assert.equal((await fs.readFile(path.join(root, name + ".pid"), "utf8")).trim().split("\n").length, 1);
     } finally {
         if (comfy.listening) await close(comfy);
