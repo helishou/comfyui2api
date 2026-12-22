@@ -1543,14 +1543,19 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (taskMatch[2] && method === "POST") {
                 const task = engine.tasks.getSummary(id);
                 if (!task) throw new HttpError(404, "任务不存在");
-                const cancelled = (await engine.requestCancelTask(id)) ?? task;
-                return send(res, 200, { id: cancelled.id, status: cancelled.status });
+                // Canvas may lose the response after Tela deleted the job. Replaying that intent
+                // must not issue a second DELETE (a later completed record could otherwise be removed).
+                const existingIntent = req.headers["x-canvas-cancel-once"] === "1" && task.kind === TELA_TASK_KIND && engine.tela?.cancellation(id);
+                const cancelled = existingIntent ? task : (await engine.requestCancelTask(id)) ?? task;
+                return send(res, 200, { id: cancelled.id, status: cancelled.status,
+                    ...(task.kind === TELA_TASK_KIND && { remoteCancellation: engine.tela?.cancellation(id) }) });
             }
             if (method === "GET") {
                 const task = engine.tasks.getSummary(id);
                 if (!task) throw new HttpError(404, "任务不存在");
                 return send(res, 200, {
                     id: task.id, object: "task", status: task.status, progress: task.progress,
+                    ...(task.kind === TELA_TASK_KIND && { remoteCancellation: engine.tela?.cancellation(id) }),
                     model: task.model, error: task.error, media: mediaOf(task, baseUrlOf(req)),
                     created_at: task.createdAt, updated_at: task.updatedAt,
                 });

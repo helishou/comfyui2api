@@ -130,6 +130,11 @@ function temporaryReadStatus(status: number) {
     return status === 408 || status === 429 || status >= 500;
 }
 
+export type TelaCancellation = {
+    provider: "tela"; state: "awaiting_receipt" | "awaiting_state" | "sending" | "confirmed" | "running_not_interruptible" | "already_terminal" | "unconfirmed";
+    message: string; taskId?: string;
+};
+
 export class TelaH3 {
     private readonly active = new Map<string, AbortController>();
     private readonly cancelling = new Map<string, Promise<RuntimeTask>>();
@@ -270,10 +275,33 @@ export class TelaH3 {
         }
     }
 
+    /** A cancellation request is durable before network I/O. Keep the runtime job live
+     * until the provider confirms cancellation or the original job otherwise ends. */
+    private readonly cancelCache = new Map<string, TelaCancellation | undefined>();
+
+    cancellation(id: string): TelaCancellation | undefined {
+        if (this.cancelCache.has(id)) return this.cancelCache.get(id);
+        const e = this.tasks.events(id).findLast(row => row.type === "tela.cancel");
+        const value = e?.payload as TelaCancellation | undefined;
+        if (this.active.has(id)) this.cancelCache.set(id, value);
+        return value;
+    }
+
+    private cancelState(id: string, state: TelaCancellation["state"], message: string, taskId?: string) {
+        const previous = this.cancellation(id);
+        if (previous?.state !== state || previous.taskId !== taskId) {
+            const value: TelaCancellation = { provider: "tela", state, message, ...(taskId ? { taskId } : {}) };
+            this.tasks.addEvent(id, "tela.cancel", { ...value });
+            if (this.active.has(id)) this.cancelCache.set(id, value);
+        }
+        return this.tasks.get(id)!;
+    }
+
     cancel(task: RuntimeTask): Promise<RuntimeTask> {
         if (!["queued", "running"].includes(task.status) || this.shutdown.signal.aborted) return Promise.resolve(task);
         const underway = this.cancelling.get(task.id);
         if (underway) return underway;
+        if (!this.cancellation(task.id)) this.cancelState(task.id, "awaiting_receipt", "取消意图已保存；收到原 Tela 任务编号后会自动发送。");
         const attempt = this.cancelOnce(task).finally(() => { this.cancelling.delete(task.id); });
         this.cancelling.set(task.id, attempt);
         return attempt;
@@ -285,27 +313,49 @@ export class TelaH3 {
         let remote: string | undefined;
         try {
             const receipt = this.receipt(task.id);
-            if (receipt?.outputReady) return current();
+            if (receipt?.outputReady) return this.cancelState(task.id, "already_terminal", "原任务已出片，不删除成片。", receipt.taskId);
             remote = receipt?.taskId;
-        } catch { return current(); }
-        // An unacknowledged POST could already be running. Never invent a cancellation.
-        if (!remote) return current();
+        } catch { return this.cancelState(task.id, "unconfirmed", "原 Tela 地址已变更，未向其他地址发送取消。"); }
+        if (!remote) return current(); // The submission observer delivers the intent when the real ID arrives.
         const endpoint = this.endpoint(remote);
         const state = await this.request(endpoint, { signal }).then(res => this.state(res, "查询")).catch(() => null);
-        if (signal.aborted || state?.status !== "queued" || (state.id !== undefined && state.id !== remote)) return current();
-        if (!["queued", "running"].includes(current().status)) return current();
+        if (signal.aborted || !["queued", "running"].includes(current().status)) return current();
+        if (!state || (state.id !== undefined && state.id !== remote))
+            return this.cancelState(task.id, "awaiting_state", "尚不能核实原 Tela 任务的状态；保留取消意图。", remote);
+        if (state.status === "in_progress")
+            return this.cancelState(task.id, "running_not_interruptible", "Tela 已开始执行；当前接口不支持中断运行中的视频，继续跟踪原任务。", remote);
+        if (["cancelled","canceled"].includes(state.status ?? "")) {
+            this.cancelState(task.id, "confirmed", "原 Tela 任务已确认取消。", remote);
+            const stopped = this.tasks.cancel(task.id); this.active.get(task.id)?.abort(); this.publish(stopped); return stopped;
+        }
+        if (state.status !== "queued") return this.cancelState(task.id,
+            ["completed","failed"].includes(state.status ?? "") ? "already_terminal" : "unconfirmed",
+            "原任务已结束或状态无法核实，未删除任务或成片。", remote);
+        this.cancelState(task.id, "sending", "正在取消原 Tela 排队任务。", remote);
         const response = await this.request(endpoint, { method: "DELETE", signal }).catch(() => null);
-        if (!response?.ok) { await response?.body?.cancel().catch(() => {}); return current(); }
-        const ack = await response.json().catch(() => null);
-        const now = current();
-        // Native Tela returns { id, object: "video.deleted", deleted: true }.
-        // Older compatible adapters may omit metadata, but must affirm deletion on this exact URL.
-        if (signal.aborted || !["queued", "running"].includes(now.status) || ack?.deleted !== true
-            || (ack.id !== undefined && ack.id !== remote) || (ack.object !== undefined && ack.object !== "video.deleted")) return now;
+        if (signal.aborted) return current();
+        const ack = response?.ok ? await response.json().catch(() => null) : null;
+        if (!response?.ok) await response?.body?.cancel().catch(() => {});
+        if (signal.aborted || !["queued", "running"].includes(current().status)) return current();
+        if (response?.status === 409) return this.cancelState(task.id, "running_not_interruptible",
+            "Tela 拒绝删除正在执行的任务（HTTP 409）；继续跟踪原任务。", remote);
+        if (!ack || ack.deleted !== true || (ack.id !== undefined && ack.id !== remote)
+            || (ack.object !== undefined && ack.object !== "video.deleted")) return this.cancelState(task.id, "unconfirmed",
+            "取消已发送，但没有收到对应任务的肯定回执；仍按原编号查询。", remote);
+        this.cancelState(task.id, "confirmed", "Tela 已确认删除原排队任务。", remote);
         const cancelled = this.tasks.cancel(task.id);
         this.active.get(task.id)?.abort();
         this.publish(cancelled);
         return cancelled;
+    }
+
+    private async deliverPendingCancel(id: string) {
+        const attempt = this.cancelling.get(id);
+        if (attempt) await attempt;
+        const intent = this.cancellation(id);
+        if (intent?.state !== "awaiting_receipt" && intent?.state !== "awaiting_state") return;
+        const task = this.tasks.get(id);
+        if (task) await this.cancel(task);
     }
 
     close() {
@@ -344,16 +394,22 @@ export class TelaH3 {
         this.active.set(id, controller);
         void this.execute(id, controller.signal, input).catch(error => {
             if (!controller.signal.aborted && ["queued", "running"].includes(this.tasks.get(id)?.status ?? "")) {
+                const intent = this.cancellation(id);
+                if (intent && ["awaiting_receipt", "awaiting_state", "sending", "running_not_interruptible"].includes(intent.state))
+                    this.cancelState(id, "unconfirmed", "未能核实原 Tela 任务的最终取消状态，未再次提交生成。", intent.taskId);
                 this.update(id, { status: "failed", error: error instanceof Error ? error.message : String(error) });
             }
-        }).finally(() => this.active.delete(id));
+        }).finally(() => { this.active.delete(id); this.cancelCache.delete(id); });
     }
 
     private async execute(id: string, signal: AbortSignal, input?: Record<string, unknown>) {
         const prior = this.receipt(id);
         let remote = prior?.taskId;
         if (!remote) {
-            if (!input) throw new Error("重启前未保存 Tela 任务回执，无法确认是否已提交；请先检查 Tela 队列");
+            if (!input) {
+                if (this.cancellation(id)) this.cancelState(id, "unconfirmed", "重启时没有原 Tela 任务编号，远端取消无法核实；没有重新生成。");
+                throw new Error("重启前未保存 Tela 任务回执，无法确认是否已提交；请先检查 Tela 队列");
+            }
             this.update(id, { status: "running" });
             const response = await this.request(this.base, { method: "POST", signal,
                 headers: { "content-type": "application/json" },
@@ -371,6 +427,12 @@ export class TelaH3 {
             remote = job.id;
             this.tasks.addEvent(id, "submitted", { provider: "tela", taskId: remote, origin: this.base });
         }
+        // Covers cancel during the submission POST, and restart after recording intent.
+        // Never replay an interrupted DELETE blindly: a missing row is not a cancellation receipt.
+        if (this.cancellation(id)?.state === "sending" && !this.cancelling.has(id))
+            this.cancelState(id, "unconfirmed", "网关重启前的取消回执未知；仅跟踪原任务。", remote);
+        await this.deliverPendingCancel(id);
+        if (signal.aborted) return;
         if (prior?.outputReady) return this.archiveOutput(id, remote, signal);
         const endpoint = this.endpoint(remote);
         const deadline = Date.now() + 60 * 60_000;
@@ -436,20 +498,28 @@ export class TelaH3 {
                 continue;
             }
             consecutiveMissing = 0;
+            // A preflight read that failed may now be authoritatively readable.
+            if (this.cancellation(id)?.state === "awaiting_state") {
+                await this.deliverPendingCancel(id);
+                if (signal.aborted) return;
+            }
             if (reportedOutage) {
                 reportedOutage = false;
                 this.tasks.addEvent(id, "tela.status_reachable", { taskId: remote, origin: this.base });
                 this.update(id, { error: null });
             }
             if (job.status === "completed") {
+                if (this.cancellation(id)) this.cancelState(id, "already_terminal", "原任务已完成，成片仅保留在该历史任务。", remote);
                 this.tasks.addEvent(id, "tela.output_ready", { taskId: remote, origin: this.base });
                 return this.archiveOutput(id, remote, signal);
             }
             if (["cancelled", "canceled"].includes(job.status ?? "")) {
+                if (this.cancellation(id)) this.cancelState(id, "confirmed", "原 Tela 任务已确认取消。", remote);
                 this.publish(this.tasks.cancel(id));
                 return;
             }
             if (job.status === "failed") {
+                if (this.cancellation(id)) this.cancelState(id, "already_terminal", "原任务以失败结束，不代表取消成功。", remote);
                 const reason = typeof job.error === "string" ? job.error : job.error?.message;
                 throw new Error(`Tela 生成失败：${reason?.slice(0, 600) || "未返回原因"}`);
             }

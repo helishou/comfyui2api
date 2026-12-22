@@ -89,7 +89,9 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
         assert.deepEqual(submitted[0], {prompt: "A", size: "1280x704", seconds: 6, refs: [{data: image}],
             videos: [{data: video}], audios: [audio], "first-frame": image, cfg: 2.5, seed: 0, steps: 8, sampler: "euler", audio: "none", "prompt-neg": "blur", model: "checkpoint.safetensors"});
         assert.equal(engine.tasks.get(first.id)?.kind, TELA_TASK_KIND);
-        assert.equal((await (await post("/v1/tasks/" + first.id + "/cancel", {})).json() as {status: string}).status, "running");
+        const runningCancel = await (await post("/v1/tasks/" + first.id + "/cancel", {})).json() as any;
+        assert.equal(runningCancel.status, "running");
+        assert.equal(runningCancel.remoteCancellation.state, "running_not_interruptible");
         assert.equal(deleted, 0);
 
         await new Promise<void>(resolve => server.close(() => resolve()));
@@ -189,8 +191,8 @@ async function cancelFixture(t: import("node:test").TestContext, options: {
     const engine = createEngine({ dirs: { dataDir: dir }, tela: { url: origin } });
     const server = createEngineServer(engine, { token: "fixture" });
     const url = await listen(server);
-    const post = async (route: string, body = {}) => {
-        const result = await fetch(url + route, { method: "POST", headers: { authorization: "Bearer fixture", "content-type": "application/json" }, body: JSON.stringify(body) });
+    const post = async (route: string, body = {}, once = false) => {
+        const result = await fetch(url + route, { method: "POST", headers: { authorization: "Bearer fixture", "content-type": "application/json", ...(once ? {"x-canvas-cancel-once":"1"} : {}) }, body: JSON.stringify(body) });
         assert.equal(result.status, 200);
         return result.json();
     };
@@ -201,7 +203,7 @@ async function cancelFixture(t: import("node:test").TestContext, options: {
     });
     const { id } = await post("/v1/videos", { model: "tela-h3", prompt: "offline fixture" });
     await eventually(() => engine.tasks.events(id).some(e => e.type === "submitted"));
-    return { id, engine, cancel: (alias = "v1") => post("/" + alias + "/tasks/" + id + "/cancel"), deletes: () => deletes, missingReads: () => missingReads };
+    return { id, engine, cancel: (alias = "v1", once = false) => post("/" + alias + "/tasks/" + id + "/cancel", {}, once), deletes: () => deletes, missingReads: () => missingReads };
 }
 
 test("Tela only marks cancellation from a matching affirmative deletion receipt", async t => {
@@ -214,8 +216,8 @@ test("Tela only marks cancellation from a matching affirmative deletion receipt"
     for (const body of [{ deleted: false }, {}, { deleted: true, id: "wrong" }, { deleted: true, object: "video" }]) {
         response = [200, body]; assert.equal((await api.cancel()).status, "running");
     }
-    response = [204, undefined]; assert.equal((await api.cancel()).status, "running");
-    response = [409, {}]; assert.equal((await api.cancel()).status, "running");
+    response = [204, undefined]; assert.equal((await api.cancel()).remoteCancellation.state, "unconfirmed");
+    response = [409, {}]; assert.equal((await api.cancel()).remoteCancellation.state, "running_not_interruptible");
     response = [200, { id: identity, object: "video.deleted", deleted: true }];
     assert.equal((await api.cancel()).status, "cancelled");
     assert.equal(api.deletes(), 7);
@@ -420,4 +422,69 @@ test("Tela unreachable tracking is visibly uncertain, retires boundedly, and nev
     assert.equal(posts, 1);
     assert.ok(reads >= 4);
     assert.equal(engine.tasks.events(id).filter(e => e.type === "tela.observation_archived").length, 1);
+});
+
+test("a cancel during the original POST survives delayed acceptance; only the exact queued Tela job is deleted", async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tela-delayed-cancel-"));
+    let release!: () => void;
+    const held = new Promise<void>(r => { release = r; });
+    const trace: string[] = [];
+    const upstream = http.createServer(async (req, res) => {
+        const json = (code: number, body: unknown) => res.writeHead(code, {"content-type":"application/json"}).end(JSON.stringify(body));
+        req.resume(); trace.push(req.method + " " + req.url);
+        if (req.headers.authorization !== "Bearer engine-only") return json(401,{});
+        if (req.method === "POST" && req.url === "/v1/videos") { await held; return json(202,{id:"late-opaque-id"}); }
+        if (req.url !== "/v1/videos/late-opaque-id") return json(404,{});
+        return req.method === "DELETE" ? json(200,{id:"late-opaque-id",object:"video.deleted",deleted:true}) : json(200,{id:"late-opaque-id",status:"queued"});
+    });
+    const origin = await listen(upstream);
+    const engine = createEngine({dirs:{dataDir:dir}, tela:{url:origin, key:"engine-only"}});
+    const gateway = createEngineServer(engine, {token:"client-only"});
+    const url = await listen(gateway);
+    t.after(async () => { release(); engine.close(); for(const s of [gateway,upstream]) {s.closeAllConnections(); await new Promise<void>(r=>s.close(()=>r()));} fs.rmSync(dir,{force:true,recursive:true}); });
+    const call = async (path: string, body?: object) => (await fetch(url+path,{method:body?"POST":"GET",headers:{authorization:"Bearer client-only","content-type":"application/json"},...(body?{body:JSON.stringify(body)}:{})})).json();
+    const {id} = await call("/v1/videos",{model:"tela-h3",prompt:"original generation"});
+    await eventually(()=>trace.includes("POST /v1/videos"));
+    assert.equal((await call("/v1/tasks/"+id+"/cancel",{})).remoteCancellation.state,"awaiting_receipt");
+    assert.deepEqual(trace,["POST /v1/videos"]); release();
+    await eventually(()=>engine.tasks.get(id)?.status==="cancelled");
+    assert.deepEqual(trace,["POST /v1/videos","GET /v1/videos/late-opaque-id","DELETE /v1/videos/late-opaque-id"]);
+    assert.equal((await call("/v1/tasks/"+id)).remoteCancellation.state,"confirmed");
+});
+
+test("restart recovers persisted cancellation from exact original receipt without re-submission or blind DELETE replay", async t => {
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),"tela-restart-cancel-"));
+    const trace:string[]=[];
+    const upstream=http.createServer((req,res)=>{
+        trace.push(req.method+" "+req.url);
+        const id=req.url?.split("/").pop();
+        res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(req.method==="DELETE"?{id,object:"video.deleted",deleted:true}:{id,status:"queued"}));
+    });
+    const url=await listen(upstream);
+    const opts={dirs:{dataDir:dir},tela:{url}};
+    let engine=createEngine(opts);
+    const row=(remote:string,state:string)=>{
+        const task=engine.tasks.create(TELA_TASK_KIND,{},{});
+        engine.tasks.update(task.id,{status:"running",executor:"tela",model:"tela-h3"});
+        engine.tasks.addEvent(task.id,"submitted",{provider:"tela",origin:url+"/v1/videos",taskId:remote});
+        engine.tasks.addEvent(task.id,"tela.cancel",{provider:"tela",state,message:"saved"});
+        return task.id;
+    };
+    const safe=row("just-queued","awaiting_receipt"), lost=row("lost-ack","sending");
+    engine.close();engine=createEngine(opts);
+    t.after(async()=>{engine.close(); upstream.closeAllConnections();await new Promise<void>(r=>upstream.close(()=>r()));fs.rmSync(dir,{force:true,recursive:true});});
+    engine.tela!.recover();
+    await eventually(()=>engine.tasks.get(safe)?.status==="cancelled" && trace.includes("GET /v1/videos/lost-ack"));
+    assert.equal(engine.tela!.cancellation(lost)?.state,"unconfirmed");
+    assert.equal(engine.tasks.get(lost)?.status,"running");
+    assert.deepEqual(trace.filter(x=>x.startsWith("DELETE")),["DELETE /v1/videos/just-queued"]);
+    assert.ok(!trace.some(x=>x.startsWith("POST")));
+});
+
+test("a repeated Canvas cancellation with lost DELETE acknowledgement does not delete a second time",async t=>{
+    const api=await cancelFixture(t,{deleted:()=>[204,undefined]});
+    assert.equal((await api.cancel("v1",true)).remoteCancellation.state,"unconfirmed");
+    assert.equal((await api.cancel("v1",true)).remoteCancellation.state,"unconfirmed");
+    assert.equal(api.deletes(),1);
+    assert.equal(api.engine.tasks.get(api.id)?.status,"running");
 });
