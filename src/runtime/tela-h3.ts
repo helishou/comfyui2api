@@ -365,6 +365,7 @@ export class TelaH3 {
         if (prior?.outputReady) return this.archiveOutput(id, remote, signal);
         const endpoint = this.endpoint(remote);
         const deadline = Date.now() + 60 * 60_000;
+        let reportedOutage = false;
         while (Date.now() < deadline) {
             let job: RemoteState | null;
             try {
@@ -378,7 +379,18 @@ export class TelaH3 {
                     if (signal.aborted) return;
                     continue;
                 }
-                if (temporaryReadStatus(response.status)) {
+                if (response.status === 404 || response.status === 410) {
+                    await response.body?.cancel();
+                    // An adapter restart can lose the job row while the original MP4
+                    // remains. GET only the persisted receipt's content, never POST.
+                    const saved = await this.request(endpoint + "/content", { signal });
+                    if (saved.status === 200) return this.archiveOutput(id, remote, signal, saved);
+                    await saved.body?.cancel();
+                    if (!temporaryReadStatus(saved.status)) {
+                        throw new Error(`Tela 无法确认原任务 ${remote} 的状态（HTTP ${response.status}），原任务成片读取返回 HTTP ${saved.status}；请核对原回执及输出目录，勿直接重新生成`);
+                    }
+                    job = null;
+                } else if (temporaryReadStatus(response.status)) {
                     await response.body?.cancel();
                     job = null;
                 } else {
@@ -393,6 +405,11 @@ export class TelaH3 {
             // lookup failure, never as a terminal receipt or progress for this task.
             // Older Tela-compatible adapters may omit the id entirely.
             if (!job || (job.id !== undefined && job.id !== remote)) {
+                if (!job && !reportedOutage) {
+                    reportedOutage = true;
+                    this.tasks.addEvent(id, "tela.status_unreachable", { taskId: remote, origin: this.base,
+                        message: "暂时无法读取原任务状态；保留回执并继续查询，未重新提交" });
+                }
                 await sleep(Math.max(2500, this.pollMs), undefined, { signal });
                 continue;
             }
@@ -417,14 +434,14 @@ export class TelaH3 {
         throw new Error(`Tela 等待超时；原任务 ${remote} 可能仍在执行，请先检查 Tela 队列`);
     }
 
-    private async archiveOutput(id: string, remote: string, signal: AbortSignal) {
+    private async archiveOutput(id: string, remote: string, signal: AbortSignal, initialResponse?: Response) {
         const url = this.endpoint(remote) + "/content";
         const filename = `tela-${id}.mp4`;
         let lastIssue = "";
         for (let attempt = 0; attempt < 5; attempt++) {
             if (attempt) await sleep(1000 * 2 ** (attempt - 1), undefined, { signal });
             try {
-                const output = await this.request(url, { signal });
+                const output = attempt === 0 && initialResponse ? initialResponse : await this.request(url, { signal });
                 const mime = output.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
                 if (temporaryReadStatus(output.status)) {
                     await output.body?.cancel();
@@ -433,16 +450,16 @@ export class TelaH3 {
                 }
                 if (output.status !== 200 || output.headers.has("content-range") || !output.body || mime !== "video/mp4") {
                     await output.body?.cancel();
-                    throw new Error(`Tela 任务 ${remote} 已生成，但成片读取失败（HTTP ${output.status}，需要 MP4 完整响应）`);
+                    throw new Error(`Tela 任务 ${remote} ${initialResponse ? "的" : "已生成，但"}成片读取失败（HTTP ${output.status}，需要 MP4 完整响应）`);
                 }
                 // storeStream publishes only after a complete pipeline; a broken response is not an output.
                 const stored = await this.media.storeStream(Readable.fromWeb(output.body as unknown as import("node:stream/web").ReadableStream),
                     { name: filename, mimeType: "video/mp4", category: "output", resolveMimeType: (prefix, bytes) => {
-                        if (!bytes) throw new Error(`Tela 任务 ${remote} 已生成，但成片响应为空`);
+                        if (!bytes) throw new Error(`Tela 任务 ${remote} 的成片响应为空`);
                         // Tela writes FFmpeg MP4s; do not archive a proxy error page mislabeled as video.
                         if (prefix.length < 16 || prefix.toString("ascii", 4, 8) !== "ftyp"
                             || prefix.readUInt32BE(0) < 16 || prefix.readUInt32BE(0) > bytes) {
-                            throw new Error(`Tela 任务 ${remote} 已生成，但成片不是有效的 MP4 文件头`);
+                            throw new Error(`Tela 任务 ${remote} 的成片不是有效的 MP4 文件头`);
                         }
                         return "video/mp4";
                     } });

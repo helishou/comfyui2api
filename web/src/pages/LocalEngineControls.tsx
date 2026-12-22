@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, App, Button, Card, Input, InputNumber, Select, Space, Switch, Tag, Typography } from "antd";
+import { Alert, App, Button, Card, Input, InputNumber, Popconfirm, Select, Space, Switch, Tag, Typography } from "antd";
 
 import { api, getToken, customCallsDefaults, type LocalEngineName, type LocalEngineProfile, type LocalEngineStatus, type LocalEngineUpdate } from "../api";
 import { localEngineAccessIssue, type AccessIssue } from "../lib/local-engine-access";
@@ -15,7 +15,7 @@ const phases = {
     failed: { text: "启动失败", color: "error" },
 } as const;
 
-type EngineAction = "save" | "start" | "check" | "update";
+type EngineAction = "save" | "start" | "check" | "update" | "confirm";
 const updateLabels = {
     current: ["已是最新", "success"], available: ["发现更新", "processing"], unsupported: ["不支持直接更新", "default"],
     blocked: ["暂不可更新", "warning"], unknown: ["版本未确认", "warning"], updated: ["已更新", "success"],
@@ -103,11 +103,19 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
         catch (error) { message.error((error as Error).message); }
         finally { await refresh(); setBusy(null); }
     }
+    const pendingReturnId = row.callsHandoff?.pendingReturnId;
+    async function confirmReturn(id: string) {
+        if (busy) return;
+        setBusy("confirm");
+        try { await api.confirmTelaReturn(id); }
+        catch (error) { message.error((error as Error).message); }
+        finally { await refresh(); setBusy(null); }
+    }
     const { text, color } = phases[row.phase];
     return (
         <Card size="small" title={<Space>{labels[row.driver]}<Tag color={color}>{text}</Tag>
-            {row.callsHandoff && row.callsHandoff.state !== "idle" && <Tag color={row.callsHandoff.state === "active" ? "warning" : "processing"}>
-                {row.callsHandoff.state === "active" ? "自定义调用：等待任务终态" : "自定义调用：after 触发中"}</Tag>}
+            {row.callsHandoff && row.callsHandoff.state !== "idle" && <Tag color={row.callsHandoff.state === "calling-after" ? "processing" : "warning"}>
+                {row.callsHandoff.state === "active" ? "自定义调用：等待任务终态" : row.callsHandoff.state === "after-unknown" ? "交接暂停：after 结果未知" : "自定义调用：after 触发中"}</Tag>}
         </Space>}
             extra={<Button type="primary" onClick={() => void start()} loading={busy === "start"}
                 disabled={!row.configured || ["online", "starting", "stopping", "unreachable"].includes(row.phase) || Boolean(draft || busy)}>启动 {labels[row.driver]}</Button>}>
@@ -137,7 +145,7 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
                     driver={row.driver} busy={busy} setBusy={setBusy} refresh={refresh} />
                 {row.driver === "tela" && (
                     <Space wrap size={12}>
-                        <Space size={6} title="在引擎生命周期点触发你配置的 HTTP 调用：before 在启动/提交任务前；一批任务跑完后先停掉受管的 tela 与 comfyui（释放内存），再触发 after。引擎不做资源判断，载不载由对端当场决定（如 strata /router/load 内存闸门）；失败只记日志，需要时由托盘手动恢复。">
+                        <Space size={6} title="在引擎生命周期点触发你配置的 HTTP 调用：before 在启动/提交任务前；一批任务跑完后先停掉受管的 tela 与 comfyui（释放内存），再触发 after。引擎不做资源判断，载不载由对端当场决定（如 strata /router/load 内存闸门）；after 完成前，新一批请求会等待；若完成状态未知则暂停，需核对对端后解除。">
                             <Switch checked={calls.enabled} disabled={Boolean(busy)} onChange={(enabled) => edit({ calls: { ...calls, enabled } })} />
                             <Typography.Text>自定义调用</Typography.Text>
                         </Space>
@@ -162,6 +170,12 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
                     </Space>
                 )}
             </Space>
+            {pendingReturnId && <Alert style={{ marginTop: 10 }} showIcon type="warning" message="上次 after 没有返回完成结果"
+                description="先到对端确认上一轮载入已结束。仅在确认后解除暂停，下一次提交才会发送 before。"
+                action={<Popconfirm key={pendingReturnId} title="已核实这次对端操作已结束？" okText="已核实，解除暂停" cancelText="返回"
+                    onConfirm={() => confirmReturn(pendingReturnId)}>
+                    <Button size="small" loading={busy === "confirm"} disabled={Boolean(busy)}>解除暂停</Button>
+                </Popconfirm>} />}
             {(row.reason || row.error || row.notice) && <Alert showIcon style={{ marginTop: 10 }} type={row.error ? "error" : "info"} message={row.error || row.reason || row.notice} />}
             {row.url && <Typography.Text type="secondary" style={{ display: "block", marginTop: 8 }}>{row.url}</Typography.Text>}
         </Card>

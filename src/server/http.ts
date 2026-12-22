@@ -725,8 +725,6 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
     const batches = imageBatches(engine.db);
     const plans = imagePlans(engine.db);
     const submissions = videoSubmissions(engine.db);
-    // HTTP submissions can still be preparing inputs or starting a local runner before a task exists.
-    let mediaSubmissions = 0;
     const joinImages = singleFlight<{ tasks: RuntimeTask[]; model: string; fields: Record<string, unknown> }>();
     const syncTimeoutMs = options.syncTimeoutMs ?? Number(process.env.COMFYUI2API_SYNC_TIMEOUT_MS ?? 600_000);
     // 幂等窗口：同参数的请求在这个时间内重投，接回原任务；超出就当新请求重跑。
@@ -780,15 +778,14 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
         if (path === "/api/tasks" && method === "GET" && url.searchParams.get("activity") === "1") {
             // Single synchronous observation, so queued -> running cannot slip between two HTTP probes.
-            const busy = mediaSubmissions > 0 || (["running", "queued"] as const).some(status =>
+            const busy = localEngines.preparingMedia() || (["running", "queued"] as const).some(status =>
                 engine.tasks.listSummaries({ status, limit: 1 }).length > 0);
             res.setHeader("Cache-Control", "no-store");
             return send(res, 200, { object: "engine.activity.v1", busy });
         }
         if (method === "POST" && (/^\/v1\/(?:images\/(?:generations|edits)|videos(?:\/pinned)?|audio\/speech)$/.test(path)
             || /^\/api\/workflows\/.+\/run$/.test(path))) {
-            mediaSubmissions++;
-            releases.push(() => { mediaSubmissions--; });
+            releases.push(localEngines.beginMediaSubmission());
         }
 
         // 控制台上传媒体（运行面板的图/视频/音频选择器）：原始字节 + x-filename

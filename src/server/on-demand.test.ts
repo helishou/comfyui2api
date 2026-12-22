@@ -31,12 +31,21 @@ fs.appendFileSync(name+".pids", process.pid+"\\n");
 let serial = 0;
 const srv=http.createServer((req,res) => {
  const ready=fs.existsSync(name+".ready"), json=(x,status=200)=>{res.writeHead(status,{"content-type":"application/json"});res.end(JSON.stringify(x));};
- if(req.url==="/health" && tela) return json({ok:true,ready});
+ if(req.url==="/health" && tela) {
+   const reply=()=>json({ok:true,ready,jobs_queued:0,jobs_in_progress:0});
+   if (fs.existsSync("hold-idle") && !fs.existsSync("checking-idle")) {
+      fs.writeFileSync("checking-idle",""); const tm=setInterval(()=>{if (!fs.existsSync("release-idle"))return;clearInterval(tm);reply();},5);return;
+   }
+   return reply();
+ }
  if(req.url==="/system_stats" && !tela) return ready ? json({system:{},devices:[]}) : json({},503);
  if(req.method==="POST" && req.url===(tela?"/v1/videos":"/prompt")){
    const parts=[];req.on("data",p=>parts.push(p));req.on("end",()=>{ fs.appendFileSync(name+".posts",JSON.stringify({ready,body:JSON.parse(Buffer.concat(parts))})+"\\n"); json(tela?{id:"v"+(++serial)}:{prompt_id:"p"+(++serial)}); }); return;
  }
- if(tela && /^\\/v1\\/videos\\/v\\d+$/.test(req.url)) return json({status:"completed"});
+ if(tela && /^\\/v1\\/videos\\/v\\d+$/.test(req.url)) {
+   if(fs.existsSync("simulate-exit")) process.exit(23);
+   return json({status:fs.existsSync("block-output")?"in_progress":"completed"});
+ }
  if(tela && req.url.endsWith("/content")) {res.writeHead(200,{"content-type":"video/mp4"});return res.end(Buffer.from("000000186674797069736f6d0000020069736f6d69736f32","hex"));}
  if(req.url.startsWith("/history/")) return json({[req.url.slice(9)]:{outputs:{"1":{images:[{filename:"a.png",type:"output",subfolder:""}]}},status:{status_str:"success",completed:true}}});
  if(req.url.startsWith("/view")) {res.writeHead(200,{"content-type":"image/png"});return res.end(Buffer.from("89504e470d0a1a0a","hex"));}
@@ -72,7 +81,7 @@ async function setup(t: import("node:test").TestContext, startupMs = 7000, enabl
     const call = (route:string, body?:unknown, header=true, extra:Record<string,string>={}) => fetch(base+route,{
         method:body===undefined?"GET":"POST",headers:{"content-type":"application/json",...(header?{authorization:"Bearer test"}:{}),...extra},
         ...(body!==undefined?{body:JSON.stringify(body)}:{})});
-    return {engine,root,comfy,tela,read,call,ready:(driver:string)=>fs.writeFile(path.join(root,driver+".ready"),"")};
+    return {engine,root,comfy,tela,read,call,base,server,ready:(driver:string)=>fs.writeFile(path.join(root,driver+".ready"),"")};
 }
 
 test("production Comfy and Tela requests single-flight startup, wait for readiness and dispatch once per original", async t => {
@@ -225,5 +234,91 @@ for (const loadingFirst of [false, true]) {
         assert.deepEqual(await read("tela.pids"), []);
         assert.equal(engine.tasks.list().length, 0);
         assert.equal(posts, 0);
+    });
+}
+
+for (const incoming of ["before-terminal", "during-queue-check"] as const) {
+    test(`managed Tela keeps its process for an admitted HTTP upload (${incoming})`, async t => {
+        const { engine, root, base, call, ready, server, read } = await setup(t);
+        const hooks: string[] = [];
+        const peer = http.createServer((req, res) => { hooks.push(req.url!); res.end("{}"); });
+        const hookUrl = await listen(peer); t.after(() => close(peer));
+        engine.settings.set("local-engines.tela", { calls: { enabled: true,
+            before: { method: "POST", url: hookUrl + "/before" }, after: { method: "POST", url: hookUrl + "/after" } } });
+        await ready("tela");
+        const marker = (name: string) => path.join(root, name);
+        await fs.writeFile(marker("block-output"), "");
+        const body = { model: "tela-h3", prompt: "first" };
+        const first = await (await call("/v1/videos", body)).json();
+        await until(async () => engine.tasks.events(first.id).some(e => e.type === "submitted"));
+        const firstPids = await read("tela.pids");
+        if (incoming === "during-queue-check") {
+            await fs.writeFile(marker("hold-idle"), "");
+            await fs.unlink(marker("block-output"));
+            await until(async () => fs.stat(marker("checking-idle")).then(() => true, () => false));
+        }
+
+        // Wait for the real route to receive the headers, then leave its JSON incomplete.
+        const received = new Promise<void>(resolve => {
+            const listener = (r: http.IncomingMessage) => {
+                if (r.headers["x-fixture-request"] !== "slow") return;
+                server.off("request", listener); resolve();
+            };
+            server.on("request", listener);
+        });
+        const req = http.request(base + "/v1/videos", { method: "POST", headers: { authorization: "Bearer test",
+            "content-type": "application/json", "x-fixture-request": "slow" } });
+        const response = new Promise<{ status?: number; body: any }>((done, fail) => {
+            req.on("error", fail); req.on("response", async r => {
+                try { const chunks = []; for await (const c of r) chunks.push(c);
+                    done({status:r.statusCode, body:JSON.parse(Buffer.concat(chunks).toString())}); } catch (e) { fail(e); }
+            });
+        });
+        req.write('{"model":"tela-h3",'); await received;
+        try {
+            if (incoming === "before-terminal") await fs.unlink(marker("block-output"));
+            else await fs.writeFile(marker("release-idle"), "");
+            await until(async () => engine.tasks.get(first.id)?.status === "succeeded");
+            // The response body still hasn't arrived, so no second task can exist.
+            assert.deepEqual(await (await call("/api/tasks?activity=1")).json(), {object: "engine.activity.v1", busy: true});
+            const row = (await (await call("/api/local-engines")).json()).data.find((v: any) => v.driver === "tela");
+            assert.equal(row.managed, true); assert.equal(row.phase, "online");
+            assert.equal(row.canStop, false); assert.match(row.stopReason, /任务/);
+            assert.deepEqual(hooks, ["/before"]);
+        } finally { req.end('"prompt":"second"}'); }
+        const result = await response; assert.equal(result.status, 200, JSON.stringify(result.body));
+        await until(async () => engine.tasks.get(result.body.id)?.status === "succeeded" && hooks.includes("/after"));
+        assert.deepEqual(await read("tela.pids"), firstPids);
+        assert.equal((await read("tela.posts")).length, 2);
+        assert.deepEqual(hooks, ["/before", "/after"]);
+        const log = await fs.readFile(marker("engine-logs/tela.log"), "utf8");
+        assert.match(log, /"requestedBy":"coordination"/);
+    });
+}
+
+for (const retained of [true, false]) {
+    test(`unexpected managed exit and missing status only reconcile the original receipt (retained: ${retained})`, async t => {
+        const {engine, root, tela, call, ready, read} = await setup(t);
+        await ready("tela");
+        await fs.writeFile(path.join(root, "simulate-exit"), "");
+        const job = await (await call("/v1/videos", {model:"tela-h3", prompt:"preserve my clip"})).json();
+        await until(async () => engine.tasks.events(job.id).some(e => e.type === "tela.status_unreachable"));
+        const line = (await fs.readFile(path.join(root,"engine-logs/tela.log"),"utf8")).split("\n").find(x=>x.startsWith("[comfyui2api:managed-child] "))!;
+        const exit = JSON.parse(line.slice(line.indexOf("{")));
+        assert.equal(exit.code,23); assert.equal(exit.signal,null); assert.equal(exit.requestedBy,null);
+        assert.equal(exit.pid,Number((await read("tela.pids"))[0]));
+        const requests: string[] = [];
+        const sample = Buffer.from("000000186674797069736f6d0000020069736f6d69736f32", "hex");
+        const restarted = http.createServer((req,res) => {
+            requests.push(req.method + " " + req.url);
+            if (retained && req.url === "/v1/videos/v1/content") return res.writeHead(200, {"content-type":"video/mp4"}).end(sample);
+            res.writeHead(404, {"content-type":"application/json"}).end("{}");
+        });
+        await new Promise<void>(r=>restarted.listen(Number(new URL(tela).port),"127.0.0.1",r)); t.after(()=>close(restarted));
+        await until(async () => engine.tasks.get(job.id)?.status === (retained ? "succeeded" : "failed"));
+        assert.deepEqual(requests, ["GET /v1/videos/v1", "GET /v1/videos/v1/content"]);
+        assert.equal((await read("tela.posts")).length,1);
+        if (retained) assert.deepEqual(Buffer.from(await (await call("/v1/videos/" + job.id + "/content")).arrayBuffer()), sample);
+        else assert.match(engine.tasks.get(job.id)?.error ?? "", /原任务 v1.*勿直接重新生成/);
     });
 }

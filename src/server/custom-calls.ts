@@ -7,9 +7,11 @@
  * 引擎不解释调用内容，也不知道对端是什么服务。
  */
 
+import { randomUUID } from "node:crypto";
+
 export type CallSpec = { method: "GET" | "POST"; url: string; timeoutMs?: number };
 export type CustomCalls = { enabled: boolean; before?: CallSpec; after?: CallSpec };
-export type CallsState = "idle" | "active" | "calling-after";
+export type CallsState = "idle" | "active" | "calling-after" | "after-unknown";
 
 export const defaultCustomCalls: CustomCalls = { enabled: false };
 
@@ -22,6 +24,8 @@ const failureBackoffMs = 60_000;
 
 type Options = {
     settings: () => CustomCalls | undefined;
+    /** Written before dispatch; after restart, never assume the peer has finished. */
+    pendingReturn?: { read(): string | undefined; write(id: string | undefined): void };
     /** 注入点：测试替换 fetch / 时钟。 */
     fetchImpl?: typeof fetch;
     now?: () => number;
@@ -33,10 +37,15 @@ export function createCustomCalls(options: Options) {
     const now = options.now ?? Date.now;
     const note = options.log ? (line: string) => options.log!(`[custom-calls] ${line}`) : () => {};
 
-    let state: CallsState = "idle";
+    let returnId = options.pendingReturn?.read();
+    let state: CallsState = returnId ? "after-unknown" : "idle";
     let failedUntil = 0;
     let beforeFlight: Promise<void> | undefined;
-    let afterCycle = 0;
+    let afterFlight: Promise<void> | undefined;
+    function setReturnId(id: string | undefined) {
+        options.pendingReturn?.write(id);
+        returnId = id;
+    }
 
     async function fire(spec: CallSpec, which: "before" | "after", fallbackTimeout: number): Promise<{ ok: boolean; detail: string; status?: number; transport?: boolean }> {
         try {
@@ -54,7 +63,10 @@ export function createCustomCalls(options: Options) {
                         if (typeof message === "string" && message) detail = message;
                     } catch { detail = text; }
                 }
-            } catch { /* 响应体读不出就用状态码 */ }
+            } catch (error) {
+                // Headers alone do not prove completion when the response stream broke.
+                if (which === "after") throw error;
+            }
             if (!response.ok) note(`${which} 调用被拒：${detail}`);
             return { ok: response.ok, detail, status: response.status };
         } catch (error) {
@@ -64,44 +76,73 @@ export function createCustomCalls(options: Options) {
         }
     }
 
-    /** A burst is one attempt, including when the peer refuses it. Later requests retain the existing retry policy. */
+    /** Wait for after to settle, then re-read the current configuration. Each burst shares one before. */
     function fireBefore(): Promise<void> {
-        const cfg = options.settings();
-        if (!cfg?.enabled || !cfg.before || state === "active") return Promise.resolve();
         if (beforeFlight) return beforeFlight;
-        if (state !== "calling-after" && now() < failedUntil) return Promise.resolve();
-        const spec = cfg.before;
-        beforeFlight = fire(spec, "before", beforeTimeoutMs).then(result => {
+        async function admit() {
+            const cfg = options.settings();
+            if (!cfg?.enabled) return;
+            if (state === "after-unknown") throw new UnknownHandoffError();
+            if (!cfg.before || state === "active" || now() < failedUntil) return;
+            const result = await fire(cfg.before, "before", beforeTimeoutMs);
             if (result.ok) {
-                afterCycle++; // invalidate any older after response, even if a new after is already underway
                 failedUntil = 0;
                 state = "active";
-                note(`before 已触发（${spec.url}），等待任务终态触发 after`);
+                note(`before 已触发（${cfg.before.url}），等待任务终态触发 after`);
             } else if (result.transport || (result.status ?? 0) >= 500) {
-                // Explicit 4xx refusals are not sticky: the next independent request may try again.
                 failedUntil = now() + failureBackoffMs;
             }
-        }).finally(() => { beforeFlight = undefined; });
+        }
+        beforeFlight = (afterFlight ? afterFlight.then(admit) : admit()).finally(() => { beforeFlight = undefined; });
         return beforeFlight;
     }
 
-    /** 任务终态时触发 after。配对保证：只有本轮 before 成功才触发（不恢复没卸掉的东西）。 */
-    async function fireAfter(): Promise<void> {
+    function fireAfter(): Promise<void> {
+        if (afterFlight) return afterFlight;
         const cfg = options.settings();
-        if (state !== "active" || !cfg?.enabled || !cfg.after) return;
-        const cycle = ++afterCycle;
+        if (state !== "active" || !cfg?.enabled || !cfg.after) return Promise.resolve();
+        const spec = cfg.after;
+        try { setReturnId(randomUUID()); }
+        catch (error) {
+            note(`无法保存交接记录，未发送 after（${String(error)}）`);
+            return Promise.resolve();
+        }
         state = "calling-after";
-        const { ok, detail } = await fire(cfg.after, "after", afterTimeoutMs);
-        // after 调用途中 before 被重发时状态已被抢回；迟到的结果不覆盖。
-        if (state !== "calling-after" || cycle !== afterCycle) return;
-        state = "idle";
-        if (ok) note(`after 已触发（${cfg.after.url}），本轮协调结束`);
-        else note(`after 未成功（${detail}）——对端判定暂不载入时由用户手动恢复（如托盘聊天模式）`);
+        afterFlight = fire(spec, "after", afterTimeoutMs).then(result => {
+            // Gateways can report timeout/overload after the peer has started loading.
+            // 202 also reports acceptance, not completion. No timed automatic retry.
+            if (result.transport || [202, 408, 429].includes(result.status ?? 0) || (result.status ?? 0) >= 500) {
+                state = "after-unknown";
+                note(`after 结果未确认（${result.detail}）；已暂停自动交接，请确认对端操作结束后解除暂停`);
+                return;
+            }
+            try { setReturnId(undefined); }
+            catch (error) {
+                state = "after-unknown";
+                note(`无法保存 after 终态（${String(error)}）；已暂停自动交接`);
+                return;
+            }
+            state = "idle";
+            if (result.ok) note(`after 已触发（${spec.url}），本轮协调结束`);
+            else note(`after 未成功（${result.detail}）——对端拒绝时请按需手动恢复`);
+        }).finally(() => { afterFlight = undefined; });
+        return afterFlight;
     }
 
     return {
-        fireBefore,
-        fireAfter,
+        fireBefore, fireAfter,
         get state() { return state; },
+        get pendingReturnId() { return state === "after-unknown" ? returnId : undefined; },
+        confirmReturn(id: string) {
+            if (state !== "after-unknown" || !id || id !== returnId) return false;
+            setReturnId(undefined);
+            state = "idle";
+            note("已确认本次 after 对端操作结束，解除暂停；下次提交才会触发 before");
+            return true;
+        },
     };
+}
+
+export class UnknownHandoffError extends Error {
+    constructor() { super("上一轮 after 的完成状态未知，本次未提交。请在对端确认操作结束后，到 Tela 自定义调用面板解除暂停，再重试。"); }
 }

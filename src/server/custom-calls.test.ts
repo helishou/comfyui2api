@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { createEngine } from "./engine.js";
+import { createEngineServer } from "./http.js";
 import { localEngineApi } from "./local-engines.js";
 import { createCustomCalls, defaultCustomCalls, type CustomCalls } from "./custom-calls.js";
 
@@ -93,7 +94,7 @@ test("before 传输失败（死端点）：进退避不锤，期满重试", asyn
 });
 
 test("after 被拒（strata 侧判定暂不载入）：原因入日志、本轮结束、等手动恢复", async () => {
-    const stub = mockCalls({ afterStatus: 503, afterDetail: "free RAM 25.1 GiB < 30 GiB needed to load" });
+    const stub = mockCalls({ afterStatus: 409, afterDetail: "free RAM 25.1 GiB < 30 GiB needed to load" });
     const handoff = createCustomCalls({ settings: () => settings(), fetchImpl: stub.fetchImpl, log: (line) => stub.logs.push(line) });
     await handoff.fireBefore();
     await handoff.fireAfter();
@@ -101,19 +102,6 @@ test("after 被拒（strata 侧判定暂不载入）：原因入日志、本轮�
     assert.ok(stub.logs.some((line) => line.includes("free RAM 25.1 GiB < 30 GiB")), "对端的拒绝原因必须进日志");
     await handoff.fireAfter();
     assert.equal(stub.calls.filter((call) => call === "POST after").length, 1, "本轮已结束，重复终态事件不重发");
-});
-
-test("after 载入途中新任务到达：重发 before 打断，迟到结果不覆盖状态", async () => {
-    const stub = mockCalls({ afterDelayMs: 60 });
-    const handoff = createCustomCalls({ settings: () => settings(), fetchImpl: stub.fetchImpl });
-    await handoff.fireBefore();
-    const afterPromise = handoff.fireAfter();
-    assert.equal(handoff.state, "calling-after");
-    await handoff.fireBefore();
-    assert.equal(handoff.state, "active");
-    assert.deepEqual(stub.calls, ["POST before", "POST after", "POST before"], "新任务到达时重发 before");
-    await afterPromise;
-    assert.equal(handoff.state, "active", "迟到的 after 结果不得覆盖已被抢回的状态");
 });
 
 test("关闭或未配置时从不触发", async () => {
@@ -231,17 +219,59 @@ test("parallel submissions share a single in-flight before, including a rejected
     }
 });
 
-test("an older after cannot consume a newer cycle while its own after is pending", async () => {
-    const releases: Array<() => void> = [];
-    const calls = createCustomCalls({ settings: () => settings(), fetchImpl: async url => {
-        if (String(url).endsWith("/after")) await new Promise<void>(resolve => releases.push(resolve));
-        return new Response("{}");
-    } });
-    await calls.fireBefore(); const first = calls.fireAfter();
-    await calls.fireBefore(); const second = calls.fireAfter();
-    assert.equal(releases.length, 2);
-    releases[0](); await first;
-    assert.equal(calls.state, "calling-after");
-    releases[1](); await second;
-    assert.equal(calls.state, "idle");
+test("unconfirmed return survives SQLite restart; HTTP rejects before executor and records not_submitted", async () => {
+    const hits: string[] = [];
+    const peer = http.createServer((req, res) => {
+        const route = String(req.url);
+        if (route === "/before" || route === "/after" || req.method === "POST") hits.push(route);
+        res.writeHead(route === "/after" ? 202 : 200, { "content-type": "application/json" }).end(
+            JSON.stringify({ ready: true, jobs_queued: 0, jobs_in_progress: 0 }));
+    });
+    const listen = async (server: http.Server) => {
+        await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+        return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    };
+    const close = (server: http.Server) => new Promise<void>(resolve => {
+        server.close(() => resolve()); server.closeAllConnections();
+    });
+    const origin = await listen(peer);
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "custom-calls-restart-"));
+    const opts = { dirs: { dataDir: root }, tela: { url: origin }, comfyUrl: origin };
+    let engine = createEngine(opts), gateway: http.Server | undefined;
+    const api = localEngineApi(engine, {});
+    try {
+        const cfg = { calls: { enabled: true, before: { method: "POST", url: origin + "/before" },
+            after: { method: "POST", url: origin + "/after" } } };
+        assert.equal((await api("PUT", "/api/local-engines/tela/settings", async () => cfg)).status, 200);
+        await api.fireCustomBefore();
+        engine.bus.publish({ type: "task.updated", entityId: "finished", payload: { kind: "tela:video", status: "succeeded" } });
+        let id = "";
+        for (let i = 0; i < 100 && !id; i++) {
+            const { body } = await api("GET", "/api/local-engines", async () => ({}));
+            id = (body as { data: Array<{ callsHandoff?: { pendingReturnId?: string } }> }).data
+                .find(row => row.callsHandoff?.pendingReturnId)?.callsHandoff?.pendingReturnId || "";
+            if (!id) await sleep(10);
+        }
+        assert.ok(id); assert.deepEqual(hits, ["/before", "/after"]);
+        api.disposeCustomCalls(); engine.close();
+        engine = createEngine(opts);
+        gateway = createEngineServer(engine, { token: "test" });
+        const base = await listen(gateway);
+        const requestId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        const headers = { authorization: "Bearer test", "content-type": "application/json", "x-canvas-video-request-id": requestId };
+        const post = (url: string, body: unknown) => fetch(base + url, { method: "POST", headers, body: JSON.stringify(body) });
+        const result = await post("/v1/videos", { model: "tela-h3", prompt: "fixture" });
+        assert.equal(result.status, 409);
+        assert.equal((await result.json() as { error: { code: string } }).error.code, "local_engine_handoff_unknown");
+        const receipt = await fetch(base + "/v1/video-submissions/" + requestId, { headers });
+        assert.equal((await receipt.json() as { outcome: string }).outcome, "not_submitted");
+        assert.equal((await post("/api/local-engines/tela/confirm-return", { pendingReturnId: "stale" })).status, 409);
+        assert.equal((await post("/api/local-engines/tela/confirm-return", { pendingReturnId: id })).status, 200);
+        assert.equal((await post("/api/local-engines/tela/confirm-return", { pendingReturnId: id })).status, 409);
+        assert.deepEqual(hits, ["/before", "/after"], "neither a withheld submission nor a confirmation invokes the peer");
+    } finally {
+        if (gateway) await close(gateway);
+        api.disposeCustomCalls(); engine.close();
+        await close(peer); await fs.rm(root, { recursive: true, force: true });
+    }
 });
