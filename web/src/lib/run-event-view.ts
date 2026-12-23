@@ -18,6 +18,7 @@ const problems = new Map<string, [Level, string]>([
 ]);
 const names = new Map(Object.entries({
     progress: "执行进度", comfy_reclaimed: "已重新连接实例", execution_started: "开始执行",
+    mock_dry_run: "工作流干跑校验",
     output_rescue_diagnostics: "检查可恢复产物", progress_channel_connecting: "正在连接进度通道",
     progress_channel_connected: "进度通道已连接", progress_channel_closed: "进度通道已关闭",
 }));
@@ -34,7 +35,9 @@ export function describeEvent(event: RunEvent) {
     const p = event.payload ?? {};
     const known = problems.get(event.type);
     const fallbackLabel = eventLabel(event);
-    const label = known?.[1] ?? names.get(event.type) ?? (typeof fallbackLabel === "string" ? fallbackLabel : event.type);
+    const baseLabel = known?.[1] ?? names.get(event.type) ?? (typeof fallbackLabel === "string" ? fallbackLabel : event.type);
+    // 调试模拟模式的记录会带 mock: true：标签明说（模拟），别让假提交看起来像真的提交到了 ComfyUI。
+    const label = p.mock === true && baseLabel ? `${baseLabel}（模拟）` : baseLabel;
     let level: Level = known?.[0] ?? "info";
     const facts: string[] = [];
     let reason = "";
@@ -50,6 +53,11 @@ export function describeEvent(event: RunEvent) {
         reason = excerpt(p.outputEndpointError);
         if (failures || reason || p.fallbackToAllOutputs === true) level = "warning";
         if (p.fallbackToAllOutputs === true) facts.push("已改用全部输出节点");
+    }
+    if (event.type === "mock_dry_run") {
+        if (typeof p.nodes === "number") facts.push("图 " + p.nodes + " 个节点");
+        if (typeof p.inputs === "number") facts.push("输入 " + p.inputs + " 个");
+        if (Array.isArray(p.outputs) && p.outputs.length) facts.push("输出节点 " + p.outputs.slice(0, 4).map(v => excerpt(v, 60)).filter(Boolean).join("、"));
     }
     const node = excerpt(p.nodeId ?? p.node ?? p.requestedNodeId, 100);
     if (event.type === "execution_node_started" && typeof p.step === "number" && Number.isFinite(p.step)) facts.push("第 " + p.step + " 步");

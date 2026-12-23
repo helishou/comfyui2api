@@ -150,7 +150,9 @@ test("preset failure stays definitely not submitted, retains ledger and does not
     assert.deepEqual(b.requests, ["GET /object_info"]);
 });
 
-test("a stalled metadata response is bounded and remains unknown without starting a job", { timeout: 6000 }, async t => {
+test("a stalled metadata response is bounded and remains unknown without starting a job", { timeout: 30000 }, async t => {
+    // 上限要能容下大节点包（这是机器上 object_info 有 19 MB、要 5 秒才答完的实测）；
+    // 这里只验证它是“有界的”——留在 30 秒测试上限内返回 unknown 即可。
     const requests: string[] = [];
     const url = await listen(t, http.createServer((req, res) => {
         requests.push(req.method + " " + req.url);

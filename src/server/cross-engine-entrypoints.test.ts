@@ -319,6 +319,9 @@ test("mock mode returns a ComfyUI video artifact matching the requested resoluti
         if (p === "/system_stats") return json({ system: { ram_total: 8192, ram_free: 1024 }, devices: [{ type: "cuda", index: 0, vram_total: 8192, vram_free: 1024, torch_vram_total: 4096, torch_vram_free: 256 }] });
         if (p === "/queue") return json({ queue_pending: [], queue_running: [] });
         if (p === "/free") return json({ ok: true, status: "ok", vram_free_mb: 64, vram_total_mb: 512 });
+        // mock 干跑会按 object_info 核对最终图：给夹具里两个节点最简的注册信息。
+        if (p === "/object_info/SaveImage") return json({ SaveImage: { input: { required: { images: ["IMAGE"], filename_prefix: ["STRING", {}] } } } });
+        if (p === "/object_info/LoadImage") return json({ LoadImage: { input: { required: { image: [["fixture.png"]] } } } });
         return json({});
     });
     const comfy = await listen(comfyFake);
@@ -331,7 +334,10 @@ test("mock mode returns a ComfyUI video artifact matching the requested resoluti
         headers: { authorization: "Bearer t", "content-type": "application/json" },
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
     });
-    const { name } = await e.workflows.upload("matrix.json", { "1": { class_type: "SaveImage", inputs: { filename_prefix: "matrix" } } });
+    const { name } = await e.workflows.upload("matrix.json", {
+        "1": { class_type: "SaveImage", inputs: { images: ["2", 0], filename_prefix: "matrix" } },
+        "2": { class_type: "LoadImage", inputs: { image: "fixture.png" } },
+    });
     createModel(e, { name: "matrix-model", workflows: [name] });
 
     const on = await req("/api/debug", { enabled: true }, "PUT");
@@ -355,7 +361,9 @@ test("mock mode returns a ComfyUI video artifact matching the requested resoluti
     const listed = run.data.find(row => row.taskId === body.id);
     assert.ok(listed, "mock 任务出现在运行列表里");
     assert.equal(listed.model, name);
-    assert.equal(listed.platform, "comfyui");
+    // mock 现在也落一条 workflow 生成日志（任务详情要看得到引用素材与参数），平台列与真实工作流同口径。
+    assert.equal(listed.platform, "workflow");
+    assert.ok((await (await req(`/api/runs/${encodeURIComponent("task:" + body.id)}`)).json()).logs?.length, "mock 任务有生成日志");
     const result = task.result as { media?: Array<{ url: string; width?: number | null; height?: number | null; durationMs?: number | null }> } | undefined;
     assert.ok(result?.media?.[0]?.url, "mock 视频有可读媒体地址");
     const ffmpegReady = spawnSync(mediaToolPath("ffmpeg"), ["-version"], { stdio: "ignore" }).status === 0;

@@ -345,7 +345,7 @@ export function injectParams(
         for (const [inputName, value] of Object.entries(nodeInputs as Record<string, unknown>)) {
             if (value === null) {
                 // 原生 H3 把空媒体槽定义为必选 COMBO；保持其合法空值，不能删掉必需的 input。
-                if (node.class_type === "NanFengH3MultiReferenceGeneratorV15" && /^(图片[1-9]|视频[1-3]|音频[1-3])$/.test(inputName)) {
+                if ((node.class_type === "NanFengH3MultiReferenceGeneratorV15" || node.class_type === "NanFengH3MultiReferenceGeneratorV17") && /^(图片[1-9]|视频[1-3]|音频[1-3])$/.test(inputName)) {
                     (node.inputs as Record<string, unknown>)[inputName] = "未选择";
                 } else if (node.class_type === "LoadVideo") {
                     // 视频参考是可选的：LoadVideo.file 是 required COMBO，删掉它会导致
@@ -812,6 +812,53 @@ export function validatePromptGraph(prepared: Record<string, unknown>, full?: Re
             );
         }
     }
+}
+
+/** ComfyUI /object_info/{class} 的最小形状：只用到 input.required / input.optional。 */
+export type ComfyObjectInfo = { input?: { required?: Record<string, unknown>; optional?: Record<string, unknown> } };
+
+/** 下拉输入的可选值：兼容旧格式（第一项直接是选项数组）和新格式 ["COMBO", { options }]。 */
+export function comboChoicesOf(spec: unknown): string[] | null {
+    if (!Array.isArray(spec) || spec.length === 0) return null;
+    const first = spec[0];
+    if (Array.isArray(first)) return first.map(String);
+    if (typeof first === "string" && first.toUpperCase() === "COMBO") {
+        const cfg = spec[1] as Record<string, unknown> | undefined;
+        if (Array.isArray(cfg?.options)) return (cfg.options as unknown[]).map(String);
+    }
+    return null;
+}
+
+/**
+ * 干跑（mock）用：按 ComfyUI object_info 核对最终提交图能不能通过 ComfyUI 的静态校验 ——
+ * 节点类已注册、必填输入齐全、下拉值在可选范围内。map 里没有的类视为未核对，不误报。
+ * 只覆盖提交前就能确定的错误；节点内部语义（如「文生视频不允许带图」）要到节点执行才会报。
+ */
+export function comfyGraphIssues(prepared: Record<string, unknown>, objectInfo: Map<string, ComfyObjectInfo | null>, skipCombo?: Set<string>): string[] {
+    const issues: string[] = [];
+    for (const [id, raw] of Object.entries(prepared)) {
+        const node = raw as WfNode;
+        const cls = node?.class_type;
+        if (!cls || !objectInfo.has(cls)) continue;
+        const info = objectInfo.get(cls);
+        if (!info) { issues.push(`ComfyUI 没有注册节点 ${cls}（节点 ${id}）`); continue; }
+        const inputs = (node?.inputs ?? {}) as Record<string, unknown>;
+        const required = info.input?.required ?? {};
+        for (const name of Object.keys(required)) {
+            if (!(name in inputs)) issues.push(`节点 ${id}（${cls}）缺少必填输入「${name}」`);
+        }
+        const declared = { ...required, ...(info.input?.optional ?? {}) };
+        for (const [name, value] of Object.entries(inputs)) {
+            if (Array.isArray(value) || value === null || value === undefined || !(name in declared)) continue; // 连线 / 空值不做取值校验
+            if (skipCombo?.has(`${id}.${name}`)) continue; // 媒体槽：值刚上传/刚落盘，选项列表可能还没刷新
+            const choices = comboChoicesOf(declared[name]);
+            if (choices && !choices.includes(String(value))) {
+                const shown = String(value);
+                issues.push(`节点 ${id}（${cls}）的「${name}」值不在 ComfyUI 可选范围内：${shown.length > 60 ? shown.slice(0, 57) + "…" : shown}`);
+            }
+        }
+    }
+    return issues;
 }
 
 /**
@@ -1779,6 +1826,75 @@ export class WorkflowExecutor {
         if (clientTaskId) this.backgroundSubmissions.set(clientTaskId, { kind, profile, requestSignature, submission });
         try { return await submission; }
         finally { if (clientTaskId) this.backgroundSubmissions.delete(clientTaskId); }
+    }
+
+    /**
+     * 调试模拟模式（mock）的干跑：走与真实提交同一套准备流程（字段默认值、媒体上传、参数注入、
+     * 裁剪与提交前图校验），再按 ComfyUI /object_info 核对节点是否注册、必填输入与下拉值。
+     * 不提交 /prompt、不进入执行；失败抛错，成功返回最终图摘要。
+     */
+    async dryRun(
+        workflowJson: Record<string, unknown>,
+        config: WorkflowConfig,
+        fieldValues: FieldValues,
+        clientId: string,
+        comfyUrl: string | undefined,
+        name: string | undefined,
+        task: RuntimeTask,
+    ): Promise<{ nodes: number; inputs: number; outputs: string[]; logId?: string; logParams?: Record<string, unknown> }> {
+        const ctx = await this.prepareRun(workflowJson, config, fieldValues, clientId, comfyUrl, name, undefined, undefined, undefined, undefined, undefined, task);
+        // 没有真实提交：不保留执行上下文，否则任务会被当成可取消/接回的并执行。
+        this.comfyExecutions.delete(ctx.task.id);
+        const graph = ctx.prepared as Record<string, WfNode>;
+        const url = (ctx.execution.url || this.bridge.getUrl()).replace(/\/$/, "");
+        const classes = [...new Set(Object.values(graph).map((node) => node?.class_type).filter((cls): cls is string => Boolean(cls)))];
+        const objectInfo = new Map<string, ComfyObjectInfo | null>();
+        for (const cls of classes) {
+            let body: Record<string, ComfyObjectInfo>;
+            try {
+                const response = await fetch(`${url}/object_info/${encodeURIComponent(cls)}`, { signal: AbortSignal.timeout(20_000) });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                body = await response.json() as Record<string, ComfyObjectInfo>;
+            } catch (error) {
+                throw new Error(`干跑校验读取 ComfyUI 节点信息失败（${cls}）：${error instanceof Error ? error.message : String(error)}`);
+            }
+            objectInfo.set(cls, body?.[cls] ?? null);
+        }
+        // 媒体字段的值是本次刚上传/落盘的文件名，object_info 的枚举可能还没刷新，不参与下拉值比对。
+        const skipCombo = new Set<string>();
+        for (const field of config.fields || []) {
+            if (!isMediaField(field, workflowJson)) continue;
+            for (const id of field.node.split(",").map((part) => part.trim())) skipCombo.add(`${id}.${field.input}`);
+        }
+        const issues = comfyGraphIssues(graph, objectInfo, skipCombo);
+        if (issues.length) throw new Error(`工作流干跑校验未通过：${issues.slice(0, 4).join("；")}${issues.length > 4 ? ` 等 ${issues.length} 项` : ""}`);
+        const inputs = Object.values(graph).reduce((total, node) => total + Object.keys(node?.inputs ?? {}).length, 0);
+        // 与真跑同口径落一条生成日志：任务详情的「生成内容」要能看到本次引用的素材和字段值。
+        // （prepareRun 已经把 -1 随机器解开并把媒体引用归档成 /media/... 形式）
+        let logId: string | undefined;
+        let logParams: Record<string, unknown> | undefined;
+        if (this.db) {
+            try {
+                logParams = { fields: ctx.persistedFieldValues, inputRefVersion: 2, configTitle: ctx.configTitle, mock: true };
+                logId = this.db.createGenerationLog({
+                    projectId: "workflow",
+                    runtimeTaskId: ctx.task.id,
+                    platform: "workflow",
+                    workflow: name || "unknown",
+                    prompt: ctx.promptText,
+                    references: ctx.inputRefs,
+                    inputCounts: ctx.inputRefs.reduce<Record<string, number>>((counts, ref) => { counts[ref.type] = (counts[ref.type] || 0) + 1; return counts; }, {}),
+                    startedAt: new Date().toISOString(),
+                    status: "running",
+                    durationMs: 0,
+                    outputs: [],
+                    params: logParams,
+                })?.id;
+            } catch (error) {
+                console.warn(`[workflows:dryRun] 生成日志写入失败: ${error instanceof Error ? error.message : String(error)}`);
+            }
+        }
+        return { nodes: Object.keys(graph).length, inputs, outputs: ctx.outputNodes, ...(logId ? { logId } : {}), ...(logParams ? { logParams } : {}) };
     }
 
     /**

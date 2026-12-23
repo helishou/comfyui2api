@@ -1,11 +1,32 @@
+/* 执行记录 → 瀑布图（DevTools Network 时间轴风格）：左侧事件描述，右侧同一条 ms 时间轴。 */
+.run-timeline { --wf-cols: minmax(0, 1fr) minmax(0, 42%) 72px; --wf-gap: 12px }
 .event-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px }
 .event-toolbar .ant-input-affix-wrapper { min-width: 0; flex: 1 1 190px }
 .event-filters { display: flex; flex-wrap: wrap; gap: 5px }
 .event-match-summary { color: var(--muted); font-size: 12px; margin: 8px 0 }
+.event-waterfall { display: grid; min-width: 0 }
+.event-axis { display: grid; grid-template-columns: var(--wf-cols); column-gap: var(--wf-gap); align-items: end }
+.event-ruler { position: relative; height: 18px; border-bottom: 1px solid var(--border); margin-bottom: 6px }
+.event-tick { position: absolute; bottom: 4px; transform: translateX(-50%); color: var(--muted); font-size: 11px; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums }
+.event-tick:first-child { transform: none }
+.run-timeline li { display: grid; grid-template-columns: var(--wf-cols); column-gap: var(--wf-gap); align-items: start; padding: 0 0 14px; position: relative; min-width: 0 }
 .run-timeline li[data-level=error] { --event-tone: var(--danger) }
 .run-timeline li[data-level=warning] { --event-tone: var(--warning) }
-.run-timeline li[data-level]:not([data-level=info])::before { background: var(--event-tone) }
 .event-body { min-width: 0; overflow-wrap: anywhere }
+.event-body time { color: var(--muted); margin-inline-end: 8px }
 .event-level { font-size: 12px; color: var(--event-tone); margin-inline-start: 8px }
 .event-facts { margin-top: 3px; color: var(--text-secondary); font-size: 12px }
 .event-reason { margin: 4px 0 0; white-space: pre-wrap; line-height: 1.5 }
+.event-track { position: relative; height: 18px; border-left: 1px solid var(--border) }
+.event-bar { position: absolute; top: 4px; height: 10px; min-width: 3px; border-radius: 3px; background: var(--accent); opacity: .9 }
+.event-dot { position: absolute; top: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); transform: translateX(-4px) }
+.run-timeline li[data-level]:not([data-level=info]) .event-bar,
+.run-timeline li[data-level]:not([data-level=info]) .event-dot { background: var(--event-tone) }
+.event-duration { color: var(--muted); font-size: 12px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums }
+@media (max-width: 520px) {
+    .run-timeline { --wf-cols: minmax(0, 1fr) 54px }
+    .event-axis { display: none }
+    .run-timeline li .event-body { grid-column: 1 / -1; margin-bottom: 2px }
+    .run-timeline li .event-track { grid-column: 1; grid-row: 2 }
+    .run-timeline li .event-duration { grid-column: 2; grid-row: 2; align-self: center }
+}

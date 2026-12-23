@@ -22,12 +22,9 @@
 .run-output-list { list-style: none; padding: 0; margin: 0; align-items: start; }
 .run-output-list li { display: grid; gap: 4px; max-width: 100%; min-width: 0; }
 .run-output-list li span { font-size: 12px; color: var(--text-secondary); }
-.run-timeline ol { padding: 0; list-style: none; }
-.run-timeline li { display: grid; grid-template-columns: minmax(0, 145px) minmax(0,1fr); padding: 0 0 14px 16px; position: relative; border-left: 1px solid var(--border); margin-left: 5px; }
-.run-timeline li::before { content: ""; position: absolute; left: -4px; top: 7px; width: 7px; height: 7px; background: var(--accent); border-radius: 50%; }
+.run-timeline ol { padding: 0; list-style: none; margin: 0; }
 .run-timeline time { font-size: 12px; font-variant-numeric: tabular-nums; }
 @media (max-width: 520px) {
-    .run-timeline li { grid-template-columns: minmax(0, 1fr); gap: 3px }
     .run-detail .ant-tabs-tab { font-size: 13px }
 }
 
@@ -132,3 +129,8 @@
 .run-image-caption b { color: var(--text); font-variant-numeric: tabular-nums }
 .run-specs .run-section-head { margin-bottom: 0 }
 .run-manual-link textarea { min-width: 0; padding: 6px; font: inherit; resize: vertical }
+
+/* 产物并入「生成内容」顶部：标题带数量，下面直接铺产物列表 */
+.run-outputs-section { display: grid; gap: 2px; min-width: 0 }
+.run-outputs-section .run-section-head { margin-bottom: 0 }
+.run-outputs-section h3 { display: flex; align-items: baseline; gap: 6px }

@@ -77,11 +77,13 @@ export function taskListPath(view: TaskListView) {
     return query ? TASKS_PATH + "?" + query : TASKS_PATH;
 }
 
-const DETAIL_TABS = ["content", "outputs", "events"] as const;
+const DETAIL_TABS = ["content", "events"] as const;
 export type TaskDetailTab = typeof DETAIL_TABS[number];
 
 export function readTaskDetailTab(params: URLSearchParams): TaskDetailTab | undefined {
     const tab = params.get("detail");
+    // 旧链接里的 detail=outputs（产物独立成 tab 时的收藏）归到「生成内容」——产物现在就在那页顶部。
+    if (tab === "outputs") return "content";
     return DETAIL_TABS.find(item => item === tab);
 }
 

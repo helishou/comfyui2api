@@ -1,8 +1,10 @@
 import { useMemo, useState } from "react";
 import { Button, Empty, Input, Typography } from "antd";
+import { formatDuration } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
 import { diagnosticJson, type RunEvent } from "../lib/run-diagnostics";
 import { describeEvent, matchEvents, type EventFilter } from "../lib/run-event-view";
+import { waterfallBar, waterfallGeometry } from "../lib/run-event-waterfall";
 import "./run-event-timeline.css";
 
 /** A closed native <details> still renders its children. Defer formatting potentially large payloads. */
@@ -25,6 +27,18 @@ export function ExecutionTimeline({ events }: { events: RunEvent[] }) {
     const { matches, counts } = useMemo(() => matchEvents(rows, query), [rows, query]);
     const filtered = useMemo(() => filter === "all" ? matches : matches.filter(row => row.level === filter), [matches, filter]);
     const visible = filtered.slice(-limit), earlier = filtered.length - visible.length;
+    // 瀑布图：所有事件共用一条 ms 时间轴；每行从本事件时刻起画到下个事件为止（最后一行只画起点）。
+    const timeline = useMemo(() => {
+        const times = rows.map(row => Date.parse(row.event.createdAt));
+        const valid = times.filter(Number.isFinite);
+        const t0 = valid.length ? Math.min(...valid) : 0;
+        return {
+            t0,
+            totalMs: valid.length > 1 ? Math.max(...valid) - t0 : 0,
+            geometry: waterfallGeometry(valid),
+            timeById: new Map(rows.map((row, index) => [row.event.id, times[index]])),
+        };
+    }, [rows]);
     if (!events.length) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这次执行没有记录事件" />;
     return <div className="run-timeline">
         <div className="event-toolbar">
@@ -36,19 +50,41 @@ export function ExecutionTimeline({ events }: { events: RunEvent[] }) {
             <Input aria-label="搜索执行事件" placeholder="搜索事件、节点或错误原因" allowClear maxLength={200} value={query}
                 onChange={e => { setQuery(e.target.value); setLimit(EVENT_PAGE_SIZE); }} />
         </div>
-        <div className="event-match-summary" role="status">{earlier ? `显示最近 ${visible.length} 条，共 ${filtered.length} 条` : `共 ${filtered.length} 条`}</div>
+        <div className="event-match-summary" role="status">{earlier ? `显示最近 ${visible.length} 条，共 ${filtered.length} 条` : `共 ${filtered.length} 条`}{timeline.totalMs > 0 && ` · 全程 ${formatDuration(timeline.totalMs)}`}</div>
         {!filtered.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合条件的事件">
             <Button size="small" onClick={() => { setFilter("all"); setQuery(""); setLimit(EVENT_PAGE_SIZE); }}>清除筛选</Button>
         </Empty>}
         {earlier > 0 && <Button size="small" onClick={() => setLimit(n => n + EVENT_PAGE_SIZE)}>显示更早事件（还有 {earlier} 条）</Button>}
-        {visible.length > 0 && <ol aria-label="执行时间线">{visible.map(({ event, level, label, facts, reason }) => <li key={event.id} data-level={level}>
-            <time dateTime={event.createdAt}>{formatLocalTime(event.createdAt)}</time>
-            <div className="event-body"><Typography.Text strong>{label}</Typography.Text>
-                {level !== "info" && <span className="event-level">{level === "error" ? "错误" : "提醒"}</span>}
-                {facts.length > 0 && <div className="event-facts">{facts.join(" · ")}</div>}
-                {reason && <p className="event-reason">{reason}</p>}
-                {event.payload && Object.keys(event.payload).length > 0 && <DiagnosticDisclosure title="事件数据" value={event.payload} />}
+        {visible.length > 0 && <div className="event-waterfall">
+            <div className="event-axis" aria-hidden="true">
+                <span />
+                <div className="event-ruler">{timeline.geometry.ticks.map(tick =>
+                    <span key={tick.offsetMs} className="event-tick" style={{ left: `${tick.pct}%` }}>{tick.label}</span>)}</div>
+                <span />
             </div>
-        </li>)}</ol>}
+            <ol aria-label="执行时序">{visible.map((row, index) => {
+                const { event, level, label, facts, reason } = row;
+                const nextRow = visible[index + 1];
+                const time = timeline.timeById.get(event.id) ?? timeline.t0;
+                const next = nextRow ? timeline.timeById.get(nextRow.event.id) ?? null : null;
+                const bar = waterfallBar(time, next, timeline.t0, timeline.geometry.spanMs);
+                return <li key={event.id} data-level={level}>
+                    <div className="event-body">
+                        <time dateTime={event.createdAt}>{formatLocalTime(event.createdAt)}</time>
+                        <Typography.Text strong>{label}</Typography.Text>
+                        {level !== "info" && <span className="event-level">{level === "error" ? "错误" : "提醒"}</span>}
+                        {facts.length > 0 && <div className="event-facts">{facts.join(" · ")}</div>}
+                        {reason && <p className="event-reason">{reason}</p>}
+                        {event.payload && Object.keys(event.payload).length > 0 && <DiagnosticDisclosure title="事件数据" value={event.payload} />}
+                    </div>
+                    <div className="event-track" aria-hidden="true">
+                        {bar.durationMs > 0
+                            ? <span className="event-bar" style={{ left: `${bar.leftPct}%`, width: `${bar.widthPct}%` }} />
+                            : <span className="event-dot" style={{ left: `${bar.leftPct}%` }} />}
+                    </div>
+                    <span className="event-duration">{bar.durationMs > 0 ? formatDuration(bar.durationMs) : ""}</span>
+                </li>;
+            })}</ol>
+        </div>}
     </div>;
 }

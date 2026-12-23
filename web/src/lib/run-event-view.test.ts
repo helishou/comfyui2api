@@ -73,3 +73,12 @@ test("node and Tela activity events show step, model and progress as bounded fac
     assert.deepEqual(matchEvents([node, cached], "节点开始").matches, [node]);
     assert.deepEqual(matchEvents([node, cached], "h3.safetensors").matches, [node]);
 });
+
+test("mock 的提交/执行事件带（模拟）后缀，干跑校验给出图规模", () => {
+    const dry = describeEvent(make("mock_dry_run", { mock: true, nodes: 2, inputs: 209, outputs: ["nf_output"] }));
+    assert.equal(dry.label, "工作流干跑校验（模拟）");
+    assert.deepEqual(dry.facts, ["图 2 个节点", "输入 209 个", "输出节点 nf_output"]);
+    assert.equal(describeEvent(make("submitted", { mock: true, promptId: "mock-1" })).label, "已提交到上游（模拟）");
+    assert.equal(describeEvent(make("execution_started", { mock: true })).label, "开始执行（模拟）");
+    assert.equal(describeEvent(make("submitted", { promptId: "real-1" })).label, "已提交到上游");
+});

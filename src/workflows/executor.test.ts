@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { redactInlineMedia } from "../runtime/redact-inline-media.js";
-import { injectParams, removeEmptyMediaNodes, resolveOptionalManualSigmas, validatePromptGraph, detachDanglingVideoComponents } from "./executor.js";
+import { injectParams, removeEmptyMediaNodes, resolveOptionalManualSigmas, validatePromptGraph, detachDanglingVideoComponents, comfyGraphIssues, comboChoicesOf } from "./executor.js";
+import { isWorkflowMediaOutput } from "./media-output.js";
 
 test("展开流可选自定义 Sigma：留空回退调度器，填写则归一化落图", () => {
     const graph: Record<string, any> = {
@@ -33,6 +34,20 @@ test("原生 H3 未提供的可选媒体保留合法 COMBO 空值，不让必填
     assert.equal(prepared.h3.inputs.音频1, "未选择");
     assert.equal(Object.hasOwn(prepared.image.inputs, "image"), false);
     assert.equal(source.image.inputs.image, "stale.png");
+});
+
+test("南风 V17 未提供的可选媒体槽同样保留「未选择」，NanFengSaveVideoV3 被识别为媒体输出", () => {
+    const source = {
+        nf_v17: { class_type: "NanFengH3MultiReferenceGeneratorV17", inputs: { 图片1: "first.png", 图片2: "未选择", 视频1: "未选择", 音频1: "未选择", 提示词: "test" } },
+        nf_output: { class_type: "NanFengSaveVideoV3", inputs: { images: ["nf_v17", 0], audio: ["nf_v17", 1] } },
+    };
+    const prepared = injectParams(source, { nf_v17: { 图片2: null, 视频1: null, 音频1: null } }) as typeof source;
+    assert.equal(prepared.nf_v17.inputs.图片1, "first.png");
+    assert.equal(prepared.nf_v17.inputs.图片2, "未选择");
+    assert.equal(prepared.nf_v17.inputs.视频1, "未选择");
+    assert.equal(prepared.nf_v17.inputs.音频1, "未选择");
+    assert.equal(isWorkflowMediaOutput(prepared.nf_output), true);
+    assert.equal(isWorkflowMediaOutput(prepared.nf_v17), false);
 });
 
 test("工作流持久化数据会移除嵌套 data URL，但保留普通句柄和文本", () => {
@@ -304,4 +319,26 @@ test("真必需输入悬空仍被判失败：采样器 latent 指向不存在节
     const noImages = JSON.parse(JSON.stringify(prepared));
     delete noImages["268"].inputs.images;
     assert.throws(() => validatePromptGraph(noImages, h3SingleRefGraph()), /输出节点缺少输入.*images/);
+});
+
+test("干跑校验：缺失节点、缺必填输入、非法下拉值都会报出来，媒体槽和连线不误报", () => {
+    const graph: Record<string, unknown> = {
+        a: { class_type: "Loader", inputs: { model: "missing.safetensors", media: "fresh-upload.png", link: ["b", 0] } },
+        b: { class_type: "UnknownNode", inputs: {} },
+        c: { class_type: "Sink", inputs: {} },
+    };
+    const objectInfo = new Map<string, any>([
+        ["Loader", { input: { required: { model: [["ok.safetensors"]], media: [["old.png"]] }, optional: { link: ["IMAGE"] } } }],
+        ["UnknownNode", null],
+        ["Sink", { input: { required: { images: ["IMAGE"] } } }],
+    ]);
+    const issues = comfyGraphIssues(graph, objectInfo, new Set(["a.media"]));
+    assert.deepEqual(issues, [
+        "节点 a（Loader）的「model」值不在 ComfyUI 可选范围内：missing.safetensors",
+        "ComfyUI 没有注册节点 UnknownNode（节点 b）",
+        "节点 c（Sink）缺少必填输入「images」",
+    ]);
+    assert.deepEqual(comboChoicesOf(["COMBO", { options: ["x", "y"] }]), ["x", "y"]);
+    assert.deepEqual(comboChoicesOf([["x"]]), ["x"]);
+    assert.equal(comboChoicesOf("INT"), null);
 });

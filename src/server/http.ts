@@ -1264,13 +1264,48 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         engine.tasks.update(mockTask.id, { status: "failed", error: error instanceof Error ? error.message : String(error) });
                         throw error;
                     }
+                    // 干跑：mock 不能只把链路走通就报成功。按真实提交同一套准备流程（字段默认值、媒体上传、
+                    // 参数注入、裁剪、提交前校验）建出最终图，再对照 ComfyUI object_info 核对节点/必填/下拉值。
+                    const mockPromptId = `mock-${crypto.randomUUID()}`;
+                    const mockStartedAt = Date.now();
+                    let mockLog: { id?: string; params?: Record<string, unknown> } = {};
+                    engine.tasks.update(mockTask.id, { status: "running" });
+                    try {
+                        const dryRun = await engine.executor.dryRun(detail.workflow, detail.config, prefetch.values, clientId, undefined, detail.name, mockTask);
+                        mockLog = { id: dryRun.logId, params: dryRun.logParams };
+                        engine.tasks.addEvent(mockTask.id, "mock_dry_run", { nodes: dryRun.nodes, inputs: dryRun.inputs, outputs: dryRun.outputs, mock: true });
+                        engine.tasks.addEvent(mockTask.id, "submitted", { promptId: mockPromptId, outputNodes: dryRun.outputs, comfyUrl: engine.bridge.getUrl(), mock: true });
+                        engine.tasks.addEvent(mockTask.id, "execution_started", { promptId: mockPromptId, queuedForMs: 0, mock: true });
+                        pendingClient.signal.throwIfAborted();
+                    } catch (error) {
+                        const message = error instanceof Error ? error.message : String(error);
+                        if (mockLog.id) {
+                            try { engine.persistence.updateGenerationLog(mockLog.id, { status: "failed", error: message, finishedAt: new Date().toISOString(), durationMs: Date.now() - mockStartedAt, params: { ...(mockLog.params ?? {}), timing: { llmMs: 0, generationMs: Date.now() - mockStartedAt, totalMs: Date.now() - mockStartedAt, finishedAt: new Date().toISOString() } } }); }
+                            catch { /* 日志失败不掩盖原始错误 */ }
+                        }
+                        engine.tasks.addEvent(mockTask.id, "error", { error: message, mock: true });
+                        engine.tasks.update(mockTask.id, { status: "failed", error: message });
+                        throw error;
+                    }
                     await mockDelay(engine);
                     const file = await mockMediaFile(engine, "video", `${detail.name}|${typeof json.prompt === "string" ? json.prompt : ""}`, mockSpec);
+                    const mockMediaUrl = absoluteMediaUrl(baseUrlOf(req), engine.media.url(file));
+                    const mockFilename = `mock-video${file.mimeType === "video/mp4" ? ".mp4" : ".png"}`;
                     engine.tasks.update(mockTask.id, {
                         status: "succeeded",
                         progress: 1,
-                        result: { media: [{ url: absoluteMediaUrl(baseUrlOf(req), engine.media.url(file)), storageKey: file.storageKey, mimeType: file.mimeType, filename: `mock-video${file.mimeType === "video/mp4" ? ".mp4" : ".png"}`, width: file.width, height: file.height, durationMs: file.durationMs }], mock: true },
+                        result: { media: [{ url: mockMediaUrl, storageKey: file.storageKey, mimeType: file.mimeType, filename: mockFilename, width: file.width, height: file.height, durationMs: file.durationMs }], mock: true },
                     });
+                    if (mockLog.id) {
+                        const finishedAt = new Date().toISOString(), durationMs = Date.now() - mockStartedAt;
+                        try {
+                            engine.persistence.updateGenerationLog(mockLog.id, {
+                                status: "success", finishedAt, durationMs,
+                                outputs: [{ url: mockMediaUrl, storageKey: file.storageKey, mimeType: file.mimeType, name: mockFilename }],
+                                params: { ...(mockLog.params ?? {}), timing: { llmMs: 0, generationMs: durationMs, totalMs: durationMs, finishedAt } },
+                            });
+                        } catch { /* 日志失败不掩盖产物 */ }
+                    }
                     recordMock(engine, { kind: "video", path, model: detail.name, taskId: mockTask.id, bytes: file.bytes, prompt: typeof json.prompt === "string" ? json.prompt : null }, `size=${mockSpec.width}x${mockSpec.height} seconds=${mockSpec.seconds}`);
                     return send(res, 202, {
                         id: mockTask.id, object: "video", status: "queued", model: detail.name,

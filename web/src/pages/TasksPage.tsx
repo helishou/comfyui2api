@@ -227,7 +227,7 @@ export function TasksPage() {
                         <Typography.Text className="tasks-page-compact-time" type="secondary">{formatLocalTime(row.createdAt)}</Typography.Text>
                         {(compact || standard) && row.error && <Typography.Text className="task-inline-error" type="danger" ellipsis={{ tooltip: row.error }}>{row.error}</Typography.Text>}
                         {compact && row.outputCount > 0 && <div className="task-inline-output">
-                            <Button size="small" type="link" onClick={() => open(row.id, "outputs")}>查看产物（{row.outputCount}）</Button>
+                            <Button size="small" type="link" onClick={() => open(row.id, "content")}>查看产物（{row.outputCount}）</Button>
                         </div>}</div>;
                 } },
                 { title: "状态 / 进度", width: compact ? 90 : 116, ...sortableColumn("status", sort), render: (_, row) => <div>
@@ -242,7 +242,7 @@ export function TasksPage() {
                     <Typography.Text ellipsis={{ tooltip: row.error || row.prompt }} type={row.error ? "danger" : undefined}>{row.error || row.prompt || "—"}</Typography.Text> },
                 { key: "outputs", title: "产物", width: 146, render: (_, row) => <Space size={4} wrap>
                     {row.previewOutputs.map((output, index) => <OutputPreview key={output.url} output={output} index={index} />)}
-                    {row.outputCount > row.previewOutputs.length && <Button type="link" size="small" onClick={() => open(row.id, "outputs")}>+{row.outputCount - row.previewOutputs.length}</Button>}
+                    {row.outputCount > row.previewOutputs.length && <Button type="link" size="small" onClick={() => open(row.id, "content")}>+{row.outputCount - row.previewOutputs.length}</Button>}
                     {!row.outputCount && "—"}
                 </Space> },
                 { title: "耗时", width: 86, ...sortableColumn("durationMs", sort), render: (_, row) => row.status === "running" || row.status === "queued"

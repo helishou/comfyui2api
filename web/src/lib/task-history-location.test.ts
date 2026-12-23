@@ -43,18 +43,20 @@ test("list sharing and row hrefs carry no arbitrary query params; changing run d
     assert.equal(taskListKey(current), taskListKey(row));
 });
 
-test("output shortcuts and bookmarked tabs preserve filters but never bleed into another task", () => {
+test("已取消的产物跳转归到生成内容，收藏的 tab 不会串到另一个任务", () => {
     const current = new URLSearchParams("status=failed&run=task:one&log=log-one&detail=events");
     const view = readTaskList(current);
     assert.equal(readTaskDetailTab(current), "events");
     assert.equal(readTaskDetailTab(new URLSearchParams("detail=unknown")), undefined);
+    // 产物不再单独成 tab：旧链接的 detail=outputs 归到「生成内容」
+    assert.equal(readTaskDetailTab(new URLSearchParams("detail=outputs")), "content");
     assert.equal(taskRowParams(view, "task:one", current).get("detail"), "events");
     const other = taskRowParams(view, "task:two", current);
     assert.equal(other.get("log"), null);
     assert.equal(other.get("detail"), null);
-    const outputs = taskRowParams(view, "task:two", current, "outputs");
-    assert.equal(readTaskDetailTab(outputs), "outputs");
-    assert.equal(taskListKey(current), taskListKey(outputs));
-    assert.equal(taskRowParams(view, null, outputs).get("detail"), null);
-    assert.equal(taskListPath(readTaskList(outputs)), "/tasks?status=failed");
+    const content = taskRowParams(view, "task:two", current, "content");
+    assert.equal(readTaskDetailTab(content), "content");
+    assert.equal(taskListKey(current), taskListKey(content));
+    assert.equal(taskRowParams(view, null, content).get("detail"), null);
+    assert.equal(taskListPath(readTaskList(content)), "/tasks?status=failed");
 });

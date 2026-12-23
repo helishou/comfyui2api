@@ -250,7 +250,8 @@ export async function prepareComfyPrompt(options: Pick<SubmitOptions, "workflow"
     // An empty response, proxy error or incomplete/malformed schema is not evidence that a class is absent.
     const entries = info && isRecord(info) ? Object.values(info) : [];
     const catalog = info && entries.length && entries.every(node => isRecord(node) && isRecord(node.input) && Array.isArray(node.output)) ? info : undefined;
-    const workflow = await resolveExpandedH3Nodes({ ...options, signal: AbortSignal.any([options.signal, AbortSignal.timeout(2500)]) }, catalog);
+    // 目录已经到手时这里不联网；没拿到目录要逐个 name 探时，慢机器/大节点包下 2.5 秒会误杀。
+    const workflow = await resolveExpandedH3Nodes({ ...options, signal: AbortSignal.any([options.signal, AbortSignal.timeout(20_000)]) }, catalog);
     if (!catalog || !isRecord(workflow)) return { workflow, compatibility: "unknown" as const };
     const nodes = Object.entries(workflow);
     if (!nodes.length || nodes.some(([, n]) => !isRecord(n) || typeof n.class_type !== "string" || !n.class_type))

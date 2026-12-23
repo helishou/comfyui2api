@@ -34,6 +34,16 @@ if not exist "%ENGINE_HOME%\dist\cli\serve.js" (
   exit /b 1
 )
 
-start "comfyui2api" /B node %NODE_FLAGS% "%ENGINE_HOME%\dist\cli\serve.js" serve --port %PORT%
+rem ---- local-engine launch env ----
+rem The COMFYUI2API_LAUNCH_* settings live in the User environment. Shells that
+rem were started before those variables were set do not pass them on; without
+rem them ComfyUI on-demand start silently disappears from this engine process.
+rem serve-local.ps1 -UseUserEnvironment re-reads them from the User scope.
+if exist "%ENGINE_HOME%\scripts\serve-local.ps1" (
+  if defined NODE_FLAGS set "NODE_OPTIONS=--use-env-proxy"
+  start "comfyui2api" /B powershell -NoProfile -ExecutionPolicy Bypass -File "%ENGINE_HOME%\scripts\serve-local.ps1" -UseUserEnvironment -Port %PORT%
+) else (
+  start "comfyui2api" /B node %NODE_FLAGS% "%ENGINE_HOME%\dist\cli\serve.js" serve --port %PORT%
+)
 echo [comfyui2api] started: http://127.0.0.1:%PORT%/
 echo stop: run stop-engine.bat
