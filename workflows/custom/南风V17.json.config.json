@@ -185,21 +185,27 @@
       "id": "megapixels",
       "node": "nf_v17",
       "input": "百万像素",
-      "name": "百万像素",
+      "name": "百万像素（按输出尺寸自动推导）",
       "type": "number",
       "default": 1.2,
       "step": 0.1,
       "min": 0.2,
       "max": 2,
-      "role": null
+      "role": null,
+      "derive": {
+        "from": [
+          "size"
+        ],
+        "expr": "round((((clamp(round(size.width*size.height/1048576*10)/10,0.2,1))*(1-clamp((size.width*size.height/1048576-1.05)*1000,0,1))+(clamp(round((size.width*size.height/1048576-0.9)/0.3)*0.3+0.9,1.2,2))*clamp((size.width*size.height/1048576-1.05)*1000,0,1))*(1-clamp((size.width*size.height/1048576-0.96)*1000,0,1)*clamp((0.993-size.width*size.height/1048576)*1000,0,1))+0.98*clamp((size.width*size.height/1048576-0.96)*1000,0,1)*clamp((0.993-size.width*size.height/1048576)*1000,0,1))*100)/100"
+      }
     },
     {
       "id": "steps",
       "node": "nf_v17",
       "input": "采样步数",
-      "name": "采样步数",
+      "name": "采样步数（关闭手动 Sigma 时生效）",
       "type": "number",
-      "default": 20,
+      "default": 10,
       "step": 1,
       "min": 1,
       "max": 100,

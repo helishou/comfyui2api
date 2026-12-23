@@ -168,7 +168,9 @@ class Parser {
 /** 求值受限表达式；成功返回有限数值，失败返回可读错误（不抛异常）。 */
 export function evaluateDeriveExpr(expr: string, vars: Record<string, DeriveValue>): EvalResult {
     if (typeof expr !== "string" || !expr.trim()) return { ok: false, error: "公式为空" };
-    if (expr.length > 300) return { ok: false, error: "公式过长（上限 300 字符）" };
+    // 上限给到 600：像「按 size 反推百万像素并吸附到节点允许的那几个档位」这种分段公式，
+    // 沙箱里没有变量和条件语句，只能展开写，300 字符不够用。
+    if (expr.length > 600) return { ok: false, error: "公式过长（上限 600 字符）" };
     try {
         const tokens = tokenize(expr);
         if (typeof tokens === "string") return { ok: false, error: tokens };
