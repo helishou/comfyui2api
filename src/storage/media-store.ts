@@ -102,6 +102,13 @@ export function createEngineMediaStore(db: EngineDatabase): MediaStore {
                 stats.durationMs = stats.durationMs ?? (probe.durationMs == null ? null : Math.round(probe.durationMs));
             }
         }
+        if ((stats.width == null || stats.height == null) && /^image\/(png|jpe?g|webp|gif|avif)$/i.test(mimeType)) {
+            // Read image metadata only on ingestion, never on a detail-page refresh.
+            const header = await import("sharp").then(({ default: sharp }) => sharp(filePath).metadata()).catch(() => null);
+            if (header?.width && header?.height) {
+                stats.width ??= header.width; stats.height ??= header.pageHeight ?? header.height;
+            }
+        }
         return stats;
     }
 

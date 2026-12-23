@@ -437,7 +437,12 @@ export type StyleRecipe = {
     missingModel?: boolean;
     missingLoras?: string[];
 };
+export type RecordedResolution = {
+    requestedTier?: string; requestedSize?: string; submittedSize?: string; submittedTier?: string; aspectRatio?: string; recordedSize?: string; firstPassEstimate?: string; megapixels?: number;
+};
 export type GenerationLog = {
+    taskMode?: string;
+    resolution?: RecordedResolution;
     id: string;
     status: string;
     platform: string;
@@ -455,7 +460,7 @@ export type GenerationLog = {
     standard?: Record<string, string>;
 };
 
-export type RunOutput = { url: string; mimeType?: string; storageKey?: string; name?: string };
+export type RunOutput = { width?: number; height?: number; url: string; mimeType?: string; storageKey?: string; name?: string };
 export type RunStatus = "awaiting_confirmation" | "queued" | "running" | "succeeded" | "failed" | "cancelled";
 /** id is the opaque identity of an execution, not necessarily a task or a log ID. */
 export type RunSummary = {
@@ -473,6 +478,7 @@ export type TaskDetail = TaskSummary & {
     preview?: { dataUrl: string; step?: number; total?: number; promptId?: string };
 };
 export type RunDetail = RunSummary & {
+    taskResolution?: RecordedResolution;
     /** The task-owned prompt, never a fallback from a linked generation log. */
     taskPrompt?: string | null;
     telaPreviewAvailable?: true;

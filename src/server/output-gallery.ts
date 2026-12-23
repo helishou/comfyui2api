@@ -1,3 +1,4 @@
+import { historicalResolution, readResolution } from "../workflows/recorded-resolution.js";
 import { cleanText, parseRecord, record, safeSettings } from "../runtime/generation-settings.js";
 import type { Engine } from "./engine.js";
 import type { ApiResult } from "./workflow-api.js";
@@ -58,7 +59,11 @@ function metadataFor(engine: Engine, storageKey: string) {
         ...safeSettings(input.fields, true), ...safeSettings(logParams.fields, true),
         ...safeSettings(snapshot.workflowParameters, true),
     };
+    const displayResolution=log ? historicalResolution(logParams) : readResolution(input.resolutionSnapshot);
+    const output=engine.media.meta(storageKey);
     const parameters = {
+        ...(Object.keys(displayResolution).length ? {resolutionSnapshot:displayResolution} : {}),
+        ...(output?.width && output.height ? {outputSize:output.width+"x"+output.height} : {}),
         ...safeSettings(input), ...safeSettings(taskParams), ...safeSettings(logParams), ...safeSettings(snapshot),
         ...(Object.keys(fields).length ? { workflowParameters: fields } : {}),
         ...(log?.prompt ? { prompt: cleanText(log.prompt) } : {}),

@@ -1,3 +1,4 @@
+import { requestedResolution } from "../workflows/recorded-resolution.js";
 import { videoSubmissions } from "./video-submissions.js";
 import { imageBatches, imageRequestFingerprint, imageIdempotencyKey, explicitImageIdentity, ImageKeyConflict, imagePlans, imagePlanDigest, singleFlight, LegacyImageBatchUnknown, type ImageBatch } from "./image-batches.js";
 export { imageRequestFingerprint, imageIdempotencyKey } from "./image-batches.js";
@@ -1090,7 +1091,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                             throw new HttpError(409, "无法从本次请求还原原批次的工作流参数，请先核对已完成的轮次", { code: "image_plan_changed", task_id: batch.ids[0] });
                         execution = { detail, values };
                     }
-                    return runAndWait(engine, execution.detail, execution.values, syncTimeoutMs, prepareComfy, id);
+                    return runAndWait(engine, execution.detail, { ...execution.values, __requestedResolution: requestedResolution(json) }, syncTimeoutMs, prepareComfy, id);
                 };
                 const tasks: RuntimeTask[] = [];
                 let produced = 0;
@@ -1195,7 +1196,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     await localEngines.fireCustomBefore();
                     signal.throwIfAborted();
                     invokingExecutor = true;
-                    const task = engine.tela.run(input, model, preset?.checkpoint, reservation?.row.task_id);
+                    const task = engine.tela.run(input, model, preset?.checkpoint, reservation?.row.task_id, requestedResolution(json));
                     return send(res, 200, { id: task.id, object: "video", status: "queued", model,
                         seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });
                 }
@@ -1266,7 +1267,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 }
                 invokingExecutor = true;
                 const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
-                    prefetch.values, clientId, prepareComfy, detail.name, reservation?.row.task_id);
+                    { ...prefetch.values, __requestedResolution: requestedResolution(json) }, clientId, prepareComfy, detail.name, reservation?.row.task_id);
                 return send(res, 202, {
                     id: taskId, object: "video", status: "queued", model: detail.name,
                     ...(revision ? { workflow_revision: revision } : {}),
