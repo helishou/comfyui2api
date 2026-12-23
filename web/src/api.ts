@@ -86,6 +86,7 @@ export type CustomCallSpec = { method: "GET" | "POST"; url: string };
 export type CustomCallsProfile = { enabled: boolean; before?: CustomCallSpec; after?: CustomCallSpec };
 export const customCallsDefaults: CustomCallsProfile = { enabled: false };
 export type LocalEngineProfile = { device: number | null; vram?: "auto" | "low" | "high" | "none"; idleUnload?: number | null; calls?: CustomCallsProfile };
+export type LocalEngineLogTail = { revision: string; modifiedAt?: string; unchanged?: boolean; lines?: string[]; clipped?: boolean; incomplete?: boolean; available: boolean; managed: boolean; terminal: boolean };
 export type LocalEngineStatus = {
     driver: LocalEngineName;
     phase: "disabled" | "offline" | "starting" | "online" | "stopping" | "unreachable" | "failed";
@@ -613,6 +614,9 @@ export const api = {
     removeRunLogs: (ids: string[]) => call<{ removed: number }>("/api/runs/logs", { method: "DELETE", body: JSON.stringify({ ids }) }),
     reclaimTask: (id: string) => call<TaskSummary & { reclaim: { status: "running" | "noop" } }>(`/api/tasks/${encodeURIComponent(id)}/reclaim`, { method: "POST" }),
 
+    localEngineLog: (name: LocalEngineName, revision: string, signal: AbortSignal) =>
+        call<LocalEngineLogTail>(`/api/local-engines/${name}/logs?revision=${encodeURIComponent(revision)}`, { cache: "no-store", signal }),
+    openEngineTerminal: (name: LocalEngineName) => call<{ opened: boolean }>(`/api/local-engines/${name}/terminal`, { method: "POST", body: "{}" }),
     localEngines: () => call<{ data: LocalEngineStatus[] }>("/api/local-engines"),
     checkLocalEngineUpdate: (name: LocalEngineName) => requestLocalEngineUpdate(name),
     applyLocalEngineUpdate: (name: LocalEngineName, checked: CheckedVersions) => requestLocalEngineUpdate(name, checked),

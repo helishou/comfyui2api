@@ -847,7 +847,11 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (!bearer && method !== "GET" && req.headers["x-comfyui2api-local-engine"] !== "1") {
                 throw new HttpError(403, "请从本机控制台操作引擎", { code: "local_engine_control_header_required" });
             }
-            const result = await localEngines(method, path, readJsonBody, { onDemand: onDemand && canStart, generationEnabled: !isMocked(engine), signal: pendingClient.signal });
+            const isConsole = /^\/api\/local-engines\/(comfyui|tela)\/(logs|terminal)$/.test(path);
+            const localDesktop = isConsole && directLocalRequest(req, server) && consoleRequest;
+            if (isConsole) res.setHeader("cache-control", "no-store");
+            if (path.endsWith("/terminal") && !localDesktop) throw new HttpError(403, "请在网关所在电脑的回环地址打开本机终端");
+            const result = await localEngines(method, path, readJsonBody, { onDemand: onDemand && canStart, generationEnabled: !isMocked(engine), signal: pendingClient.signal, localDesktop, logRevision: url.searchParams.get("revision"), redact: options.token ? [options.token] : [] });
             res.setHeader("Cache-Control", "no-store");
             return send(res, result.status, result.body);
         }

@@ -1,3 +1,4 @@
+import { engineConsoleTail, nativeConsoleSpec, openNativeConsole } from "./local-engine-console.js";
 import { randomUUID } from "node:crypto";
 import { manualStopControl, ManualStopError } from "./manual-engine-stop.js";
 import { identifyLocalEngine } from "./external-engine-stop.js";
@@ -887,8 +888,9 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         } finally { if (expected) { slot.updating = false; slot.updatePort = undefined; } }
     }
 
+    let nextTerminalAt = 0;
     async function handle(method: string, pathname: string, body: () => Promise<Record<string, unknown>>,
-        capabilities?: { onDemand: boolean; generationEnabled: boolean; signal?: AbortSignal }): Promise<JsonResult> {
+        capabilities?: { onDemand: boolean; generationEnabled: boolean; signal?: AbortSignal; localDesktop?: boolean; logRevision?: string | null; redact?: string[] }): Promise<JsonResult> {
         try {
             if (method === "GET" && pathname === "/api/local-engines") {
                 // Read-only evidence: an idle worker is only startable when the actual dispatch
@@ -903,6 +905,28 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 }
                 if (!calls.confirmReturn(input.pendingReturnId)) return errorResult(409, "这次交接已变化，请刷新后核对", "local_engine_handoff_changed");
                 return { status: 200, body: await status("tela") };
+            }
+            const consoleMatch = /^\/api\/local-engines\/(comfyui|tela)\/(logs|terminal)$/.exec(pathname);
+            if (consoleMatch) {
+                const driver = consoleMatch[1] as Driver;
+                const cwd = driver === "comfyui" ? env.COMFYUI2API_LAUNCH_COMFYUI_ROOT : env.COMFYUI2API_LAUNCH_TELA_EXE && path.dirname(env.COMFYUI2API_LAUNCH_TELA_EXE);
+                const spec = cwd && capabilities?.localDesktop ? nativeConsoleSpec(cwd, env) : null;
+                if (consoleMatch[2] === "logs" && method === "GET") {
+                    const privateId = slots.tela.privateInstance ?? recordFor("tela")?.instanceId;
+                    const privateKey = privateId ? readPrivateTelaKey(engine.dirs.dataDir, privateId) : undefined;
+                    const values = [...(capabilities?.redact ?? []), ...Object.entries(env).filter(([k]) => /(?:key|token|secret|passw|credential)/i.test(k)).map(([,v]) => v), privateKey].filter((v): v is string => !!v && v.length > 2);
+                    try { return { status: 200, body: await engineConsoleTail(engine.dirs.dataDir, driver, capabilities?.logRevision ?? null, !!slots[driver].child, !!spec, values) }; }
+                    catch { return errorResult(503, "读取引擎日志失败；请检查网关日志目录权限"); }
+                }
+                if (consoleMatch[2] === "terminal" && method === "POST") {
+                    if (Object.keys(await body()).length) return errorResult(400, "本机终端不接受命令、路径或其他参数");
+                    if (!spec) return errorResult(409, "仅支持在网关本机 Windows 桌面打开已配置的引擎目录");
+                    if (Date.now() < nextTerminalAt) return errorResult(429, "请稍后再打开终端");
+                    nextTerminalAt = Date.now() + 3000;
+                    try { await openNativeConsole(spec); return { status: 200, body: { opened: true } }; }
+                    catch { return errorResult(409, "无法打开本机终端；请确认网关运行在已登录的 Windows 桌面"); }
+                }
+                return errorResult(405, "不支持的操作");
             }
             const match = /^\/api\/local-engines\/(comfyui|tela)\/(settings|start|stop|manual-stop-preview|manual-stop|update)$/.exec(pathname);
             if (!match) return errorResult(404, "启动入口不存在");
