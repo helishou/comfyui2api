@@ -31,6 +31,8 @@ type Observation = Omit<PromptContext, "signal" | "comfyUrl"> & PromptCallbacks 
     execution: ComfyExecution;
     settings?: Pick<SettingStore, "get">;
     stallMs?: number;
+    /** ???????????????????????????????? */
+    nodes?: Record<string, PromptNodeInfo>;
     /** A normal workflow may detach into a bounded, GET-only receipt check. */
     recoverableWorkflow?: boolean;
     onQueuePhase?: (phase: "pending" | "quiet" | "executing", promptId: string) => void;

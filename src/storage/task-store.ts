@@ -74,6 +74,7 @@ export function createEngineTaskStore(db: EngineDatabase): EngineTaskStore {
         // A late observer cannot reopen, replace the result of, or clear the reason
         // for a verified manual engine shutdown. Normal explicit reclaim is unaffected.
         if (row.status === "cancelled" && manualStop.get(id)) return toTask(mustRead(id));
+        const current = toTask(row);
 
         const columns: string[] = ["updated_at = ?"];
         const args: unknown[] = [nowIso()];

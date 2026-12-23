@@ -229,6 +229,29 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         return false;
     }
 
+    // 强制关闭：操作者明确要求立即结束受管进程。先如实收敛受该引擎驱动的本机任务，
+    // 避免它们继续显示运行中并阻塞下一次引擎交接。
+    function settleForcedStop(driver: Driver, reason: string) {
+        try {
+            if (driver === "tela") {
+                engine.tela?.abandon(reason);
+                return;
+            }
+            const rows: Array<{ id: string }> = [];
+            for (const status of ["queued", "running"] as const) {
+                for (let offset = 0;; offset += 100) {
+                    const page = engine.tasks.listSummaries({ status, offset, limit: 100 });
+                    rows.push(...page.filter(row => row.executor === "comfyui" || row.kind === "workflow" || row.kind.startsWith("comfyui:")));
+                    if (page.length < 100) break;
+                }
+            }
+            for (const row of rows) {
+                try { engine.cancelTask(row.id); }
+                catch { /* 任务可能已在这期间收敛；进程仍按操作者要求退出。 */ }
+            }
+        } catch { /* 收账失败不能阻止已经确认的强制退出。 */ }
+    }
+
     function manualContext(driver: Driver) {
         const slot=slots[driver];
         const lookup=() => {
@@ -251,7 +274,6 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             cancelBoot:()=>{slot.cancelled=true;slot.stopRequestedBy="manual";slot.stopping=true;slot.stoppingSince=Date.now();},
             jobs:(base:string,instanceId?:string)=>beginManualJobStop(engine,driver,base,instanceId),
         };
-
     }
 
     function unavailableStop(reason: "busy" | "unknown" | "identity" | "external" | "checking" | "stopping") {
@@ -889,7 +911,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         } finally { turn?.(); clearTimeout(timer); slot.waiting--; checkSettlement(); }
     }
 
-    async function prepareGeneration(driver: Driver, url: string, canControl: boolean, onDemand: boolean, signal: AbortSignal) {
+    async function prepareGeneration(driver: Driver, url: string, canControl: boolean, onDemand: boolean, signal: AbortSignal, notify?: ProvisionNotify) {
         if (targetOf(url,driver)) signal=AbortSignal.any([signal,stopEpoch(driver)]);
 
         const release = await acquire(driver, url, canControl, { onDemand, signal });
