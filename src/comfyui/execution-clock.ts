@@ -136,7 +136,7 @@ export async function readComfyQueueState(
         signal.addEventListener("abort", cancel, { once: true });
         if (current) return;
         queueReads.set(url, read);
-        void fetchQueueIndex(url, read.controller.signal).then(index => {
+        void fetchQueueIndex(url, AbortSignal.any([read.controller.signal, AbortSignal.timeout(10_000)])).then(index => {
             if (queueReads.get(url) === read) queueReads.delete(url);
             for (const listener of read.listeners) listener(index);
         });

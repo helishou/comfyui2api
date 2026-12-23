@@ -7,7 +7,12 @@ const LABELS: Record<string, [string, string]> = {
 export const runStatusLabel = (status: string) => LABELS[status]?.[0] ?? status;
 export const runStatusColor = (status: string) => LABELS[status]?.[1] ?? "default";
 /** An ended gateway wait is not evidence the upstream generation failed. */
-export function observedRunStatus(run: Pick<RunSummary, "status" | "kind" | "error" | "telaObservation">) {
+export function observedRunStatus(run: Pick<RunSummary, "status" | "kind" | "error" | "telaObservation" | "workflowPhase">) {
+    const live = run.status === "running" || run.status === "queued";
+    const labels: Record<string, string> = { preparing: "准备中", submitting: "等待提交回执", accepted: "引擎已接收", pending: "引擎排队中", quiet: "引擎仍在执行 · 进度未更新", executing: "引擎执行中", sampling: "采样中", checking: "核对原任务", archived: "结果未核实" };
+    if (run.kind === "workflow" && run.workflowPhase && (live || (run.status === "failed" && run.workflowPhase === "archived"))) {
+        return { label: labels[run.workflowPhase] || runStatusLabel(run.status), color: ["checking","archived"].includes(run.workflowPhase) ? "warning" : runStatusColor(run.status) };
+    }
     const observation = run.telaObservation === "checking" ? "后台复查"
         : run.telaObservation === "archived" ? "结果未核实"
         : run.status === "running" && run.kind === "tela:video" && run.error ? "核对中" : undefined;

@@ -1,5 +1,6 @@
 import { captureManualStopFence, pinLocalTask, MANUAL_STOP_REASON } from "../runtime/manual-stop-fence.js";
 import { isLongVideoParent, persistableComfyEndpoint, pinnedChildReceipt } from "../workflows/long-video-recovery.js";
+import { createWorkflowObservationRecovery, ordinaryWorkflow, recordWorkflowPhase } from "../workflows/workflow-observation.js";
 import { effectiveSubmitAttempts, effectiveSubmitRetryMs } from "./offline-recovery.js";
 import { effectiveProgressStallMs, resolveProgressStallMs } from "./progress-watchdog.js";
 import { resolveComfyTimeoutMs } from "./execution-clock.js";
@@ -30,7 +31,7 @@ import { mediaToolPath } from "../runtime/media-tools.js";
 import { holdUnknownSubmission, isDefiniteRejection, readSubmission, submissionDecision, writeSubmission } from "../runtime/submission-outcome.js";
 
 import { comfyFailurePatch, MissingRequiredNodeError } from "./required-node.js";
-import { findComfyPromptByClientId, lookupComfyPrompt, submitTrackedPrompt, type ComfyPromptMatch } from "./prompt-client.js";
+import { ComfyUnavailableError, findComfyPromptByClientId, lookupComfyPrompt, submitTrackedPrompt, type ComfyPromptMatch } from "./prompt-client.js";
 import { ComfyExecution, observePrompt } from "./prompt-observer.js";
 import { decodeKjPreviewMessage } from "../workflows/live-preview.js";
 
@@ -49,6 +50,7 @@ export type ComfyUiDeps = {
     settings: SettingStore;
     media: MediaStore;
     events?: EngineEventBus;
+    workflowOwned?: (id: string) => boolean;
     onTaskTerminal?: (task: RuntimeTask) => void | Promise<void>;
     h3Queue?: import("../runtime/h3-queue.js").H3ExecutionQueue;
 };
@@ -189,9 +191,15 @@ export class ComfyUiBackend {
     private readonly livePreviews = new Map<string, H3LivePreview>();
     private readonly deferredRecovery = new Map<string, DeferredChildRecovery>();
     private readonly recoveryLifetime = new AbortController();
+    private readonly workflowRecovery: ReturnType<typeof createWorkflowObservationRecovery>;
 
     constructor(deps: ComfyUiDeps, baseUrl?: string) {
         this.deps = deps;
+        this.workflowRecovery = createWorkflowObservationRecovery(deps.tasks, {
+            owns: id => this.owns(id) || !!deps.workflowOwned?.(id),
+            resume: (id, match) => this.resumeFromProbe(id, match, true),
+            terminal: task => { this.publishTask(task); },
+        });
         const fallback = String(deps.settings.get("comfyui.url") || "http://127.0.0.1:8188");
         this.url = normalizeUrl((baseUrl ?? process.env.COMFYUI_URL) || fallback);
     }
@@ -458,7 +466,7 @@ export class ComfyUiBackend {
         this.resumeFromProbe(id);
     }
 
-    private resumeFromProbe(id: string, probe?: ComfyPromptMatch & { url: string }) {
+    private resumeFromProbe(id: string, probe?: ComfyPromptMatch & { url: string }, observeWorkflow = false) {
         const task = this.deps.tasks.get(id);
         if (!isActiveTask(task) || this.owns(id)) return;
         const taskEvents = this.deps.tasks.events(id);
@@ -475,13 +483,21 @@ export class ComfyUiBackend {
         }
         const execution = this.track(id, url, promptId);
         const work = () => observePrompt({
-            taskId: id, execution, outputNodes, ...this.deps, stallMs: effectiveProgressStallMs(this.deps.settings),
+            taskId: id, execution, outputNodes, ...this.deps,
+            recoverableWorkflow: observeWorkflow,
+            onQueuePhase: (phase, receipt) => { if (observeWorkflow) recordWorkflowPhase(this.deps.tasks, id, phase, { promptId: receipt }); },
+            onExecuting: receipt => { if (observeWorkflow) recordWorkflowPhase(this.deps.tasks, id, "executing", { promptId: receipt }); },
+            stallMs: effectiveProgressStallMs(this.deps.settings),
             // 核对期间可能已切换到下一段，只复用同一实例、同一回执的结果。
             initialItem: probe?.url === url && probe.promptId === promptId ? probe.item : undefined,
         })
             .then(async result => { await this.complete(task, attachH3ActualSubmission(result, actualSubmission, promptId), execution.controller.signal); })
-            .catch((error) => this.fail(id, error))
-            .finally(() => this.release(id));
+            .catch((error) => {
+                if (error instanceof ComfyUnavailableError && observeWorkflow && !execution.controller.signal.aborted) {
+                    return this.release(id).then(() => this.workflowRecovery.start(id));
+                } else this.fail(id, error);
+            })
+            .finally(() => { if (this.comfyExecutions.get(id) === execution) this.release(id); });
         if (task.kind === "comfyui:minimax-h3" && this.deps.h3Queue) this.deps.h3Queue.recover(task, "local", work);
         else void work();
     }
@@ -535,7 +551,10 @@ export class ComfyUiBackend {
         schedule();
     }
 
+    recoverWorkflowObservation(id: string) { return this.workflowRecovery.start(id); }
+
     closeRecovery() {
+        this.workflowRecovery.close();
         this.recoveryLifetime.abort();
         for (const entry of this.deferredRecovery.values()) clearTimeout(entry.timer);
         this.deferredRecovery.clear();
@@ -548,7 +567,7 @@ export class ComfyUiBackend {
     }
 
     /** 重启时只查询在途任务。无提交回执的排队/准备阶段沿用 24 小时过期规则。 */
-    async reapOrphanTasks(): Promise<{ scanned: number; resumed: number; failed: number; unreachable: number }> {
+    async reapOrphanTasks(onStartup = false): Promise<{ scanned: number; resumed: number; failed: number; unreachable: number }> {
         const result = { scanned: 0, resumed: 0, failed: 0, unreachable: 0 };
         const tasks = this.deps.tasks;
         // 先同步取齐 ID，再逐条核对。处理过程中状态会变，边分页边回收会因 offset 漏项。
@@ -567,7 +586,7 @@ export class ComfyUiBackend {
         for (const id of candidates) {
             const task = tasks.get(id);
             if (this.recoveryLifetime.signal.aborted) break;
-            if (this.owns(id) || this.deferredRecovery.has(id) || !isActiveTask(task) || task.kind.startsWith("runninghub:") || task.kind === "tela:video") continue;
+            if (this.owns(id) || this.deps.workflowOwned?.(id) || this.deferredRecovery.has(id) || !isActiveTask(task) || task.kind.startsWith("runninghub:") || task.kind === "tela:video") continue;
             // Composite parents have no provider prompt of their own. Older
             // segment receipts without an endpoint cannot be probed on a guessed server.
             if (isLongVideoParent(task)) continue;
@@ -576,6 +595,10 @@ export class ComfyUiBackend {
             const pinned = parentId ? pinnedChildReceipt(events) : null;
             if (parentId && (!pinned || !this.currentChildReceipt(id, parentId, pinned.comfyUrl, pinned.promptId))) continue;
             const { url, promptId } = recoveryTarget(events, this.url);
+            if (onStartup && ordinaryWorkflow(task, tasks)) {
+                await this.recoverWorkflowObservation(id);
+                continue;
+            }
             if (!promptId) {
                 // 已获云端回执或提交状态不明，不能拿本地 promptId 缺失证明“从未提交”。
                 const outcome = readSubmission(task, events)?.record.outcome;

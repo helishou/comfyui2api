@@ -9,7 +9,9 @@ import { resolveComfyTimeoutMs } from "../comfyui/execution-clock.js";
 import type { WorkflowConfig, WorkflowField, RuntimeTask, EnginePersistence } from "../contracts.js";
 import type { ComfyUiBackend } from "../comfyui/bridge.js";
 import { MissingRequiredNodeError, comfyFailurePatch } from "../comfyui/required-node.js";
-import { submitTrackedPrompt } from "../comfyui/prompt-client.js";
+import { ordinaryWorkflow, recordWorkflowPhase, workflowObservation } from "./workflow-observation.js";
+import { isDefiniteRejection } from "../runtime/submission-outcome.js";
+import { ComfyUnavailableError, submitTrackedPrompt } from "../comfyui/prompt-client.js";
 import { ComfyExecution, observePrompt } from "../comfyui/prompt-observer.js";
 import type { MediaStore, TaskStore } from "../contracts.js";
 import type { EngineEventBus } from "../events.js";
@@ -99,7 +101,7 @@ function workflowRequestError(action: string, url: string, error: unknown) {
     const hint = /fetch failed|failed to fetch|networkerror|econnrefused|enotfound|etimedout|socket/i.test(reason)
         ? "请确认 ComfyUI 已启动、地址可访问，且端口没有被防火墙拦截"
         : "请检查 ComfyUI 返回的错误和当前工作流配置";
-    return new Error(`${action}失败：${url}（${reason}）。${hint}。`);
+    return new Error(`${action}失败：${url}（${reason}）。${hint}。`, { cause: error });
 }
 
 
@@ -1412,7 +1414,8 @@ export class WorkflowExecutor {
         let released = false;
         try {
             controller.signal.throwIfAborted();
-            this.tasks.update(task.id, { status: "running", progress: 0.05 });
+            this.tasks.update(task.id, { status: "running", progress: 0 });
+            recordWorkflowPhase(this.tasks, task.id, "preparing", { url: persistableComfyEndpoint(url), outputNodes });
             // 任务一开始就落一条 running 日志；否则日志页在运行期间根本看不到这个任务，
             // 只有跑完才突然冒出一条 success/failed（实测库里 running 记录恒为 0）。
             if (!skipLog) {
@@ -1505,6 +1508,16 @@ export class WorkflowExecutor {
             if (oomRetried && isComfyOomError(error)) {
                 this.tasks.addEvent(task.id, "oom_retry_exhausted", { originalError: message, fix: COMFY_OOM_FIX });
                 message = COMFY_OOM_FIX;
+            }
+            const observed = this.tasks.get(task.id);
+            const phase = observed && workflowObservation(observed)?.phase;
+            if (observed && !controller.signal.aborted && observed.status === "running" &&
+                ((phase === "submitting" && !(error instanceof MissingRequiredNodeError) && !isDefiniteRejection(error))
+                    || (execution.promptId && error instanceof ComfyUnavailableError))) {
+                // Detach first so a GET-only recovery observer can take the exact original receipt.
+                this.comfyExecutions.delete(task.id);
+                queueMicrotask(() => { void this.bridge.recoverWorkflowObservation(task.id); });
+                throw error;
             }
             if (controller.signal.reason !== MANUAL_STOP_REASON && !released && (oomRetried || !(error instanceof MissingRequiredNodeError))) await this.releaseAfterRun(url);
             if (readTaskState(this.tasks, task.id)?.status !== "cancelled") {
@@ -1852,7 +1865,18 @@ export class WorkflowExecutor {
         try {
             return await observePrompt({
                 taskId: task.id, execution, outputNodes, media: this.media, tasks: this.tasks,
+                recoverableWorkflow: ordinaryWorkflow(task, this.tasks),
                 timeoutMs: resolveComfyTimeoutMs(process.env.COMFY_WORKFLOW_TIMEOUT_MS),
+                onQueuePhase: (phase, promptId) => {
+                    const old = this.tasks.get(task.id);
+                    if (old && !(phase === "executing" && workflowObservation(old)?.phase === "sampling"))
+                        recordWorkflowPhase(this.tasks, task.id, phase, { promptId });
+                },
+                onExecuting: promptId => { recordWorkflowPhase(this.tasks, task.id, "executing", { promptId }); },
+                onProgress: (_normalized, value, total, promptId) => {
+                    const record = recordWorkflowPhase(this.tasks, task.id, "sampling", { value, total, promptId });
+                    if (record) this.events?.publish({ type: "task.updated", entityId: task.id, payload: record });
+                },
                 onNode: (nodeId, output, promptId) => {
                     if (previewNodeId && nodeId === previewNodeId) captureNodePreview(output, promptId);
                 },
@@ -1865,12 +1889,17 @@ export class WorkflowExecutor {
                 submit: async connect => {
                     const body = await submitTrackedPrompt({
                         comfyUrl, workflow, switchKey: `workflow:${workflowName}`, clientId: task.id, signal: controller.signal, attempts: 1,
-                        beforeSend: connect,
+                        receiptTimeoutMs: 60_000,
+                        beforeSend: () => {
+                            recordWorkflowPhase(this.tasks, task.id, "submitting", { promptId: undefined, outputNodes });
+                            connect();
+                        },
                         requestError: error => workflowRequestError("提交 ComfyUI 工作流", `${comfyUrl}/prompt`, error),
                     });
                     const promptId = body.prompt_id;
                     const endpoint = persistableComfyEndpoint(comfyUrl);
                     this.tasks.addEvent(task.id, "submitted", { promptId, outputNodes, ...(endpoint ? { comfyUrl: endpoint } : {}) });
+                    recordWorkflowPhase(this.tasks, task.id, "accepted", { promptId });
                     return promptId;
                 },
             });

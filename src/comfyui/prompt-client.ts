@@ -170,6 +170,7 @@ type SubmitOptions = {
     clientId: string;
     signal: AbortSignal;
     switchKey?: string;
+    receiptTimeoutMs?: number;
     attempts?: number;
     delayMs?: number;
     /** Synchronous ledger transition immediately before each POST, including retries. */
@@ -285,9 +286,10 @@ async function sendPreparedPrompt(options: SubmitOptions, body: string, receiptS
         options.signal.throwIfAborted();
         options.beforeSend?.();
         try {
+            const signal = options.receiptTimeoutMs ? AbortSignal.any([receiptSignal, AbortSignal.timeout(options.receiptTimeoutMs)]) : receiptSignal;
             const response = await fetch(`${options.comfyUrl}/prompt`, {
                 method: "POST", headers: { "content-type": "application/json" },
-                body, signal: receiptSignal,
+                body, signal,
             }).catch(error => { throw requestError ? requestError(error) : error; });
             return await readPromptSubmission(response);
         } catch (error) {
@@ -349,9 +351,17 @@ export async function lookupComfyPrompt(
         throw new Error(`ComfyUI /queue failed: HTTP ${queueResponse.status}`);
     }
     const queue = await queueResponse.json() as { queue_running?: unknown[]; queue_pending?: unknown[] };
+    const candidates: ComfyPromptMatch[] = [];
     for (const entry of [...(queue.queue_running || []), ...(queue.queue_pending || [])]) {
         const identity = comfyPromptIdentity(entry);
-        if (identity.clientId === clientId && identity.promptId && (!expected || identity.promptId === expected)) return { promptId: identity.promptId };
+        if (identity.clientId === clientId && identity.promptId && (!expected || identity.promptId === expected)) {
+            if (expected) return { promptId: identity.promptId };
+            candidates.push({ promptId: identity.promptId });
+        }
+    }
+    if (candidates.length) {
+        if (new Set(candidates.map(c => c.promptId)).size !== 1) throw new Error("原任务对应多个排队回执");
+        return candidates[0];
     }
     signal.throwIfAborted();
     // 已有回执的重启/离线恢复必须直查该次提交。最近 200 条不含它，不能证明没有结果。
@@ -377,8 +387,13 @@ export async function lookupComfyPrompt(
         if (identity.clientId !== clientId) continue;
         if (expected && (identity.promptId !== expected || (item.prompt_id != null && item.prompt_id !== expected))) continue;
         // 不让整个工作流、输入和历史列表驻留在长期观察器中。
-        return { promptId, item: { status: item.status, outputs: item.outputs } };
+        if (identity.promptId !== promptId || (item.prompt_id != null && item.prompt_id !== promptId)) continue;
+        const match = { promptId, item: { status: item.status, outputs: item.outputs } };
+        if (expected) return match;
+        candidates.push(match);
     }
+    if (candidates.length > 1) throw new Error("原任务对应多个历史回执，不能确定唯一执行");
+    if (candidates.length === 1) return candidates[0];
     if (target?.requireExactHistoryForMiss && !readExactHistory) {
         throw new Error("ComfyUI recent history cannot establish the result of this exact submission");
     }
@@ -394,13 +409,14 @@ export async function lookupComfyPrompt(
 export async function readComfyHistory(comfyUrl: string, promptId: string, signal: AbortSignal): Promise<ComfyHistoryRead> {
     if (signal.aborted) throw new Error("任务已取消");
     let response: Response;
+    const request = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
     try {
-        response = await fetch(`${comfyUrl}/history/${encodeURIComponent(promptId)}`, { signal });
+        response = await fetch(`${comfyUrl}/history/${encodeURIComponent(promptId)}`, { signal: request });
     } catch (error) {
         if (signal.aborted) throw error;
         const unavailableCode = unavailableComfyNetworkCode(error);
         if (unavailableCode) return { kind: "unavailable", code: unavailableCode };
-        if (isTransientComfyNetworkError(error)) return { kind: "retry" };
+        if (request.aborted || isTransientComfyNetworkError(error)) return { kind: "retry" };
         throw error;
     }
     if (response.status === 404) {
@@ -416,7 +432,7 @@ export async function readComfyHistory(comfyUrl: string, promptId: string, signa
         return { kind: "history", history: await response.json() as Record<string, any> };
     } catch (error) {
         if (signal.aborted) throw error;
-        if (error instanceof SyntaxError || isTransientComfyNetworkError(error)) return { kind: "retry" };
+        if (request.aborted || error instanceof SyntaxError || isTransientComfyNetworkError(error)) return { kind: "retry" };
         throw error;
     }
 }

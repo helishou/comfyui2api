@@ -7,6 +7,7 @@ export type RunFilter = { status?: string; model?: string; platform?: string; q?
 export type RunRow = {
     id: string; taskId: string | null; runtimeTaskId: string | null; logId: string | null; logCount: number;
     kind: string | null; status: string; progress: number | null; model: string | null; workflow: string | null;
+    workflowPhase?: string | null;
     telaObservation?: "checking"|"archived"|null;
     platform: string | null; prompt: string | null; error: string | null;
     createdAt: string; updatedAt: string; durationMs: number | null; reclaimTarget: number;
@@ -31,7 +32,11 @@ function runs(keyClause = "") {
             CASE WHEN substr(o.run_id,1,5)='task:' THEN substr(o.run_id,6) END AS runtimeTaskId,
             l.id AS logId, o.log_count AS logCount, t.kind,
             ${runStatus} AS status,
-            t.progress, coalesce(nullif(l.model,''),nullif(t.model,''),h.model_hint) AS model,
+            CASE WHEN t.kind='workflow' AND t.status IN ('running','queued') AND coalesce(h.long_parent,0)=0
+                 AND (NOT json_valid(t.result_json) OR coalesce(json_extract(t.result_json,'$.workflowObservation.phase'),'') <> 'sampling')
+                 THEN NULL ELSE t.progress END AS progress,
+            CASE WHEN t.kind='workflow' AND coalesce(h.long_parent,0)=0 AND json_valid(t.result_json)
+                 THEN json_extract(t.result_json,'$.workflowObservation.phase') END AS workflowPhase, coalesce(nullif(l.model,''),nullif(t.model,''),h.model_hint) AS model,
             coalesce(nullif(l.workflow,''),h.workflow_hint) AS workflow,
             coalesce(nullif(l.platform,''),nullif(t.executor,''),t.kind) AS platform,
             substr(coalesce(nullif(l.prompt,''), h.prompt_hint),1,512) AS prompt,
@@ -124,8 +129,8 @@ function refsFor(db: EngineDatabase, ids: string[]) {
 }
 
 function item(row: RunRow, outputs: RunOutput[]) {
-    const { reclaimTarget, telaObservation, ...value } = row;
-    return { ...value, ...(telaObservation?{telaObservation}:{}), outputCount: outputs.length, previewOutputs: outputs.slice(0,3),
+    const { reclaimTarget, telaObservation, workflowPhase, ...value } = row;
+    return { ...value, ...(workflowPhase ? {workflowPhase} : {}), ...(telaObservation?{telaObservation}:{}), outputCount: outputs.length, previewOutputs: outputs.slice(0,3),
         canCancel: Boolean(value.taskId && active(value.status)),
         canReclaim: Boolean(reclaimTarget && ["failed","cancelled"].includes(value.status)) };
 }

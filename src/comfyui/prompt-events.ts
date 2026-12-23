@@ -4,6 +4,7 @@ import type { Outputs, PromptEvidence } from "./prompt-result.js";
 type SocketMessage = Record<string, unknown> & { type?: string; data?: Record<string, unknown> };
 
 export type PromptCallbacks = {
+    onExecuting?: (promptId: string) => void;
     onPreview?: (message: unknown, promptId: string) => void;
     onNode?: (node: string, output: unknown, promptId: string) => void;
     onProgress?: (progress: number, value: number, total: number, promptId: string) => void;
@@ -13,6 +14,7 @@ export type PromptCallbacks = {
 export class PromptEvents {
     private socket?: WebSocket;
     private promptId?: string;
+    private seenExecution = false;
     private clock?: ComfyExecutionClock;
     private earlyPreview?: SocketMessage;
     private wake?: () => void;
@@ -71,7 +73,8 @@ export class PromptEvents {
             return;
         }
         if (!message?.type || !promptId || data?.prompt_id !== promptId) return;
-        this.clock?.markRunning();
+        if (!["progress", "executed", "executing", "execution_start", "execution_success", "execution_error"].includes(message.type)) return;
+        this.markExecuting(promptId);
         const now = Date.now();
         switch (message.type) {
             case "progress": {
@@ -106,6 +109,11 @@ export class PromptEvents {
             default: return;
         }
         this.lastActivityAt = now;
+    }
+
+    markExecuting(promptId: string) {
+        this.clock?.markRunning();
+        if (!this.seenExecution) { this.seenExecution = true; this.callbacks.onExecuting?.(promptId); }
     }
 
     private complete(now: number) {
