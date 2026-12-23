@@ -323,6 +323,16 @@ function comfyPromptIdentity(entry: unknown): ComfyPromptIdentity {
     return {};
 }
 
+/** A stop must target a live queue entry; an archive is never a reason to interrupt. */
+export async function hasQueuedComfyReceipt(url: string, clientId: string, promptId: string, signal: AbortSignal) {
+    const response = await fetch(url.replace(/\/+$/, "") + "/queue", {signal, redirect:"error"});
+    if (!response.ok) { await response.body?.cancel(); throw new Error("Cannot verify original queue"); }
+    const queue = await response.json() as {queue_pending?:unknown[];queue_running?:unknown[]};
+    if (!Array.isArray(queue.queue_running) || !Array.isArray(queue.queue_pending)) throw new Error("Incomplete original queue");
+    const matches = [...queue.queue_running, ...queue.queue_pending].map(comfyPromptIdentity).filter(x=>x.promptId===promptId);
+    return !!promptId && matches.length===1 && matches[0].clientId===clientId;
+}
+
 /**
  * 按 client_id（提交时用 taskId）在 /queue 与 /history 里找回 promptId。
  * 这是 unknown 的正解：ComfyUI 侧既接受过就能查到，查不到就是这次提交从未落地。
