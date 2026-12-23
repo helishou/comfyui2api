@@ -124,7 +124,10 @@ export function readTelaInputSnapshot(value: unknown, media: MediaStore): TelaLo
 }
 
 export type TelaOptions = { url: string; model?: string; key?: string; observation?: Partial<TelaObservationPolicy> };
-type RemoteState = TelaJob;
+type RemoteState = TelaJob & {
+    /** 运行中任务的可读进度：已用秒数、帧数与实际加载的模型。旧适配器可能不返回。 */
+    elapsed_s?: number; frames?: number; model?: string;
+};
 
 
 // Node fetch can fail before headers, or while reading an accepted response body.
@@ -539,6 +542,9 @@ export class TelaH3 {
         let watch:ReceiptWatch=stored??{at:bound.acceptedAt,stage:"",percent:prior?Math.floor(old.progress*100):-1,preview:-1};
         let stalled=false, idleSince=0, idleChecks=0, nextProbe=0;
         let reportedOutage=!!watch.unavailableAt;
+        // 进度事件按 10% 分桶，模型只在变化时记一次：轮询每秒一次，不能每次都写库。
+        let reportedModel: string | undefined;
+        let reportedBucket = -1;
         const save=(patch:Parameters<TaskStore["update"]>[1]={})=>this.update(id,{...patch,result:{...this.tasks.get(id)?.result,telaReceiptWatch:watch}});
         while(!signal.aborted){
             let job:RemoteState|null=null, issue="暂时无法读取原任务状态";
@@ -631,6 +637,26 @@ export class TelaH3 {
                 stalled=false;idleChecks=0;idleSince=0;nextProbe=0;
                 const progress=Math.min(0.99,Math.max(0,watch.percent)/100);
                 save({error:null,...(progress>(this.tasks.getState?.(id)?.progress??0)?{progress}:{})});
+            }
+            // 把「第几步、加载了什么」写进执行记录：远端元数据只在变化时落库。
+            const model = typeof job.model === "string" && job.model ? job.model : undefined;
+            if (model && model !== reportedModel) {
+                reportedModel = model;
+                this.tasks.addEvent(id, "tela.model", { taskId: remote, model });
+                telaLog().info(`Tela 模型 ${model}`);
+            }
+            const elapsed = Number(job.elapsed_s);
+            const frames = Number(job.frames);
+            const percent = Number.isFinite(job.progress) ? Math.min(100, Math.max(0, Math.round(Number(job.progress)))) : undefined;
+            const bucket = percent === undefined ? -1 : Math.floor(percent / 10);
+            if (bucket > reportedBucket) {
+                reportedBucket = bucket;
+                this.tasks.addEvent(id, "tela.progress", {
+                    taskId: remote, ...(percent !== undefined ? { progress: percent } : {}),
+                    ...(Number.isFinite(elapsed) ? { elapsedS: Math.round(elapsed) } : {}),
+                    ...(Number.isFinite(frames) ? { frames } : {}),
+                });
+                telaLog().info(`Tela 进度 ${percent ?? "?"}%${Number.isFinite(elapsed) ? ` · 已用 ${Math.round(elapsed)}s` : ""}${Number.isFinite(frames) ? ` · ${frames} 帧` : ""}`);
             }
             const quiet=now-watch.at;
             if(quiet>=this.policy.stallWarnMs){

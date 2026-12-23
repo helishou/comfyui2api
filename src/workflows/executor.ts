@@ -1404,9 +1404,14 @@ export class WorkflowExecutor {
         checkStop();
         const taskParams = { ...params, ...(parentTaskId ? { parentTaskId } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) };
         const taskInput = { workflow: "custom", fields: persistedFieldValues, prompt: promptText };
-        const task = clientTaskId
-            ? this.tasks.create(clientTaskId, "workflow", taskInput, taskParams)
-            : this.tasks.create("workflow", taskInput, taskParams);
+        const task = existingTask
+            ?? (clientTaskId
+                ? this.tasks.create(clientTaskId, "workflow", taskInput, taskParams)
+                : this.tasks.create("workflow", taskInput, taskParams));
+        if (existingTask) {
+            // 预置行只有最小 input/params（模型名 + 触发启动事件）；进入执行前重写为真实值。
+            this.tasks.update(task.id, { input: taskInput, params: taskParams });
+        }
         pinLocalTask(this.tasks, task.id, "comfyui", url);
 
         // 任务列表要能看出「这条跑的是哪个工作流」：子任务原先只把名字放在 params 里，
@@ -1799,15 +1804,25 @@ export class WorkflowExecutor {
                 const started = await this.runOnRunningHub(config, fieldValues, clientTaskId, false, requestSignature) as { taskId: string };
                 return { taskId: started.taskId };
             }
-            // Only fresh, non-cloud submissions reach this point. Pin one URL for
-            // warmup, media uploads, all video segments and the actual prompt.
-            const comfyUrl = (typeof target === "function" ? await target() : target) ?? this.bridge.getUrl();
-            const checkStop = captureManualStopFence(this.tasks, "comfyui", comfyUrl);
-
             // Source files can be UI graphs. Plan and window the executable graph,
             // not the editor's top-level nodes/links container.
             const graph = Array.isArray(workflowJson.nodes) ? convertComfyWorkflowToApi(workflowJson) : workflowJson;
             const longVideo = await this.planLongVideoRun(graph, config, fieldValues);
+            // 本地提交的引擎启动阶段事件先落一条任务行：「触发自动启动」成为任务日志第一条；
+            // 未走到启动阶段的纯资源拒绝不产生任务行，保持原有无任务语义。
+            const provision = typeof target === "function"
+                ? this.provisionSink(clientTaskId, name, fieldValues, longVideo?.plan, requestSignature)
+                : undefined;
+            let comfyUrl: string;
+            try {
+                // Only fresh, non-cloud submissions reach this point. Pin one URL for
+                // warmup, media uploads, all video segments and the actual prompt.
+                comfyUrl = (typeof target === "function" ? await target(provision?.notify) : target) ?? this.bridge.getUrl();
+            } catch (error) {
+                provision?.fail(error);
+                throw error;
+            }
+            const checkStop = captureManualStopFence(this.tasks, "comfyui", comfyUrl);
             checkStop();
 
             if (longVideo) {
@@ -2032,6 +2047,7 @@ export class WorkflowExecutor {
         try {
             return await observePrompt({
                 taskId: task.id, execution, outputNodes, media: this.media, tasks: this.tasks,
+                nodes: describeWorkflowNodes(workflow),
                 recoverableWorkflow: ordinaryWorkflow(task, this.tasks),
 
                 timeoutMs: resolveComfyTimeoutMs(process.env.COMFY_WORKFLOW_TIMEOUT_MS),

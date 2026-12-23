@@ -867,7 +867,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         const prepareComfy = (notify?: ProvisionNotify) => comfyAdmission ??= (async () => {
             const target = engine.bridge.getUrl();
             const signal=leaseSignal("comfyui",target); signal.throwIfAborted();
-            releases.push(await localEngines.prepareGeneration("comfyui", target, canStart, onDemand, signal));
+            releases.push(await localEngines.prepareGeneration("comfyui", target, canStart, onDemand && canStart, signal, notify));
             signal.throwIfAborted();
 
             return target;
@@ -1181,6 +1181,27 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         } });
                     }
                     const target = engine.tela.serviceUrl();
+                    // 调试模式：不拉起、不接触 Tela 引擎（零内存/显存占用），直接建任务并用假产物收尾。
+                    if (isMocked(engine)) {
+                        const mockInput = { prompt: typeof json.prompt === "string" ? json.prompt : null, mock: true };
+                        const mockSpec = mockVideoSpec(input as Record<string, unknown>);
+                        const mockParams = { ...input, size: `${mockSpec.width}x${mockSpec.height}`, seconds: String(mockSpec.seconds) };
+                        invokingExecutor = true;
+                        const mockTask = reservation ? engine.tasks.create(reservation.row.task_id, TELA_TASK_KIND, mockInput, mockParams)
+                            : engine.tasks.create(TELA_TASK_KIND, mockInput, mockParams);
+                        engine.tasks.update(mockTask.id, { model: telaTarget, executor: "tela" });
+                        await mockDelay(engine);
+                        const file = await mockMediaFile(engine, "video", `${telaTarget}|${typeof json.prompt === "string" ? json.prompt : ""}`, mockSpec);
+                        engine.tasks.update(mockTask.id, {
+                            status: "succeeded",
+                            progress: 1,
+                            result: { media: [{ url: absoluteMediaUrl(baseUrlOf(req), engine.media.url(file)), storageKey: file.storageKey, mimeType: file.mimeType, filename: `mock-video${file.mimeType === "video/mp4" ? ".mp4" : ".png"}`, width: file.width, height: file.height, durationMs: file.durationMs }], mock: true },
+                        });
+                        recordMock(engine, { kind: "video", path, model: telaTarget, taskId: mockTask.id, bytes: file.bytes, prompt: typeof json.prompt === "string" ? json.prompt : null }, `size=${mockSpec.width}x${mockSpec.height} seconds=${mockSpec.seconds}`);
+                        return send(res, 200, { id: mockTask.id, object: "video", status: "queued", model,
+                            seconds: String(mockSpec.seconds), size: `${mockSpec.width}x${mockSpec.height}`,
+                            created_at: Math.floor(Date.now() / 1000), mock: true });
+                    }
                     const signal=leaseSignal("tela",target); signal.throwIfAborted();
                     releases.push(await localEngines.prepareGeneration("tela", target, canStart, onDemand, signal));
 

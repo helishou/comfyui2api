@@ -64,7 +64,7 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
     const payload = {model: "tela-h3", prompt: "A", width: 1280, height: 704, seconds: "6", images: [image], videos: [video], audios: [audio], first_frame: image};
     try {
         const models = await (await get("/v1/models")).json() as {data: Array<{id: string}>};
-        assert.equal(models.data.filter(x => x.id === "tela-h3").length, 1);
+        assert.equal(models.data.filter(x => x.id === "tela-h3").length, 0, "Tela is a scene route target, not a catalog model");
         assert.equal((await get("/v1/models/tela-h3?video_workflow_plan=1")).status, 200);
         const preview = await (await post("/v1/videos", {...payload, dry_run: true, cfg: "2.5", prompt_neg: "private negative"})).json() as {values: Record<string, unknown>};
         assert.equal(preview.values.first_frame, true);
