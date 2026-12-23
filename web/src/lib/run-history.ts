@@ -81,7 +81,14 @@ export function outputsForLog(raw: unknown, outputs: RunOutput[], origin?: strin
             const exact = byUrl.get(url);
             output = exact && (!key || !exact.storageKey || exact.storageKey === key) ? exact : key ? byKey.get(key) : undefined;
         }
-        if (output) matches.add(output);
+        if (output) {
+            // New logs retain measured pixels even after the archive is removed.
+            const width = item.width, height = item.height;
+            if ((!output.width || !output.height) && typeof width === "number" && typeof height === "number" &&
+                Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0 && width < 100000 && height < 100000)
+                matches.add({...output,width,height});
+            else matches.add(output);
+        }
     }
     return [...matches];
 }

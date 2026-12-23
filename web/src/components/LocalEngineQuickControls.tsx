@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { api, getToken, type LocalEngineName, type LocalEngineStatus } from "../api";
 import { localEngineAccessIssue } from "../lib/local-engine-access";
 
+import { EngineLogConsole } from "./EngineLogConsole";
 import { localEngineWait } from "../lib/local-engine-wait";
 
 const names = { comfyui: "ComfyUI", tela: "Tela" };
@@ -19,6 +20,7 @@ export function LocalEngineQuickControls({ revision, onOpenTokenSettings }: { re
     const [issue, setIssue] = useState<ReturnType<typeof localEngineAccessIssue>>();
     const [pending, setPending] = useState(true);
     const [open, setOpen] = useState<LocalEngineName>();
+    const [consoleDriver, setConsoleDriver] = useState<LocalEngineName>();
     const [busy, setBusy] = useState<LocalEngineName>();
     const sequence = useRef(0);
 
@@ -107,6 +109,7 @@ export function LocalEngineQuickControls({ revision, onOpenTokenSettings }: { re
                             onClick={confirmStop}>{row.phase === "stopping" ? "正在退出" : stopLabel}</Button> :
                             <Button size="small" type="primary" disabled={!row?.configured || Boolean(wait) || busy !== undefined} loading={busy === driver}
                                 onClick={() => void change(driver)}>启动 {names[driver]}</Button>}
+                        <Button size="small" disabled={!!locked} onClick={() => {setOpen(undefined);setConsoleDriver(driver);}}>运行日志</Button>
                         <Button size="small" onClick={() => void refresh()}>刷新</Button>
                         <Link to="/instances" onClick={() => setOpen(undefined)}>实例设置</Link>
                     </Space>
@@ -116,5 +119,6 @@ export function LocalEngineQuickControls({ revision, onOpenTokenSettings }: { re
                 </Button>
             </Popover>;
         })}
+        {consoleDriver && <EngineLogConsole key={consoleDriver + revision} driver={consoleDriver} onClose={() => setConsoleDriver(undefined)} />}
     </div>;
 }

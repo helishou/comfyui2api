@@ -176,3 +176,45 @@ for (const api of ["api", "v1"]) {
         }
     });
 }
+
+test("after restart cancellation reaches only the exact original workflow prompt and instance", async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "workflow-cancel-restart-"));
+    const newer = "http://reconfigured.test", original = "http://original.test";
+    const options = { dirs:{dataDir:root,mediaDir:path.join(root,"media")},comfyUrl:newer };
+    const initial = createEngine(options);
+    for (const id of ["mine","other-owner","replaced","missing","changed-instance","without-receipt"]) {
+        runningTask(initial,id);
+        initial.tasks.addEvent(id,"local_engine.bound",{driver:"comfyui",base:original});
+        if(id!=="without-receipt") initial.tasks.addEvent(id,"submitted",{
+            comfyUrl:id==="changed-instance"?newer:original,promptId:"p-"+id});
+        if(id==="replaced") initial.tasks.update(id,{result:{workflowObservation:{phase:"submitting",url:original,previousPromptIds:["p-"+id]}}});
+    }
+    initial.close();
+    const engine = createEngine(options);
+    const realFetch = globalThis.fetch;
+    const server = createEngineServer(engine);
+    await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
+    const gateway = "http://127.0.0.1:"+(server.address() as {port:number}).port;
+    t.after(async()=>{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r())); engine.close();fs.rmSync(root,{recursive:true,force:true});});
+    const writes: Array<[string,unknown]> = [], queries:string[] = [];
+    t.mock.method(globalThis,"fetch",async(input:string,init:RequestInit={})=>{
+        const url=new URL(input);
+        assert.equal(url.origin,original,"never contact the new instance");
+        if((init.method??"GET")==="GET") {
+            queries.push(url.pathname);
+            if(url.pathname==="/queue") return Response.json({queue_running:[[1,"p-mine",{},{client_id:"mine"}]],
+                queue_pending:[[2,"p-other-owner",{},{client_id:"a-different-task"}],[3,"p-replaced",{},{client_id:"replaced"}]]});
+            return Response.json({});
+        }
+        writes.push([url.pathname,JSON.parse(String(init.body))]);return Response.json({});
+    });
+    for(const id of ["mine","mine","other-owner","replaced","missing","changed-instance","without-receipt"]) {
+        const res=await realFetch(gateway+"/v1/tasks/"+id+"/cancel",{method:"POST"});
+        assert.equal((await res.json() as {status:string}).status,"cancelled");
+    }
+    for(let i=0;i<100&&!writes.length;i++)await new Promise(r=>setTimeout(r,5));
+    assert.deepEqual(writes.sort((a,b)=>a[0].localeCompare(b[0])),[["/interrupt",{prompt_id:"p-mine"}],["/queue",{delete:["p-mine"]}]]);
+    assert.ok(queries.includes("/queue"));
+    assert.ok(!queries.includes("/history/p-replaced"));
+    assert.equal(engine.tasks.get("mine")?.status,"cancelled");
+});

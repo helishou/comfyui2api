@@ -17,6 +17,7 @@
 .event-level { font-size: 12px; color: var(--event-tone); margin-inline-start: 8px }
 .event-facts { margin-top: 3px; color: var(--text-secondary); font-size: 12px }
 .event-reason { margin: 4px 0 0; white-space: pre-wrap; line-height: 1.5 }
+<<<<<<< HEAD
 .event-track { position: relative; height: 18px; border-left: 1px solid var(--border) }
 .event-bar { position: absolute; top: 4px; height: 10px; min-width: 3px; border-radius: 3px; background: var(--accent); opacity: .9 }
 .event-dot { position: absolute; top: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); transform: translateX(-4px) }
@@ -30,3 +31,18 @@
     .run-timeline li .event-track { grid-column: 1; grid-row: 2 }
     .run-timeline li .event-duration { grid-column: 2; grid-row: 2; align-self: center }
 }
+=======
+
+.event-step-group details { min-width: 0 }
+.event-step-list > summary, .event-step > summary { cursor: pointer; line-height: 1.5; padding: 4px 0; overflow-wrap: anywhere; color: var(--text-secondary) }
+.event-step-list > summary:focus-visible, .event-step > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.event-step-list > summary strong, .step-name { color: var(--text) }
+.event-step-list > summary > span { margin-inline-start: 8px; font-size: 12px }
+.event-steps { border-top: 1px solid var(--border); margin-top: 4px }
+.event-step + .event-step { border-top: 1px solid var(--border) }
+.event-step summary > :not(:first-child) { margin-inline-start: 8px }
+.event-step summary small, .event-step summary time, .event-step summary b { font-size: 12px; font-variant-numeric: tabular-nums }
+.event-step summary time { white-space: nowrap }
+.event-step .run-raw { max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere }
+@media(max-width:500px) { .event-step-list .event-slowest { display: block; margin-inline-start: 16px } }
+>>>>>>> 09a166e2f89d1d1ae927294bef96ff9f0a8fbf8c

@@ -1,3 +1,4 @@
+import { readResolution, type RecordedResolution } from "../workflows/recorded-resolution.js";
 import { captureManualStopFence, pinLocalTask } from "./manual-stop-fence.js";
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -195,7 +196,7 @@ export class TelaH3 {
 
     effectiveCheckpoint(override?: string) { return override ?? this.options.model; }
 
-    run(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string) {
+    run(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string, requested?: RecordedResolution) {
         const chosenCheckpoint = this.effectiveCheckpoint(checkpoint);
         const submitted = { ...input, ...(chosenCheckpoint ? { model: chosenCheckpoint } : {}) };
         // Store the effective bridge request, without inline media or provider credentials.
@@ -219,6 +220,7 @@ export class TelaH3 {
             ...(typeof safePrompt === "string" ? { prompt: safePrompt } : {}),
             submittedReferences: snapshotTelaInputs(submitted, this.media),
             requestParameters: telaRequestParameters(submitted),
+            resolutionSnapshot: readResolution({ ...requested, submittedSize: size }),
         };
         captureManualStopFence(this.tasks, "tela", this.serviceUrl());
         const task = clientTaskId ? this.tasks.create(clientTaskId, TELA_TASK_KIND, taskInput, params)
@@ -789,7 +791,7 @@ export class TelaH3 {
                 if(instance && this.managed?.identity?.(instance)==="gone")throw new Error("原实例在取回成片时被更换；未确认此结果");
                 if(this.tasks.get(id)?.status==="cancelled")return;
                 this.update(id, { status: "succeeded", progress: 1, error: null, result: {
-                    remoteTaskId: remote, media: [{ storageKey: stored.storageKey, url: this.media.url(stored), mimeType: stored.mimeType, filename }],
+                    remoteTaskId: remote, media: [{ storageKey: stored.storageKey, url: this.media.url(stored), mimeType: stored.mimeType, filename, ...(stored.width && stored.height ? {width:stored.width,height:stored.height} : {}) }],
                 } });
                 return;
             } catch (error) {

@@ -183,6 +183,15 @@ test("取消预设任务清除预览，迟到帧不能复活任务；远端取�
     globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
     await app.bridge.run("z-image", { prompt: "test" }, {}, undefined, taskId);
     await polling.promise;
+    assert.deepEqual(app.tasks.events(taskId).filter(e => e.type === "status" && e.payload.status === "running").map(e => e.payload), [{ status: "running" }]);
+    const before = app.tasks.events(taskId).length;
+    for (let i = 1; i <= 1000; i++) {
+        socket.onmessage?.({ data: JSON.stringify({type: "progress", data: {prompt_id: promptId, node: "42", value: i, max: 1000}}) });
+        if (i === 500) assert.equal(app.tasks.get(taskId)?.progress, 0.5);
+    }
+    assert.equal(app.tasks.get(taskId)?.progress, 0.95);
+    assert.equal(app.tasks.events(taskId).length - before, 1);
+    assert.equal(app.tasks.events(taskId).at(-1)?.type, "sampling_started");
     socket.preview();
     assert.equal(app.bridge.getLivePreview(taskId)?.promptId, promptId);
     assert.equal((await app.api("/cancel"))?.status, 200);
@@ -197,7 +206,7 @@ test("取消预设任务清除预览，迟到帧不能复活任务；远端取�
     assert.equal(app.bridge.owns(taskId), false);
     assert.equal(app.tasks.get(taskId)?.status, "cancelled");
     assert.deepEqual(cancels, [{ delete: [promptId] }, { prompt_id: promptId }]);
-    assert.deepEqual(app.events, ["task.updated", "task.updated"]);
+    assert.equal(app.events.filter(e => e === "task.updated").length, 1002, "live updates still arrive on each tick");
     assert.deepEqual(app.media.list(), []);
 });
 

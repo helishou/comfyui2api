@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunEvent } from "./run-diagnostics";
-import { describeEvent, matchEvents } from "./run-event-view";
+import { describeEvent, matchEvents, timelineRows, groupTimeline } from "./run-event-view";
 
 function make(type: string, payload: Record<string, unknown> = {}, id = 1): RunEvent {
     return { id, type, taskId: "example", createdAt: "2026-12-21T08:00:00Z", payload };
@@ -58,27 +58,41 @@ test("malformed legacy fields and unknown event kinds retain a usable, bounded, 
     assert.deepEqual(describeEvent(make("progress", { value: 1, total: 0 })).facts, []);
     assert.equal(describeEvent(make("oom_retry_exhausted", { originalError: "Bearer private-key" })).reason, "Bearer [已隐藏]");
 });
-test("node and Tela activity events show step, model and progress as bounded facts", () => {
-    const node = describeEvent(make("execution_node_started", { step: 3, nodeId: "12", nodeType: "CheckpointLoaderSimple", nodeName: "加载模型", models: ["h3.safetensors"] }));
-    assert.equal(node.level, "info");
-    assert.equal(node.label, "节点开始");
-    assert.deepEqual(node.facts, ["第 3 步", "节点 12", "加载模型", "CheckpointLoaderSimple", "模型 h3.safetensors"]);
-    const cached = describeEvent(make("execution_cached", { count: 4, nodes: ["1", "2"], models: ["a.safetensors", "b.safetensors"] }));
-    assert.equal(cached.label, "命中缓存");
-    assert.deepEqual(cached.facts, ["已缓存 4 个节点", "模型 a.safetensors", "模型 b.safetensors"]);
-    assert.deepEqual(describeEvent(make("tela.model", { model: "minimax_h3.safetensors" })).facts, ["模型 minimax_h3.safetensors"]);
-    assert.deepEqual(describeEvent(make("tela.progress", { progress: 45, elapsedS: 21, frames: 120 })).facts, ["45%", "已用 21 s", "120 帧"]);
-    assert.deepEqual(describeEvent(make("tela.preview_step", { step: 4, steps: 12 })).facts, ["4 / 12 步"]);
-    assert.equal(describeEvent(make("tela.progress", { progress: 45 })).label, "Tela 进度");
-    assert.deepEqual(matchEvents([node, cached], "节点开始").matches, [node]);
-    assert.deepEqual(matchEvents([node, cached], "h3.safetensors").matches, [node]);
+
+test("node messages share a compact group without losing same-second nodes, repeats, exceptions or attempts", () => {
+    const step = (id: number, node: string, attempt = 1) => make("ws_message_received", {
+        attempt, type: "executing", message: { type: "executing", data: { prompt_id: "p", node } }
+    }, id);
+    const a = step(1, "nf_v17.13");
+    const raw = [a, { ...a }, step(2, "nf_v17.2"), step(3, "nf_v17.13"), make("ws_execution_error", { node: "bad" }, 4),
+        step(5, "nf_v17.13"), step(6, "nf_v17.13", 2), { ...a, taskId: "other" }];
+    const rows = timelineRows(raw);
+    assert.deepEqual(groupTimeline(rows).map(g => [g.steps, g.rows.map(r => r.event.id)]), [
+        [true, [1, 2, 3]], [false, [4]], [true, [5]], [true, [6]], [true, [1]],
+    ]);
+    assert.equal(matchEvents(rows, "nf_v17.13").counts.all, 5);
+    assert.equal(rows[0].step?.duration, undefined);
+    assert.equal(raw.length, 8);
+    assert.equal(groupTimeline(timelineRows(raw)).flatMap(g => g.rows).length, 7);
+});
+test("do not infer durations, silently swallow failures or group unrelated/truncated websocket events", () => {
+    for (const payload of [
+        { type: "executing", message: { type: "executing", data: { node: null } } },
+        { type: "executing", truncated: true, messagePrefix: "not a complete event" },
+        { message: { type: "execution_error", data: { node: 42, exception_message: "bad" } } },
+        { message: { type: "executing", data: { node: "4", error: "bad" } } },
+    ]) assert.equal(groupTimeline(timelineRows([make("ws_message_received", payload)]))[0].steps, false);
+    const nodes = [{ node: "A", step: 13, durationMs: 19100 }, { nodeId: "B", step: 14, duration_ms: 882 }];
+    const rows = timelineRows(nodes.map((p, i) => make("node_started", p, i + 1)));
+    assert.deepEqual(rows.map(r => [r.step?.index, r.step?.duration]), [[13, 19100], [14, 882]]);
+    assert.equal(groupTimeline(rows).length, 1);
+    assert.deepEqual(matchEvents(rows, "第 14 步").matches.map(r => r.step?.node), ["B"]);
 });
 
-test("mock 的提交/执行事件带（模拟）后缀，干跑校验给出图规模", () => {
-    const dry = describeEvent(make("mock_dry_run", { mock: true, nodes: 2, inputs: 209, outputs: ["nf_output"] }));
-    assert.equal(dry.label, "工作流干跑校验（模拟）");
-    assert.deepEqual(dry.facts, ["图 2 个节点", "输入 209 个", "输出节点 nf_output"]);
-    assert.equal(describeEvent(make("submitted", { mock: true, promptId: "mock-1" })).label, "已提交到上游（模拟）");
-    assert.equal(describeEvent(make("execution_started", { mock: true })).label, "开始执行（模拟）");
-    assert.equal(describeEvent(make("submitted", { promptId: "real-1" })).label, "已提交到上游");
+test("legacy progress bursts remain inspectable without separate rows in the default view", () => {
+    const raw = Array.from({ length: 1000 }, (_, i) => make("progress", { promptId: "sample", value: i + 1, total: 1000 }, i + 1));
+    const groups = groupTimeline(timelineRows(raw));
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].rows.length, 1000);
+    assert.equal(groups[0].rows[999].step?.amount, "1000 / 1000");
 });

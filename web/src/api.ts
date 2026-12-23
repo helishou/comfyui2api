@@ -86,6 +86,7 @@ export type CustomCallSpec = { method: "GET" | "POST"; url: string };
 export type CustomCallsProfile = { enabled: boolean; before?: CustomCallSpec; after?: CustomCallSpec };
 export const customCallsDefaults: CustomCallsProfile = { enabled: false };
 export type LocalEngineProfile = { device: number | null; vram?: "auto" | "low" | "high" | "none"; idleUnload?: number | null; calls?: CustomCallsProfile };
+export type LocalEngineLogTail = { revision: string; modifiedAt?: string; unchanged?: boolean; lines?: string[]; clipped?: boolean; incomplete?: boolean; available: boolean; managed: boolean; terminal: boolean };
 export type LocalEngineStatus = {
     driver: LocalEngineName;
     phase: "disabled" | "offline" | "starting" | "online" | "stopping" | "unreachable" | "failed";
@@ -443,7 +444,12 @@ export type StyleRecipe = {
     missingModel?: boolean;
     missingLoras?: string[];
 };
+export type RecordedResolution = {
+    requestedTier?: string; requestedSize?: string; submittedSize?: string; submittedTier?: string; aspectRatio?: string; recordedSize?: string; firstPassEstimate?: string; megapixels?: number;
+};
 export type GenerationLog = {
+    taskMode?: string;
+    resolution?: RecordedResolution;
     id: string;
     status: string;
     platform: string;
@@ -461,7 +467,7 @@ export type GenerationLog = {
     standard?: Record<string, string>;
 };
 
-export type RunOutput = { url: string; mimeType?: string; storageKey?: string; name?: string };
+export type RunOutput = { width?: number; height?: number; url: string; mimeType?: string; storageKey?: string; name?: string };
 export type RunStatus = "awaiting_confirmation" | "queued" | "running" | "succeeded" | "failed" | "cancelled";
 /** id is the opaque identity of an execution, not necessarily a task or a log ID. */
 export type RunSummary = {
@@ -479,6 +485,7 @@ export type TaskDetail = TaskSummary & {
     preview?: { dataUrl: string; step?: number; total?: number; promptId?: string };
 };
 export type RunDetail = RunSummary & {
+    taskResolution?: RecordedResolution;
     /** The task-owned prompt, never a fallback from a linked generation log. */
     taskPrompt?: string | null;
     telaPreviewAvailable?: true;
@@ -625,6 +632,9 @@ export const api = {
     removeRunLogs: (ids: string[]) => call<{ removed: number }>("/api/runs/logs", { method: "DELETE", body: JSON.stringify({ ids }) }),
     reclaimTask: (id: string) => call<TaskSummary & { reclaim: { status: "running" | "noop" } }>(`/api/tasks/${encodeURIComponent(id)}/reclaim`, { method: "POST" }),
 
+    localEngineLog: (name: LocalEngineName, revision: string, signal: AbortSignal) =>
+        call<LocalEngineLogTail>(`/api/local-engines/${name}/logs?revision=${encodeURIComponent(revision)}`, { cache: "no-store", signal }),
+    openEngineTerminal: (name: LocalEngineName) => call<{ opened: boolean }>(`/api/local-engines/${name}/terminal`, { method: "POST", body: "{}" }),
     localEngines: () => call<{ data: LocalEngineStatus[] }>("/api/local-engines"),
     checkLocalEngineUpdate: (name: LocalEngineName) => requestLocalEngineUpdate(name),
     applyLocalEngineUpdate: (name: LocalEngineName, checked: CheckedVersions) => requestLocalEngineUpdate(name, checked),

@@ -1,3 +1,4 @@
+import { resolutionRows } from "../lib/run-resolution";
 import { useState, type ReactNode } from "react";
 import { Alert, App, Button, Space, Tag, Typography } from "antd";
 import { DiagnosticDisclosure } from "./RunDiagnostics";
@@ -13,7 +14,8 @@ import { RunOutputs } from "./RunOutputs";
 
 /** 标准参数 key → 中文名，与后端 log-stats.PARAM_LABELS 一致（单一协议，前端只负责显示）。 */
 const STANDARD_LABEL: Record<string, string> = {
-    size: "尺寸", seed: "随机种子", steps: "步数", cfg: "CFG", guidance: "引导强度",
+    requested_resolution: "请求分辨率", submitted_resolution: "提交分辨率", recorded_resolution: "记录分辨率", output_resolution: "实际输出", aspect_ratio: "画面比例", first_pass_resolution: "一采估算", megapixels:"像素预算",
+    size: "尺寸参数", seed: "随机种子", steps: "步数", cfg: "CFG", guidance: "引导强度",
     model: "视频模型", sampler: "采样器", audio: "声音模式", knots: "Sigma 序列", fps: "帧率", frames: "帧数", seconds: "时长", speed: "语速", quality: "质量",
     style: "风格", language: "语言", voice: "音色",
 };
@@ -76,9 +78,13 @@ export function RunLogPanel({ opened, detail, showOutputs }: { opened: Generatio
     const references = Array.isArray(opened.references) ? opened.references.filter((ref) => ref && typeof ref === "object") : [];
     const order = ["size", "seconds", "fps", "frames", "steps", "seed"];
     const rank = (field: string) => order.includes(field) ? order.indexOf(field) : order.length;
-    const metrics = Object.entries(opened.standard ?? {}).filter(([, value]) => value != null && value !== "")
+    const scoped = outputsForLog(opened.outputs, detail.outputs, window.location.origin);
+    const resolution = resolutionRows(opened.resolution, opened.standard?.size, scoped,
+        scoped.some(o=>o.mimeType?.startsWith("video/")) || opened.taskMode === "video");
+    const rest = Object.entries(opened.standard ?? {}).filter(([key])=>key!=="size" || !/^\s*(?:\d+\s*[:x×]\s*\d+(?:\s*\([^)]*\))?|\d+(?:\.\d)?[pk])\s*$/i.test(opened.standard?.size ?? "")).filter(([, value]) => value != null && value !== "")
         .sort(([a], [b]) => rank(a) - rank(b));
 
+    const metrics = [...resolution, ...rest] as Array<[string,string]>;
     const canCopy = metrics.length > 0 || Object.keys(opened.params ?? {}).length > 0;
     const copyParams = async () => {
         const snapshot = diagnosticJson({
@@ -86,6 +92,9 @@ export function RunLogPanel({ opened, detail, showOutputs }: { opened: Generatio
             ...(opened.workflow ? { workflow: opened.workflow } : {}),
             ...(opened.model ? { model: opened.model } : {}),
             ...(metrics.length ? { standard: Object.fromEntries(metrics) } : {}),
+            ...(opened.resolution && { resolution: opened.resolution }),
+            ...(scoped.some(o=>o.width && o.height) && {outputDimensions:scoped.filter(o=>o.width && o.height)
+                .map(o=>({storageKey:o.storageKey,width:o.width,height:o.height}))}),
             ...(Object.keys(opened.params ?? {}).length ? { recordedParameters: opened.params } : {}),
         });
         try { await navigator.clipboard.writeText(snapshot); message.success("已复制所选记录的参数"); }

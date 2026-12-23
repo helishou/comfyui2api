@@ -47,6 +47,7 @@ export class PromptEvents {
     private socket?: WebSocket;
     private promptId?: string;
     private seenExecution = false;
+    private lastSample?: { node: string; value: number; total: number };
     private clock?: ComfyExecutionClock;
     private earlyPreview?: SocketMessage;
     private wake?: () => void;
@@ -128,6 +129,7 @@ export class PromptEvents {
                 const total = Number(data.max);
                 const node = data.node != null ? String(data.node) : undefined;
                 if (Number.isFinite(value) && Number.isFinite(total) && total > 0) {
+                    this.lastSample = { node: String(data.node ?? ""), value, total };
                     this.progress = Math.min(0.95, Math.max(0.05, 0.05 + 0.9 * (value / total)));
                     callbacks.onProgress?.(this.progress, value, total, promptId, node);
                 }
@@ -141,6 +143,7 @@ export class PromptEvents {
                 }
                 break;
             case "executing":
+<<<<<<< HEAD
                 if (data.node === null) {
                     if (this.preset) this.complete(now);
                 } else if (data.node != null && String(data.node) !== this.lastNode) {
@@ -148,6 +151,10 @@ export class PromptEvents {
                     this.lastNode = String(data.node);
                     callbacks.onNodeStart?.(this.lastNode, promptId);
                 }
+=======
+                if (String(data.node ?? "") !== this.lastSample?.node) this.lastSample = undefined;
+                if (this.preset && data.node === null) this.complete(now);
+>>>>>>> 09a166e2f89d1d1ae927294bef96ff9f0a8fbf8c
                 break;
             case "execution_success":
                 if (data.output && typeof data.output === "object" && Object.keys(data.output).length) {
@@ -155,10 +162,13 @@ export class PromptEvents {
                 }
                 this.complete(now);
                 break;
-            case "execution_error":
-                this.failure = new Error(`ComfyUI 节点 ${data.node_id ?? "?"} (${data.node_type ?? "?"}) 报错：${data.exception_message || data.exception_type || "未知错误"}`);
+            case "execution_error": {
+                const step = this.lastSample?.node && this.lastSample.node === String(data.node_id ?? data.node ?? "")
+                    ? `，采样 ${this.lastSample.value}/${this.lastSample.total}` : "";
+                this.failure = new Error(`ComfyUI 节点 ${data.node_id ?? "?"} (${data.node_type ?? "?"}${step}) 报错：${data.exception_message || data.exception_type || "未知错误"}`);
                 this.wake?.();
                 break;
+            }
             default: return;
         }
         this.lastActivityAt = now;

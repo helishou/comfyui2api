@@ -1,3 +1,4 @@
+import { requestedResolution } from "../workflows/recorded-resolution.js";
 import { videoSubmissions } from "./video-submissions.js";
 import { imageBatches, imageRequestFingerprint, imageIdempotencyKey, explicitImageIdentity, ImageKeyConflict, imagePlans, imagePlanDigest, singleFlight, LegacyImageBatchUnknown, type ImageBatch } from "./image-batches.js";
 export { imageRequestFingerprint, imageIdempotencyKey } from "./image-batches.js";
@@ -858,7 +859,11 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (!bearer && method !== "GET" && req.headers["x-comfyui2api-local-engine"] !== "1") {
                 throw new HttpError(403, "请从本机控制台操作引擎", { code: "local_engine_control_header_required" });
             }
-            const result = await localEngines(method, path, readJsonBody, { onDemand: onDemand && canStart, generationEnabled: !isMocked(engine), signal: pendingClient.signal });
+            const isConsole = /^\/api\/local-engines\/(comfyui|tela)\/(logs|terminal)$/.test(path);
+            const localDesktop = isConsole && directLocalRequest(req, server) && consoleRequest;
+            if (isConsole) res.setHeader("cache-control", "no-store");
+            if (path.endsWith("/terminal") && !localDesktop) throw new HttpError(403, "请在网关所在电脑的回环地址打开本机终端");
+            const result = await localEngines(method, path, readJsonBody, { onDemand: onDemand && canStart, generationEnabled: !isMocked(engine), signal: pendingClient.signal, localDesktop, logRevision: url.searchParams.get("revision"), redact: options.token ? [options.token] : [] });
             res.setHeader("Cache-Control", "no-store");
             return send(res, result.status, result.body);
         }
@@ -1079,7 +1084,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                             throw new HttpError(409, "无法从本次请求还原原批次的工作流参数，请先核对已完成的轮次", { code: "image_plan_changed", task_id: batch.ids[0] });
                         execution = { detail, values };
                     }
-                    return runAndWait(engine, execution.detail, execution.values, syncTimeoutMs, prepareComfy, id);
+                    return runAndWait(engine, execution.detail, { ...execution.values, __requestedResolution: requestedResolution(json) }, syncTimeoutMs, prepareComfy, id);
                 };
                 const tasks: RuntimeTask[] = [];
                 let produced = 0;
@@ -1209,7 +1214,11 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     await localEngines.fireCustomBefore();
                     signal.throwIfAborted();
                     invokingExecutor = true;
+<<<<<<< HEAD
                     const task = engine.tela.run(input, telaTarget, preset?.checkpoint, reservation?.row.task_id);
+=======
+                    const task = engine.tela.run(input, model, preset?.checkpoint, reservation?.row.task_id, requestedResolution(json));
+>>>>>>> 09a166e2f89d1d1ae927294bef96ff9f0a8fbf8c
                     return send(res, 200, { id: task.id, object: "video", status: "queued", model,
                         seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });
                 }
@@ -1340,7 +1349,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 }
                 invokingExecutor = true;
                 const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
-                    prefetch.values, clientId, prepareComfy, detail.name, reservation?.row.task_id);
+                    { ...prefetch.values, __requestedResolution: requestedResolution(json) }, clientId, prepareComfy, detail.name, reservation?.row.task_id);
                 return send(res, 202, {
                     id: taskId, object: "video", status: "queued", model: detail.name,
                     ...(revision ? { workflow_revision: revision } : {}),

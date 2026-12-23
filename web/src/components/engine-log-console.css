@@ -1,0 +1,5 @@
+.engine-log-console{display:grid;gap:14px;align-content:start}
+.engine-log-lines{height:clamp(210px,54vh,700px);overflow:auto;overscroll-behavior:contain;background:#12181e;color:#d4dee5;border:1px solid #637383;border-radius:6px;padding:12px;font:13px/1.55 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.engine-log-lines:focus-visible{outline:2px solid #57a5ed}
+.engine-log-lines .engine-log-error{color:#ffb1a7}
+.engine-log-lines .ant-empty-description{color:#c1cbd4}

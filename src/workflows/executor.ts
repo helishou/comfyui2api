@@ -1,3 +1,4 @@
+import { workflowResolution } from "./recorded-resolution.js";
 import { captureManualStopFence, pinLocalTask, MANUAL_STOP_REASON } from "../runtime/manual-stop-fence.js";
 import { isWorkflowMediaOutput } from "./media-output.js";
 import { retainRunInput, type LoggedInput, type InputKind } from "./input-references.js";
@@ -1140,6 +1141,8 @@ export class WorkflowExecutor {
         // 动态 LoRA（实验性）走独立隐藏键，不能混进字段值被 buildParams 注入节点。
         const rawDynamicLoras = incomingValues.__loras;
         delete incomingValues.__loras;
+        const requestedResolution = incomingValues.__requestedResolution;
+        delete incomingValues.__requestedResolution;
         const rawRoute = incomingValues.__route as { requestedModel?: unknown; omni?: unknown } | undefined;
         delete incomingValues.__route;
         const routeInfo = rawRoute && typeof rawRoute === "object"
@@ -1403,6 +1406,7 @@ export class WorkflowExecutor {
         if (parentTaskId && readTaskState(this.tasks, parentTaskId)?.status === "cancelled") throw new Error("父任务已取消");
         checkStop();
         const taskParams = { ...params, ...(parentTaskId ? { parentTaskId } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) };
+<<<<<<< HEAD
         const taskInput = { workflow: "custom", fields: persistedFieldValues, prompt: promptText };
         const task = existingTask
             ?? (clientTaskId
@@ -1412,6 +1416,12 @@ export class WorkflowExecutor {
             // 预置行只有最小 input/params（模型名 + 触发启动事件）；进入执行前重写为真实值。
             this.tasks.update(task.id, { input: taskInput, params: taskParams });
         }
+=======
+        const taskInput = { workflow: "custom", fields: persistedFieldValues, prompt: promptText, resolutionSnapshot: workflowResolution(config.fields || [], prepared, requestedResolution) };
+        const task = clientTaskId
+            ? this.tasks.create(clientTaskId, "workflow", taskInput, taskParams)
+            : this.tasks.create("workflow", taskInput, taskParams);
+>>>>>>> 09a166e2f89d1d1ae927294bef96ff9f0a8fbf8c
         pinLocalTask(this.tasks, task.id, "comfyui", url);
 
         // 任务列表要能看出「这条跑的是哪个工作流」：子任务原先只把名字放在 params 里，
@@ -1499,6 +1509,7 @@ export class WorkflowExecutor {
         const baseParams: Record<string, unknown> = {
             fields: persistedFieldValues,
             inputRefVersion: 2,
+            resolutionSnapshot: task.input.resolutionSnapshot,
             configTitle,
             ...(llmReport ? { llm: llmReport } : {}),
             ...(routeInfo ? { omni: routeInfo.omni } : {}),
@@ -1573,6 +1584,13 @@ export class WorkflowExecutor {
             if (llmReport) this.tasks.addEvent(task.id, "generation_timing", timing);
             this.tasks.update(task.id, { status: "succeeded", progress: 1, result: finalResult });
             this.events?.publish({ type: "task.completed", entityId: task.id, payload: finalResult });
+            const mediaDimensions = new Map<string, {width:number; height:number}>();
+            for (const m of finalResult.media) {
+                try {
+                    const file=m.storageKey && this.media.meta(m.storageKey);
+                    if (file && file.width && file.height) mediaDimensions.set(file.storageKey,{width:file.width,height:file.height});
+                } catch { /* A metrics read must never affect a completed task. */ }
+            }
             const successResult = {
                 status: "success" as const,
                 finishedAt: timing.finishedAt,
@@ -1582,6 +1600,7 @@ export class WorkflowExecutor {
                     storageKey: m.storageKey,
                     mimeType: m.mimeType,
                     name: m.filename,
+                    ...(m.storageKey ? mediaDimensions.get(m.storageKey) : {}),
                 })),
                 params: { ...baseParams, timing },
             };
@@ -1935,8 +1954,9 @@ export class WorkflowExecutor {
         if (!this.runningHub) throw new Error("执行引擎没有启用 RunningHub，无法运行「运行位置=cloud」的工作流");
         const profileId = String(config.runningHubProfileId || "").trim();
         if (!profileId) throw new Error("这个工作流的运行位置是 cloud，但没有绑定 RunningHub 工作流档案：请在基本配置里选择「RunningHub 档案」");
-        const values = runningHubValues(fieldValues);
-        const task = await this.runningHub.runWorkflow(profileId, { ...fieldValues }, values, {
+        const { __requestedResolution: _resolution, ...providerFields } = fieldValues;
+        const values = runningHubValues(providerFields);
+        const task = await this.runningHub.runWorkflow(profileId, providerFields, values, {
             outputNodes: config.outputNodes ?? [],
             ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}),
         }, clientTaskId);

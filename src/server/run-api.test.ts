@@ -201,3 +201,16 @@ test("Tela detail keeps task, selected logs and unreadable historical archives s
     const page = await json("/api/runs");
     assert.ok(page.data.every((row: object) => !Object.hasOwn(row, "requestParameters") && !Object.hasOwn(row, "taskPrompt")));
 });
+
+test("run detail returns separate resolution evidence from this exact log, output and Tela request",async t=>{
+    const {engine:e,json,log}=await boot(t);
+    const p=e.media.store(Buffer.from("test-media"),{category:"output",mimeType:"video/mp4",width:864,height:480});
+    const x=log({workflow:"H3",taskMode:"video",params:{resolutionSnapshot:{requestedTier:"1080P",submittedSize:"1600x896",aspectRatio:"16:9"}},outputs:[{storageKey:p.storageKey,mimeType:p.mimeType}]});
+    const r=await json("/api/runs/log:"+x.id);
+    assert.deepEqual(r.logs[0].resolution,{requestedTier:"1080P",submittedSize:"1600x896",aspectRatio:"16:9"});
+    assert.equal(r.outputs[0].width,864);assert.equal(r.outputs[0].height,480);
+    const hist=log({workflow:"old",params:{fields:{aspect_ratio:"16:9 (Widescreen)"}}});
+    assert.deepEqual((await json("/api/runs/log:"+hist.id)).logs[0].resolution,{aspectRatio:"16:9"});
+    e.tasks.create("size-tela","tela:video",{requestParameters:{size:"720x1280"},resolutionSnapshot:{requestedTier:"900P"}},{size:"720x1280"});
+    assert.deepEqual((await json("/api/runs/task:size-tela")).taskResolution,{requestedTier:"900P",submittedSize:"720x1280"});
+});

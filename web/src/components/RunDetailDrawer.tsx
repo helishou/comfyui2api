@@ -1,4 +1,10 @@
+<<<<<<< HEAD
 import { useCallback, useRef, useState } from "react";
+=======
+import { resolutionRows } from "../lib/run-resolution";
+import { outputsForLog } from "../lib/run-history";
+import { useCallback, useState } from "react";
+>>>>>>> 09a166e2f89d1d1ae927294bef96ff9f0a8fbf8c
 import { Alert, App as AntApp, Button, Drawer, Empty, Progress, Select, Spin, Tabs, Tag, Typography } from "antd";
 import { CopyOutlined, LinkOutlined, ReloadOutlined } from "@ant-design/icons";
 import { useSearchParams } from "react-router-dom";
@@ -26,7 +32,9 @@ function TaskParameters({ detail, showPrompt }: { detail: RunDetail; showPrompt:
     const [manual, setManual] = useState<string | null>(null);
     const recorded = detail.taskParameters;
     const copy = async () => {
-        const snapshot = diagnosticJson({ taskId: detail.taskId, model: detail.model, workflow: detail.workflow, recordedParameters: recorded });
+        const snapshot = diagnosticJson({ taskId: detail.taskId, model: detail.model, workflow: detail.workflow, recordedParameters: recorded, ...(detail.taskResolution && {resolution:detail.taskResolution}),
+            ...(detail.task?.media && {outputDimensions:outputsForLog(detail.task.media, detail.outputs, window.location.origin)
+                .filter(o=>o.width&&o.height).map(o=>({storageKey:o.storageKey,width:o.width,height:o.height}))}) });
         try { await navigator.clipboard.writeText(snapshot); message.success("已复制任务保存的参数"); }
         catch { setManual(snapshot); }
     };
@@ -85,12 +93,16 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
     const telaReferences = detail.submittedReferences ?? [];
     const telaParams = detail.taskParameters;
     const wire = detail.requestParameters;
-    const telaMetrics = (wire
-        ? ["size", "seconds", "frames", "steps", "knots", "cfg", "seed", "sampler", "audio", "model"]
-        : ["size", "seconds", "fps", "frames", "steps", "cfg", "seed"]).flatMap((key): Array<[string, string]> => {
+    const telaResolution = resolutionRows(detail.taskResolution,
+        typeof (wire ?? telaParams)?.size === "string" ? String((wire ?? telaParams)?.size) : undefined,
+        outputsForLog(detail.task?.media, detail.outputs, window.location.origin), true);
+    const telaMetrics = [...telaResolution,...(wire
+        ? ["seconds", "frames", "steps", "knots", "cfg", "seed", "sampler", "audio", "model"]
+        : ["seconds", "fps", "frames", "steps", "cfg", "seed"]).flatMap((key): Array<[string, string]> => {
         const value = (wire ?? telaParams)?.[key];
         return typeof value === "string" || typeof value === "number" ? [[key, String(value)]] : [];
-    });
+    })];
+    const wfResolution=detail.taskResolution && !isTela && !log ? resolutionRows(detail.taskResolution,undefined,outputsForLog(detail.task?.media,detail.outputs,window.location.origin), detail.outputs.some(o=>o.mimeType?.startsWith("video/"))) : [];
     const showTaskParameters = detail.taskParameters !== undefined || (!detail.logs.length && !!detail.prompt);
     const tab = readTaskDetailTab(params) ?? "content";
     const setTab = (value: string) => {
@@ -164,7 +176,12 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
                 {(detail.logs.length > 1 || (isTela && detail.logs.length > 0)) && <label className="run-log-picker">查看记录<Select aria-label="选择提交记录" value={log ? "log:" + log.id : "task"} onChange={changeLog}
                     options={[...(isTela ? [{ value: "task", label: "任务提交给 Tela 的请求" }] : []), ...detail.logs.map((item, i) => ({
                         value: "log:" + item.id, label: `${i === 0 ? "最近日志 · " : "日志 · "}${formatLocalTime(item.createdAt)} · ${runStatusLabel(item.status)}` }))]} /></label>}
+<<<<<<< HEAD
                 {log ? <RunLogPanel key={log.id} opened={log} detail={detail} showOutputs={showOutputs} /> :
+=======
+                {wfResolution.length>0 && <RunInputSpecs metrics={wfResolution} outputCount={detail.outputs.length} openOutputs={()=>setTab("outputs")} />}
+                {log ? <RunLogPanel key={log.id} opened={log} detail={detail} showOutputs={() => setTab("outputs")} /> :
+>>>>>>> 09a166e2f89d1d1ae927294bef96ff9f0a8fbf8c
                     isTela ? <>
                         <RunInputLayout references={telaReferences} distinguishAnchors
                             emptyMessage={telaInputNote(detail)}>

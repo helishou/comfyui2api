@@ -10,11 +10,13 @@ import { createEnginePersistence } from "../storage/persistence.js";
 import { createEngineSettingStore } from "../storage/settings-store.js";
 import { createEngineTaskStore } from "../storage/task-store.js";
 import { openEngineDatabase, type EngineDatabase } from "../storage/database.js";
-import { createLongVideoRecovery } from "../workflows/long-video-recovery.js";
+import { createLongVideoRecovery, pinnedChildReceipt, persistableComfyEndpoint } from "../workflows/long-video-recovery.js";
 import { WorkflowExecutor } from "../workflows/executor.js";
 import { WorkflowStore } from "../workflows/store.js";
 import { RunningHubBackend } from "../runtime/runninghub.js";
 import { TelaH3, TELA_TASK_KIND, type TelaOptions } from "../runtime/tela-h3.js";
+import { hasQueuedComfyReceipt } from "../comfyui/prompt-client.js";
+import { ordinaryWorkflow, workflowObservation } from "../workflows/workflow-observation.js";
 import { createEngineEventBus } from "./event-bus.js";
 
 export type EngineBuildOptions = {
@@ -69,12 +71,45 @@ export function createEngine(options: EngineBuildOptions = {}) {
         bus.publish({ type: "task.updated", entityId: task.id, payload: task });
     }) : undefined;
 
+    const cancelLifetime = new AbortController();
+    /** After restart the in-memory execution may not exist yet. Only a matched
+     * live queue entry on the original submission endpoint permits a stop. */
+    async function deliverDetachedStop(task: RuntimeTask) {
+        if (!ordinaryWorkflow(task, tasks)) return;
+        const id = task.id;
+        const note = (state: string, promptId?:string) => {
+            if (!cancelLifetime.signal.aborted) tasks.addEvent(id, "detached_cancel", { state, ...(promptId ? {promptId} : {}) });
+        };
+        // Both fields must come from the very same persisted submission row.
+        const events = tasks.events(id), receipt = pinnedChildReceipt(events);
+        if (!receipt) { note("missing_receipt"); return; }
+        const {comfyUrl,promptId} = receipt;
+        const state = workflowObservation(task);
+        const binding = events.findLast(e=>e.type==="local_engine.bound");
+        const endpoint = (u:unknown) => persistableComfyEndpoint(u)?.replace(/\/+$/, "");
+        if (state?.previousPromptIds?.includes(promptId) || (state?.promptId && state.promptId !== promptId)
+            || (state?.url && endpoint(state.url) !== endpoint(comfyUrl))
+            || (binding && (binding.payload.driver!=="comfyui" || endpoint(binding.payload.base)!==endpoint(comfyUrl)))) {
+            note("receipt_conflict",promptId); return;
+        }
+        try {
+            const live = await hasQueuedComfyReceipt(comfyUrl,id,promptId,AbortSignal.any([cancelLifetime.signal,AbortSignal.timeout(5000)]));
+            if (cancelLifetime.signal.aborted) return;
+            if (!live) { note("not_in_queue",promptId); return; }
+            if (tasks.getSummary(id)?.status !== "cancelled") return;
+            note("sending",promptId);
+            // No /interrupt without prompt_id; no process-wide stop or resubmission.
+            await bridge.cancelPromptExecution(comfyUrl,promptId,id);
+        } catch { note("unverified",promptId); }
+    }
+
     function cancelOne(id: string) {
         if (executor.owns(id)) return executor.cancel(id);
         if (runningHub.owns(id)) return runningHub.cancel(id);
         if (bridge.owns(id)) return bridge.cancel(id);
-        // 没有任何活跃执行（进程重启遗留）：只收敛状态，避免永远挂在 running。
+        // The local stop is immediate even if the original instance cannot be contacted.
         const cancelled = tasks.cancel(id);
+        void deliverDetachedStop(cancelled).catch(() => {});
         finishRecoveredLog(cancelled);
         bus.publish({ type: "task.updated", entityId: id, payload: cancelled });
         return cancelled;
@@ -123,6 +158,7 @@ export function createEngine(options: EngineBuildOptions = {}) {
             return cancelled;
         },
         close() {
+            cancelLifetime.abort();
             bridge.closeRecovery();
             longVideos.close();
             tela?.close();

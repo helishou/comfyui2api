@@ -1,3 +1,4 @@
+import { historicalResolution, readResolution } from "../workflows/recorded-resolution.js";
 import { parseRecord, safeSettings } from "../runtime/generation-settings.js";
 import { readTelaInputSnapshot, telaPreviewEnabled, TELA_TASK_KIND } from "../runtime/tela-h3.js";
 import { telaRequestParameters } from "../runtime/tela-request-parameters.js";
@@ -59,6 +60,7 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
     // not be parsed as JSON or hide the rest of the detail. Never load the whole input.
     const input = task?.kind === TELA_TASK_KIND
         ? engine.db.prepare(`SELECT
+            CASE WHEN json_type(input_json,'$.resolutionSnapshot')='object' AND length(json_extract(input_json,'$.resolutionSnapshot')) <= 512 THEN json_extract(input_json,'$.resolutionSnapshot') END AS resolution,
             CASE WHEN json_type(input_json,'$.submittedReferences')='array' AND length(json_extract(input_json,'$.submittedReferences')) <= 131072 THEN json_extract(input_json,'$.submittedReferences') END AS refs,
             CASE WHEN json_type(input_json,'$.requestParameters')='object' AND length(json_extract(input_json,'$.requestParameters')) <= 131072 THEN json_extract(input_json,'$.requestParameters') END AS wire,
             CASE WHEN json_type(input_json,'$.prompt')='text' THEN substr(json_extract(input_json,'$.prompt'),1,12000) END AS prompt
@@ -68,6 +70,22 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
         ? readTelaInputSnapshot(JSON.parse(input.refs), engine.media) : undefined;
     const wire = typeof input?.wire === "string"
         ? telaRequestParameters(parseRecord(input.wire)) : undefined;
+    const wfSnapshot = task?.kind === "workflow" && !run.logs.length
+        ? engine.db.prepare(`SELECT json_extract(input_json,'$.resolutionSnapshot') AS resolution FROM tasks WHERE id=?
+            AND json_valid(input_json) AND json_type(input_json,'$.resolutionSnapshot')='object'
+            AND length(json_extract(input_json,'$.resolutionSnapshot'))<=512`).get(task.id)
+        : undefined;
+    const stored=(input ?? wfSnapshot)?.resolution;
+    const taskResolution = readResolution({
+        ...(typeof stored === "string" ? parseRecord(stored) : {}),
+        ...(task?.kind === TELA_TASK_KIND && typeof (wire?.size ?? taskParameters?.size) === "string" ? { submittedSize:wire?.size ?? taskParameters?.size } : {}),
+    });
+    // Exact archive metadata. Do not reuse run-wide outputs as the selected log's outputs.
+    const outputs = run.outputs.map(o => {
+        const meta = o.storageKey && engine.media.meta(o.storageKey);
+        return meta && /^(image|video)\//.test(meta.mimeType) && meta.width && meta.height
+            ? { ...o, width: meta.width, height: meta.height } : o;
+    });
     const fields = new Map<string,WorkflowField[]>();
     // Project two scalar properties only when a legacy snapshot has a candidate. Do not
     // load the full graph/task inputs or expose the captured Comfy filename to the browser.
@@ -80,14 +98,14 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
         return typeof row?.file === "string" && /^workflow_[\w.-]+_[0-9]{10,}\.[\w.-]+$/i.test(row.file);
     });
     return { status: 200, body: {
-        ...run, ...(engine.tela && task && telaPreviewEnabled(task) ? { telaPreviewAvailable: true } : {}),
+        ...run, outputs, ...(Object.keys(taskResolution).length && { taskResolution }), ...(engine.tela && task && telaPreviewEnabled(task) ? { telaPreviewAvailable: true } : {}),
         ...(task?.kind === TELA_TASK_KIND ? { taskPrompt: typeof input?.prompt === "string" ? safeSettings({ prompt: input.prompt }).prompt : null } : {}),
         ...(wire ? { requestParameters: wire } : {}), ...(taskParameters ? { taskParameters } : {}), ...(snapshot ? { submittedReferences: snapshot } : {}), task: task ? { ...taskSummary(task), events: engine.tasks.events(task.id), ...(preview ? { preview } : {}),
             ...(task.result?.longVideoRecovery ? { longVideoRecovery: task.result.longVideoRecovery } : {}) } : null,
         logs: run.logs.map(log => {
             const wf = log.workflow || "";
             if (!fields.has(wf)) fields.set(wf,fieldsFor(engine,wf));
-            return { ...log, references: historicalInputRefs(log, engine.media, url.origin, fields.get(wf)!, wasStaged), standard: standardParamsOfLog(log,fields.get(wf)!) };
+            return { ...log, resolution: historicalResolution(log.params ?? {}), references: historicalInputRefs(log, engine.media, url.origin, fields.get(wf)!, wasStaged), standard: standardParamsOfLog(log,fields.get(wf)!) };
         }),
     } };
 }
