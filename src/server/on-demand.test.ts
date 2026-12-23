@@ -116,10 +116,14 @@ test("production Comfy and Tela requests single-flight startup, wait for readine
     await until(async()=>(await (await call("/api/local-engines")).json()).data.find((r:any)=>r.driver==="tela").resourceHandoff.waiting===2);
     assert.deepEqual(await read("tela.pids"),[],"opposite driver must not warm up alongside ComfyUI");
     for(const driver of ["comfyui","tela"]) assert.deepEqual(await read(driver+".posts"),[]);
-    assert.equal(engine.tasks.list().length,0);
+    // 本地设计：进入启动阶段就先落一条可归属的预置行（engine_autostart 是任务日志第一条），
+    // 但尚未向引擎提交任何 prompt。
+    const startup=engine.tasks.list();
+    assert.equal(startup.length,1);
+    assert.equal(startup[0].status,"queued");
     assert.equal((await call("/api/tasks?activity=1",undefined,false)).status,401);
     assert.deepEqual(await (await call("/api/tasks?activity=1")).json(),{object:"engine.activity.v1",busy:true},
-        "cold submissions are in flight even before a task row exists");
+        "cold submissions are in flight (provision row exists, no prompt submitted yet)");
     await Promise.all([ready("comfyui"),ready("tela")]);
     for(const r of await Promise.all([...imgs,...vids])) assert.equal(r.status,200,await r.text());
     await until(async()=>engine.tasks.list().length===4&&engine.tasks.list().every(x=>x.status==="succeeded"));
@@ -184,7 +188,11 @@ test("exact endpoint, remote/cloud exclusion, port ownership and missing launch 
     await until(async()=>(await read("comfyui.pids")).length===1);
     engine.bridge.setUrl(occupied);
     const stale=await running;assert.equal(stale.status,409);assert.equal((await stale.json()).error.code,"local_engine_target_changed");
-    assert.equal(engine.tasks.list().length,0);assert.deepEqual(await read("comfyui.posts"),[]);assert.deepEqual(await read("tela.pids"),[]);
+    const startupRows=engine.tasks.list();
+    assert.equal(startupRows.length,2,"启动阶段失败的提交各留下一条可归属的 failed 行");
+    assert.ok(startupRows.every(row=>row.status==="failed"));
+    assert.ok(startupRows.every(row=>engine.tasks.events(row.id)[0]?.type==="engine_autostart"));
+    assert.deepEqual(await read("comfyui.posts"),[]);assert.deepEqual(await read("tela.pids"),[]);
 });
 
 test("service opt-in off: real submission retains the ordinary downstream failure without spawning",async t=>{

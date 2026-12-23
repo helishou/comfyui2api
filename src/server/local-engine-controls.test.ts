@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import test from "node:test";
+import test, { after } from "node:test";
 import { localEngineApi } from "./local-engines.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
@@ -52,8 +52,12 @@ if(exists("slowbind")) setTimeout(()=>server.listen(port,"127.0.0.1"),1500); els
 setTimeout(()=>process.exit(0),30_000).unref();
 `;
 
+const roots: string[] = [];
+// 统一在全部用例结束后清理：各用例可能另外创建引擎，必须在它们的 t.after 关闭之后
+// 才能删除目录；Windows 上删除仍被 SQLite 打开的文件只会 EBUSY 重试。
+after(async () => { for (const root of roots) await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
 async function setup(t: import("node:test").TestContext, onDemand = false, passwordless = false) {
-    const root=await fs.mkdtemp(path.join(os.tmpdir(),"local-engine-controls-"));
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),"local-engine-controls-")); roots.push(root);
     const comfy=await freeAddress(), tela=await freeAddress();
     const exe=path.join(root,process.platform==="win32"?"tela.exe":"tela");
     if(process.platform==="win32") await fs.copyFile(process.execPath,exe); else await fs.symlink(process.execPath,exe);
@@ -75,7 +79,6 @@ async function setup(t: import("node:test").TestContext, onDemand = false, passw
         for(const name of ["comfyui","tela"]){const pid=Number(await read(name+".pid"));if(pid>0)try{process.kill(pid)}catch{/* fixture gone */}}
         await close(server);
         for(const [k,v] of Object.entries(prev)){if(v===undefined) delete process.env[k];else process.env[k]=v;}
-        await fs.rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:50});
     });
     await fs.mkdir(path.join(root,"workflows"),{recursive:true});
     await fs.writeFile(path.join(root,"workflows","pipe.json"),'{"1":{"class_type":"SaveImage","inputs":{"filename_prefix":"x"}}}');

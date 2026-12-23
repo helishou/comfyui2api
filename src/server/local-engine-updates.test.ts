@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import test, { type TestContext } from "node:test";
+import test, { after, type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { localEngineUpdate, type UpdateContext, type UpdateDependencies } from "./local-engine-updates.js";
 
@@ -13,9 +13,13 @@ const git = async (root: string, ...args: string[]) => (await exec("git", ["-C",
     env: { ...process.env, GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
         GIT_AUTHOR_NAME: "Fixture", GIT_COMMITTER_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.test", GIT_COMMITTER_EMAIL: "fixture@example.test" },
 })).stdout.trim();
+const tempDirs: string[] = [];
+// 测试结束时统一清理：必须晚于各用例关闭引擎/服务器，否则 Windows 上仍被占用的
+// SQLite shm 文件会让 rm 一直等待（Linux 可以删除打开中的文件，Windows 不行）。
+after(async () => { for (const dir of tempDirs) await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 }); });
 async function tmp(t: TestContext) {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "engine-update-"));
-    t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 5 }));
+    tempDirs.push(dir);
     return dir;
 }
 async function fixture(t: TestContext, overwriteIgnored = false) {
