@@ -836,8 +836,8 @@ export class RunningHubBackend {
         let retryTimer: ReturnType<typeof setTimeout> | undefined;
         let closed = false;
         let attempt = 0;
-        let lastProgressLogAt = 0;
-        let lastProgressNode = "";
+        let sampling = false;
+        let lastSample: { node: string; value: number; total: number } | undefined;
         const maxAttempts = 12;
         const active = () => !closed && !signal.aborted && readTaskState(this.tasks, id)?.status === "running";
         const clearOpenTimer = () => { if (openTimer) clearTimeout(openTimer); openTimer = undefined; };
@@ -859,33 +859,32 @@ export class RunningHubBackend {
             try {
                 const message = JSON.parse(String(raw));
                 const type = String(message.type || "unknown");
-                if (type !== "progress") {
+                // Per-node packets and sampling ticks are live telemetry. Keep receipts,
+                // errors, retries and genuine intermediate products in durable history.
+                if (type === "executing" && String(message.data?.node ?? "") !== lastSample?.node) lastSample = undefined;
+                if (type === "progress") {
+                    const node = String(message.data?.node ?? "").slice(0, 100);
+                    const value = Number(message.data?.value), total = Number(message.data?.max);
+                    if (Number.isFinite(value) && Number.isFinite(total) && total > 0) {
+                        lastSample = { node, value, total };
+                        if (!sampling) {
+                            sampling = true;
+                            this.tasks.addEvent(id, "sampling_started", { attempt: connectionAttempt, ...lastSample });
+                        }
+                    }
+                }
+                if (type !== "progress" && type !== "executing" && type !== "executed" && type !== "execution_error"
+                    && type !== "status" && type !== "progress_state" && type !== "execution_cached") {
                     const serialized = JSON.stringify(message);
                     this.tasks.addEvent(id, "ws_message_received", {
-                        attempt: connectionAttempt,
-                        type,
+                        attempt: connectionAttempt, type,
                         ...(serialized.length <= 64_000 ? { message } : { messagePrefix: serialized.slice(0, 64_000), truncated: true, originalLength: serialized.length }),
                     });
-                } else {
-                    const node = String(message.data?.node || "");
-                    const value = Number(message.data?.value), max = Number(message.data?.max);
-                    const complete = Number.isFinite(value) && Number.isFinite(max) && max > 0 && value >= max;
-                    const now = Date.now();
-                    if (now - lastProgressLogAt >= 1_000 || node !== lastProgressNode || complete) {
-                        const serialized = JSON.stringify(message);
-                        this.tasks.addEvent(id, "ws_message_received", {
-                            attempt: connectionAttempt,
-                            type,
-                            ...(serialized.length <= 64_000 ? { message } : { messagePrefix: serialized.slice(0, 64_000), truncated: true, originalLength: serialized.length }),
-                        });
-                        lastProgressLogAt = now;
-                        lastProgressNode = node;
-                    }
                 }
                 // 中间产物只走 WS 的 executed 消息，轮询结果里永远没有。
                 if (message.type === "executed") {
                     const { nodeId, files } = parseWsExecuted(message);
-                    this.tasks.addEvent(id, "ws_executed_received", {
+                    if (files.length) this.tasks.addEvent(id, "ws_executed_received", {
                         nodeId,
                         fileCount: files.length,
                         files: files.map(({ field, filename, subfolder, type }) => ({ field, filename, subfolder, type })),
@@ -906,7 +905,9 @@ export class RunningHubBackend {
                     const exceptionType = String(data.exception_type || "").slice(0, 200);
                     const traceback = (Array.isArray(data.traceback) ? data.traceback : typeof data.traceback === "string" ? [data.traceback] : [])
                         .map(String).slice(0, 5).join("\n").slice(0, 1_500);
+                    const failedNode = String(data.node_id ?? data.node ?? "").slice(0, 100);
                     this.tasks.addEvent(id, "ws_execution_error", {
+                        ...(lastSample && lastSample.node && lastSample.node === failedNode ? { step: lastSample.value, total: lastSample.total } : {}),
                         node: String(data.node_id || data.node || "").slice(0, 100),
                         nodeName: String(data.node_name || "").slice(0, 160),
                         nodeType: String(data.node_type || "").slice(0, 160),
@@ -934,6 +935,7 @@ export class RunningHubBackend {
             if (!active() || attempt >= maxAttempts) return;
             attempt += 1;
             const connectionAttempt = attempt;
+            lastSample = undefined;
             let opened = false;
             this.tasks.addEvent(id, "progress_channel_connecting", { attempt: connectionAttempt, url });
             let current: WebSocket;

@@ -698,7 +698,6 @@ export class ComfyUiBackend {
         const keepModelCache = task.params.keepModelCache === true;
         try {
             this.updateTask(task.id, { status: "running", progress: 0.05 });
-            this.deps.tasks.addEvent(task.id, "status", { status: "running" });
             // 本地准备（建 workflow、上传输入）阶段尚未向 ComfyUI 提交任何 prompt。
             writeSubmission(this.deps.tasks, task.id, { outcome: "not_submitted", retryClass: "correct_input", provider: "local" });
             const result = preset.id === "minimax-h3" && task.params.autoSplit === true && typeof task.input.video === "string"
@@ -784,6 +783,7 @@ export class ComfyUiBackend {
                 : await buildWorkflow(preset, prepared.input, params, uploadFn);
             if (preset === 'minimax-h3' && params.h3ExecutionContract) assertH3WorkflowContract(workflow, (params.h3ExecutionContract as any).expectedRuntime);
             const actualSubmission = preset === "minimax-h3" ? summarizeH3Workflow(workflow, "") : undefined;
+            let sampling = false;
             const result = await observePrompt({
                 taskId: task.id, execution, ...this.deps,
                 timeoutMs: resolveComfyTimeoutMs(params.maxExecutionMs),
@@ -798,7 +798,10 @@ export class ComfyUiBackend {
                 },
                 onProgress: (progress, value, total, promptId) => {
                     this.updateTask(task.id, { progress });
-                    this.deps.tasks.addEvent(task.id, "progress", { promptId, value, total, progress });
+                    if (!sampling) {
+                        sampling = true;
+                        this.deps.tasks.addEvent(task.id, "sampling_started", { promptId, value, total });
+                    }
                 },
                 submit: async connect => {
                     const body = await submitTrackedPrompt({
