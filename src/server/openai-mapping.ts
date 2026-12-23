@@ -232,6 +232,15 @@ export function fieldValuesForDetailed(
         values[id] = value;
     }
 
+    // A submitted size is the authoritative geometry for fields derived from size.
+    // Canvas may also send persisted workflow values (including a stale megapixel
+    // default) in `fields`; letting those overwrite the derivation makes a 480p
+    // request silently render at the workflow's old pixel budget.
+    for (const field of fields) {
+        if (!field.derive?.from.includes("size") || !Object.prototype.hasOwnProperty.call(derived.values, field.id)) continue;
+        values[field.id] = derived.values[field.id];
+    }
+
     // 动态 LoRA（实验性）：把列表原样塞进隐藏键，执行器在补图阶段解析并重建 LoRA 链。
     // __ 前缀不会命中任何工作流字段，也不会被注入 ComfyUI 节点输入。
     // 同时认顶层 loras 与 params.loras 两种写法（SDK extra_body 可能摊到任一层）。

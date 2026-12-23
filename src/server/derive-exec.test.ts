@@ -9,6 +9,7 @@ const FIELDS: WorkflowField[] = [
     { id: "f_frames", node: "131", input: "value", name: "帧数", type: "number", role: "frames", derive: { from: ["duration", "fps"], expr: "round(duration*fps)" } } as WorkflowField,
     { id: "f_w", node: "11", input: "width", name: "宽", type: "number", role: "width", derive: { from: ["size"], expr: "size.width" } } as WorkflowField,
     { id: "f_h", node: "11", input: "height", name: "高", type: "number", role: "height", derive: { from: ["size"], expr: "size.height" } } as WorkflowField,
+    { id: "f_mp", node: "11", input: "megapixels", name: "百万像素", type: "number", derive: { from: ["size"], expr: "round(size.width*size.height/104857.6)/10" } } as WorkflowField,
     { id: "f_prompt", node: "5", input: "text", name: "提示词", type: "text", isPrompt: true } as WorkflowField,
 ];
 const CONFIG = { fields: FIELDS } as WorkflowConfig;
@@ -29,6 +30,15 @@ test("derive: size → 宽高", () => {
     const { values } = fieldValuesForDetailed(CONFIG, { size: "1024x768" });
     assert.equal(values.f_w, 1024);
     assert.equal(values.f_h, 768);
+});
+
+test("explicit size wins over stale custom values for size-derived fields", () => {
+    const withSize = fieldValuesForDetailed(CONFIG, { size: "864x480", fields: { f_mp: 1.2 } });
+    assert.equal(withSize.values.f_mp, 0.4, "480p dimensions must override a persisted 1.2MP field value");
+    assert.ok(withSize.report.standard_mapped.some((item) => item.param === "derive:f_mp"));
+
+    const withoutSize = fieldValuesForDetailed(CONFIG, { fields: { f_mp: 1.2 } });
+    assert.equal(withoutSize.values.f_mp, 1.2, "manual megapixels remain usable when no size was requested");
 });
 
 test("derive: 显式 overrides 压过 derive（最高优先级）", () => {
