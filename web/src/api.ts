@@ -630,17 +630,13 @@ export const api = {
     applyLocalEngineUpdate: (name: LocalEngineName, checked: CheckedVersions) => requestLocalEngineUpdate(name, checked),
     saveLocalEngineSettings: (name: LocalEngineName, profile: LocalEngineProfile) =>
         call<LocalEngineStatus>(`/api/local-engines/${name}/settings`, { method: "PUT", body: JSON.stringify(profile) }),
-<<<<<<< HEAD
-    stopLocalEngine: (name: LocalEngineName, instanceId: string, force = false) =>
-        call<LocalEngineStatus>(`/api/local-engines/${name}/stop`, { method: "POST", body: JSON.stringify(force ? { instanceId, force: true } : { instanceId }) }),
-=======
     previewManualStop: (name: LocalEngineName) => call<{confirmationId:string; managed:boolean; busy:boolean; base:string}>(
         `/api/local-engines/${name}/manual-stop-preview`, {method:"POST",body:"{}"}),
     confirmManualStop: (name: LocalEngineName, confirmationId:string) => call<{stopped:boolean; interruptedJobs:number}>(
         `/api/local-engines/${name}/manual-stop`, {method:"POST",body:JSON.stringify({confirmationId})}),
     stopLocalEngine: (name: LocalEngineName, instanceId: string) =>
         call<LocalEngineStatus>(`/api/local-engines/${name}/stop`, { method: "POST", body: JSON.stringify({ instanceId }) }),
->>>>>>> bcf46dcc028c8db67d5b9cba835dd132f3f186e6
+
     confirmTelaReturn: (pendingReturnId: string) =>
         call<LocalEngineStatus>("/api/local-engines/tela/confirm-return", { method: "POST", body: JSON.stringify({ pendingReturnId }) }),
     startLocalEngine: (name: LocalEngineName) =>

@@ -69,16 +69,12 @@ export function createEngineTaskStore(db: EngineDatabase): EngineTaskStore {
     }
 
     function patch(id: string, value: TaskPatch): RuntimeTask {
-<<<<<<< HEAD
-        const row = mustRead(id);
-        const current = toTask(row);
-=======
         const row = getState(id);
         if (!row) throw new Error(`任务不存在：${id}`);
         // A late observer cannot reopen, replace the result of, or clear the reason
         // for a verified manual engine shutdown. Normal explicit reclaim is unaffected.
         if (row.status === "cancelled" && manualStop.get(id)) return toTask(mustRead(id));
->>>>>>> bcf46dcc028c8db67d5b9cba835dd132f3f186e6
+
         const columns: string[] = ["updated_at = ?"];
         const args: unknown[] = [nowIso()];
         if (value.status !== undefined) { columns.push("status = ?"); args.push(value.status); }

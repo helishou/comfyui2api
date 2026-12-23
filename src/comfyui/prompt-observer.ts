@@ -31,14 +31,10 @@ type Observation = Omit<PromptContext, "signal" | "comfyUrl"> & PromptCallbacks 
     execution: ComfyExecution;
     settings?: Pick<SettingStore, "get">;
     stallMs?: number;
-<<<<<<< HEAD
-    /** 工作流图推导的节点信息：节点事件据此显示类型、标题和加载的模型。 */
-    nodes?: Record<string, PromptNodeInfo>;
-=======
     /** A normal workflow may detach into a bounded, GET-only receipt check. */
     recoverableWorkflow?: boolean;
     onQueuePhase?: (phase: "pending" | "quiet" | "executing", promptId: string) => void;
->>>>>>> bcf46dcc028c8db67d5b9cba835dd132f3f186e6
+
 } & (
     | { submit: (connect: () => void) => Promise<string>; timeoutMs: number }
     | { submit?: never; timeoutMs?: never; initialItem?: ComfyPromptMatch["item"] }
