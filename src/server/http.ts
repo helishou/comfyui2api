@@ -867,7 +867,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         const prepareComfy = (notify?: ProvisionNotify) => comfyAdmission ??= (async () => {
             const target = engine.bridge.getUrl();
             const signal=leaseSignal("comfyui",target); signal.throwIfAborted();
-            releases.push(await localEngines.prepareGeneration("comfyui", target, canStart, onDemand && canStart, signal, notify));
+            releases.push(await localEngines.prepareGeneration("comfyui", target, canStart, onDemand, signal, notify));
             signal.throwIfAborted();
 
             return target;

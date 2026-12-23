@@ -107,7 +107,7 @@ export class PromptEvents {
             return;
         }
         if (!message?.type || !promptId || data?.prompt_id !== promptId) return;
-        if (!["progress", "executed", "executing", "execution_start", "execution_success", "execution_error"].includes(message.type)) return;
+        if (!["progress", "executed", "executing", "execution_start", "execution_cached", "execution_success", "execution_error"].includes(message.type)) return;
         this.markExecuting(promptId);
         const now = Date.now();
         switch (message.type) {

@@ -43,7 +43,7 @@ async function startCli(dataDir: string, comfy: string, telaUrl?: string) {
     const cli = spawn(process.execPath, [
         ...(entry.endsWith(".ts") ? ["--import", "tsx"] : []), fileURLToPath(new URL(entry, import.meta.url)),
         "serve", "--data-dir", dataDir, "--comfy", comfy, "--host", "127.0.0.1", "--port", String(port),
-    ], { env: { PATH: process.env.PATH, HOME: dataDir, NODE_OPTIONS: process.env.NODE_OPTIONS, COMFYUI2API_TELA_URL: telaUrl } });
+    ], { env: { PATH: process.env.PATH, HOME: dataDir, NODE_OPTIONS: process.env.NODE_OPTIONS, COMFYUI2API_TELA_URL: telaUrl, COMFYUI2API_LAUNCH_ON_DEMAND: "0" } });
     let output = "";
     cli.stdout.on("data", chunk => { output += chunk; });
     cli.stderr.on("data", chunk => { output += chunk; });
