@@ -6,6 +6,13 @@ const LABELS: Record<string, [string, string]> = {
 };
 export const runStatusLabel = (status: string) => LABELS[status]?.[0] ?? status;
 export const runStatusColor = (status: string) => LABELS[status]?.[1] ?? "default";
+/** An ended gateway wait is not evidence the upstream generation failed. */
+export function observedRunStatus(run: Pick<RunSummary, "status" | "kind" | "error" | "telaObservation">) {
+    const observation = run.telaObservation === "checking" ? "后台复查"
+        : run.telaObservation === "archived" ? "结果未核实"
+        : run.status === "running" && run.kind === "tela:video" && run.error ? "核对中" : undefined;
+    return { label: observation ?? runStatusLabel(run.status), color: observation ? "warning" : runStatusColor(run.status) };
+}
 export const RUN_STATUS_OPTIONS = [
     { value: "", label: "全部状态" },
     ...["active", "queued", "running", "succeeded", "failed", "cancelled", "awaiting_confirmation"].map((value) => ({ value, label: runStatusLabel(value) })),

@@ -5,7 +5,7 @@ import { useSearchParams } from "react-router-dom";
 import { api, type RunDetail } from "../api";
 import { formatDuration } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
-import { runStatusColor, runStatusLabel, runTitle, type TelaPresetName } from "../lib/run-history";
+import { observedRunStatus, runStatusLabel, runTitle, type TelaPresetName } from "../lib/run-history";
 import { diagnosticJson, diagnosticText, contentSource, telaInputNote, runAdvice } from "../lib/run-diagnostics";
 import { loraInstruction, parameterText, taskParameterView } from "../lib/task-parameter-view";
 import { runDetailPath } from "../lib/task-views";
@@ -18,7 +18,7 @@ import { RunOutputs } from "./RunOutputs";
 
 import "./run-detail.css";
 
-const pending = (detail: RunDetail) => ["queued", "running", "awaiting_confirmation"].includes(detail.status);
+const pending = (detail: RunDetail) => detail.telaObservation === "checking" || ["queued", "running", "awaiting_confirmation"].includes(detail.status);
 
 function TaskParameters({ detail, showPrompt }: { detail: RunDetail; showPrompt: boolean }) {
     const { message } = AntApp.useApp();
@@ -99,9 +99,10 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
     };
     const events = detail.task?.events ?? [];
     const id = detail.taskId || detail.runtimeTaskId;
-    const failure = detail.status === "failed";
+    const status = observedRunStatus(detail);
+    const failure = detail.status === "failed" && !detail.telaObservation;
     const errorText = detail.error ? diagnosticText(detail.error) : null;
-    const advice = runAdvice(detail.status, detail.error);
+    const advice = detail.telaObservation ? null : runAdvice(detail.status, detail.error);
     const title = runTitle(detail, telaPresets);
     const workflowDisplay = detail.workflow || title.source;
     const changeLog = (value: string) => {
@@ -121,7 +122,7 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
         <header className="run-detail-head">
             <div className="run-detail-title">
                 <Typography.Title level={2}>{title.name}</Typography.Title>
-                <Tag color={runStatusColor(detail.status)}>{runStatusLabel(detail.status)}</Tag>
+                <Tag color={status.color}>{status.label}</Tag>
                 <Button size="small" type="text" icon={<LinkOutlined />} aria-label="复制详情链接" title="复制详情链接" onClick={copyLink} />
             </div>
             <div className="run-detail-meta">
@@ -133,8 +134,8 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
                 <Progress size="small" aria-label="执行进度" percent={Math.min(100, Math.max(0, Math.round(detail.progress * 100)))} />}
             {manualLink && <label className="run-manual-link">请手动复制详情链接<input value={manualLink} readOnly onFocus={e => e.target.select()} /></label>}
         </header>
-        {(failure || errorText || advice) && <Alert type={failure ? "error" : "warning"} showIcon
-            message={failure ? "任务失败" : detail.status === "awaiting_confirmation" ? "等待确认" : "执行提示"}
+        {(failure || detail.telaObservation || errorText || advice) && <Alert type={failure ? "error" : "warning"} showIcon
+            message={detail.telaObservation === "checking" ? "已结束前台等待，后台正在核对原任务" : detail.telaObservation === "archived" ? "远端结果未能核实，已保留原任务记录" : failure ? "任务失败" : detail.status === "awaiting_confirmation" ? "等待确认" : "执行提示"}
             description={<div>{errorText ? <Typography.Paragraph copyable className="run-error-text">{errorText}</Typography.Paragraph>
                 : failure && "没有记录具体错误。可在执行事件或生成日志中核对。"}
                 {advice && <div className="run-advice">{advice}</div>}</div>} />}

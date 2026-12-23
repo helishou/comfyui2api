@@ -298,29 +298,34 @@ for (const incoming of ["before-terminal", "during-queue-check"] as const) {
     });
 }
 
-for (const retained of [true, false]) {
-    test(`unexpected managed exit and missing status only reconcile the original receipt (retained: ${retained})`, async t => {
+for (const reusedId of [true, false]) {
+    test(`a replacement listener cannot satisfy a dead managed worker’s receipt (same ID: ${reusedId})`, async t => {
         const {engine, root, tela, call, ready, read} = await setup(t);
         await ready("tela");
         await fs.writeFile(path.join(root, "simulate-exit"), "");
         const job = await (await call("/v1/videos", {model:"tela-h3", prompt:"preserve my clip"})).json();
-        await until(async () => engine.tasks.events(job.id).some(e => e.type === "tela.status_unreachable"));
-        const line = (await fs.readFile(path.join(root,"engine-logs/tela.log"),"utf8")).split("\n").find(x=>x.startsWith("[comfyui2api:managed-child] "))!;
+        await until(async () => (await read("engine-logs/tela.log")).some(line => line.startsWith("[comfyui2api:managed-child] ")));
+        const line = (await read("engine-logs/tela.log")).find(x=>x.startsWith("[comfyui2api:managed-child] "))!;
         const exit = JSON.parse(line.slice(line.indexOf("{")));
         assert.equal(exit.code,23); assert.equal(exit.signal,null); assert.equal(exit.requestedBy,null);
         assert.equal(exit.pid,Number((await read("tela.pids"))[0]));
         const requests: string[] = [];
         const sample = Buffer.from("000000186674797069736f6d0000020069736f6d69736f32", "hex");
-        const restarted = http.createServer((req,res) => {
+        const replacement = http.createServer((req,res) => {
             requests.push(req.method + " " + req.url);
-            if (retained && req.url === "/v1/videos/v1/content") return res.writeHead(200, {"content-type":"video/mp4"}).end(sample);
+            if (reusedId && req.url === "/v1/videos/v1") return res.writeHead(200, {"content-type":"application/json"}).end(JSON.stringify({id:"v1",status:"completed"}));
+            if (reusedId && req.url === "/v1/videos/v1/content") return res.writeHead(200, {"content-type":"video/mp4"}).end(sample);
             res.writeHead(404, {"content-type":"application/json"}).end("{}");
         });
-        await new Promise<void>(r=>restarted.listen(Number(new URL(tela).port),"127.0.0.1",r)); t.after(()=>close(restarted));
-        await until(async () => engine.tasks.get(job.id)?.status === (retained ? "succeeded" : "failed"));
-        assert.deepEqual(requests, ["GET /v1/videos/v1", "GET /v1/videos/v1/content"]);
+        await new Promise<void>(r=>replacement.listen(Number(new URL(tela).port),"127.0.0.1",r)); t.after(()=>close(replacement));
+        await until(async () => engine.tasks.get(job.id)?.result?.telaObservationArchived === true);
+        const old = engine.tasks.get(job.id)!;
+        assert.equal(old.status, "failed"); // storage compatibility; not a provider failure
+        assert.equal(old.result?.remoteTaskId, "v1");
+        assert.equal(old.result?.media, undefined);
+        assert.equal((old.result?.telaRecovery as {nextAt:number|null})?.nextAt, null);
+        assert.equal((await (await call("/v1/videos/"+job.id)).json()).error.code,"tela_observation_archived");
+        assert.deepEqual(requests.filter(x=>x.includes("/v1/videos/")), [], "no receipt or content may be claimed from a new listener");
         assert.equal((await read("tela.posts")).length,1);
-        if (retained) assert.deepEqual(Buffer.from(await (await call("/v1/videos/" + job.id + "/content")).arrayBuffer()), sample);
-        else assert.match(engine.tasks.get(job.id)?.error ?? "", /原任务 v1.*勿直接重新生成/);
     });
 }
