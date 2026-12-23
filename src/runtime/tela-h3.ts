@@ -1,3 +1,4 @@
+import { captureManualStopFence, pinLocalTask } from "./manual-stop-fence.js";
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { MediaStore, RuntimeTask, TaskStore } from "../contracts.js";
@@ -211,8 +212,10 @@ export class TelaH3 {
             submittedReferences: snapshotTelaInputs(submitted, this.media),
             requestParameters: telaRequestParameters(submitted),
         };
+        captureManualStopFence(this.tasks, "tela", this.serviceUrl());
         const task = clientTaskId ? this.tasks.create(clientTaskId, TELA_TASK_KIND, taskInput, params)
             : this.tasks.create(TELA_TASK_KIND, taskInput, params);
+        pinLocalTask(this.tasks, task.id, "tela", this.serviceUrl(), this.managed?.capture());
         this.update(task.id, { model, executor: "tela" });
         this.start(task.id, submitted);
         return task;
@@ -404,6 +407,12 @@ export class TelaH3 {
         if (intent?.state !== "awaiting_receipt" && intent?.state !== "awaiting_state") return;
         const task = this.tasks.get(id);
         if (task) await this.cancel(task);
+    }
+
+    detachAfterManualStop(id: string) {
+        this.active.get(id)?.abort();
+        this.nextForce.delete(id);
+        this.forceGrants.delete(id);
     }
 
     close() {

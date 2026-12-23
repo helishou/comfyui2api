@@ -92,6 +92,7 @@ export type LocalEngineStatus = {
     managed?: boolean;
     instanceId?: string;
     canStop?: boolean;
+    manualStopAvailable?: boolean;
     stopReason?: string;
     configured: boolean;
     url?: string;
@@ -616,6 +617,10 @@ export const api = {
     applyLocalEngineUpdate: (name: LocalEngineName, checked: CheckedVersions) => requestLocalEngineUpdate(name, checked),
     saveLocalEngineSettings: (name: LocalEngineName, profile: LocalEngineProfile) =>
         call<LocalEngineStatus>(`/api/local-engines/${name}/settings`, { method: "PUT", body: JSON.stringify(profile) }),
+    previewManualStop: (name: LocalEngineName) => call<{confirmationId:string; managed:boolean; busy:boolean; base:string}>(
+        `/api/local-engines/${name}/manual-stop-preview`, {method:"POST",body:"{}"}),
+    confirmManualStop: (name: LocalEngineName, confirmationId:string) => call<{stopped:boolean; interruptedJobs:number}>(
+        `/api/local-engines/${name}/manual-stop`, {method:"POST",body:JSON.stringify({confirmationId})}),
     stopLocalEngine: (name: LocalEngineName, instanceId: string) =>
         call<LocalEngineStatus>(`/api/local-engines/${name}/stop`, { method: "POST", body: JSON.stringify({ instanceId }) }),
     confirmTelaReturn: (pendingReturnId: string) =>

@@ -1,3 +1,4 @@
+import { captureManualStopFence, pinLocalTask, MANUAL_STOP_REASON } from "../runtime/manual-stop-fence.js";
 import { isWorkflowMediaOutput } from "./media-output.js";
 import { retainRunInput, type LoggedInput, type InputKind } from "./input-references.js";
 import { readTaskState } from "../runtime/task-state.js";
@@ -1058,6 +1059,7 @@ export class WorkflowExecutor {
             : undefined;
         const controller = new AbortController();
         const url = comfyUrl ?? this.bridge.getUrl();
+        const checkStop = captureManualStopFence(this.tasks, "comfyui", url);
         // 先把工作流重新保存后失效的旧字段 ID 迁回当前字段定义，再铺默认值。
         // 顺序不能反：applyWorkflowFieldDefaults 会用 default 占位每个字段，
         // 之后再迁就会因为「目标 ID 已有值」而被跳过。
@@ -1308,11 +1310,13 @@ export class WorkflowExecutor {
         });
         // 长片分段准备可能经历异步上传，期间取消的父任务不能启动新段。
         if (parentTaskId && readTaskState(this.tasks, parentTaskId)?.status === "cancelled") throw new Error("父任务已取消");
+        checkStop();
         const taskParams = { ...params, ...(parentTaskId ? { parentTaskId } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) };
         const taskInput = { workflow: "custom", fields: persistedFieldValues, prompt: promptText };
         const task = clientTaskId
             ? this.tasks.create(clientTaskId, "workflow", taskInput, taskParams)
             : this.tasks.create("workflow", taskInput, taskParams);
+        pinLocalTask(this.tasks, task.id, "comfyui", url);
         // 任务列表要能看出「这条跑的是哪个工作流」：子任务原先只把名字放在 params 里，
         // tasks.model 一直为空，任务页「工作流」列整列显示「—」。
         if (name) this.tasks.update(task.id, { model: String(name), executor: "comfyui" });
@@ -1456,7 +1460,7 @@ export class WorkflowExecutor {
                     this.tasks.addEvent(task.id, "latent_slot_normalize_failed", { folder: latentV15SlotFolder, error: message });
                 }
             }
-            await this.releaseAfterRun(url);
+            if (controller.signal.reason !== MANUAL_STOP_REASON) await this.releaseAfterRun(url);
             released = true;
             // 取消可能发生在最后一帧下载、槽位归一或 /free 期间，不能把 cancelled 覆写为成功。
             if (controller.signal.aborted || readTaskState(this.tasks, task.id)?.status === "cancelled") throw new Error("任务已取消");
@@ -1502,7 +1506,7 @@ export class WorkflowExecutor {
                 this.tasks.addEvent(task.id, "oom_retry_exhausted", { originalError: message, fix: COMFY_OOM_FIX });
                 message = COMFY_OOM_FIX;
             }
-            if (!released && (oomRetried || !(error instanceof MissingRequiredNodeError))) await this.releaseAfterRun(url);
+            if (controller.signal.reason !== MANUAL_STOP_REASON && !released && (oomRetried || !(error instanceof MissingRequiredNodeError))) await this.releaseAfterRun(url);
             if (readTaskState(this.tasks, task.id)?.status !== "cancelled") {
                 this.tasks.update(task.id, { status: "failed", error: message, ...comfyFailurePatch(error, () => this.tasks.get(task.id)?.result) });
                 this.events?.publish({ type: "task.failed", entityId: task.id, payload: { error: message } });
@@ -1694,17 +1698,20 @@ export class WorkflowExecutor {
             }
             // Only fresh, non-cloud submissions reach this point. Pin one URL for
             // warmup, media uploads, all video segments and the actual prompt.
-            const comfyUrl = typeof target === "function" ? await target() : target;
+            const comfyUrl = (typeof target === "function" ? await target() : target) ?? this.bridge.getUrl();
+            const checkStop = captureManualStopFence(this.tasks, "comfyui", comfyUrl);
             // Source files can be UI graphs. Plan and window the executable graph,
             // not the editor's top-level nodes/links container.
             const graph = Array.isArray(workflowJson.nodes) ? convertComfyWorkflowToApi(workflowJson) : workflowJson;
             const longVideo = await this.planLongVideoRun(graph, config, fieldValues);
+            checkStop();
             if (longVideo) {
                 const taskId = clientTaskId || crypto.randomUUID();
                 const parent = this.tasks.create(taskId, "workflow",
                     { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: longVideo.plan },
                     { model: name ?? "", longVideo: longVideo.plan, ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) },
                 );
+                pinLocalTask(this.tasks, parent.id, "comfyui", comfyUrl);
                 this.tasks.update(parent.id, { model: name ?? undefined, executor: "comfyui" });
                 void this.runLongVideo({ parent, workflowJson: graph, config, fieldValues, clientId, comfyUrl, name, plan: longVideo.plan });
                 return { taskId: parent.id };
@@ -1768,6 +1775,10 @@ export class WorkflowExecutor {
     /** 本执行器是否正在跟踪该任务：取消必须由持有 controller/promptId 的一方下发。 */
     owns(id: string) {
         return this.comfyExecutions.has(id) || this.backgroundSubmissions.get(id)?.kind === "workflow";
+    }
+
+    detachAfterManualStop(id: string) {
+        this.comfyExecutions.get(id)?.controller.abort(MANUAL_STOP_REASON);
     }
 
     cancel(id: string) {

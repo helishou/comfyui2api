@@ -1,3 +1,4 @@
+import { captureManualStopFence, pinLocalTask, MANUAL_STOP_REASON } from "../runtime/manual-stop-fence.js";
 import { isLongVideoParent, persistableComfyEndpoint, pinnedChildReceipt } from "../workflows/long-video-recovery.js";
 import { effectiveSubmitAttempts, effectiveSubmitRetryMs } from "./offline-recovery.js";
 import { effectiveProgressStallMs, resolveProgressStallMs } from "./progress-watchdog.js";
@@ -367,10 +368,13 @@ export class ComfyUiBackend {
         // 避免用户刷新瞬间 race 造成 `runtimeTaskId` 丢失、节点被误判为「中断」。
         const existing = clientTaskId ? this.deps.tasks.get(clientTaskId) : null;
         if (existing) return existing;
+        const checkStop = captureManualStopFence(this.deps.tasks, "comfyui", taskUrl);
         const task = clientTaskId
             ? this.deps.tasks.create(clientTaskId, `comfyui:${preset}`, input, params)
             : this.deps.tasks.create(`comfyui:${preset}`, input, params);
+        pinLocalTask(this.deps.tasks, task.id, "comfyui", taskUrl);
         await onCreated?.(task);
+        checkStop();
         const work = () => this.execute(task, definition, taskUrl).catch((error) => this.fail(task.id, error));
         if (preset === "minimax-h3" && this.deps.h3Queue) this.deps.h3Queue.enqueue(task, "local", work, { comfyUrl: taskUrl });
         else void work();
@@ -391,6 +395,13 @@ export class ComfyUiBackend {
         const execution = new ComfyExecution(url, controller, target => this.cancelPromptExecution(url, target, id), promptId);
         this.comfyExecutions.set(id, execution);
         return execution;
+    }
+
+    detachAfterManualStop(id: string) {
+        this.comfyExecutions.get(id)?.controller.abort(MANUAL_STOP_REASON); // an exited process needs no /interrupt
+        this.deps.h3Queue?.cancel(id);
+        const deferred = this.deferredRecovery.get(id);
+        if (deferred) { clearTimeout(deferred.timer); this.deferredRecovery.delete(id); }
     }
 
     private async release(id: string) {
@@ -420,6 +431,7 @@ export class ComfyUiBackend {
         if (task.status !== "failed" && task.status !== "cancelled") return { status: "noop" };
         if (isLongVideoParent(task)) throw Object.assign(new Error("长片父任务没有独立的 ComfyUI 提交，请核对分段回执。"), { code: "NOT_RECLAIMABLE" });
         const events = this.deps.tasks.events(id);
+        if (events.some(e => e.type === "local_engine.manual_stop")) return { status: "noop" };
         const target = recoveryTarget(events, this.comfyExecutions.get(id)?.url || this.url);
         const { url: comfyUrl } = target;
         let found: ComfyPromptMatch | undefined;
@@ -669,7 +681,7 @@ export class ComfyUiBackend {
             const result = preset.id === "minimax-h3" && task.params.autoSplit === true && typeof task.input.video === "string"
                 ? await this.executeH3Segments(task, preset.id, task.input, task.params, execution)
                 : await this.executeWorkflow(task, preset.id, task.input, task.params, execution);
-            if (preset.id === "minimax-h3" && !keepModelCache) {
+            if (preset.id === "minimax-h3" && execution.controller.signal.reason !== MANUAL_STOP_REASON && !keepModelCache) {
                 await this.releaseComfyModels(comfyUrl);
                 modelsReleased = true;
             }
@@ -679,7 +691,7 @@ export class ComfyUiBackend {
             rejectedBeforeExecution = error instanceof MissingRequiredNodeError && readSubmission(this.deps.tasks.get(task.id))?.record.outcome !== "accepted";
             throw error;
         } finally {
-            if (preset.id === "minimax-h3" && !rejectedBeforeExecution && !modelsReleased && (!keepModelCache || !executionCompleted)) {
+            if (preset.id === "minimax-h3" && execution.controller.signal.reason !== MANUAL_STOP_REASON && !rejectedBeforeExecution && !modelsReleased && (!keepModelCache || !executionCompleted)) {
                 try { await this.releaseComfyModels(comfyUrl); } catch (error) { console.warn("[comfyui] H3 模型释放失败:", error instanceof Error ? error.message : String(error)); }
             }
             await this.release(task.id);
