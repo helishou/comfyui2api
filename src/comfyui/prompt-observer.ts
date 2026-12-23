@@ -31,8 +31,14 @@ type Observation = Omit<PromptContext, "signal" | "comfyUrl"> & PromptCallbacks 
     execution: ComfyExecution;
     settings?: Pick<SettingStore, "get">;
     stallMs?: number;
+<<<<<<< HEAD
     /** 工作流图推导的节点信息：节点事件据此显示类型、标题和加载的模型。 */
     nodes?: Record<string, PromptNodeInfo>;
+=======
+    /** A normal workflow may detach into a bounded, GET-only receipt check. */
+    recoverableWorkflow?: boolean;
+    onQueuePhase?: (phase: "pending" | "quiet" | "executing", promptId: string) => void;
+>>>>>>> bcf46dcc028c8db67d5b9cba835dd132f3f186e6
 } & (
     | { submit: (connect: () => void) => Promise<string>; timeoutMs: number }
     | { submit?: never; timeoutMs?: never; initialItem?: ComfyPromptMatch["item"] }
@@ -144,11 +150,34 @@ async function poll(context: Observation & PromptContext, promptId: string, cloc
     const gone = () => new Error(`ComfyUI 已重启，队列与 history 中都找不到本任务（clientId=${taskId}，promptId=${promptId}）；本次未产出任何媒体，可直接重跑。`);
     let initialItem = context.submit ? undefined : context.initialItem;
     let unknownQueuePolls = 0;
+    let unconfirmedPolls = 0;
+    let lastQueueCheck = 0;
+    let lastQueuePhase: "pending" | "quiet" | "executing" | undefined;
     let successObservedAt: number | undefined;
     for (;;) {
         signal.throwIfAborted();
         let pending = false;
-        if (recovered) {
+        if (context.recoverableWorkflow) {
+            // Node progress is not a whole-graph deadline. A slow, positively identified
+            // pending/running job stays live. If its observer loses both sources of
+            // evidence, switch to durable reconciliation instead of killing a render.
+            const now = Date.now();
+            if (!initialItem && (!lastQueueCheck || clock.phase === "queued" || now - lastQueueCheck >= 5000)) {
+                lastQueueCheck = now;
+                const q = await readComfyQueueState(comfyUrl, promptId, signal);
+                signal.throwIfAborted();
+                if (q?.queued) {
+                    unconfirmedPolls = 0;
+                    const phase = !q.running ? "pending" : now - events.lastActivityAt >= 60_000 ? "quiet" : "executing";
+                    if (q.running) events.markExecuting(promptId);
+                    else pending = true;
+                    if (phase !== lastQueuePhase) context.onQueuePhase?.(phase, promptId);
+                    lastQueuePhase = phase;
+                } else if (!events.terminal && now - events.lastActivityAt >= 5000) {
+                    unconfirmedPolls++;
+                }
+            }
+        } else if (recovered) {
             if (Date.now() - clock.submittedAt > 3600_000) throw new Error(`恢复观察超时（1 小时）：目标 promptId ${promptId} 的 history 与 WebSocket 输出均不可用；未写入任何媒体，可从 ComfyUI 输出目录按 promptId 手动恢复。`);
         } else {
             if (clock.phase === "queued") {
@@ -157,9 +186,11 @@ async function poll(context: Observation & PromptContext, promptId: string, cloc
                 unknownQueuePolls = queue ? 0 : unknownQueuePolls + 1;
                 if (queue?.running || unknownQueuePolls >= 3) {
                     clock.markRunning();
-                    if (queue?.running) tasks.addEvent(taskId, "execution_started", { promptId, queuedForMs: Date.now() - clock.submittedAt });
+                    if (queue?.running) {
+                        events.markExecuting(promptId);
+                        tasks.addEvent(taskId, "execution_started", { promptId, queuedForMs: Date.now() - clock.submittedAt });
+                    }
                 }
-                // 等待前序任务不算无进度；WS 可能在 /queue 请求过程中抢先标记 running。
                 pending = !!queue?.queued && clock.phase === "queued";
                 events.lastActivityAt = Date.now();
             }
@@ -194,13 +225,13 @@ async function poll(context: Observation & PromptContext, promptId: string, cloc
             });
             signal.throwIfAborted();
             if (!socket && events.terminal) continue;
-            if (outcome.kind === "gone") throw gone();
+            if (outcome.kind === "gone") throw context.recoverableWorkflow ? new ComfyUnavailableError(promptId, "RECEIPT_MISSING") : gone();
             if (outcome.kind === "unavailable") throw new ComfyUnavailableError(promptId, read.code);
             events.lastActivityAt = Date.now();
         }
         let item = read.kind === "history" ? exactHistoryEntry(read.history, promptId) : undefined;
         // 已查过的 404 不再重查。仅消费同时命中 clientId 与本段回执的列表记录，仍走统一归档出口。
-        if (recovered && !item && (read.kind === "missing" || isExecutionStalled(Date.now(), events.lastActivityAt, stallMs))) {
+        if (recovered && !context.recoverableWorkflow && !item && (read.kind === "missing" || isExecutionStalled(Date.now(), events.lastActivityAt, stallMs))) {
             const found = await lookupComfyPrompt(comfyUrl, taskId, signal, {
                 promptId, detailMissing: read.kind === "missing",
             }).catch(() => null);
@@ -210,11 +241,15 @@ async function poll(context: Observation & PromptContext, promptId: string, cloc
             events.lastActivityAt = Date.now();
         }
         if (item) {
+            unconfirmedPolls = 0;
             const status = item.status;
             if (status?.status_str === "success" || status?.completed === true) successObservedAt ??= Date.now();
             const result = await collectPromptResult(context, promptId,
                 { source: "history", outputs: item.outputs, status }, !!outputNodes || events.terminal);
             if (result) return result;
+        }
+        if (context.recoverableWorkflow && unconfirmedPolls >= 3 && !item && !events.terminal) {
+            throw new ComfyUnavailableError(promptId, "UNCONFIRMED_RECEIPT");
         }
         // 完成信号和 history 落盘有时间差。宽限从首次完成起算，重复消息不能延长期限。
         if (!socket && events.terminal) continue;

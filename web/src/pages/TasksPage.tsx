@@ -15,7 +15,7 @@ import { useRunResource } from "../hooks/use-run-resource";
 import { useNow } from "../hooks/use-now";
 import { formatDuration, formatElapsed } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
-import { canClearRunLogs, RUN_STATUS_OPTIONS, runStatusColor, runStatusLabel, runTitle, shortName, telaPresetLabel, type TelaPresetName } from "../lib/run-history";
+import { canClearRunLogs, RUN_STATUS_OPTIONS, observedRunStatus, runStatusLabel, runTitle, shortName, telaPresetLabel, type TelaPresetName } from "../lib/run-history";
 import { sortableColumn, sortRows, sortStateFrom, type SortState } from "../lib/table-sort";
 
 import {
@@ -231,8 +231,8 @@ export function TasksPage() {
                         </div>}</div>;
                 } },
                 { title: "状态 / 进度", width: compact ? 90 : 116, ...sortableColumn("status", sort), render: (_, row) => <div>
-                    <Tooltip title={row.error || undefined}><Tag color={row.status === "running" && row.kind === "tela:video" && row.error ? "warning" : runStatusColor(row.status)}>
-                        {row.status === "running" && row.kind === "tela:video" && row.error ? "核对中" : runStatusLabel(row.status)}</Tag></Tooltip>
+                    <Tooltip title={row.error || undefined}><Tag color={observedRunStatus(row).color}>
+                        {observedRunStatus(row).label}</Tag></Tooltip>
                     {(row.status === "running" || row.status === "queued") && row.progress != null &&
                         <Progress size="small" percent={Math.round(row.progress * 100)} status={row.error ? "normal" : "active"} />}
                 </div> },

@@ -1,3 +1,4 @@
+import { captureManualStopFence, pinLocalTask, MANUAL_STOP_REASON } from "../runtime/manual-stop-fence.js";
 import { isWorkflowMediaOutput } from "./media-output.js";
 import { retainRunInput, type LoggedInput, type InputKind } from "./input-references.js";
 import { readTaskState } from "../runtime/task-state.js";
@@ -8,7 +9,9 @@ import { resolveComfyTimeoutMs } from "../comfyui/execution-clock.js";
 import type { WorkflowConfig, WorkflowField, RuntimeTask, EnginePersistence, ProvisionNotify } from "../contracts.js";
 import type { ComfyUiBackend } from "../comfyui/bridge.js";
 import { MissingRequiredNodeError, comfyFailurePatch } from "../comfyui/required-node.js";
-import { submitTrackedPrompt } from "../comfyui/prompt-client.js";
+import { ordinaryWorkflow, recordWorkflowPhase, workflowObservation } from "./workflow-observation.js";
+import { isDefiniteRejection } from "../runtime/submission-outcome.js";
+import { ComfyUnavailableError, submitTrackedPrompt } from "../comfyui/prompt-client.js";
 import { ComfyExecution, observePrompt } from "../comfyui/prompt-observer.js";
 import { describeWorkflowNodes } from "../comfyui/prompt-events.js";
 import type { MediaStore, TaskStore } from "../contracts.js";
@@ -99,7 +102,7 @@ function workflowRequestError(action: string, url: string, error: unknown) {
     const hint = /fetch failed|failed to fetch|networkerror|econnrefused|enotfound|etimedout|socket/i.test(reason)
         ? "请确认 ComfyUI 已启动、地址可访问，且端口没有被防火墙拦截"
         : "请检查 ComfyUI 返回的错误和当前工作流配置";
-    return new Error(`${action}失败：${url}（${reason}）。${hint}。`);
+    return new Error(`${action}失败：${url}（${reason}）。${hint}。`, { cause: error });
 }
 
 
@@ -1147,6 +1150,7 @@ export class WorkflowExecutor {
             : undefined;
         const controller = new AbortController();
         const url = comfyUrl ?? this.bridge.getUrl();
+        const checkStop = captureManualStopFence(this.tasks, "comfyui", url);
         // 先把工作流重新保存后失效的旧字段 ID 迁回当前字段定义，再铺默认值。
         // 顺序不能反：applyWorkflowFieldDefaults 会用 default 占位每个字段，
         // 之后再迁就会因为「目标 ID 已有值」而被跳过。
@@ -1397,8 +1401,10 @@ export class WorkflowExecutor {
         });
         // 长片分段准备可能经历异步上传，期间取消的父任务不能启动新段。
         if (parentTaskId && readTaskState(this.tasks, parentTaskId)?.status === "cancelled") throw new Error("父任务已取消");
+        checkStop();
         const taskParams = { ...params, ...(parentTaskId ? { parentTaskId } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) };
         const taskInput = { workflow: "custom", fields: persistedFieldValues, prompt: promptText };
+<<<<<<< HEAD
         const task = existingTask
             ?? (clientTaskId
                 ? this.tasks.create(clientTaskId, "workflow", taskInput, taskParams)
@@ -1407,6 +1413,12 @@ export class WorkflowExecutor {
             // 预置行只有最小 input/params（模型名 + 触发启动事件）；进入执行前重写为真实值。
             this.tasks.update(task.id, { input: taskInput, params: taskParams });
         }
+=======
+        const task = clientTaskId
+            ? this.tasks.create(clientTaskId, "workflow", taskInput, taskParams)
+            : this.tasks.create("workflow", taskInput, taskParams);
+        pinLocalTask(this.tasks, task.id, "comfyui", url);
+>>>>>>> bcf46dcc028c8db67d5b9cba835dd132f3f186e6
         // 任务列表要能看出「这条跑的是哪个工作流」：子任务原先只把名字放在 params 里，
         // tasks.model 一直为空，任务页「工作流」列整列显示「—」。
         if (name) this.tasks.update(task.id, { model: String(name), executor: "comfyui" });
@@ -1502,7 +1514,8 @@ export class WorkflowExecutor {
         let released = false;
         try {
             controller.signal.throwIfAborted();
-            this.tasks.update(task.id, { status: "running", progress: 0.05 });
+            this.tasks.update(task.id, { status: "running", progress: 0 });
+            recordWorkflowPhase(this.tasks, task.id, "preparing", { url: persistableComfyEndpoint(url), outputNodes });
             // 任务一开始就落一条 running 日志；否则日志页在运行期间根本看不到这个任务，
             // 只有跑完才突然冒出一条 success/failed（实测库里 running 记录恒为 0）。
             if (!skipLog) {
@@ -1550,7 +1563,7 @@ export class WorkflowExecutor {
                     this.tasks.addEvent(task.id, "latent_slot_normalize_failed", { folder: latentV15SlotFolder, error: message });
                 }
             }
-            await this.releaseAfterRun(url);
+            if (controller.signal.reason !== MANUAL_STOP_REASON) await this.releaseAfterRun(url);
             released = true;
             // 取消可能发生在最后一帧下载、槽位归一或 /free 期间，不能把 cancelled 覆写为成功。
             if (controller.signal.aborted || readTaskState(this.tasks, task.id)?.status === "cancelled") throw new Error("任务已取消");
@@ -1596,7 +1609,17 @@ export class WorkflowExecutor {
                 this.tasks.addEvent(task.id, "oom_retry_exhausted", { originalError: message, fix: COMFY_OOM_FIX });
                 message = COMFY_OOM_FIX;
             }
-            if (!released && (oomRetried || !(error instanceof MissingRequiredNodeError))) await this.releaseAfterRun(url);
+            const observed = this.tasks.get(task.id);
+            const phase = observed && workflowObservation(observed)?.phase;
+            if (observed && !controller.signal.aborted && observed.status === "running" &&
+                ((phase === "submitting" && !(error instanceof MissingRequiredNodeError) && !isDefiniteRejection(error))
+                    || (execution.promptId && error instanceof ComfyUnavailableError))) {
+                // Detach first so a GET-only recovery observer can take the exact original receipt.
+                this.comfyExecutions.delete(task.id);
+                queueMicrotask(() => { void this.bridge.recoverWorkflowObservation(task.id); });
+                throw error;
+            }
+            if (controller.signal.reason !== MANUAL_STOP_REASON && !released && (oomRetried || !(error instanceof MissingRequiredNodeError))) await this.releaseAfterRun(url);
             if (readTaskState(this.tasks, task.id)?.status !== "cancelled") {
                 this.tasks.update(task.id, { status: "failed", error: message, ...comfyFailurePatch(error, () => this.tasks.get(task.id)?.result) });
                 this.events?.publish({ type: "task.failed", entityId: task.id, payload: { error: message } });
@@ -1786,10 +1809,18 @@ export class WorkflowExecutor {
                 const started = await this.runOnRunningHub(config, fieldValues, clientTaskId, false, requestSignature) as { taskId: string };
                 return { taskId: started.taskId };
             }
+<<<<<<< HEAD
+=======
+            // Only fresh, non-cloud submissions reach this point. Pin one URL for
+            // warmup, media uploads, all video segments and the actual prompt.
+            const comfyUrl = (typeof target === "function" ? await target() : target) ?? this.bridge.getUrl();
+            const checkStop = captureManualStopFence(this.tasks, "comfyui", comfyUrl);
+>>>>>>> bcf46dcc028c8db67d5b9cba835dd132f3f186e6
             // Source files can be UI graphs. Plan and window the executable graph,
             // not the editor's top-level nodes/links container.
             const graph = Array.isArray(workflowJson.nodes) ? convertComfyWorkflowToApi(workflowJson) : workflowJson;
             const longVideo = await this.planLongVideoRun(graph, config, fieldValues);
+<<<<<<< HEAD
             // 本地提交的引擎启动阶段事件先落一条任务行：「触发自动启动」成为任务日志第一条；
             // 未走到启动阶段的纯资源拒绝不产生任务行，保持原有无任务语义。
             const provision = typeof target === "function"
@@ -1804,10 +1835,19 @@ export class WorkflowExecutor {
                 provision?.fail(error);
                 throw error;
             }
+=======
+            checkStop();
+>>>>>>> bcf46dcc028c8db67d5b9cba835dd132f3f186e6
             if (longVideo) {
                 const parent = provision?.task ?? this.tasks.create(clientTaskId || crypto.randomUUID(), "workflow",
                     { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: longVideo.plan },
+<<<<<<< HEAD
                     { model: name ?? "", longVideo: longVideo.plan, ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) });
+=======
+                    { model: name ?? "", longVideo: longVideo.plan, ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) },
+                );
+                pinLocalTask(this.tasks, parent.id, "comfyui", comfyUrl);
+>>>>>>> bcf46dcc028c8db67d5b9cba835dd132f3f186e6
                 this.tasks.update(parent.id, { model: name ?? undefined, executor: "comfyui" });
                 void this.runLongVideo({ parent, workflowJson: graph, config, fieldValues, clientId, comfyUrl, name, plan: longVideo.plan });
                 return { taskId: parent.id };
@@ -1948,6 +1988,10 @@ export class WorkflowExecutor {
         return this.comfyExecutions.has(id) || this.backgroundSubmissions.get(id)?.kind === "workflow";
     }
 
+    detachAfterManualStop(id: string) {
+        this.comfyExecutions.get(id)?.controller.abort(MANUAL_STOP_REASON);
+    }
+
     cancel(id: string) {
         const task = this.tasks.get(id);
         if (!task || !["queued", "running"].includes(task.status)) throw new Error(`任务状态 ${task?.status || "unknown"} 不可取消`);
@@ -2019,8 +2063,22 @@ export class WorkflowExecutor {
         try {
             return await observePrompt({
                 taskId: task.id, execution, outputNodes, media: this.media, tasks: this.tasks,
+<<<<<<< HEAD
                 nodes: describeWorkflowNodes(workflow),
+=======
+                recoverableWorkflow: ordinaryWorkflow(task, this.tasks),
+>>>>>>> bcf46dcc028c8db67d5b9cba835dd132f3f186e6
                 timeoutMs: resolveComfyTimeoutMs(process.env.COMFY_WORKFLOW_TIMEOUT_MS),
+                onQueuePhase: (phase, promptId) => {
+                    const old = this.tasks.get(task.id);
+                    if (old && !(phase === "executing" && workflowObservation(old)?.phase === "sampling"))
+                        recordWorkflowPhase(this.tasks, task.id, phase, { promptId });
+                },
+                onExecuting: promptId => { recordWorkflowPhase(this.tasks, task.id, "executing", { promptId }); },
+                onProgress: (_normalized, value, total, promptId) => {
+                    const record = recordWorkflowPhase(this.tasks, task.id, "sampling", { value, total, promptId });
+                    if (record) this.events?.publish({ type: "task.updated", entityId: task.id, payload: record });
+                },
                 onNode: (nodeId, output, promptId) => {
                     if (previewNodeId && nodeId === previewNodeId) captureNodePreview(output, promptId);
                 },
@@ -2033,12 +2091,17 @@ export class WorkflowExecutor {
                 submit: async connect => {
                     const body = await submitTrackedPrompt({
                         comfyUrl, workflow, switchKey: `workflow:${workflowName}`, clientId: task.id, signal: controller.signal, attempts: 1,
-                        beforeSend: connect,
+                        receiptTimeoutMs: 60_000,
+                        beforeSend: () => {
+                            recordWorkflowPhase(this.tasks, task.id, "submitting", { promptId: undefined, outputNodes });
+                            connect();
+                        },
                         requestError: error => workflowRequestError("提交 ComfyUI 工作流", `${comfyUrl}/prompt`, error),
                     });
                     const promptId = body.prompt_id;
                     const endpoint = persistableComfyEndpoint(comfyUrl);
                     this.tasks.addEvent(task.id, "submitted", { promptId, outputNodes, ...(endpoint ? { comfyUrl: endpoint } : {}) });
+                    recordWorkflowPhase(this.tasks, task.id, "accepted", { promptId });
                     return promptId;
                 },
             });

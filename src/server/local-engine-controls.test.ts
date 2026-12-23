@@ -434,3 +434,90 @@ test("unverifiable queue on a ready managed peer is actionable, bounded, and nev
     assert.equal(blocked.status,409);assert.equal((await blocked.json()).error.code,"local_engine_handoff_queue_unknown");
     assert.equal((await status("tela")).instanceId,first.instanceId);assert.equal(await read("comfyui.pid"),"");
 });
+
+test("top-right manual close ends a busy managed worker, not just its display; a new request can start a fresh one",async t=>{
+    const {call,local,status,flag,read}=await setup(t,true,true);
+    await flag("tela.ready");
+    await flag("tela.busy");
+    assert.equal((await local("tela","start")).status,200);
+    const first=await waitFor(async()=>{const row=await status("tela");return row.phase==="online"&&row});
+    assert.equal(first.canStop,false); // The conservative automatic path still refuses a busy engine.
+    assert.equal(first.manualStopAvailable,true);
+    assert.equal((await local("tela","manual-stop-preview",{pid:1})).status,400);
+    assert.equal((await call("/api/local-engines/tela/manual-stop-preview",{}, "",{"x-comfyui2api-local-engine":""})).status,403);
+    const {confirmationId}=await (await local("tela","manual-stop-preview")).json();
+    assert.equal(typeof confirmationId,"string");
+    assert.equal((await status("tela")).phase,"online");
+    const result=await local("tela","manual-stop",{confirmationId});
+    assert.equal(result.status,200);assert.equal((await result.json()).stopped,true);
+    await waitFor(async()=>(await status("tela")).phase==="offline");
+    assert.equal((await local("tela","manual-stop",{confirmationId})).status,409);
+    assert.equal(await read("tela.submit"),"");
+    const next=await call("/v1/videos",{model:"tela-h3",prompt:"isolated fixture"});
+    assert.equal(next.status,200);
+    await waitFor(async()=>Boolean(await read("tela.submit")));
+    assert.notEqual((await status("tela")).instanceId,first.instanceId);
+    assert.equal((await read("tela.starts")).trim().split("\n").length,2);
+    assert.equal((await read("tela.submit")).trim().split("\n").length,1);
+});
+
+test("closing a warming managed worker interrupts the old generation request instead of restarting it",async t=>{
+    const {call,local,status,read}=await setup(t,true);
+    const generation=call("/v1/videos",{model:"tela-h3",prompt:"wait for model"});
+    const row=await waitFor(async()=>{const x=await status("tela");return x.phase==="starting"&&x.managed&&x});
+    assert.equal(row.manualStopAvailable,true);
+    const {confirmationId}=await (await local("tela","manual-stop-preview")).json();
+    const stop=await local("tela","manual-stop",{confirmationId});
+    assert.equal(stop.status,200);
+    const stopped=await generation;
+    assert.equal(stopped.status,409);
+    assert.equal((await stopped.json()).error.code,"local_engine_manually_stopped");
+    assert.equal(await read("tela.submit"),"");
+    assert.equal((await status("tela")).phase,"offline");
+});
+
+test("a manual confirmation cannot stop a new instance or a process belonging to another engine",async t=>{
+    const {local,status,flag}=await setup(t);
+    await flag("comfyui.ready");
+    await local("comfyui","start");
+    await waitFor(async()=>(await status("comfyui")).phase==="online");
+    const old=await (await local("comfyui","manual-stop-preview")).json();
+    const first=await (await local("comfyui","manual-stop-preview")).json();
+    assert.equal((await local("comfyui","manual-stop",{confirmationId:first.confirmationId})).status,200);
+    await local("comfyui","start");
+    await waitFor(async()=>(await status("comfyui")).phase==="online");
+    assert.equal((await local("comfyui","manual-stop",{confirmationId:old.confirmationId})).status,409);
+    assert.equal((await local("tela","manual-stop",{confirmationId:old.confirmationId})).status,409);
+    assert.equal((await status("comfyui")).phase,"online");
+});
+
+test("confirmed busy external ComfyUI closes only its actual local listener through the control API", {skip:process.platform!=="linux"},async t=>{
+    const {local,status,comfy,root}=await setup(t,true);
+    const {spawn}=await import("node:child_process");
+    const python="/usr/bin/python3";
+    const previous=process.env.COMFYUI2API_LAUNCH_COMFYUI_EXE;
+    process.env.COMFYUI2API_LAUNCH_COMFYUI_EXE=python;
+    t.after(()=>{process.env.COMFYUI2API_LAUNCH_COMFYUI_EXE=previous;});
+    await fs.mkdir(path.join(root,"comfy"),{recursive:true});
+    await fs.writeFile(path.join(root,"folder_paths.py"),"# isolated fixture\n");
+    await fs.writeFile(path.join(root,"comfy","model_management.py"),"# isolated fixture\n");
+    await fs.writeFile(path.join(root,"main.py"),[
+        "import json,sys", "from http.server import HTTPServer,BaseHTTPRequestHandler",
+        "class H(BaseHTTPRequestHandler):",
+        " def do_GET(self):",
+        "  self.send_response(200); self.end_headers(); self.wfile.write(json.dumps({'system':{},'devices':[]} if self.path=='/system_stats' else {'queue_running':[[1]],'queue_pending':[[2]]}).encode())",
+        "HTTPServer(('127.0.0.1',int(sys.argv[-1])),H).serve_forever()"].join("\n"));
+    const child=spawn(python,[path.join(root,"main.py"),"--port",new URL(comfy).port],{cwd:root,stdio:"ignore"});
+    t.after(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill()});
+    const row=await waitFor(async()=>{const x=await status("comfyui");return x.phase==="online"&&x});
+    assert.equal(row.managed,false);assert.equal(row.manualStopAvailable,true);
+    const preview=await local("comfyui","manual-stop-preview");
+    assert.equal(preview.status,200);const receipt=await preview.json();
+    assert.equal(receipt.managed,false);assert.equal(typeof receipt.confirmationId,"string");
+    assert.equal((await fetch(comfy+"/system_stats")).status,200);
+    const done=await local("comfyui","manual-stop",{confirmationId:receipt.confirmationId});
+    assert.equal(done.status,200);assert.equal((await done.json()).stopped,true);
+    await waitFor(async()=>child.exitCode!==null||child.signalCode!==null);
+    await assert.rejects(fetch(comfy+"/system_stats"));
+    assert.equal((await status("comfyui")).phase,"offline");
+});

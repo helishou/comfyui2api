@@ -795,6 +795,14 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             return send(res, 200, { object: "engine.activity.v1", busy });
         }
         const pendingClient = new AbortController();
+        // Capture at request entry, before reading a possibly slow multipart upload or
+        // waiting for the other engine. A manual close cancels old requests, not new ones.
+        const initialEpoch = { tela:localEngines.stopEpoch("tela"), comfyui:localEngines.stopEpoch("comfyui") };
+        const leaseSignal=(driver:"tela"|"comfyui", target:string) => {
+            let u:URL; try { u=new URL(target); } catch { return pendingClient.signal; }
+            return u.protocol==="http:" && ["localhost","127.0.0.1"].includes(u.hostname)
+                ? AbortSignal.any([pendingClient.signal,initialEpoch[driver]]) : pendingClient.signal;
+        };
         const disconnected = () => {
             if (!res.writableEnded) pendingClient.abort(new LaunchError(499, "客户端已取消等待，未提交任务。", "local_engine_handoff_cancelled"));
         };
@@ -858,7 +866,13 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         let admissionFailure: unknown;
         const prepareComfy = (notify?: ProvisionNotify) => comfyAdmission ??= (async () => {
             const target = engine.bridge.getUrl();
+<<<<<<< HEAD
             releases.push(await localEngines.prepareGeneration("comfyui", target, canStart, onDemand && canStart, pendingClient.signal, notify));
+=======
+            const signal=leaseSignal("comfyui",target); signal.throwIfAborted();
+            releases.push(await localEngines.prepareGeneration("comfyui", target, canStart, onDemand, signal));
+            signal.throwIfAborted();
+>>>>>>> bcf46dcc028c8db67d5b9cba835dd132f3f186e6
             return target;
         })().catch(error => { admissionFailure = error; throw error; });
         const apiResult = await handleControlApi(engine, method, path, url, readJsonBody, prepareComfy, canStart);
@@ -1170,6 +1184,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         } });
                     }
                     const target = engine.tela.serviceUrl();
+<<<<<<< HEAD
                     // 调试模式：不拉起、不接触 Tela 引擎（零内存/显存占用），直接建任务并用假产物收尾。
                     if (isMocked(engine)) {
                         const mockInput = { prompt: typeof json.prompt === "string" ? json.prompt : null, mock: true };
@@ -1192,9 +1207,13 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                             created_at: Math.floor(Date.now() / 1000), mock: true });
                     }
                     releases.push(await localEngines.prepareGeneration("tela", target, canStart, onDemand, pendingClient.signal));
+=======
+                    const signal=leaseSignal("tela",target); signal.throwIfAborted();
+                    releases.push(await localEngines.prepareGeneration("tela", target, canStart, onDemand, signal));
+>>>>>>> bcf46dcc028c8db67d5b9cba835dd132f3f186e6
                     // 外部已启动的 Tela 没有经过引擎的启动调用点，提交任务前补一次（幂等）。
                     await localEngines.fireCustomBefore();
-                    pendingClient.signal.throwIfAborted();
+                    signal.throwIfAborted();
                     invokingExecutor = true;
                     const task = engine.tela.run(input, telaTarget, preset?.checkpoint, reservation?.row.task_id);
                     return send(res, 200, { id: task.id, object: "video", status: "queued", model,

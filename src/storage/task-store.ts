@@ -46,6 +46,7 @@ export type EngineTaskStore = TaskStore & {
 /** 独立服务的任务台账：tasks + task_events 两张表，语义对齐宿主实现（status 变更自动追事件）。 */
 export function createEngineTaskStore(db: EngineDatabase): EngineTaskStore {
     const state = db.prepare("SELECT status, progress FROM tasks WHERE id = ?");
+    const manualStop = db.prepare("SELECT 1 FROM task_events WHERE task_id = ? AND type = 'local_engine.manual_stop' LIMIT 1");
     const summary = db.prepare(`SELECT ${SUMMARY}, '{}' AS params_json FROM tasks WHERE id = ?`);
     const videoSummary = db.prepare(`SELECT ${SUMMARY}, ${VIDEO_OPTIONS} AS params_json FROM tasks WHERE id = ?`);
     function getState(id: string) {
@@ -68,8 +69,16 @@ export function createEngineTaskStore(db: EngineDatabase): EngineTaskStore {
     }
 
     function patch(id: string, value: TaskPatch): RuntimeTask {
+<<<<<<< HEAD
         const row = mustRead(id);
         const current = toTask(row);
+=======
+        const row = getState(id);
+        if (!row) throw new Error(`任务不存在：${id}`);
+        // A late observer cannot reopen, replace the result of, or clear the reason
+        // for a verified manual engine shutdown. Normal explicit reclaim is unaffected.
+        if (row.status === "cancelled" && manualStop.get(id)) return toTask(mustRead(id));
+>>>>>>> bcf46dcc028c8db67d5b9cba835dd132f3f186e6
         const columns: string[] = ["updated_at = ?"];
         const args: unknown[] = [nowIso()];
         if (value.status !== undefined) { columns.push("status = ?"); args.push(value.status); }
@@ -145,6 +154,7 @@ export function createEngineTaskStore(db: EngineDatabase): EngineTaskStore {
         },
         update(id: string, value: TaskPatch) { return patch(id, value); },
         transitionH3(id: string, expectedStatus: RuntimeTaskStatus, expectedRevision: number, value: TaskPatch & { status: RuntimeTaskStatus; result: Record<string, unknown> }, event: { type: string; payload: Record<string, unknown> }) {
+            if (expectedStatus === "cancelled" && manualStop.get(id)) return null;
             const result = db.prepare(`UPDATE tasks SET status = ?, result_json = ?, error = ?, updated_at = ?, revision = revision + 1
                                         WHERE id = ? AND status = ? AND revision = ?`)
                 .run(value.status, JSON.stringify(value.result), value.error ?? null, nowIso(), id, expectedStatus, expectedRevision);

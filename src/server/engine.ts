@@ -58,7 +58,7 @@ export function createEngine(options: EngineBuildOptions = {}) {
         try { workflowLogRecovery.forTask(task.id); }
         catch (error) { console.warn("[workflows:recover] 运行日志更新失败", error); }
     }
-    const bridge = new ComfyUiBackend({ tasks, settings, media, events: bus, onTaskTerminal: finishRecoveredLog });
+    const bridge: ComfyUiBackend = new ComfyUiBackend({ tasks, settings, media, events: bus, onTaskTerminal: finishRecoveredLog, workflowOwned: (id): boolean => executor.owns(id) });
     const workflows = new WorkflowStore(persistence);
     // 云端一路：RunningHub 客户端（配置与档案存 settings，任务落同一个 TaskStore）。
     // 先建好再注入 executor：运行位置=cloud 的工作流由它整条执行。

@@ -92,6 +92,7 @@ export type LocalEngineStatus = {
     managed?: boolean;
     instanceId?: string;
     canStop?: boolean;
+    manualStopAvailable?: boolean;
     stopReason?: string;
     configured: boolean;
     url?: string;
@@ -464,6 +465,8 @@ export type RunOutput = { url: string; mimeType?: string; storageKey?: string; n
 export type RunStatus = "awaiting_confirmation" | "queued" | "running" | "succeeded" | "failed" | "cancelled";
 /** id is the opaque identity of an execution, not necessarily a task or a log ID. */
 export type RunSummary = {
+    workflowPhase?: string;
+    telaObservation?: "checking"|"archived";
     id: string; taskId: string | null; runtimeTaskId: string | null; logId: string | null;
     kind: string | null; status: RunStatus; progress: number | null; model: string | null;
     workflow: string | null; platform: string | null; prompt: string | null; error: string | null;
@@ -627,8 +630,17 @@ export const api = {
     applyLocalEngineUpdate: (name: LocalEngineName, checked: CheckedVersions) => requestLocalEngineUpdate(name, checked),
     saveLocalEngineSettings: (name: LocalEngineName, profile: LocalEngineProfile) =>
         call<LocalEngineStatus>(`/api/local-engines/${name}/settings`, { method: "PUT", body: JSON.stringify(profile) }),
+<<<<<<< HEAD
     stopLocalEngine: (name: LocalEngineName, instanceId: string, force = false) =>
         call<LocalEngineStatus>(`/api/local-engines/${name}/stop`, { method: "POST", body: JSON.stringify(force ? { instanceId, force: true } : { instanceId }) }),
+=======
+    previewManualStop: (name: LocalEngineName) => call<{confirmationId:string; managed:boolean; busy:boolean; base:string}>(
+        `/api/local-engines/${name}/manual-stop-preview`, {method:"POST",body:"{}"}),
+    confirmManualStop: (name: LocalEngineName, confirmationId:string) => call<{stopped:boolean; interruptedJobs:number}>(
+        `/api/local-engines/${name}/manual-stop`, {method:"POST",body:JSON.stringify({confirmationId})}),
+    stopLocalEngine: (name: LocalEngineName, instanceId: string) =>
+        call<LocalEngineStatus>(`/api/local-engines/${name}/stop`, { method: "POST", body: JSON.stringify({ instanceId }) }),
+>>>>>>> bcf46dcc028c8db67d5b9cba835dd132f3f186e6
     confirmTelaReturn: (pendingReturnId: string) =>
         call<LocalEngineStatus>("/api/local-engines/tela/confirm-return", { method: "POST", body: JSON.stringify({ pendingReturnId }) }),
     startLocalEngine: (name: LocalEngineName) =>

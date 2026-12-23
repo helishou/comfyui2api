@@ -1,17 +1,16 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { Alert, App as AntApp, Button, Drawer, Empty, Progress, Select, Spin, Tabs, Tag, Typography } from "antd";
 import { CopyOutlined, LinkOutlined, ReloadOutlined } from "@ant-design/icons";
 import { useSearchParams } from "react-router-dom";
 import { api, type RunDetail } from "../api";
-import { formatDuration, formatElapsed } from "../lib/format-duration";
+import { formatDuration } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
-import { runStatusColor, runStatusLabel, runTitle, type TelaPresetName } from "../lib/run-history";
+import { observedRunStatus, runStatusLabel, runTitle, type TelaPresetName } from "../lib/run-history";
 import { diagnosticJson, diagnosticText, contentSource, telaInputNote, runAdvice } from "../lib/run-diagnostics";
 import { loraInstruction, parameterText, taskParameterView } from "../lib/task-parameter-view";
 import { runDetailPath } from "../lib/task-views";
-import { readTaskDetailTab } from "../lib/task-history-location";
+import { readTaskDetailTab, type TaskDetailTab } from "../lib/task-history-location";
 import { useRunResource } from "../hooks/use-run-resource";
-import { useNow } from "../hooks/use-now";
 import { DiagnosticDisclosure, ExecutionTimeline } from "./RunDiagnostics";
 import { RunInputLayout, RunInputSpecs, RunLogPanel, RunLogDiagnostics, RunPrompt } from "./RunLogPanel";
 import { TelaRunPreview } from "./TelaRunPreview";
@@ -19,7 +18,7 @@ import { RunOutputs } from "./RunOutputs";
 
 import "./run-detail.css";
 
-const pending = (detail: RunDetail) => ["queued", "running", "awaiting_confirmation"].includes(detail.status);
+const pending = (detail: RunDetail) => detail.telaObservation === "checking" || ["queued", "running", "awaiting_confirmation"].includes(detail.status);
 
 function TaskParameters({ detail, showPrompt }: { detail: RunDetail; showPrompt: boolean }) {
     const { message } = AntApp.useApp();
@@ -92,35 +91,29 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
         return typeof value === "string" || typeof value === "number" ? [[key, String(value)]] : [];
     });
     const showTaskParameters = detail.taskParameters !== undefined || (!detail.logs.length && !!detail.prompt);
-    const tab = readTaskDetailTab(params) ?? "content";
+    const [defaultTab] = useState<TaskDetailTab>(() => params.get("log") || !detail.outputs.length || detail.status !== "succeeded" ? "content" : "outputs");
+    const tab = readTaskDetailTab(params) ?? defaultTab;
     const setTab = (value: string) => {
         setManualLink("");
         setParams(old => { const next = new URLSearchParams(old); next.set("detail", value); return next; }, { replace: true });
     };
     const events = detail.task?.events ?? [];
     const id = detail.taskId || detail.runtimeTaskId;
-    const live = detail.status === "running" || detail.status === "queued";
-    const now = useNow(live);
-    const failure = detail.status === "failed";
+    const status = observedRunStatus(detail);
+    const failure = detail.status === "failed" && !detail.telaObservation;
     const errorText = detail.error ? diagnosticText(detail.error) : null;
-    const advice = runAdvice(detail.status, detail.error);
+    const advice = detail.telaObservation ? null : runAdvice(detail.status, detail.error);
     const title = runTitle(detail, telaPresets);
     const workflowDisplay = detail.workflow || title.source;
     const changeLog = (value: string) => {
         setManualLink("");
         setParams(old => { const next = new URLSearchParams(old); if (value === "task") next.delete("log"); else next.set("log", value.slice(4)); return next; }, { replace: true });
     };
-    const outputsRef = useRef<HTMLElement | null>(null);
-    const showOutputs = () => {
-        // 产物已并入「生成内容」顶部：不再切 tab，只确保在那一页并滚到产物区。
-        if (tab !== "content") setTab("content");
-        requestAnimationFrame(() => outputsRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }));
-    };
     const copyLink = async () => {
         // Only include navigation IDs; never carry across a token or unrelated search parameters.
         const url = new URL(runDetailPath(detail.id), window.location.origin);
         url.searchParams.set("detail", tab);
-        if (log) url.searchParams.set("log", log.id);
+        if (log && (tab !== "outputs" || params.has("log"))) url.searchParams.set("log", log.id);
         try { await navigator.clipboard.writeText(url.href); setManualLink(""); message.success("详情链接已复制"); }
         catch { setManualLink(url.href); }
     };
@@ -129,21 +122,20 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
         <header className="run-detail-head">
             <div className="run-detail-title">
                 <Typography.Title level={2}>{title.name}</Typography.Title>
-                <Tag color={runStatusColor(detail.status)}>{runStatusLabel(detail.status)}</Tag>
+                <Tag color={status.color}>{status.label}</Tag>
                 <Button size="small" type="text" icon={<LinkOutlined />} aria-label="复制详情链接" title="复制详情链接" onClick={copyLink} />
             </div>
             <div className="run-detail-meta">
                 {workflowDisplay && workflowDisplay !== title.name && <span title={workflowDisplay}>{workflowDisplay}</span>}
                 <span>提交于 {formatLocalTime(detail.createdAt)}</span>
-                {live ? <span>耗时 {formatElapsed(now - new Date(detail.createdAt).getTime())}</span>
-                    : detail.durationMs != null && <span>耗时 {formatDuration(detail.durationMs)}</span>}
+                {detail.durationMs != null && <span>耗时 {formatDuration(detail.durationMs)}</span>}
             </div>
             {detail.progress != null && ["running", "queued"].includes(detail.status) &&
                 <Progress size="small" aria-label="执行进度" percent={Math.min(100, Math.max(0, Math.round(detail.progress * 100)))} />}
             {manualLink && <label className="run-manual-link">请手动复制详情链接<input value={manualLink} readOnly onFocus={e => e.target.select()} /></label>}
         </header>
-        {(failure || errorText || advice) && <Alert type={failure ? "error" : "warning"} showIcon
-            message={failure ? "任务失败" : detail.status === "awaiting_confirmation" ? "等待确认" : "执行提示"}
+        {(failure || detail.telaObservation || errorText || advice) && <Alert type={failure ? "error" : "warning"} showIcon
+            message={detail.telaObservation === "checking" ? "已结束前台等待，后台正在核对原任务" : detail.telaObservation === "archived" ? "远端结果未能核实，已保留原任务记录" : failure ? "任务失败" : detail.status === "awaiting_confirmation" ? "等待确认" : "执行提示"}
             description={<div>{errorText ? <Typography.Paragraph copyable className="run-error-text">{errorText}</Typography.Paragraph>
                 : failure && "没有记录具体错误。可在执行事件或生成日志中核对。"}
                 {advice && <div className="run-advice">{advice}</div>}</div>} />}
@@ -156,19 +148,15 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
         <Tabs activeKey={tab} onChange={setTab} className="run-detail-tabs" items={[
             { key: "content", label: "生成内容", children: <div className="run-content">
                 {missing && <Alert type="warning" showIcon message={log ? "链接指定的日志已不存在，以下显示最近一条。" : isTela ? "链接指定的日志已不存在，以下显示任务记录。" : "链接指定的日志已不存在。"} />}
-                {detail.outputs.length > 0 && <section ref={outputsRef} className="run-outputs-section" aria-label="任务产物">
-                    <div className="run-section-head"><h3>产物<span className="run-tab-count">{detail.outputs.length}</span></h3></div>
-                    <RunOutputs outputs={detail.outputs} label="任务全部产物" />
-                </section>}
                 {(detail.logs.length > 1 || (isTela && detail.logs.length > 0)) && <label className="run-log-picker">查看记录<Select aria-label="选择提交记录" value={log ? "log:" + log.id : "task"} onChange={changeLog}
                     options={[...(isTela ? [{ value: "task", label: "任务提交给 Tela 的请求" }] : []), ...detail.logs.map((item, i) => ({
                         value: "log:" + item.id, label: `${i === 0 ? "最近日志 · " : "日志 · "}${formatLocalTime(item.createdAt)} · ${runStatusLabel(item.status)}` }))]} /></label>}
-                {log ? <RunLogPanel key={log.id} opened={log} detail={detail} showOutputs={showOutputs} /> :
+                {log ? <RunLogPanel key={log.id} opened={log} detail={detail} showOutputs={() => setTab("outputs")} /> :
                     isTela ? <>
                         <RunInputLayout references={telaReferences} distinguishAnchors
                             emptyMessage={telaInputNote(detail)}>
                             {(telaMetrics.length > 0 || detail.outputs.length > 0) &&
-                                <RunInputSpecs metrics={telaMetrics} outputCount={detail.outputs.length} openOutputs={showOutputs} />}
+                                <RunInputSpecs metrics={telaMetrics} outputCount={detail.outputs.length} openOutputs={() => setTab("outputs")} />}
                         </RunInputLayout>
                         {taskPrompt && <RunPrompt text={taskPrompt} label="任务提示词" />}
                         {wire ? <DiagnosticDisclosure title="桥接请求字段（已脱敏，素材另列）" value={wire} />
@@ -180,6 +168,9 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
                     <TaskParameters detail={detail} showPrompt={!isTela && !(log?.prompt || detail.prompt)} />
                 </details> : <TaskParameters detail={detail} showPrompt={!detail.prompt} />)}
             </div> },
+            { key: "outputs", destroyOnHidden: true, label: <RunTab title="产物" count={detail.outputs.length} />, children: detail.outputs.length ?
+                <RunOutputs outputs={detail.outputs} label="任务全部产物" /> :
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={pending(detail) ? "执行尚未结束，暂无产物" : "此次执行未记录产物"} /> },
             { key: "events", label: "执行记录", children: <div className="run-records">
                 <details className="run-disclosure run-task-identifiers">
                 <summary>任务标识</summary>
@@ -197,3 +188,6 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
     </div>;
 }
 
+function RunTab({ title, count }: { title: string; count: number }) {
+    return <span className="run-tab-label">{title}{count > 0 && <span className="run-tab-count">{count}</span>}</span>;
+}

@@ -31,7 +31,7 @@ const server = http.createServer(async(req,res) => {
     const route = String(req.url).split("?")[0], auth = req.headers.authorization;
     const json = (status, val) => res.writeHead(status, {"content-type":"application/json"}).end(JSON.stringify(val));
     if (route === "/health") return json(200, {ok:true, ready:true, ...(has("unknown") ? {} : {jobs_queued:jobs.filter(j=>j.status==="queued").length,
-        jobs_in_progress:jobs.filter(j=>j.status==="in_progress").length + Number(has("additional"))})});
+        jobs_in_progress:has("false-idle")?0:jobs.filter(j=>j.status==="in_progress").length + Number(has("additional"))})});
     if (process.env.TELA_API_KEY && auth !== "Bearer " + process.env.TELA_API_KEY) return json(401, {});
     if (route === "/v1/videos" && req.method === "POST") {
         let body=""; for await (const c of req) body+=c;
@@ -42,6 +42,7 @@ const server = http.createServer(async(req,res) => {
     if (route === "/v1/videos" && req.method === "GET") return json(200,{object:"list",data:jobs.map(video), has_more:false});
     const m = /^\/v1\/videos\/([^/]+)(\/content)?$/.exec(route), j = m && jobs.find(x => x.id === m[1]);
     if (!j) { if (m) emit("missing", {id:m[1]}); return json(404, {}); }
+    if (m[2] && has("false-idle"))return json(409,{});
     if (m[2]) return res.writeHead(200,{"content-type":"video/mp4"}).end(Buffer.from("000000186674797069736f6d0000020069736f6d69736f32","hex"));
     if (req.method === "DELETE") {
         emit("delete",{id:j.id});
@@ -327,4 +328,20 @@ test("coordination hook returns resources only once, after original child, port 
     assert.deepEqual(evidence, {live:false,portResponds:false,status:"cancelled"});
     await x.cancel(id); await x.get(id);
     assert.deepEqual(seen, ["/before", "/after"]);
+});
+
+test("contradictory idle queue retires the receipt without signalling its worker or transferring resources",posix,async t=>{
+    const vars={COMFYUI2API_TELA_STALL_WARN_MS:"30",COMFYUI2API_TELA_STALL_LIMIT_MS:"150"};
+    const saved=Object.keys(vars).map(k=>[k,process.env[k]] as const);
+    Object.assign(process.env,vars);
+    t.after(()=>{for(const [k,v] of saved)if(v===undefined)delete process.env[k];else process.env[k]=v;});
+    const calls:string[]=[];const hooks=http.createServer((req,res)=>{calls.push(req.url!);res.end("{}");});
+    const hookBase=await listen(hooks);t.after(()=>close(hooks));
+    const x=await setup(t,{hookBase});await x.flag("false-idle");
+    const id=await x.submit("stalled status");await x.receipt(id);
+    await wait(async()=>{const row=await x.get(id);return row.status==="failed" && row;},"local archive");
+    await sleep(200);
+    assert.deepEqual(calls,["/before"]);
+    assert.ok(!(await x.trace()).some(row=>row.event==="term"));
+    assert.equal((await x.status()).phase,"online");
 });
