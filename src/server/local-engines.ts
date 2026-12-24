@@ -41,6 +41,31 @@ export class LaunchError extends Error {
 }
 const errorResult = (status: number, message: string, code?: string): JsonResult => ({ status, body: { error: { message, ...(code ? { code } : {}) } } });
 
+// Windows recycles PIDs quickly. A stale managed-child PID can belong to an unrelated
+// process (e.g. Vite/node), so PID liveness alone must never be read as "old engine alive".
+type PidIdentity = { probed: true; executable: string | null } | { probed: false };
+async function inspectWindowsPid(pid: number): Promise<PidIdentity> {
+    if (process.platform !== "win32") return { probed: false };
+    const script = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue; `
+        + `if ($null -eq $p) { 'MISSING' } else { 'OK|' + [string]$p.ExecutablePath }`;
+    return new Promise((resolve) => {
+        const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
+            { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+        let out = "", done = false;
+        const timer = setTimeout(() => { done = true; child.kill(); resolve({ probed: false }); }, 5000);
+        child.stdout?.on("data", chunk => { out += chunk.toString(); });
+        child.once("error", () => { if (!done) { done = true; clearTimeout(timer); resolve({ probed: false }); } });
+        child.once("close", () => {
+            if (done) return;
+            done = true; clearTimeout(timer);
+            const text = out.trim();
+            if (text === "MISSING") resolve({ probed: true, executable: null });
+            else if (text.startsWith("OK|")) resolve({ probed: true, executable: text.slice(3).trim() || null });
+            else resolve({ probed: false });
+        });
+    });
+}
+
 function parseCallSpec(input: unknown, which: string): CallSpec {
     const source = input as Record<string, unknown>;
     if (!source || typeof source !== "object" || Array.isArray(source)) throw new LaunchError(400, `${which} 调用必须是对象`);
@@ -537,17 +562,38 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     if (engine.tela && oldTela?.base===target("tela")?.base && oldTela?.instanceId)
         engine.tela.managedKey(readPrivateTelaKey(engine.dirs.dataDir,oldTela.instanceId));
 
-    function guardOldChild(driver: Driver) {
+    const handoffError = (driver: Driver) => new LaunchError(409,
+        `${driver} 的上次启动进程可能仍在运行或载入。请在系统或原启动器核对并安全关闭旧引擎，再由本机引擎面板启动；本服务不会按旧 PID 终止进程。`,
+        "local_engine_handoff_external");
+    async function guardOldChild(driver: Driver, expectedExecutable: string) {
         const old = recordFor(driver);
         if (!old || slots[driver].child && old.instanceId === slots[driver].instanceId) return;
-        if (Number.isSafeInteger(old.pid) && old.pid > 0) {
-            try { process.kill(old.pid, 0); }
-            catch (error) {
-                if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
-                // Unknown access/PID reuse: never adopt or kill the process.
+        if (!Number.isSafeInteger(old.pid) || old.pid <= 0) {
+            engine.settings.delete(processKey(driver));
+            return;
+        }
+        try { process.kill(old.pid, 0); }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ESRCH") {
+                // The recorded process really exited; drop the stale record (e.g. gateway restart lost its exit event).
+                engine.settings.delete(processKey(driver));
+                return;
+            }
+            // Unknown access error: fall through to process identity verification.
+        }
+        if (process.platform === "win32") {
+            const identity = await inspectWindowsPid(old.pid);
+            if (identity.probed) {
+                const sameImage = identity.executable !== null
+                    && path.resolve(identity.executable).toLowerCase() === path.resolve(expectedExecutable).toLowerCase();
+                if (!sameImage) {
+                    // Recycled PID or already exited: never adopt or signal it; clear the stale record.
+                    engine.settings.delete(processKey(driver));
+                    return;
+                }
             }
         }
-        throw new LaunchError(409, `${driver} 的上次启动进程可能仍在运行或载入。请在系统或原启动器核对并安全关闭旧引擎，再由本机引擎面板启动；本服务不会按旧 PID 终止进程。`, "local_engine_handoff_external");
+        throw handoffError(driver);
     }
 
     function start(driver: Driver, destination: Destination | null, signal?: AbortSignal, notify?: ProvisionNotify): Promise<void> {
@@ -577,7 +623,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             if (rejectDraining(await probeTarget(destination.base, driver, { signal }))) return;
             // The launcher binds v4; localhost clients may prefer ::1. Neither may have a foreign listener.
             if (await launchPortOccupied(destination)) throw new LaunchError(409, "端口已被占用，未重复启动");
-            guardOldChild(driver);
+            await guardOldChild(driver, command.executable);
             const logDir = path.join(engine.dirs.dataDir, "engine-logs");
             await fs.mkdir(logDir, { recursive: true });
             const log = await fs.open(path.join(logDir, `${driver}.log`), "a", 0o600);

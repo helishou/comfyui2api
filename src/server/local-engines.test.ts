@@ -96,6 +96,7 @@ setTimeout(() => process.exit(0), 10000).unref();`;
         await close(tela);
         for (const key of ["tela", "comfyui"]) {
             const responses = await Promise.all([api(`/${key}/start`, "POST"), api(`/${key}/start`, "POST")]);
+            console.log("DIAG", key, JSON.stringify(await Promise.all(responses.map(async r => [r.status, await r.json()]))));
             assert.deepEqual(responses.map(r => r.status), [200, 200]);
             let phases: string[] = [];
             for (let i=0; i<40; i++) {
@@ -206,4 +207,31 @@ test("status reports the exact missing launch prerequisite before start and leav
         env.COMFYUI2API_LAUNCH_COMFYUI_ARGS = "not-json";
         assert.match((await read()).data[0].reason!, /JSON/);
     } finally { await Promise.all([close(comfy), close(tela)]); engine.close(); await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test("stale managed-child PID recycled by another process is not treated as a live engine", async () => {
+    if (process.platform !== "win32") return;
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "tela-pid-recycle-"));
+    const exe = path.join(root, "fixture tela.exe");
+    await fs.copyFile(process.execPath, exe);
+    await fs.writeFile(path.join(root, "serve"), `const http = require("node:http");
+const args = process.argv.slice(2);
+const port = Number(args[args.indexOf("--listen") + 1].split(":").at(-1));
+http.createServer((_req, res) => res.end(JSON.stringify({ ok: true, ready: true, jobs_queued: 0, jobs_in_progress: 0 }))).listen(port, "127.0.0.1");`);
+    const probe = http.createServer((_req, res) => { res.statusCode = 404; res.end(); });
+    const url = await listen(probe);
+    await close(probe);
+    const engine = createEngine({ dirs: { dataDir: root }, tela: { url } });
+    const api = localEngineApi(engine, { COMFYUI2API_LAUNCH_TELA_EXE: exe });
+    try {
+        // The current test process stands in for a recycled PID: alive, but not the configured tela executable.
+        engine.settings.set("local-engines.managed-child.tela", { instanceId: "stale-instance", pid: process.pid, base: url });
+        await api.ensureReady("tela", url, true);
+        const record = engine.settings.get("local-engines.managed-child.tela") as { instanceId?: string; pid?: number } | undefined;
+        assert.ok(record && record.instanceId !== "stale-instance");
+        if (record?.pid) { try { process.kill(record.pid); } catch {} }
+    } finally {
+        engine.close();
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
 });
