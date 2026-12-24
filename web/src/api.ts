@@ -482,7 +482,7 @@ export type RunSummary = {
 type RuntimeTaskEvent = { id: number; taskId: string; type: string; payload: Record<string, unknown>; createdAt: string };
 export type TaskDetail = TaskSummary & {
     events?: RuntimeTaskEvent[]; longVideoRecovery?: Record<string, unknown>;
-    preview?: { dataUrl: string; step?: number; total?: number; promptId?: string };
+    preview?: { dataUrl: string; mime?: string; step?: number; total?: number; promptId?: string };
 };
 export type RunDetail = RunSummary & {
     taskResolution?: RecordedResolution;

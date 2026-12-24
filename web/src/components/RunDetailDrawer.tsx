@@ -160,7 +160,9 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
             <TelaRunPreview key={detail.taskId} taskId={detail.taskId} auto={auto} />}
         {detail.task?.preview?.dataUrl && <figure className="run-live-preview">
             <figcaption>实时预览{detail.task.preview.step != null && detail.task.preview.total != null ? ` · ${detail.task.preview.step}/${detail.task.preview.total}` : ""}</figcaption>
-            <img alt="执行中的预览帧" src={detail.task.preview.dataUrl} />
+            {/* H3 展开流等视频工作流的实时预览帧是 mp4 批次（mime=video/*），img 播不了会破图；按 mime 分支渲染。 */}
+            {/^video\//.test(detail.task.preview.mime || "") ? <video className="run-live-preview-media" src={detail.task.preview.dataUrl}
+                autoPlay muted loop playsInline controls preload="auto" /> : <img alt="执行中的预览帧" src={detail.task.preview.dataUrl} />}
         </figure>}
         <Tabs activeKey={tab} onChange={setTab} className="run-detail-tabs" items={[
             { key: "content", label: "生成内容", children: <div className="run-content">

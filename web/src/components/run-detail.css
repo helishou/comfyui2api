@@ -9,7 +9,7 @@
 .run-loading { display: grid; place-items: center; min-height: 130px }
 .run-detail .run-error-text { margin: 0; white-space: pre-wrap; max-height: 190px; overflow: auto; overflow-wrap: anywhere }
 .run-advice { margin-top: 6px; font-size: 13px }
-.run-live-preview img { max-width: 100%; max-height: 260px; margin-top: 6px; border-radius: 6px }
+.run-live-preview img, .run-live-preview video.run-live-preview-media { max-width: 100%; max-height: 260px; margin-top: 6px; border-radius: 6px }
 .run-detail-tabs, .run-detail .ant-tabs-tabpane { min-width: 0 }
 .run-detail .ant-tabs-nav { margin-bottom: 12px }
 .run-detail .ant-tabs-tab+.ant-tabs-tab { margin-left: clamp(8px, 3vw, 24px) }
