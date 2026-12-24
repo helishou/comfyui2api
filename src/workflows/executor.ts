@@ -1627,7 +1627,12 @@ export class WorkflowExecutor {
                 throw error;
             }
             if (controller.signal.reason !== MANUAL_STOP_REASON && !released && (oomRetried || !(error instanceof MissingRequiredNodeError))) await this.releaseAfterRun(url);
-            if (readTaskState(this.tasks, task.id)?.status !== "cancelled") {
+            const observedState = readTaskState(this.tasks, task.id);
+            // 引擎崩溃收敛（local-engines failTasksBoundToEngineCrash）已写入 engine_crashed 失败终态时，
+            // 不用执行器自身的连接错误覆盖它——那条信息指明了真实死因。
+            const crashReported = typeof this.tasks.get(task.id)?.error === "string" &&
+                (this.tasks.get(task.id)?.error ?? "").startsWith("engine_crashed");
+            if (observedState?.status !== "cancelled" && !crashReported) {
                 this.tasks.update(task.id, { status: "failed", error: message, ...comfyFailurePatch(error, () => this.tasks.get(task.id)?.result) });
                 this.events?.publish({ type: "task.failed", entityId: task.id, payload: { error: message } });
             }

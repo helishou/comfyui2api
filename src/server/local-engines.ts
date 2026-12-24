@@ -209,6 +209,40 @@ async function requireFile(file: string, mode: number, hint: string) {
     } catch { throw new LaunchError(409, hint); }
 }
 
+/** 托管引擎进程意外退出（崩溃）时，把绑定在该引擎上的运行中任务立即收敛为失败。
+ * 2026-12-24 实录：ComfyUI 硬崩溃后任务仍挂 running，执行器要等无进展看门狗（默认 30 分钟）才落终态，
+ * 其间后端只能按「无进展」收敛并把任务标成 cancelled——看起来像人为取消，误导排查。
+ * 这里按最后一次 local_engine.bound 事件的 driver/base 匹配归属，写 failed + engine_crashed 事件。
+ * queued 任务不动：它们尚未提交，引擎按需拉起后可正常执行。 */
+export function failTasksBoundToEngineCrash(
+    tasks: Pick<Engine["tasks"], "list" | "events" | "update" | "addEvent">,
+    publish: (event: { type: string; entityId: string; payload: Record<string, unknown> }) => void,
+    driver: Driver,
+    base: string,
+    message: string,
+): string[] {
+    const endpoint = (value: unknown) => typeof value === "string" ? value.replace(/\/+$/, "") : "";
+    const target = endpoint(base);
+    const affected: string[] = [];
+    let running: Array<{ id: string }> = [];
+    try { running = tasks.list({ status: "running", limit: 500 }); } catch { return affected; }
+    for (const task of running) {
+        try {
+            let bound: { driver?: unknown; base?: unknown } | undefined;
+            for (const event of tasks.events(task.id)) {
+                if (event.type === "local_engine.bound") bound = event.payload as { driver?: unknown; base?: unknown };
+            }
+            if (!bound || bound.driver !== driver || endpoint(bound.base) !== target) continue;
+            const error = `engine_crashed: ${message}`;
+            tasks.update(task.id, { status: "failed", error });
+            tasks.addEvent(task.id, "engine_crashed", { driver, base: target, message });
+            publish({ type: "task.failed", entityId: task.id, payload: { error } });
+            affected.push(task.id);
+        } catch { /* 单个任务收敛失败不影响其余任务与引擎状态机。 */ }
+    }
+    return affected;
+}
+
 export function localEngineApi(engine: Engine, env = process.env, updateDependencies?: Partial<UpdateDependencies>) {
     let shared = engineSlots.get(engine);
     if (!shared) { shared = { comfyui: { uses: 0, waiting: 0 }, tela: { uses: 0, waiting: 0 }, admissions: 0, unclassified: 0, lane: new EngineTurns(), onDrained: new Set() }; engineSlots.set(engine, shared); }
@@ -699,7 +733,12 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                         engine.tela?.managedKey(undefined); slot.privateInstance=undefined;
                     }
                     slot.child = undefined; slot.startedAt = undefined;
-                    slot.error = slot.stopping ? undefined : message; slot.stopping = false;
+                    const crashed = !slot.stopping;
+                    slot.error = crashed ? message : undefined; slot.stopping = false;
+                    if (crashed) {
+                        try { failTasksBoundToEngineCrash(engine.tasks, event => engine.bus.publish(event as never), driver, destination.base, message); }
+                        catch { /* 崩溃收敛不得影响引擎槽位状态机。 */ }
+                    }
                     if (coordinated && !slot.seenOnline && slot.error) {
                         failedLaunch = true;
                         restoreFailedLaunch();
