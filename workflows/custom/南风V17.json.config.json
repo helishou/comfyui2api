@@ -350,7 +350,7 @@
       "input": "文本编码器",
       "name": "文本编码器",
       "type": "dropdown",
-      "default": "qwen3vl_32b_minimax_h3_fp8.safetensors",
+      "default": "qwen3vl_32b_minimax_h3_ultra_uncensored_heretic_int8_convrot.safetensors",
       "options": [
         "minimax_h3\\qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
         "qwen3vl_32b_heretic_minimax_h3_nvfp4.safetensors",
@@ -366,7 +366,7 @@
       "input": "视频VAE",
       "name": "视频 VAE",
       "type": "dropdown",
-      "default": "H3\\minimax_h3_video_vae_fp16.safetensors",
+      "default": "H3\\minimax_h3_video_vae_int8_convrot.safetensors",
       "options": [
         "H3\\minimax_h3_video_vae_fp16.safetensors",
         "H3\\minimax_h3_video_vae_int8_convrot.safetensors",

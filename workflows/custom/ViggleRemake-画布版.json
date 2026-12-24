@@ -202,7 +202,7 @@
   "14": {
     "class_type": "CLIPLoader",
     "inputs": {
-      "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "clip_name": "qwen3vl_32b_minimax_h3_ultra_uncensored_heretic_int8_convrot.safetensors",
       "type": "minimax",
       "device": "default"
     },
@@ -237,7 +237,7 @@
   "17": {
     "class_type": "VAELoader",
     "inputs": {
-      "vae_name": "H3\\minimax_h3_video_vae_fp16.safetensors"
+      "vae_name": "H3\\minimax_h3_video_vae_int8_convrot.safetensors"
     },
     "_meta": {
       "title": "Load video VAE"

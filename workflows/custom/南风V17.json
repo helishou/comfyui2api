@@ -3,10 +3,10 @@
     "class_type": "NanFengH3MultiReferenceGeneratorV17",
     "inputs": {
       "模型": "H3\\南风H3.safetensors",
-      "文本编码器": "qwen3vl_32b_minimax_h3_fp8.safetensors",
+      "文本编码器": "qwen3vl_32b_minimax_h3_ultra_uncensored_heretic_int8_convrot.safetensors",
       "文本编码器类型": "minimax",
       "文本编码器设备": "default",
-      "视频VAE": "H3\\minimax_h3_video_vae_fp16.safetensors",
+      "视频VAE": "H3\\minimax_h3_video_vae_int8_convrot.safetensors",
       "音频VAE": "H3\\minimax_h3_audio_vae_fp32.safetensors",
       "模型权重精度": "default",
       "SageAttention": "disabled",
