@@ -1,3 +1,4 @@
+import { mapVideoWorkflow } from "./h3-video-size.js";
 import { requestedResolution } from "../workflows/recorded-resolution.js";
 import { videoSubmissions } from "./video-submissions.js";
 import { imageBatches, imageRequestFingerprint, imageIdempotencyKey, explicitImageIdentity, ImageKeyConflict, imagePlans, imagePlanDigest, singleFlight, LegacyImageBatchUnknown, type ImageBatch } from "./image-batches.js";
@@ -1238,9 +1239,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 if (pinned && revision !== json.expected_workflow_revision) {
                     throw new HttpError(409, "工作流版本已变化，未提交", { code: "workflow_revision_changed" });
                 }
-                const detail = resolved.detail;
+                const mapped = mapVideoWorkflow(resolved.detail, json, uploads, resolved.params);
+                const detail = mapped.detail;
                 const clientId = `comfyui2api-${crypto.randomUUID()}`;
-                const mapped = fieldValuesForDetailed(detail.config, json, uploads);
                 const defaults = mergeModelParams(resolved.params, mapped.values);
                 const prefetch = pinned ? { values: defaults, report: null } : await applyLlmPrefetch(engine, detail, defaults, json);
                 if (json.dry_run === true || json.dry_run === "true") {

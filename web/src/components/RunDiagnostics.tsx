@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
-import { Button, Empty, Input, Typography } from "antd";
+import { useId, useMemo, useState } from "react";
+import { Button, Empty, Input } from "antd";
+import { Braces } from "lucide-react";
 import { formatDuration } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
 import { diagnosticJson, type RunEvent } from "../lib/run-diagnostics";
@@ -106,28 +107,50 @@ export function ExecutionTimeline({ events }: { events: RunEvent[] }) {
         {earlier > 0 && <Button size="small" onClick={() => setLimit(n => n + EVENT_PAGE_SIZE)}>显示更早事件（还有 {filtered.length - shown} 条）</Button>}
         {visible.length > 0 && <ol aria-label="执行时间线">{visible.map(g => {
             const row = g.rows[0], key = row.event.taskId + ":" + row.event.id;
-            return g.steps ? <NodeEventGroup key={key} rows={g.rows} /> : <li key={key} data-level={row.level}>
-                <time dateTime={row.event.createdAt}>{formatLocalTime(row.event.createdAt)}</time>
-                <div className="event-body"><Typography.Text strong>{row.label}</Typography.Text>
-                    {row.level !== "info" && <span className="event-level">{row.level === "error" ? "错误" : "提醒"}</span>}
-                    {row.facts.length > 0 && <div className="event-facts">{row.facts.join(" · ")}</div>}
-                    {row.reason && <p className="event-reason">{row.reason}</p>}
-                    {row.event.payload && Object.keys(row.event.payload).length > 0 && <DiagnosticDisclosure title="事件数据" value={row.event.payload} />}
-                </div>
-            </li>;
+            return g.steps ? <NodeEventGroup key={key} rows={g.rows} /> : <EventRecord key={key} row={row} />;
         })}</ol>}
 >>>>>>> 09a166e2f89d1d1ae927294bef96ff9f0a8fbf8c
     </div>;
 }
 
-function StepRecord({ row }: { row: EventView }) {
+/** Keep raw details local to the row and out of its normal reading order until opened. */
+function EventRecord({ row }: { row: EventView }) {
+    const [open, setOpen] = useState(false);
+    const id = useId();
+    const hasData = Boolean(row.event.payload && Object.keys(row.event.payload).length);
+    const title = (open ? "收起" : "查看") + "事件数据：" + row.label;
+    return <li className="event-record" data-level={row.level}>
+        <EventTime value={row.event.createdAt} />
+        <div className="event-summary">
+            <strong>{row.label}</strong>
+            {row.level !== "info" && <span className="event-level">{row.level === "error" ? "错误" : "提醒"}</span>}
+            {row.facts.length > 0 && <span className="event-facts">{row.facts.join(" · ")}</span>}
+        </div>
+        {hasData && <button type="button" className="event-data-button" title={title} aria-label={title}
+            aria-expanded={open} aria-controls={id} onClick={() => setOpen(v => !v)}>
+            <Braces size={16} aria-hidden="true" />
+        </button>}
+        {row.reason && <p className="event-reason">{row.reason}</p>}
+        {hasData && <div id={id} hidden={!open} className="event-raw-panel">
+            {open && <pre className="engine-json run-raw">{diagnosticJson(row.event.payload)}</pre>}
+        </div>}
+    </li>;
+}
+function EventTime({ value }: { value: string }) {
+    const stamp = formatLocalTime(value);
+    return <time dateTime={value} title={stamp} aria-label={stamp}>
+        {stamp.length === 19 ? <><span className="event-date">{stamp.slice(0, 11)}</span>{stamp.slice(11)}</> : stamp}
+    </time>;
+}
+
+function StepRecord({ row, showTime = true }: { row: EventView; showTime?: boolean }) {
     const [open, setOpen] = useState(false);
     const s = row.step!;
     return <details className="event-step" onToggle={e => setOpen(e.currentTarget.open)}>
         <summary aria-label={`节点 ${s.name || s.node}，查看事件数据`}>
             <span className="step-name">{s.index != null && <small>第 {s.index} 步 · </small>}{s.name || s.node}</span>
             {s.name && s.name !== s.node && <small>{s.node}</small>}{s.amount && <b>{s.amount}</b>}
-            <time dateTime={row.event.createdAt}>{formatLocalTime(row.event.createdAt)}</time>
+            {showTime && <EventTime value={row.event.createdAt} />}
             {s.duration != null && <b>{s.duration === 0 ? "0 ms" : formatDuration(s.duration)}</b>}
         </summary>
         {open && <pre className="engine-json run-raw">{diagnosticJson(row.event.payload)}</pre>}
@@ -141,8 +164,8 @@ function NodeEventGroup({ rows }: { rows: EventView[] }) {
         (next.step?.duration ?? 0) > (prev?.step?.duration ?? 0) ? next : prev, undefined);
     const slow = slowest?.step;
     return <li className="event-step-group" data-level="info">
-        <time dateTime={rows[0].event.createdAt}>{formatLocalTime(rows[0].event.createdAt)}</time>
-        {rows.length === 1 ? <StepRecord row={rows[0]} /> :
+        <EventTime value={rows[0].event.createdAt} />
+        {rows.length === 1 ? <StepRecord row={rows[0]} showTime={false} /> :
             <details className="event-step-list" onToggle={e => setOpen(e.currentTarget.open)}>
                 <summary><strong>{rows.every(r => r.step?.sample) ? "采样进度" : "执行节点"}</strong><span>{rows.length} 条记录</span>
                     {slow && <span className="event-slowest">最慢：{slow.name || slow.node} · {formatDuration(slow.duration)}</span>}
