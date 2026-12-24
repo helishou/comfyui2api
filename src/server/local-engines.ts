@@ -565,7 +565,11 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     const handoffError = (driver: Driver) => new LaunchError(409,
         `${driver} 的上次启动进程可能仍在运行或载入。请在系统或原启动器核对并安全关闭旧引擎，再由本机引擎面板启动；本服务不会按旧 PID 终止进程。`,
         "local_engine_handoff_external");
-    async function guardOldChild(driver: Driver, expectedExecutable: string) {
+    const expectedExecutableFor = (driver: Driver, port?: number) => {
+        try { return configuredCommand(driver, profileOf(driver), port ?? 0, env).executable; }
+        catch { return undefined; }
+    };
+    async function guardOldChild(driver: Driver, expectedExecutable?: string) {
         const old = recordFor(driver);
         if (!old || slots[driver].child && old.instanceId === slots[driver].instanceId) return;
         if (!Number.isSafeInteger(old.pid) || old.pid <= 0) {
@@ -583,11 +587,14 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         }
         if (process.platform === "win32") {
             const identity = await inspectWindowsPid(old.pid);
-            if (identity.probed) {
-                const sameImage = identity.executable !== null
-                    && path.resolve(identity.executable).toLowerCase() === path.resolve(expectedExecutable).toLowerCase();
+            if (identity.probed && !identity.executable) {
+                engine.settings.delete(processKey(driver));
+                return;
+            }
+            if (identity.probed && expectedExecutable && identity.executable) {
+                const sameImage = path.resolve(identity.executable).toLowerCase() === path.resolve(expectedExecutable).toLowerCase();
                 if (!sameImage) {
-                    // Recycled PID or already exited: never adopt or signal it; clear the stale record.
+                    // Recycled PID: never adopt or signal it; clear the stale record.
                     engine.settings.delete(processKey(driver));
                     return;
                 }
@@ -966,7 +973,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         const slot = slots[driver], other = slots[peer];
         const peerDest = target(peer);
         checkTarget(driver, dest);
-        if (!peerDest && !other.child && !other.pending) { guardOldChild(peer); return beginUse(driver, url); }
+        if (!peerDest && !other.child && !other.pending) { await guardOldChild(peer, expectedExecutableFor(peer)); return beginUse(driver, url); }
         if (!peerDest || (other.child || other.pending) && other.base !== peerDest.base)
             throw new LaunchError(409, "另一个受管引擎的地址已变更，请先在原启动器停止旧进程。", "local_engine_handoff_identity");
         const peerName = peer === "tela" ? "Tela" : "ComfyUI";
@@ -1005,7 +1012,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 // lifetime of accepted/long-video jobs after this HTTP request.
                 if (other.uses || hasWork(peer)) { await wait("peer_work"); continue; }
                 if (!other.child) {
-                    guardOldChild(peer);
+                    await guardOldChild(peer, expectedExecutableFor(peer, peerDest.port));
                     if (await launchPortOccupied(peerDest)) {
                         check();
                         throw new LaunchError(409, `${peerName} 的本机端口由本服务以外的进程占用，无法核实显存和内存已释放。请在原启动器安全结束该进程，并在「本机引擎」配置两端启动器以便自动交接。`, "local_engine_handoff_external");

@@ -96,7 +96,6 @@ setTimeout(() => process.exit(0), 10000).unref();`;
         await close(tela);
         for (const key of ["tela", "comfyui"]) {
             const responses = await Promise.all([api(`/${key}/start`, "POST"), api(`/${key}/start`, "POST")]);
-            console.log("DIAG", key, JSON.stringify(await Promise.all(responses.map(async r => [r.status, await r.json()]))));
             assert.deepEqual(responses.map(r => r.status), [200, 200]);
             let phases: string[] = [];
             for (let i=0; i<40; i++) {
