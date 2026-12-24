@@ -8,7 +8,7 @@ import { api, getToken, type ExposedModel, type ExposedModelDetail, type ModelFi
 import { AttemptCard, type Attempt, type Cap } from "../components/AttemptCard";
 import { libraryReturnPath } from "../lib/workflow-library-location";
 import { createPlaygroundLifecycle, waitForPoll } from "../lib/playground-lifecycle";
-import { playgroundBody, playgroundRequest } from "../lib/playground-request";
+import { playgroundBody, playgroundRequest, playgroundTelaRoute } from "../lib/playground-request";
 import { runDetailPath } from "../lib/task-views";
 import { JsonBlock } from "../lib/prompt-display";
 type ParamValue = string | number | boolean | undefined;
@@ -172,7 +172,8 @@ export function PlaygroundPage() {
 
     const caps = (["text", "image", "video", "audio"] as Cap[]).filter((key) => byCap[key].length > 0);
     const activeModel = selected[cap];
-    const tela = models.some(model => model.id === activeModel && model.driver === "tela");
+    const selectedModel = models.find(model => model.id === activeModel);
+    const tela = cap === "video" && playgroundTelaRoute(selectedModel, refs.length + Object.values(pins).filter(Boolean).length);
 
     useEffect(() => {
         if (caps.length && !caps.includes(cap)) setCap(caps[0] as Cap);
@@ -526,10 +527,15 @@ export function PlaygroundPage() {
             await waitForPoll(2000, init.signal!);
             const detailResponse = await fetch(`/v1/videos/${encodeURIComponent(taskId)}`, { headers: authHeaders(), signal: init.signal });
             if (!detailResponse.ok) throw new Error(`查询任务失败（HTTP ${detailResponse.status}），任务可能仍在运行，请到任务中心核对`);
-            const video = await detailResponse.json() as { status?: string; progress?: number; urls?: string[]; error?: { message?: string } };
-            patchAttempt(key, { text: `任务 ${video.status} ${Math.round((video.progress ?? 0) * 100)}%` });
+            const video = await detailResponse.json() as { status?: string; progress?: number; urls?: string[]; poster_url?: string;
+                preview?: { source?: string }; preview_url?: string; error?: { message?: string } };
+            const active = video.status === "queued" || video.status === "in_progress";
+            patchAttempt(key, { text: `任务 ${video.status} ${Math.round((video.progress ?? 0) * 100)}%`,
+                // The gateway advertises preview eligibility only for the actual
+                // submitted request. Never follow a caller/provider-supplied URL.
+                telaPreviewTaskId: active && video.preview?.source === "tela" && video.preview_url ? taskId : undefined });
             if (video.status === "completed") {
-                patchAttempt(key, { mediaUrls: video.urls ?? [], text: undefined, ms: Date.now() - started });
+                patchAttempt(key, { mediaUrls: video.urls ?? [], posterUrl: video.poster_url, text: undefined, ms: Date.now() - started });
                 return;
             }
             if (video.status === "failed") {
@@ -537,7 +543,7 @@ export function PlaygroundPage() {
                 return;
             }
         }
-        patchAttempt(key, { text: "已停止等待（10 分钟），任务可能仍在运行，请到任务中心查看", ms: Date.now() - started });
+        patchAttempt(key, { text: "已停止等待（10 分钟），任务可能仍在运行，请到任务中心查看", telaPreviewTaskId: undefined, ms: Date.now() - started });
     };
 
     const runAudio = async (key: string, init: RequestInit, started: number) => {
@@ -600,8 +606,8 @@ export function PlaygroundPage() {
         const runner = cap === "text" ? runText : cap === "image" ? runImage : cap === "video" ? runVideo : runAudio;
         runner(key, init, started)
             .catch((error: Error) => owner.signal.aborted
-                ? patchAttempt(key, { streaming: false, text: "已停止等待，服务端任务可能仍在执行，请到任务中心核对", ms: Date.now() - started })
-                : patchAttempt(key, { ok: false, streaming: false, error: error.message }))
+                ? patchAttempt(key, { streaming: false, telaPreviewTaskId: undefined, text: "已停止等待，服务端任务可能仍在执行，请到任务中心核对", ms: Date.now() - started })
+                : patchAttempt(key, { ok: false, streaming: false, telaPreviewTaskId: undefined, error: error.message }))
             .finally(() => { if (lifecycle.finish(owner)) setRunning(false); });
     };
 

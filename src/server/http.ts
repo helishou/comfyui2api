@@ -137,6 +137,7 @@ function telaModelDetail(preset?: TelaPreset) {
         fields: [
             { id: "width", name: "宽度", type: "slider", role: "width", input: "width", min: 32, max: 4096, step: 32, default: 1280 },
             { id: "height", name: "高度", type: "slider", role: "height", input: "height", min: 32, max: 4096, step: 32, default: 704 },
+            { id: "preview", name: "生成中预览", type: "dropdown", input: "preview", options: ["off", "on", "auto", "linear", "vae"], default: "off" },
         ],
         media_inputs: { images: ["images"], videos: ["videos"], audios: ["audios"] },
         standard_params: {
@@ -1439,7 +1440,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         }
 
         const videoMatch = /^\/v1\/videos\/([^/]+)(\/content)?$/.exec(path);
-        if (videoMatch && method === "GET") {
+        if (videoMatch && (method === "GET" || (method === "HEAD" && videoMatch[2]))) {
             const task = engine.tasks.getSummary(decodeURIComponent(videoMatch[1]), !videoMatch[2]);
             if (!task) throw new HttpError(404, "任务不存在", { code: "video_not_found" });
             const media = mediaOf(task, baseUrlOf(req));
@@ -1450,14 +1451,13 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 const first = media[0];
                 const key = String(first?.storage_key ?? "");
                 const file = key ? engine.media.meta(key) : null;
-                const bytes = key && file ? await engine.media.read(key) : null;
-                if (!bytes) throw new HttpError(404, "视频产物不存在", { code: "video_not_found" });
-                res.writeHead(200, {
-                    "content-type": file?.mimeType ?? "video/mp4",
-                    "content-length": String(bytes.length),
-                    "content-disposition": contentDispositionOf(videoFileName(first?.filename, file?.mimeType)),
-                });
-                return res.end(bytes);
+                if (!file || !await serveArchivedMedia(req, res, file, {
+                    contentDisposition: contentDispositionOf(videoFileName(first?.filename, file.mimeType)),
+                    // This URL is a task's current output; unlike a storage key it
+                    // may be removed by history cleanup. Do not cache it for a year.
+                    cacheControl: "private, no-cache",
+                })) throw new HttpError(404, "视频产物不存在", { code: "video_not_found" });
+                return;
             }
 
             return send(res, 200, {

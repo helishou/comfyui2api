@@ -94,7 +94,7 @@ JSON body。文生图用 `generations`；带参考图用 `edits`（multipart，`
 {"id":"...","object":"video","status":"completed","progress":1,"model":"...","urls":["http://.../media/..."],"media":[{"url":"...","storage_key":"...","mime_type":"video/mp4","filename":"..."}]}
 ```
 
-`status` 是 OpenAI 词表 `queued / in_progress / completed / failed`（引擎内部 `running/succeeded/cancelled` 已被转换）。完成后 `GET /v1/videos/{id}/content` 回视频字节；未完成回 409 `video_not_ready`。
+`status` 是 OpenAI 词表 `queued / in_progress / completed / failed`（引擎内部 `running/succeeded/cancelled` 已被转换）。完成后 `GET /v1/videos/{id}/content` 流式返回已归档视频字节（支持 HEAD、单范围 `Range: bytes=...`、206/416；保留文件名）；未完成回 409 `video_not_ready`。
 
 参考素材与 `seconds`/`size`/`seed` 等参数同图片端点；工作流的时长参数通过 `durationTarget` 等配置映射；Tela 使用原生 `frames` / `seconds`。具体参数由目标模型声明。
 
@@ -308,7 +308,7 @@ POST /v1/images/generations
 - 转换后的 FL2VA / I2VA 预设会公布 `required_frame_inputs`：指定首尾帧或仅首帧。推荐直接按 `first_frame`、`last_frame` 上传；也接受不混用具名帧、张数恰好匹配的有序 `images`（先首后尾）。缺帧返回 400，未提交生成。素材文件不进入预设。旧版预设请从原工作流重新转换。
 - 只有已识别活动输出链上的同名采样器和单阶段完整手动 Sigma 序列会迁移。请求可用 `sampler`、`knots` 覆盖；`knots` 与 `steps` 二选一。ComfyUI 调度器名称、自定义或多阶段采样器不会冒充等价配置，转换预览会说明差异。来源：[Tela H3 选项](https://github.com/sfumato-ai/tela/blob/fccaaa5341ef57205527d1e80ca2568691437f28/native/src/models/h3/options.cpp)、[公共采样器与 HTTP 策略](https://github.com/sfumato-ai/tela/blob/fccaaa5341ef57205527d1e80ca2568691437f28/native/src/engine/options.cpp)。
 - 用 `dry_run=true` 本地检查请求，不联网也不入队。直接调用 Tela 不使用 ComfyUI 工作流，不支持 `/v1/videos/pinned`。
-- 原生多镜头 `shots` 尚未适配，指定该字段会在提交前返回错误。可设置 `preview` 开关选择预览；
+- 原生多镜头 `shots` 尚未适配，指定该字段会在提交前返回错误。可设置 `preview`（布尔值或 `auto` / `on` / `off` / `linear` / `vae`，其中 `auto`、`on`、`vae` 支持 `:fps=<N>`，0 < N ≤ 24，或 `:fps=full` / `:fps=auto`）。不传时继承 Tela 服务默认设置（官方默认关闭），不会为预览额外启动 GPU 计算。若已启用或原任务已有预览帧，视频状态含 `preview_url` 与 `preview.source=tela`；同一任务的 `GET /v1/videos/{id}/preview` 使用相同鉴权取最新 PNG，附带 `X-Tela-Preview-Step`、`X-Tela-Preview-Steps`、`X-Tela-Preview-Seq`（上游提供时）。等待首帧、任务结束或没有预览时回 404，不影响生成状态。实时帧不落库成成片；
 - 从 `GET /v1/videos/{id}` 查询进度或错误，从 `GET /v1/videos/{id}/content` 下载本地归档的 MP4。重启时根据原 Tela 回执继续查询，不自动重发生成请求。网关按原回执取消排队或运行中的任务。原任务端点须明确回执 `deleted: true`；含 `id` 或 `object` 时必须对应原任务与 `video.deleted`。排队任务兼容只回 `{ "deleted": true }` 的旧适配器；运行中任务要求完整原 ID 和删除对象；空 2xx、`deleted: false` 或身份不符均不算取消，仍查询原任务。
 
 

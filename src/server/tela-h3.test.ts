@@ -268,7 +268,7 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
                 .end(frame === "valid" ? png : Buffer.from("not PNG"));
         }
         if (req.url?.endsWith("/content")) return res.writeHead(200, {"content-type": "video/mp4"}).end(sample);
-        return json({status: state});
+        return json({status: state, ...(req.url?.endsWith("/video-4") && state === "in_progress" ? { preview_available: true, preview_seq: 4 } : {})});
     });
     const upstreamUrl = await listen(upstream);
     const engine = createEngine({dirs: {dataDir: dir, mediaDir: path.join(dir, "media")}, tela: {url: upstreamUrl, key: "server-key"}});
@@ -286,7 +286,23 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
         const trial = await fetch(base + "/v1/videos", {method: "POST", headers: {authorization: "Bearer client"}, body: multipart});
         assert.equal(trial.status, 200);
         assert.equal((await trial.json() as any).values.preview, true);
-        assert.equal((await post({preview: "nonsense"})).status, 400);
+        for (const [preview, expected] of [
+            ["auto", "auto"], ["linear", "linear"], ["VAE:FPS=2.5", "vae:fps=2.5"],
+            ["on:fps=auto", "on:fps=auto"], ["on:fps=full", "on:fps=full"],
+            ["1", true], ["none", false],
+        ] as const) {
+            const response = await post({ preview, dry_run: true });
+            assert.equal(response.status, 200, preview);
+            assert.equal((await response.json() as any).values.preview, expected);
+        }
+        for (const preview of ["nonsense", "/tmp/decoder.safetensors", "https://example.invalid/decoder", "on:fps=0",
+            "vae:fps=25", "linear:fps=2", "off:fps=2", "on:fps=2:fps=3", {}]) {
+            assert.equal((await post({preview})).status, 400, String(preview));
+        }
+        const model = await (await get("/v1/models/tela-h3")).json() as any;
+        assert.deepEqual(model.fields.find((field: any) => field.id === "preview"), {
+            id: "preview", name: "生成中预览", type: "dropdown", input: "preview", options: ["off", "on", "auto", "linear", "vae"], default: "off",
+        });
         const initialCount = engine.db.prepare("SELECT COUNT(*) AS count FROM tasks").get()?.count;
         for (const force of [false, true]) {
             const body = playgroundBody({ model: "tela-h3", prompt: "Playground validation" }, '{"dry_run":false}', {
@@ -306,13 +322,26 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
         await eventually(() => engine.tasks.events(id).some(e => e.type === "submitted"));
         const {id: other} = await (await post({preview: false})).json() as any;
         await eventually(() => engine.tasks.events(other).some(e => e.type === "submitted"));
-        assert.deepEqual(posts.map(p => (p as any).preview), [true, false]);
+        const {id: mode} = await (await post({preview: "vae:fps=3"})).json() as any;
+        await eventually(() => engine.tasks.events(mode).some(e => e.type === "submitted"));
+        const {id: inherited} = await (await post({})).json() as any;
+        await eventually(() => engine.tasks.events(inherited).some(e => e.type === "submitted"));
+        assert.deepEqual(posts.map(p => (p as any).preview), [true, false, "vae:fps=3", undefined]);
+        assert.equal(Object.hasOwn(posts[3] as object, "preview"), false, "normal submissions preserve Tela server defaults");
         const detail = await (await get("/v1/videos/" + id)).json() as any;
         assert.equal(detail.preview_url, base + "/v1/videos/" + id + "/preview");
         assert.equal(detail.preview.source, "tela");
         const run = async (taskId: string) => (await get("/api/runs/" + encodeURIComponent("task:" + taskId))).json() as Promise<any>;
         assert.equal((await run(id)).telaPreviewAvailable, true);
         assert.equal((await run(other)).telaPreviewAvailable, undefined);
+        assert.equal((await run(other)).telaPreviewMode, "disabled");
+        assert.equal((await run(inherited)).telaPreviewMode, "inherited");
+        assert.equal((await run(mode)).telaPreviewMode, "enabled");
+        assert.equal((await run(mode)).telaPreviewAvailable, true);
+        const modeState = await (await get("/v1/videos/" + mode)).json() as any;
+        assert.equal(modeState.preview_url, base + "/v1/videos/" + mode + "/preview");
+        assert.equal(engine.tasks.getSummary(mode, true)?.params.preview, "vae:fps=3");
+        assert.equal(engine.tasks.get(mode)?.input.requestParameters && (engine.tasks.get(mode)?.input.requestParameters as any).preview, "vae:fps=3");
         assert.equal(previews.length, 0, "run polling does not request a frame itself");
         assert.equal(JSON.stringify(detail).includes("base64"), false);
         const preview = () => get("/v1/videos/" + id + "/preview?upstream_id=video-2");
@@ -320,12 +349,24 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
         assert.equal(pending.status, 404);
         assert.equal(pending.headers.get("cache-control"), "no-store");
         assert.equal((await get("/v1/videos/" + other + "/preview")).status, 404);
+        assert.equal((await get("/v1/videos/" + inherited + "/preview")).status, 404);
         state = "in_progress"; frame = "valid";
+        await eventually(() => (engine.tasks.get(inherited)?.result?.telaReceiptWatch as any)?.preview === 4);
+        assert.equal((await run(inherited)).telaPreviewAvailable, true);
+        assert.equal((await run(inherited)).telaPreviewMode, "enabled");
+        const inheritedFrame = await get("/v1/videos/" + inherited + "/preview");
+        assert.equal(inheritedFrame.status, 200);
+        assert.deepEqual(Buffer.from(await inheritedFrame.arrayBuffer()), png);
         const ready = await preview();
         assert.equal(ready.status, 200);
         assert.equal(ready.headers.get("cache-control"), "no-store");
         assert.equal(ready.headers.get("x-tela-preview-step"), "4");
         assert.equal(ready.headers.get("x-tela-preview-seq"), "3");
+        const modeFrame = await get("/v1/videos/" + mode + "/preview?upstream_id=video-2");
+        assert.equal(modeFrame.status, 200);
+        assert.deepEqual(Buffer.from(await modeFrame.arrayBuffer()), png);
+        assert.equal(previews.at(-1), "/v1/videos/video-3/preview");
+        assert.equal((await fetch(base + "/v1/videos/" + mode + "/preview")).status, 401);
         assert.deepEqual(Buffer.from(await ready.arrayBuffer()), png);
         assert.deepEqual(engine.tasks.events(id).filter(e => e.type === "tela.preview_step").map(e => [e.payload.step, e.payload.steps]), [[4, 12]]);
         for (const invalid of ["bad", "large"]) {
@@ -338,9 +379,25 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
         const before = previews.length;
         assert.equal((await preview()).status, 404);
         assert.equal(previews.length, before);
-        assert.ok(previews.every(p => p === "/v1/videos/video-1/preview"));
-        assert.equal(posts.length, 2);
-        assert.deepEqual(Buffer.from(await (await get("/v1/videos/" + id + "/content")).arrayBuffer()), sample);
+        assert.ok(previews.every(p => ["/v1/videos/video-1/preview", "/v1/videos/video-3/preview", "/v1/videos/video-4/preview"].includes(p)));
+        assert.equal(posts.length, 4);
+        const archive = base + "/v1/videos/" + id + "/content";
+        const auth = { authorization: "Bearer client" };
+        const full = await fetch(archive, { headers: auth });
+        assert.equal(full.headers.get("content-type"), "video/mp4");
+        assert.ok(full.headers.get("content-disposition"));
+        assert.equal(full.headers.get("accept-ranges"), "bytes");
+        assert.deepEqual(Buffer.from(await full.arrayBuffer()), sample);
+        const range = await fetch(archive, { headers: { ...auth, range: "bytes=0-7" } });
+        assert.equal(range.status, 206);
+        assert.equal(range.headers.get("content-range"), `bytes 0-7/${sample.length}`);
+        assert.deepEqual(Buffer.from(await range.arrayBuffer()), sample.subarray(0,8));
+        const head = await fetch(archive, { method: "HEAD", headers: auth });
+        assert.equal(head.status, 200);
+        assert.equal(head.headers.get("content-length"), String(sample.length));
+        assert.equal(await head.text(), "");
+        assert.equal((await fetch(archive, { headers: { ...auth, range: `bytes=${sample.length}-` } })).status, 416);
+        assert.equal((await fetch(archive, { headers: { range: "bytes=0-7" } })).status, 401);
     } finally {
         engine.close();
         await new Promise<void>(resolve => server.close(() => resolve()));

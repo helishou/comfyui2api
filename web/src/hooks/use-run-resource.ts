@@ -4,9 +4,9 @@ import { useEffect, useState } from "react";
  * The background timer schedules after settlement and never blanks existing rows while polling. */
 export function useRunResource<T>(
     fetcher: (signal: AbortSignal) => Promise<T>,
-    options: { auto?: boolean; enabled?: boolean; revision?: number; shouldPoll?: (data: T) => boolean } = {},
+    options: { auto?: boolean; enabled?: boolean; revision?: number; shouldPoll?: (data: T) => boolean; intervalMs?: number } = {},
 ): { data?: T; error?: string; loading: boolean } {
-    const { auto = false, enabled = true, revision = 0, shouldPoll } = options;
+    const { auto = false, enabled = true, revision = 0, shouldPoll, intervalMs = 5000 } = options;
     const [snapshot, setSnapshot] = useState<{ owner: typeof fetcher; data?: T; error?: string; loading: boolean } | null>(null);
     useEffect(() => {
         if (!enabled) return;
@@ -25,16 +25,16 @@ export function useRunResource<T>(
                     error: error instanceof Error ? error.message : String(error), loading: false,
                 }));
             } finally {
-                if (again && !controller.signal.aborted) timer = setTimeout(tick, 5000);
+                if (again && !controller.signal.aborted) timer = setTimeout(tick, intervalMs);
             }
         };
         const tick = () => {
-            if (document.hidden) timer = setTimeout(tick, 5000);
+            if (document.hidden) timer = setTimeout(tick, intervalMs);
             else void load();
         };
         void load(true);
         return () => { controller.abort(); clearTimeout(timer); };
-    }, [fetcher, auto, enabled, revision, shouldPoll]);
+    }, [fetcher, auto, enabled, revision, shouldPoll, intervalMs]);
     if (!enabled) return { loading: false };
     return snapshot?.owner === fetcher ? snapshot : { loading: true };
 }

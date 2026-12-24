@@ -1,0 +1,3 @@
+.run-live-preview { margin: 0; min-width: 0; }
+.run-live-preview img { display: block; max-width: 100%; max-height: min(60vh, 520px); margin-top: 6px; object-fit: contain; border-radius: 6px; }
+.run-live-preview small { display: block; }

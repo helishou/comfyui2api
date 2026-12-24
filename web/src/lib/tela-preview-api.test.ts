@@ -13,7 +13,7 @@ test("Tela preview uses a same-origin request with bearer auth, keeps 404 quiet 
         new Response(null, { status: 404 }),
         new Response("wrong", { status: 200, headers: { "content-type": "text/html" } }),
         new Response(new Uint8Array([1, 2, 3]), { headers: {
-            "content-type": "image/png", "x-tela-preview-step": "4", "x-tela-preview-steps": "12",
+            "content-type": "Image/PNG", "x-tela-preview-step": "4", "x-tela-preview-steps": "12", "x-tela-preview-seq": "3",
         } }),
     ];
     const { signal } = new AbortController();
@@ -29,6 +29,7 @@ test("Tela preview uses a same-origin request with bearer auth, keeps 404 quiet 
     const frame = await api.telaPreview("tela/task", signal);
     assert.equal(frame?.step, "4");
     assert.equal(frame?.total, "12");
+    assert.equal(frame?.seq, "3");
     assert.ok(frame);
     assert.deepEqual(new Uint8Array(await frame.image.arrayBuffer()), new Uint8Array([1, 2, 3]));
 });

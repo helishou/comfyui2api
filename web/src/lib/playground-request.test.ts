@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { playgroundBody, playgroundRequest } from "./playground-request.js";
+import { playgroundBody, playgroundRequest, playgroundTelaRoute } from "./playground-request.js";
 
 test("validation-only wins over advanced JSON, with JSON or multipart transport", () => {
     for (const forced of [false, true]) {
@@ -24,4 +24,14 @@ test("normal submit and text requests do not inherit media switches", () => {
     assert.deepEqual(playgroundBody(baseline, "", { cap: "text", validateOnly: true, forceValidation: true }), baseline);
     assert.equal(playgroundBody(baseline, '{"dry_run":true}', { cap: "audio" }).dry_run, true);
     assert.throws(() => playgroundBody(baseline, "[]", { cap: "video", forceValidation: true }), /必须是对象/);
+});
+
+test("a mixed exposed video model uses its current scene's Tela preview capability", () => {
+    const model = { driver: "comfyui", routing: { text: "ordinary", single: "tela-h3-preset-a", multi: "ordinary" } };
+    assert.equal(playgroundTelaRoute(model, 0), false);
+    assert.equal(playgroundTelaRoute(model, 1), true);
+    assert.equal(playgroundTelaRoute(model, 2), false);
+    assert.equal(playgroundTelaRoute({ routing: { single: "__unsupported__", multi: "tela-h3" } }, 1), true);
+    assert.equal(playgroundTelaRoute({ driver: "tela" }, 0), true);
+    assert.equal(playgroundTelaRoute(undefined, 0), false);
 });

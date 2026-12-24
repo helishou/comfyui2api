@@ -105,7 +105,7 @@ export type LocalEngineStatus = {
 };
 export type LocalEngineCallsHandoff = { state: "idle" | "active" | "calling-after" | "after-unknown"; pendingReturnId?: string };
 
-export type ExposedModel = { id: string; title?: string; capability?: string; driver?: string; channel?: string };
+export type ExposedModel = { id: string; title?: string; capability?: string; driver?: string; channel?: string; routing?: { text?: string | null; single?: string | null; multi?: string | null } };
 
 /** 模型字段规格（引擎 /v1/models/{id} 的 parameter_spec） */
 export type ModelFieldSpec = {
@@ -489,6 +489,7 @@ export type RunDetail = RunSummary & {
     /** The task-owned prompt, never a fallback from a linked generation log. */
     taskPrompt?: string | null;
     telaPreviewAvailable?: true;
+    telaPreviewMode?: "enabled" | "disabled" | "inherited";
     /** Allowlisted final bridge JSON fields, with media payloads and secrets omitted. */
     requestParameters?: Record<string, unknown>;
     taskParameters?: Record<string, unknown>;
@@ -621,12 +622,12 @@ export const api = {
             headers: token ? { authorization: `Bearer ${token}` } : {},
         });
         if (response.status === 404) return null;
-        if (!response.ok || response.headers.get("content-type")?.split(";")[0].trim() !== "image/png") {
+        if (!response.ok || response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "image/png") {
             await response.body?.cancel().catch(() => {});
             throw new Error("暂时读不到预览帧");
         }
         return { image: await response.blob(), step: response.headers.get("x-tela-preview-step"),
-            total: response.headers.get("x-tela-preview-steps") };
+            total: response.headers.get("x-tela-preview-steps"), seq: response.headers.get("x-tela-preview-seq") };
     },
     runsSummary: (signal?: AbortSignal) => call<{ data: LogSummary[]; platforms: string[] }>("/api/runs/summary", { signal }),
     removeRunLogs: (ids: string[]) => call<{ removed: number }>("/api/runs/logs", { method: "DELETE", body: JSON.stringify({ ids }) }),

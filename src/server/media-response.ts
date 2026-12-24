@@ -21,7 +21,9 @@ function byteRange(header: string | undefined, size: number): ByteRange {
 }
 
 /** Called only after token validation and archive-key lookup. */
-export async function serveArchivedMedia(req: IncomingMessage, res: ServerResponse, file: MediaFile): Promise<boolean> {
+export async function serveArchivedMedia(req: IncomingMessage, res: ServerResponse, file: MediaFile,
+    options: { contentDisposition?: string; cacheControl?: string } = {},
+): Promise<boolean> {
     // Stat and stream the same open file. A stale DB size must not produce an
     // incorrect Content-Range or make the client wait for nonexistent bytes.
     const handle = await open(file.filePath, "r").catch((error: NodeJS.ErrnoException) => {
@@ -41,7 +43,8 @@ export async function serveArchivedMedia(req: IncomingMessage, res: ServerRespon
         const headers = {
             "accept-ranges": "bytes",
             "content-type": file.mimeType,
-            "cache-control": "private, max-age=31536000, immutable",
+            "cache-control": options.cacheControl ?? "private, max-age=31536000, immutable",
+            ...(options.contentDisposition ? { "content-disposition": options.contentDisposition } : {}),
             ...(req.headers.origin ? {
                 "access-control-allow-origin": req.headers.origin,
                 "access-control-allow-credentials": "true",

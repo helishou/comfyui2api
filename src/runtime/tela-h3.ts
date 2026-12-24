@@ -19,9 +19,37 @@ import {advance, LateQueue, nativeCancelled, observationPolicy, type ReceiptWatc
 
 export const TELA_H3_MODEL = "tela-h3";
 export const TELA_TASK_KIND = "tela:video";
+/** Match the public Tela serve preview grammar, excluding paths/URLs. No option
+ * means inherit the server's configuration (off by default); never enable it
+ * on behalf of an ordinary generation request. */
+export function normalizeTelaPreview(value: unknown): boolean | string | undefined {
+    if (value === undefined || value === null) return undefined;
+    if (typeof value === "boolean") return value;
+    if (typeof value === "string") {
+        const [base, modifier, ...extra] = value.trim().toLowerCase().split(":");
+        const mode = ["true", "1"].includes(base) ? "on" : ["false", "0", "none"].includes(base) ? "off" : base;
+        if (["auto", "on", "off", "linear", "vae"].includes(mode) && !extra.length) {
+            if (modifier === undefined) return mode === "on" ? true : mode === "off" ? false : mode;
+            if (["auto", "on", "vae"].includes(mode) && /^fps=(?:full|auto|(?:\d+(?:\.\d+)?|\.\d+))$/.test(modifier)) {
+                const fps = modifier.slice(4);
+                if (fps === "full" || fps === "auto" || (Number(fps) > 0 && Number(fps) <= 24)) return mode + ":" + modifier;
+            }
+        }
+    }
+    throw new Error("preview 必须为布尔值或 auto/on/off/linear/vae（auto/on/vae 可附加 :fps=(0,24]、full 或 auto）");
+}
+
 export function telaPreviewEnabled(task: RuntimeTask) {
-    return task.kind === TELA_TASK_KIND && task.params.preview === true
-        && (task.status === "queued" || task.status === "running");
+    if (task.kind !== TELA_TASK_KIND || (task.status !== "queued" && task.status !== "running")) return false;
+    try {
+        const mode = normalizeTelaPreview(task.params.preview);
+        if (mode !== undefined) return Boolean(mode);
+        // Inherited Tela startup settings may already generate previews. When
+        // a verified job reports a frame sequence, expose its existing frames
+        // without requesting any additional computation.
+        const watch = task.result?.telaReceiptWatch as ReceiptWatch | undefined;
+        return Boolean(watch?.stage === "in_progress" && Number.isSafeInteger(watch.preview) && watch.preview >= 0);
+    } catch { return false; } // Do not forward invalid legacy database values.
 }
 export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ field: string; sourceField?: string; mimeType: string; data: Buffer }>, frameSlots: TelaFrame[] = [], parts?: TelaPart[]) {
     if (body.shots !== undefined && body.shots !== null) {
@@ -38,12 +66,8 @@ export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ fiel
     if (size.split("x").some(value => Number(value) % 32 !== 0)) throw new Error("Tela H3 宽高必须是 32 的倍数");
     if (body.fps !== undefined && Number(body.fps) !== 24) throw new Error("Tela H3 仅支持 24 fps");
     const out: Record<string, unknown> = { prompt, size };
-    if (body.preview !== undefined && body.preview !== null) {
-        const value = body.preview;
-        if (value === true || value === "true" || value === "on") out.preview = true;
-        else if (value === false || value === "false" || value === "off") out.preview = false;
-        else throw new Error("preview 必须是布尔值（或 on/off）");
-    }
+    const preview = normalizeTelaPreview(body.preview);
+    if (preview !== undefined) out.preview = preview;
     const number = (k: string, min: number, max: number, int = true) => {
         const val = body[k];
         if (val === undefined) return;
@@ -237,7 +261,7 @@ export class TelaH3 {
             first_frame: Boolean(input["first-frame"]), last_frame: Boolean(input["last-frame"]),
         });
         const { prompt: safePrompt, ...params } = settings;
-        if (typeof input.preview === "boolean") params.preview = input.preview;
+        if (typeof input.preview === "boolean" || typeof input.preview === "string") params.preview = input.preview;
         const taskInput = {
             ...(typeof safePrompt === "string" ? { prompt: safePrompt } : {}),
             submittedReferences: snapshotTelaInputs(submitted, this.media),

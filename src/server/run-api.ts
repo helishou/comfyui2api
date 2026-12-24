@@ -98,7 +98,9 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
         return typeof row?.file === "string" && /^workflow_[\w.-]+_[0-9]{10,}\.[\w.-]+$/i.test(row.file);
     });
     return { status: 200, body: {
-        ...run, outputs, ...(Object.keys(taskResolution).length && { taskResolution }), ...(engine.tela && task && telaPreviewEnabled(task) ? { telaPreviewAvailable: true } : {}),
+        ...run, outputs, ...(Object.keys(taskResolution).length && { taskResolution }), ...(engine.tela && task?.kind === TELA_TASK_KIND && ["queued", "running"].includes(task.status)
+            ? { telaPreviewMode: telaPreviewEnabled(task) ? "enabled" : task.params.preview === undefined || task.params.preview === null ? "inherited" : "disabled",
+                ...(telaPreviewEnabled(task) ? { telaPreviewAvailable: true } : {}) } : {}),
         ...(task?.kind === TELA_TASK_KIND ? { taskPrompt: typeof input?.prompt === "string" ? safeSettings({ prompt: input.prompt }).prompt : null } : {}),
         ...(wire ? { requestParameters: wire } : {}), ...(taskParameters ? { taskParameters } : {}), ...(snapshot ? { submittedReferences: snapshot } : {}), task: task ? { ...taskSummary(task), events: engine.tasks.events(task.id), ...(preview ? { preview } : {}),
             ...(task.result?.longVideoRecovery ? { longVideoRecovery: task.result.longVideoRecovery } : {}) } : null,

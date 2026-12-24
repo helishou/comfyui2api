@@ -34,3 +34,15 @@ export function playgroundRequest(
     for (const [slot, file] of files) form.append(slot, file);
     return { method: "POST", headers, body: form };
 }
+
+/** Tela presets are routing targets, not standalone /v1/models catalog rows.
+ * Determine the same explicit scene route as POST (including single→multi
+ * fallback). Ordinary/mixed models must not start preview work on ComfyUI. */
+export function playgroundTelaRoute(model: { driver?: string; routing?: { text?: string | null; single?: string | null; multi?: string | null } } | undefined, referenceCount: number): boolean {
+    if (!model) return false;
+    if (model.driver === "tela") return true;
+    const routing = model.routing;
+    let target = referenceCount === 0 ? routing?.text : referenceCount === 1 ? routing?.single : routing?.multi;
+    if (referenceCount === 1 && target === "__unsupported__") target = routing?.multi;
+    return typeof target === "string" && (target === "tela-h3" || target.startsWith("tela-h3-preset-"));
+}

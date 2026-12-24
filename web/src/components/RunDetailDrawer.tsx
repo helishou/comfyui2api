@@ -198,6 +198,9 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
                 {advice && <div className="run-advice">{advice}</div>}</div>} />}
         {detail.telaPreviewAvailable && detail.taskId &&
             <TelaRunPreview key={detail.taskId} taskId={detail.taskId} auto={auto} />}
+        {live && detail.telaPreviewMode && detail.telaPreviewMode !== "enabled" &&
+            <small className="run-asset-note">{detail.telaPreviewMode === "disabled"
+                ? "本次未启用实时预览" : "沿用 Tela 服务的预览配置，暂无实时帧"}</small>}
         <RunLivePreview preview={detail.task?.preview} />
         <Tabs activeKey={tab} onChange={setTab} className="run-detail-tabs" items={[
             { key: "content", label: "生成内容", children: <div className="run-content">

@@ -2,6 +2,8 @@ import { Alert, Card, Collapse, Empty, Space, Spin, Tag, Typography } from "antd
 
 import { Link } from "react-router-dom";
 import { JsonBlock } from "../lib/prompt-display";
+import { mediaUrl } from "../api";
+import { TelaRunPreview } from "./TelaRunPreview";
 
 export type Cap = "text" | "image" | "video" | "audio";
 
@@ -18,6 +20,8 @@ export type Attempt = {
     mediaUrls?: string[];
     taskId?: string;
     taskLink?: string;
+    telaPreviewTaskId?: string;
+    posterUrl?: string;
     channel?: string;
     raw?: string;
     error?: string;
@@ -53,6 +57,8 @@ export function AttemptCard({ attempt, capLabel, capColor }: { attempt: Attempt;
                 <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis={{ tooltip: attempt.prompt }}>{attempt.prompt}</Typography.Text>
                 {attempt.taskLink && <Link to={attempt.taskLink}>查看任务详情</Link>}
                 {attempt.error ? <Alert type="error" showIcon message={attempt.error} /> : null}
+                {attempt.telaPreviewTaskId && !attempt.error && !attempt.mediaUrls?.length &&
+                    <TelaRunPreview taskId={attempt.telaPreviewTaskId} auto />}
                 {attempt.text ? (
                     <Typography.Paragraph style={{ whiteSpace: "pre-wrap", marginBottom: 0, fontSize: 13 }}>
                         {attempt.text}{attempt.streaming ? <Spin size="small" style={{ marginLeft: 8 }} /> : null}
@@ -62,10 +68,10 @@ export function AttemptCard({ attempt, capLabel, capColor }: { attempt: Attempt;
                     <Space size={8} wrap>
                         {attempt.mediaUrls.map((url) => (
                             attempt.cap === "image"
-                                ? <img key={url} src={url} alt="产物" style={{ maxWidth: 320, borderRadius: 6, border: "1px solid var(--ant-color-border)" }} />
+                                ? <img key={url} src={mediaUrl(url)} alt="产物" style={{ maxWidth: 320, borderRadius: 6, border: "1px solid var(--ant-color-border)" }} />
                                 : attempt.cap === "video"
-                                    ? <video key={url} src={url} controls style={{ width: 320, borderRadius: 6 }} />
-                                    : <audio key={url} src={url} controls style={{ width: 320 }} />
+                                    ? <video key={url} src={mediaUrl(url)} poster={attempt.posterUrl ? mediaUrl(attempt.posterUrl) : undefined} controls preload="metadata" style={{ width: 320, maxWidth: "100%", borderRadius: 6 }} />
+                                    : <audio key={url} src={mediaUrl(url)} controls style={{ width: 320 }} />
                         ))}
                     </Space>
                 ) : null}
