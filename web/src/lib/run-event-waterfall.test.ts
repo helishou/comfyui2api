@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { waterfallBar, waterfallGeometry, waterfallTickLabel } from "./run-event-waterfall";
+import { waterfallBar, waterfallGeometry, waterfallTickLabel, executionTimeAxis, executionGroupPoints } from "./run-event-waterfall";
 
 test("瀑布图时间轴按跨度自动选刻度，事件条按起点和到下一事件的耗时换算", () => {
     const t0 = Date.parse("2026-12-22T15:06:54.000Z");
@@ -45,3 +45,30 @@ test("刻度标签切换单位：毫秒、秒、分", () => {
     assert.equal(waterfallTickLabel(10_000), "10 s");
     assert.equal(waterfallTickLabel(120_000), "2 分");
 });
+
+test("完整任务时序不会因筛选、分页或折叠而改变；重复事件去重，缺失节点不猜耗时", () => {
+    const start = Date.parse("2026-12-24T12:00:00Z");
+    const at = (ms: number) => new Date(start + ms).toISOString();
+    const e = (id: number, ms: number, type = "node_start", payload = {}) =>
+        ({ id, taskId: "t", type, createdAt: at(ms), payload });
+    const events = [e(1,1000), e(2,2000), e(3,6000,"error"), e(4,10000,"status",{status:"succeeded"}), e(2,2000)];
+    const axis = executionTimeAxis(events, {createdAt: at(0), updatedAt: at(19000), status:"succeeded"})!;
+    assert.equal(axis.geometry.spanMs, 10000);
+    assert.equal(axis.elapsedMs, 10000);
+    assert.equal(axis.endpointLabel, "终态回执");
+    assert.deepEqual(executionGroupPoints([events[0],events[1],events[4]],axis),
+        {firstMs:1000,lastMs:2000,points:[10,20],count:2});
+    assert.deepEqual(executionGroupPoints([events[2]],axis), {firstMs:6000,lastMs:6000,points:[60],count:1});
+    assert.equal(executionGroupPoints([{...events[0],id:99}],axis), undefined);
+});
+test("运行中只展示真实任务经过时间，历史无时间或无节点数据不会造图", () => {
+    const start = Date.parse("2026-12-24T12:00:00Z"), at = new Date(start).toISOString();
+    const live = executionTimeAxis([], {createdAt:at,status:"running",now:start+8000})!;
+    assert.equal(live.elapsedMs,8000); assert.equal(live.endpointLabel,"当前");
+    const history = executionTimeAxis([], {createdAt:at,updatedAt:new Date(start+4000).toISOString(),status:"failed"})!;
+    assert.equal(history.elapsedMs,4000); assert.equal(history.endpointLabel,"最后保存");
+    assert.equal(executionTimeAxis([{id:1,taskId:"t",type:"node_start",createdAt:"unknown"}]),null);
+    assert.equal(executionTimeAxis([],{}),null);
+    assert.ok(waterfallGeometry([0, 10**12]).ticks.length <= 6);
+});
+

@@ -67,3 +67,31 @@
     .event-timing { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) }
     .event-timing .event-duration { text-align: start }
 }
+
+/* One aligned ruler and a compact, stable right-hand time column. */
+.event-chronology { min-width: 0; padding: 8px 10px; margin-bottom: 8px; background: var(--panel-2); border-radius: 7px }
+.event-axis-head { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 8px; flex-wrap: wrap }
+.event-axis-head span, .event-timing-note { font-size: 12px; color: var(--muted); line-height: 1.5 }
+.event-timing-note { margin: 3px 0 0 }
+.event-ruler { margin: 8px 6px 2px; height: 27px; position: relative; border-top: 1px solid var(--border); }
+.event-tick { top: 6px; position: absolute; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; transform: translateX(-50%); color: var(--muted) }
+.event-tick:first-child { transform: none }
+.event-tick:last-child:not(:first-child) { transform: translateX(-100%) }
+.event-tick::before { content: ""; position: absolute; top: -7px; left: 50%; height: 4px; border-left: 1px solid var(--border) }
+.event-tick:first-child::before { left: 0 }
+.event-tick:last-child::before { left: auto; right: 0 }
+.event-timing { grid-column: 1 / -1; padding: 3px 10px 3px 6px; grid-template-columns: minmax(0, 1fr); gap: 0 }
+.event-timing .event-track { border-left: 0; height: 8px; background: var(--panel-2); border-radius: 4px; margin-inline: 4px }
+.event-timing .event-dot { width: 6px; height: 6px; top: 1px; transform: translateX(-3px) }
+.event-timing .event-duration { line-height: 15px; font-size: 11px; text-align: end }
+@media (min-width: 601px) {
+    .event-timing { grid-column: 1 / -1 }
+}
+@media (max-width: 600px) {
+    .event-ruler .event-tick:nth-child(even):not(:last-child) { display: none }
+    .event-axis-head { align-items: start }
+}
+
+.event-elapsed-track { position: relative; height: 8px; margin: 0 6px 6px; background: var(--surface-raised, rgba(128,128,128,.12)); border-radius: 4px }
+.event-elapsed-track > span { position: absolute; height: 6px; top: 1px; border-radius: 3px; background: var(--accent) }
+

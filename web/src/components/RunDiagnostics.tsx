@@ -5,7 +5,7 @@ import { formatDuration } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
 import { diagnosticJson, type RunEvent } from "../lib/run-diagnostics";
 import { groupTimeline, repeatSummary, timelineRows, matchEvents, type EventFilter, type EventView } from "../lib/run-event-view";
-import { waterfallBar, waterfallGeometry } from "../lib/run-event-waterfall";
+import { executionTimeAxis, executionGroupPoints, type ExecutionTimeSource } from "../lib/run-event-waterfall";
 import "./run-event-timeline.css";
 
 /** A closed native <details> still renders its children. Defer formatting potentially large payloads. */
@@ -20,10 +20,10 @@ export function DiagnosticDisclosure({ title, value }: { title: string; value: u
 const EVENT_PAGE_SIZE = 24;
 const filters: [EventFilter, string][] = [["all", "全部"], ["error", "错误"], ["warning", "提醒"]];
 
-export function ExecutionTimeline({ events }: { events: RunEvent[] }) {
+export function ExecutionTimeline({ events, clock }: { events: RunEvent[]; clock: ExecutionTimeSource }) {
     const [filter, setFilter] = useState<EventFilter>("all");
     const [query, setQuery] = useState("");
-    const [showTiming, setShowTiming] = useState(false);
+    const [showTiming, setShowTiming] = useState(true);
     const [limit, setLimit] = useState(EVENT_PAGE_SIZE);
     const rows = useMemo(() => timelineRows(events), [events]);
     const { matches, counts } = useMemo(() => matchEvents(rows, query), [rows, query]);
@@ -32,13 +32,9 @@ export function ExecutionTimeline({ events }: { events: RunEvent[] }) {
     const groups = useMemo(() => groupTimeline(filtered), [filtered]);
     const visible = groups.slice(-limit), earlier = groups.length - visible.length;
     const shown = visible.reduce((n, g) => n + g.rows.length, 0);
-    const timeline = useMemo(() => {
-        const times = groups.map(group => Date.parse(group.rows[0].event.createdAt));
-        const valid = times.filter(Number.isFinite);
-        const t0 = valid.length ? Math.min(...valid) : 0;
-        return { t0, groups, geometry: waterfallGeometry(valid), timeByKey: new Map(groups.map((group, i) => [group.rows[0].event.taskId + ":" + group.rows[0].event.id, times[i]])) };
-    }, [groups]);
-    if (!events.length) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这次执行没有记录事件" />;
+    // The axis comes from the complete history, never the filtered or paged rows.
+    const timeline = useMemo(() => executionTimeAxis(rows.map(row => row.event), clock),
+        [rows, clock.createdAt, clock.updatedAt, clock.status, clock.now]);
     return <div className="run-timeline">
         <div className="event-toolbar">
             <div role="group" aria-label="按事件级别筛选" className="event-filters">
@@ -48,16 +44,30 @@ export function ExecutionTimeline({ events }: { events: RunEvent[] }) {
             </div>
             <Input aria-label="搜索执行事件" placeholder="搜索事件、节点或错误原因" allowClear maxLength={200} value={query}
                 onChange={e => { setQuery(e.target.value); setLimit(EVENT_PAGE_SIZE); }} />
-            <Button size="small" aria-pressed={showTiming} type={showTiming ? "primary" : "default"} onClick={() => setShowTiming(v => !v)}>时序</Button>
+            <Button size="small" aria-pressed={showTiming} type={showTiming ? "primary" : "default"} onClick={() => setShowTiming(v => !v)}>{showTiming ? "收起时序图" : "展开时序图"}</Button>
         </div>
-        <div className="event-match-summary" role="status">{earlier ? `显示最近 ${shown} 条，共 ${filtered.length} 条` : `共 ${filtered.length} 条`}{timeline.geometry.spanMs > 1 && ` · 全程 ${formatDuration(timeline.geometry.spanMs)}`}</div>
-        {!filtered.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合条件的事件">
+        <div className="event-match-summary" role="status">{earlier ? `显示最近 ${shown} 条，共 ${filtered.length} 条` : `共 ${filtered.length} 条`}</div>
+        {showTiming && <section className="event-chronology" aria-label="执行时序图">
+            <div className="event-axis-head"><strong>执行时序</strong>{timeline?.elapsedMs !== undefined &&
+                <span>{timeline.startLabel}至{timeline.endpointLabel} · {timeLabel(timeline.elapsedMs)}</span>}</div>
+            {timeline ? <>
+                <div className="event-ruler" aria-label="统一时间轴">
+                    {timeline.geometry.ticks.map(tick => <span key={tick.offsetMs} className="event-tick" style={{ left: `${tick.pct}%` }}>{tick.label}</span>)}
+                </div>
+                {timeline.elapsed && <div className="event-elapsed-track" title="任务经过时间（包含等待及生成）" aria-hidden="true">
+                    <span style={{ left: `${timeline.elapsed.left}%`, width: `${timeline.elapsed.width}%` }} />
+                </div>}
+                <p className="event-timing-note">实线为任务经过时间，圆点为真实事件时刻。筛选不改变时间轴；缺少节点起止记录时不计算节点耗时。</p>
+                {!events.length && <p className="event-timing-note">没有执行事件，无法还原节点耗时。</p>}
+            </> : <p className="event-timing-note">历史记录没有可用时间，无法绘制时序。</p>}
+        </section>}
+        {!events.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这次执行没有记录事件" /> : !filtered.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合条件的事件">
             <Button size="small" onClick={() => { setFilter("all"); setQuery(""); setLimit(EVENT_PAGE_SIZE); }}>清除筛选</Button>
         </Empty>}
         {earlier > 0 && <Button size="small" onClick={() => setLimit(n => n + EVENT_PAGE_SIZE)}>显示更早事件（还有 {filtered.length - shown} 条）</Button>}
         {visible.length > 0 && <ol aria-label="执行时间线">{visible.map(g => {
             const row = g.rows[0], key = row.event.taskId + ":" + row.event.id;
-            const timing = showTiming ? eventTiming(g, timeline) : undefined;
+            const timing = showTiming && timeline ? executionGroupPoints(g.rows.map(row => row.event), timeline) : undefined;
             return g.steps ? <NodeEventGroup key={key} rows={g.rows} timing={timing} /> :
                 g.repeat ? <RepeatEventGroup key={key} rows={g.rows} timing={timing} /> : <EventRecord key={key} row={row} timing={timing} />;
         })}</ol>}
@@ -152,23 +162,15 @@ function NodeEventGroup({ rows, timing }: { rows: EventView[]; timing?: Timing }
     </li>;
 }
 
-type EventGroup = ReturnType<typeof groupTimeline>[number];
-type Timeline = { groups: EventGroup[]; timeByKey: Map<string, number>; t0: number; geometry: ReturnType<typeof waterfallGeometry> };
-type Timing = ReturnType<typeof waterfallBar>;
-function eventTiming(group: EventGroup, timeline: Timeline): Timing | undefined {
-    const key = (g: EventGroup) => g.rows[0].event.taskId + ":" + g.rows[0].event.id;
-    const at = timeline.timeByKey.get(key(group));
-    if (at === undefined || !Number.isFinite(at)) return undefined;
-    const next = timeline.groups[timeline.groups.indexOf(group) + 1];
-    const nextAt = next ? timeline.timeByKey.get(key(next)) : undefined;
-    return waterfallBar(at, nextAt !== undefined && Number.isFinite(nextAt) ? nextAt : null, timeline.t0, timeline.geometry.spanMs);
-}
-function EventTiming({ timing }: { timing: Timing }) {
-    const caption = `起点 ${formatDuration(timing.startMs)}${timing.durationMs ? ` · 至下一事件 ${formatDuration(timing.durationMs)}` : ""}`;
+type Timing = ReturnType<typeof executionGroupPoints>;
+const timeLabel = (ms: number) => ms === 0 ? "0 ms" : formatDuration(ms);
+function EventTiming({ timing }: { timing: NonNullable<Timing> }) {
+    const caption = timing.count > 1 ? `+${timeLabel(timing.firstMs)} — +${timeLabel(timing.lastMs)} · ${timing.count} 个时刻`
+        : `+${timeLabel(timing.firstMs)}`;
     return <div className="event-timing" title={caption}>
-        <div className="event-track" aria-hidden="true">{timing.durationMs > 0
-            ? <span className="event-bar" style={{ left: `${timing.leftPct}%`, width: `${timing.widthPct}%` }} />
-            : <span className="event-dot" style={{ left: `${timing.leftPct}%` }} />}</div>
+        <div className="event-track" aria-hidden="true">{timing.points.map((point, i) =>
+            <span key={i} className="event-dot" style={{ left: `${point}%` }} />)}</div>
         <span className="event-duration">{caption}</span>
     </div>;
 }
+

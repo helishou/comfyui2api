@@ -491,6 +491,7 @@ export type RunSummary = {
 };
 type RuntimeTaskEvent = { id: number; taskId: string; type: string; payload: Record<string, unknown>; createdAt: string };
 export type TaskDetail = TaskSummary & {
+    createdAt?: string; updatedAt?: string;
     events?: RuntimeTaskEvent[]; longVideoRecovery?: Record<string, unknown>;
     preview?: { dataUrl: string; mime?: string; step?: number; total?: number; promptId?: string };
 };
@@ -796,3 +797,4 @@ export const api = {
     refreshRunningHubGraph: (id: string) => call<RunningHubProfile>(`/api/runninghub/profiles/${encodeURIComponent(id)}/graph`),
     inspectRunningHub: (workflowId: string, site?: string) => call<Record<string, unknown>>("/api/runninghub/inspect", { method: "POST", body: JSON.stringify({ workflowId, site }) }),
 };
+

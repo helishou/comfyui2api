@@ -261,9 +261,11 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
             </details>
                 {detail.task?.longVideoRecovery && <DiagnosticDisclosure title="长视频接续信息" value={detail.task.longVideoRecovery} />}
                 {log && <RunLogDiagnostics key={log.id} opened={log} detail={detail} />}
-                <ExecutionTimeline events={events} />
+                <ExecutionTimeline events={events} clock={{ createdAt: detail.task?.createdAt ?? detail.createdAt,
+                    updatedAt: detail.task?.updatedAt ?? detail.updatedAt, status: detail.status, now: live ? now : undefined }} />
             </div> },
         ]} />
     </div>;
 }
+
 
