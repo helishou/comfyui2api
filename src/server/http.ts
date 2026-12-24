@@ -1,4 +1,4 @@
-import { mapVideoWorkflow } from "./h3-video-size.js";
+import { mapVideoWorkflow, nativeVideoSize } from "./h3-video-size.js";
 import { requestedResolution } from "../workflows/recorded-resolution.js";
 import { videoSubmissions } from "./video-submissions.js";
 import { imageBatches, imageRequestFingerprint, imageIdempotencyKey, explicitImageIdentity, ImageKeyConflict, imagePlans, imagePlanDigest, singleFlight, LegacyImageBatchUnknown, type ImageBatch } from "./image-batches.js";
@@ -630,7 +630,9 @@ export function modelDetailOf(detail: WorkflowDetail) {
     // 但 roleCoverage 仍用 allFields 算——这样 size/seconds 等标准参数照样显示 supported。
     const fields = allFields.filter((field) => !(field as WorkflowField).derive);
     const media = workflowMediaInputs(workflow, allFields, detail.config?.outputNodes);
+    const videoSize = nativeVideoSize({ ...detail, workflow });
     return {
+        ...(videoSize ? { video_size: videoSize } : {}),
         // OpenAI 的 Model 对象必备字段（SDK 会校验）：object / created / owned_by
         object: "model" as const,
         created: 0,

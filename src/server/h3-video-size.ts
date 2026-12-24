@@ -2,6 +2,7 @@ import type { WorkflowField } from "../contracts.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { H3_VIDEO_RATIOS } from "../vendor/h3/video-settings.js";
+import { estimateH3Dimensions } from "../vendor/h3/runtime-params.js";
 import { fieldValuesForDetailed, type UploadedMedia } from "./openai-mapping.js";
 import { applyDerivedFields, parseSize, pickAspectOption } from "./standard-params.js";
 
@@ -95,6 +96,17 @@ export function mapVideoWorkflow(detail: WorkflowDetail, request: Dict, uploads:
     for (const key of [...sizes,...aspectKeys,"width","height"]) delete clean[key];
     const config = {...detail.config,fields};
     const result = fieldValuesForDetailed(config, clean, uploads);
+    const authoredMP = isNative && bound("百万像素")?.derive?.from.includes("size");
+    const derivedNativeGeometry = authoredMP ? new Set([bound("百万像素")?.id, aspectField?.id]) : new Set();
+    // A Canvas fields snapshot can contain the old MP and aspect from before the
+    // user picked a new resolution. Only explicit API overrides/params/body
+    // selectors may override the native workflow's derived geometry.
+    result.report.used = result.report.used.filter(item => {
+        if (item.via !== "fields" || !derivedNativeGeometry.has(item.field)) return true;
+        delete result.values[item.field];
+        result.report.ignored.push(item.key);
+        return false;
+    });
     // Preserve explicit, authored size formulas on other workflow controls.
     const derivedFields = fields.filter(f => f.derive?.from?.includes("size"));
     if (derivedFields.length) {
@@ -102,10 +114,13 @@ export function mapVideoWorkflow(detail: WorkflowDetail, request: Dict, uploads:
         const deriveKeys = new Set(derivedFields.map(f => "derive:"+f.id));
         result.report.standard_unsupported = result.report.standard_unsupported.filter(r => !deriveKeys.has(r.param));
         result.report.standard_mapped = result.report.standard_mapped.filter(r => !deriveKeys.has(r.param));
-        result.report.standard_mapped.push(...derived.applied);
+        // Do not acknowledge a formula as the final mapping when a caller has
+        // explicitly overridden its result.
+        const custom = new Set(result.report.used.map(r => r.field));
+        result.report.standard_mapped.push(...derived.applied.filter(r => !custom.has(r.mapped_to ?? "")));
         result.report.standard_unsupported.push(...derived.ignored);
         for (const [key,value] of Object.entries(derived.values)) {
-            if (!result.report.used.some(r => r.field===key)) result.values[key]=value;
+            if (!custom.has(key)) result.values[key]=value;
         }
     }
     for (const [field,value] of binds) {
@@ -114,4 +129,43 @@ export function mapVideoWorkflow(detail: WorkflowDetail, request: Dict, uploads:
         result.report.standard_mapped.push({param: pixels ? "size" : tierKey!, mapped_to:field.id,note:field.name});
     }
     return {detail:{...detail,config},...result};
+}
+
+/** Discover the actual supported size request for locally executed derived native
+ * H3 workflows. This is an opt-in capability, not a claim that generated pixels
+ * equal the requested grid: the author's quantized MP curve and later upscale
+ * stages can change them. Use the same mapper as /v1/videos and never mutate
+ * the stored graph or field config. */
+export function nativeVideoSize(detail: WorkflowDetail) {
+    if ((detail.config.runTarget ?? "local") !== "local") return;
+    if (!Array.isArray(detail.config.fields)) return;
+    const graph = Array.isArray(detail.workflow.nodes) ? convertComfyWorkflowToApi(detail.workflow) : detail.workflow;
+    const matching = Object.entries(graph).filter(([, node]) => native.test(String((node as Node)?.class_type)));
+    if (matching.length !== 1) return;
+    const [id, node] = matching[0] as [string, Node];
+    if (!positive(node.inputs?.["百万像素"]) || typeof node.inputs?.["画面比例"] !== "string") return;
+    const mp = detail.config.fields.find(f => f.node === id && f.input === "百万像素"
+        && (f.type === "number" || f.type === "slider") && f.derive?.from.includes("size"));
+    const aspect = detail.config.fields.find(f => f.node === id && f.input === "画面比例" && f.type === "dropdown");
+    if (!mp || !aspect || !Array.isArray(aspect.options)) return;
+    const tiers = [];
+    for (const tier of [480, 720, 900, 1080]) for (const label of ["16:9", "9:16"]) {
+        const option = aspect.options.find(value => ratioOf(value) === ratioOf(label));
+        if (!option) continue;
+        const dims = estimateH3Dimensions({ aspectRatio: label, megapixels: tier * tier * 16 / 9 / (1024 ** 2) });
+        if (!dims) continue;
+        const { width, height } = dims;
+        const mapped = mapVideoWorkflow(detail, { size: width + "x" + height });
+        const pixels = Number(mapped.values[mp.id]);
+        if (!mapped.report.standard_mapped.some(r => r.param === "derive:" + mp.id) ||
+            mapped.values[aspect.id] !== option || !positive(pixels) ||
+            (mp.min !== undefined && pixels < mp.min) || (mp.max !== undefined && pixels > mp.max)) continue;
+        const estimate = estimateH3Dimensions({ aspectRatio: label, megapixels: pixels });
+        if (!estimate) continue;
+        tiers.push({ tier: tier + "p", aspect_ratio: label, width, height, megapixels: pixels,
+            estimated_width: estimate.width, estimated_height: estimate.height });
+    }
+    if (!tiers.length) return;
+    return { mode: "native_h3_megapixels" as const, input: "size" as const,
+        geometry_field_ids: [mp.id, aspect.id], tiers };
 }

@@ -232,12 +232,20 @@ export function fieldValuesForDetailed(
         values[id] = value;
     }
 
-    // A submitted size is the authoritative geometry for fields derived from size.
-    // Canvas may also send persisted workflow values (including a stale megapixel
-    // default) in `fields`; letting those overwrite the derivation makes a 480p
-    // request silently render at the workflow's old pixel budget.
+    // Canvas sends persisted/default workflow values in fields. A submitted size
+    // must win over that stale snapshot, but intentional API overrides remain
+    // authoritative. Keep the acknowledgement aligned with the actual value.
     for (const field of fields) {
         if (!field.derive?.from.includes("size") || !Object.prototype.hasOwnProperty.call(derived.values, field.id)) continue;
+        const explicit = custom.report.used.find(item => item.field === field.id);
+        if (explicit && explicit.via !== "fields") {
+            derived.applied.splice(0, derived.applied.length, ...derived.applied.filter(item => item.mapped_to !== field.id));
+            continue;
+        }
+        if (explicit) {
+            custom.report.used = custom.report.used.filter(item => item.field !== field.id);
+            custom.report.ignored.push(explicit.key);
+        }
         values[field.id] = derived.values[field.id];
     }
 

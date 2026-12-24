@@ -63,7 +63,8 @@ export function workflowResolution(fields: WorkflowField[], graph: Dict, request
     const firstPassEstimate=est ? pair(est.width,est.height) : undefined;
     const option=value("size_option"), size=pair(value("width"),value("height")) ?? dimensions(option) ?? expandedSize;
     const t=resolutionTier(option), a=ratio(value("aspect_ratio")) ?? ratio(option) ?? ar;
-    return {...r,...(firstPassEstimate&&!size&&{firstPassEstimate}),...(size&&{submittedSize:size}),...(t&&{submittedTier:t}),...(a&&{aspectRatio:a})};
+    const megapixels = mpValue(mp);
+    return {...r,...(megapixels&&{megapixels}),...(firstPassEstimate&&!size&&{firstPassEstimate}),...(size&&{submittedSize:size}),...(t&&{submittedTier:t}),...(a&&{aspectRatio:a})};
 }
 export function historicalResolution(params: Dict): RecordedResolution {
     // Old snapshots can still prove saved values, but not that an opaque field was a

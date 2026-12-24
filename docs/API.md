@@ -190,7 +190,7 @@ POST /v1/images/generations
 }
 ```
 
-优先级：`overrides` > `params` > `fields` > 未知顶层键 > 标准别名（`size`/`seed`/`steps`/`seconds`）。
+优先级：`overrides` > `params` > `fields` > 未知顶层键 > 标准别名（`size`/`seed`/`steps`/`seconds`）。对于声明从 `size` 派生的几何字段，显式尺寸优先于 `fields` 中可能陈旧的默认值；若确实需要手动覆盖，请使用 `overrides` 或 `params`。原生 H3 百万像素派生工作流的模型详情另返回 `video_size`，其中 `tiers` 给出可请求尺寸、实际派生的 MP 和一采估算尺寸，估算不等同于最终产物分辨率。
 落不到任何字段的键**不报错、也不瞎塞**，进 `params_ignored` 明确告诉你。
 
 响应里带回执，别靠猜：

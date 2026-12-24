@@ -36,6 +36,15 @@ test("explicit size wins over stale custom values for size-derived fields", () =
     const withSize = fieldValuesForDetailed(CONFIG, { size: "864x480", fields: { f_mp: 1.2 } });
     assert.equal(withSize.values.f_mp, 0.4, "480p dimensions must override a persisted 1.2MP field value");
     assert.ok(withSize.report.standard_mapped.some((item) => item.param === "derive:f_mp"));
+    assert.ok(withSize.report.ignored.includes("fields.f_mp"));
+    for (const explicit of [{overrides:{"11.megapixels":0.98}}, {params:{f_mp:0.98}}, {f_mp:0.98}]) {
+        const result = fieldValuesForDetailed(CONFIG, {size:"864x480",fields:{f_mp:1.2},...explicit});
+        // A top-level field comes after fields in the documented custom selector precedence.
+        const expected = "f_mp" in explicit ? 0.4 : 0.98;
+        assert.equal(result.values.f_mp,expected);
+        assert.equal(result.report.standard_mapped.some(r=>r.param==="derive:f_mp"),expected===0.4);
+    }
+    assert.equal(fieldValuesForDetailed(CONFIG,{size:"864x480",f_mp:0.98}).values.f_mp,0.98);
 
     const withoutSize = fieldValuesForDetailed(CONFIG, { fields: { f_mp: 1.2 } });
     assert.equal(withoutSize.values.f_mp, 1.2, "manual megapixels remain usable when no size was requested");

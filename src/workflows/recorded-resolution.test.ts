@@ -14,9 +14,9 @@ test("separate requested tier/size from submitted literal pixels and ratio",()=>
 test("native H3 snapshot needs both recorded ratio and MP; distinguishes first-pass estimate",()=>{
     const h3=(data:object)=>({"1":{class_type:"NanFengH3MultiReferenceGeneratorV15",inputs:data}});
     assert.deepEqual(workflowResolution([],h3({"画面比例":"16:9 (Widescreen)","百万像素":0.4}),{}),
-        {firstPassEstimate:"864x480",aspectRatio:"16:9"});
+        {megapixels:0.4,firstPassEstimate:"864x480",aspectRatio:"16:9"});
     assert.deepEqual(workflowResolution([],h3({"画面比例":"16:9"}),{}),{aspectRatio:"16:9"});
-    assert.deepEqual(workflowResolution([],h3({"画面比例":"原图比例","百万像素":0.4}),{}),{});
+    assert.deepEqual(workflowResolution([],h3({"画面比例":"原图比例","百万像素":0.4}),{}),{megapixels:0.4});
 });
 test("legacy dimensions from recorded facts only; never invent a tier from aspect or opaque fields",()=>{
     assert.deepEqual(historicalResolution({fields:{f_123:1,aspect_ratio:"16:9 (Widescreen)"}}),{aspectRatio:"16:9"});
