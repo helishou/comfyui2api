@@ -1,8 +1,8 @@
-# comfyui2api 接入文档
+# Media2API 接入文档
 
-给第三方客户端用的协议面说明。引擎把 ComfyUI / RunningHub 工作流包成 OpenAI 兼容接口；**接入只需要本文的 `/v1/*` 与 `/media/*`，不需要知道画布、工作流文件或 ComfyUI 节点**。管理面 (`/api/*`) 是本地运维用的，不属于接入协议。
+给第三方客户端用的协议面说明。网关将 ComfyUI / RunningHub 工作流、Tela 视频及文字渠道统一为 OpenAI 兼容接口；**接入只需要本文的 `/v1/*` 与 `/media/*`，不需要知道画布、工作流文件或 ComfyUI 节点**。管理面 (`/api/*`) 是本地运维用的，不属于接入协议。
 
-文中示例来自本机实测（引擎 `:8300`，26 个模型）。
+示例使用端口 8300；实际模型名称、能力及参数从 `/v1/models` 查询。原 `comfyui2api` 服务标识、环境变量及 API 保持兼容。
 
 ## 1. 连通与鉴权
 
@@ -88,7 +88,7 @@ JSON body。文生图用 `generations`；带参考图用 `edits`（multipart，`
 
 ### 视频：`POST /v1/videos` → `GET /v1/videos/{id}` → `GET /v1/videos/{id}/content`
 
-`POST` 返回 **202**：`{"id":"<taskId>","object":"video","status":"queued",...}`。轮询详情：
+`POST` 成功受理后返回 **202**（ComfyUI/工作流路径）或 **200**（Tela 原生路径）：`{"id":"<taskId>","object":"video","status":"queued",...}`。轮询详情：
 
 ```json
 {"id":"...","object":"video","status":"completed","progress":1,"model":"...","urls":["http://.../media/..."],"media":[{"url":"...","storage_key":"...","mime_type":"video/mp4","filename":"..."}]}
@@ -96,7 +96,7 @@ JSON body。文生图用 `generations`；带参考图用 `edits`（multipart，`
 
 `status` 是 OpenAI 词表 `queued / in_progress / completed / failed`（引擎内部 `running/succeeded/cancelled` 已被转换）。完成后 `GET /v1/videos/{id}/content` 回视频字节；未完成回 409 `video_not_ready`。
 
-参考素材与 `seconds`/`size`/`seed` 等参数同图片端点；工作流时长以 `durationTarget` 配置为准，不吃工作流默认帧数。
+参考素材与 `seconds`/`size`/`seed` 等参数同图片端点；工作流的时长参数通过 `durationTarget` 等配置映射；Tela 使用原生 `frames` / `seconds`。具体参数由目标模型声明。
 
 **固定工作流版本**（用于依据已确认的工作流计划去重）：
 
@@ -138,7 +138,7 @@ OpenAI 兼容上游原样转发，`stream:true` 走 SSE，以 `data: [DONE]` 结
 
 **LLM 前置解析失败不阻断生图**：工作流开了前置解析时，解析出错（没模型/超时/坏 JSON）会退回「原样提示词 + 空参数」，图照出；全能模型路由失败退回场景默认工作流。错误原因写在响应的 `llm.error` 和生成日志里。调试 mock 开启时解析会主动短路，不打真实文字渠道。
 
-**提交超时 ≠ 没提交**：图片/音频是同步端点，客户端读超时（如 90s）时任务通常已在引擎里 `running`。**不要重提**——执行队列单跑，第二个提交会中断前一个。先查 `GET /api/tasks?limit=8` 按 `createdAt` 找任务，或记下响应头/回执里的 `task_id` 继续轮询。同步端点超时会回 504 并带 `task_id`。
+**提交超时 ≠ 没提交**：图片/音频是同步端点，客户端读超时（如 90s）时任务通常已在引擎里 `running`。**不要重提**——重复请求不代表恢复原任务，可能创建另一条执行；应先按原任务 ID 或图片的幂等键核对。先查 `GET /api/tasks?limit=8` 按 `createdAt` 找任务，或记下响应头/回执里的 `task_id` 继续轮询。同步端点超时会回 504 并带 `task_id`。
 
 ## 6. 接入自检清单
 
@@ -146,7 +146,7 @@ OpenAI 兼容上游原样转发，`stream:true` 走 SSE，以 `data: [DONE]` 结
 2. `GET /v1/models` 按 `capability` / `model_type` 选模型，记下 `media_inputs`。
 3. `GET /v1/models/{id}` 读 `parameter_spec` / `standard_params.supported`，渲染参数控件。
 4. 用同一个 `model` 打一次 `dry_run:true`，核对 `values` 和 `standard_mapped`。
-5. 去掉 `dry_run` 真跑一次，图片/音频用 `task_id` 查任务，视频按 202 → 轮询 → `/content` 走完。
+5. 去掉 `dry_run` 真跑一次，图片/音频用 `task_id` 查任务，视频按 HTTP 200/202 → 轮询 → `/content` 走完。
 6. 用 `GET /media/{storageKey}` 验证产物字节可下载（客户端可能在 Node 里直接 fetch，URL 必须是绝对地址）。
 
 中文模型名 + 长提示词建议用 Python `urllib` / `requests` 显式 UTF-8 发包；git-bash 的 `curl -d` / `-F` 会把中文按 GBK 发出去，报「模型不存在」。
@@ -231,12 +231,12 @@ POST /v1/images/generations  { "model": "2.1", "prompt": "猫", "dry_run": true,
 | `audio.speech.create(...)` | ✅ | 返回二进制音频 |
 | `videos.create / retrieve` | ✅ | 状态按 OpenAI 词表映射：`queued / in_progress / completed / failed` |
 | `videos.download_content(id)` | ✅ | `GET /v1/videos/{id}/content` 返回字节 + `content-disposition` |
-| `chat.completions.create(...)` | ✅ | `driver=openai` 的模型原样转发（含 `stream:true` SSE） |
+| `chat.completions.create(...)` | ✅ | 已配置的 OpenAI 兼容文字渠道转发（含 `stream:true` SSE） |
 | 错误体 | ✅ | `{error:{message,type:"invalid_request_error",code}}` |
 
 刻意不做的部分（不是漏）：
 
-- **不用 `n` 复跑工作流之外的东西**：引擎按「一次执行 = 一次出图」，所以 `n` 是串行多跑几次；ComfyUI 的 batch 语义不另外翻译。
+- **`n` 只表示期望返回的图片数**：单次工作流可能输出多张；网关只在不足时安排后续轮次，并按原批次回执处理重放。
 - **`/v1/embeddings`、`/v1/audio/transcriptions`、`/v1/files`、`/v1/responses` 不实现**：引擎是生成侧，不是通用网关；需要这些能力请直接接上游。
 - **`user`、`style`、`quality` 等不影响图图的字段**：能透传给上游渠道就透传；走本地工作流时忽略（工作流没有对应入口）。
 
@@ -296,9 +296,11 @@ POST /v1/images/generations
 - 应用链路复用 `parseDynamicLoras` / `applyDynamicLoras`：**追加**到工作流原 LoRA 链尾，不会用 `setLoraChain` 覆盖预置链。H3 的 `loraSlots` 属于 bridge/runtime-params，不走这里。
 - 控制台「试用」页动态 LoRA 区提供保存/选择应用/删除入口；应用只回填输入框，改完再生成。
 
-### 可选视频引擎：Tela MiniMax H3
+## 11. Tela 视频引擎
 
-在另一个进程启动 [`tela serve`](https://github.com/sfumato-ai/tela/blob/main/docs/cli.md#persistent-server--tela-serve)，加载支持所需生成模式的 H3 checkpoint。设置 `COMFYUI2API_TELA_URL=http://127.0.0.1:8765` 后重启 comfyui2api，`GET /v1/models` 会列出 `tela-h3`。可用 `COMFYUI2API_TELA_MODEL` 指定 Tela 已安装的 checkpoint；若 Tela 鉴权已启用，使用服务端环境变量 `COMFYUI2API_TELA_API_KEY`。未配置 URL 时原有模型和工作流不变。
+### 接入原生异步 API
+
+在另一个进程启动 [`tela serve`](https://github.com/sfumato-ai/tela/blob/main/docs/cli.md#persistent-server--tela-serve)，加载支持所需生成模式的 H3 checkpoint。设置 `COMFYUI2API_TELA_URL=http://127.0.0.1:8765` 后重启 Media2API（配置可执行文件而未指定 URL 时，使用默认 Tela 地址），`GET /v1/models` 会列出 `tela-h3`。可用 `COMFYUI2API_TELA_MODEL` 指定 Tela 已安装的 checkpoint；若 Tela 鉴权已启用，使用服务端环境变量 `COMFYUI2API_TELA_API_KEY`。未配置 URL 时原有模型和工作流不变。
 
 - `POST /v1/videos`：请求示例 `{"model":"tela-h3","prompt":"镜头缓慢推近一只猫","size":"1280x704","seconds":6}`。也支持同时传 `width` 和 `height`，两边均须为 32 的倍数；可用 `frames` 代替 `seconds`，帧率为 24。模型会将时长对齐到支持的帧数。支持 `seed`、`steps`、`negative_prompt` 和 `audio`（`generate` / `forced` / `none`）。
 - 参考：`images`、`videos`、`audios` 可传有序 data URI 数组，或用 multipart 上传；`first_frame`、`last_frame` 为单独的首尾帧，不占普通参考图的序号。素材合计不超过 32 MiB。不接受 URL 或上游文件路径。
@@ -306,6 +308,7 @@ POST /v1/images/generations
 - 转换后的 FL2VA / I2VA 预设会公布 `required_frame_inputs`：指定首尾帧或仅首帧。推荐直接按 `first_frame`、`last_frame` 上传；也接受不混用具名帧、张数恰好匹配的有序 `images`（先首后尾）。缺帧返回 400，未提交生成。素材文件不进入预设。旧版预设请从原工作流重新转换。
 - 只有已识别活动输出链上的同名采样器和单阶段完整手动 Sigma 序列会迁移。请求可用 `sampler`、`knots` 覆盖；`knots` 与 `steps` 二选一。ComfyUI 调度器名称、自定义或多阶段采样器不会冒充等价配置，转换预览会说明差异。来源：[Tela H3 选项](https://github.com/sfumato-ai/tela/blob/fccaaa5341ef57205527d1e80ca2568691437f28/native/src/models/h3/options.cpp)、[公共采样器与 HTTP 策略](https://github.com/sfumato-ai/tela/blob/fccaaa5341ef57205527d1e80ca2568691437f28/native/src/engine/options.cpp)。
 - 用 `dry_run=true` 本地检查请求，不联网也不入队。直接调用 Tela 不使用 ComfyUI 工作流，不支持 `/v1/videos/pinned`。
+- 原生多镜头 `shots` 尚未适配，指定该字段会在提交前返回错误。可设置 `preview` 开关选择预览；
 - 从 `GET /v1/videos/{id}` 查询进度或错误，从 `GET /v1/videos/{id}/content` 下载本地归档的 MP4。重启时根据原 Tela 回执继续查询，不自动重发生成请求。网关按原回执取消排队或运行中的任务。原任务端点须明确回执 `deleted: true`；含 `id` 或 `object` 时必须对应原任务与 `video.deleted`。排队任务兼容只回 `{ "deleted": true }` 的旧适配器；运行中任务要求完整原 ID 和删除对象；空 2xx、`deleted: false` 或身份不符均不算取消，仍查询原任务。
 
 
@@ -315,17 +318,19 @@ POST /v1/images/generations
 
 - 预览：`GET /api/workflows/{encoded_name}/tela-conversion`。
 - 保存：`POST /api/workflows/{encoded_name}/tela-conversion`，请求体 `{"revision":"<预览返回的 revision>"}`。预览过期时返回 409，请重新预览。保存只查询 Tela 模型目录，不会生成视频。
-- 管理：`GET /api/tela-workflows`；`DELETE /api/tela-workflows/{preset_id}` 只删除预设。未配置 Tela 时仍可保存和管理。
+- 管理：`GET /api/tela-workflows`；`PUT /api/tela-workflows/{preset_id}` 编辑已保存参数；`DELETE /api/tela-workflows/{preset_id}` 只删除预设。`GET /api/tela-workflows/checkpoints` 返回模型/LoRA/采样器候选。未配置 Tela 时仍可保存和管理。
 - 配置 Tela 后，预设以 `driver: "tela"` 出现在 `GET /v1/models`；模型详情包含 `source_workflow` 和 `defaults`。执行用普通 `POST /v1/videos`，`model` 填预设 ID，和直接调用 `tela-h3` 使用同一套接口。`prompt` 按次提供，`dry_run: true` 可验证生效参数而不调用上游。
 - 仅迁移 Tela 可验证的尺寸、时长或帧数、种子、步数和安全的音频模式。运行时显式的 `size` 或 `width`＋`height`，以及 `seconds` 或 `frames`，会覆盖预设相应默认值。Tela 固定 24 fps；提示词、参考素材、LoRA 权重文件、文本编码器/VAE 路径和 ComfyUI 专用节点设置不会复制。可等价表示的 LoRA 栈配置按下文迁移。此功能不将 ComfyUI 节点图转换成可逐节点运行的图。
 
 转换预览从 H3 模型加载器读取原模型名，并查询 Tela 的视频模型目录。唯一同名模型会自动选中；其余情况需显式选择。POST 可传 `checkpoint`（预览中的 Tela 模型 ID）。离线转换可保存原模型名，但未绑定的预设不会提交任务；配置服务后重新预览并绑定。保存的模型 ID 优先于实例默认配置，真实异步提交及 dry_run 使用同一选择。
 
+## 12. 本机引擎运行管理
+
 ### 从控制台启动本机 ComfyUI / Tela
 
-在「系统 → 实例 → 本机引擎启动」保存 GPU 编号、ComfyUI 显存模式或 Tela 空闲卸载时间，再点对应的启动按钮。参数保存在 comfyui2api，下次启动生效。它不会重启在线实例，也不会执行 Docker 容器之外的宿主机程序。
+在「系统 → 实例 → 本机引擎启动」保存 GPU 编号、ComfyUI 显存模式或 Tela 空闲卸载时间，再点对应的启动按钮。参数保存在 Media2API，下次启动生效。它不会重启在线实例，也不会执行 Docker 容器之外的宿主机程序。
 
-启动前先在 **comfyui2api 服务进程** 配置以下本机引擎路径。默认绑定 127.0.0.1 时，可直连本机控制台查看状态并控制进程，无需令牌；非回环监听需要 `COMFYUI2API_TOKEN`（或 `--token`）和 Bearer 请求头。免令牌模式不支持反向代理或转发端口。
+启动前先在 **Media2API 服务进程** 配置以下本机引擎路径。默认绑定 127.0.0.1 时，可直连本机控制台查看状态并控制进程，无需令牌；非回环监听需要 `COMFYUI2API_TOKEN`（或 `--token`）和 Bearer 请求头。免令牌模式不支持反向代理或转发端口。
 
 - ComfyUI：`COMFYUI2API_LAUNCH_COMFYUI_EXE` 为已安装的 Python 绝对路径（便携版可指向内置的 python.exe），`COMFYUI2API_LAUNCH_COMFYUI_ROOT` 为包含 main.py 的目录。使用控制台已选的本机 ComfyUI 地址作为端口来源。
 - Tela：`COMFYUI2API_LAUNCH_TELA_EXE` 为 Tela 可执行文件绝对路径，`COMFYUI2API_TELA_URL` 为同机服务地址；配置了可执行文件而未指定地址时，使用 `http://127.0.0.1:8765`。即使完全未配置 Tela，控制台也会检查默认端口是否已有 Tela；发现在线只更新状态，不自动注册生成模型或接管进程。已使用 Tela API key 的部署沿用 `COMFYUI2API_TELA_API_KEY`。
@@ -334,7 +339,7 @@ POST /v1/images/generations
 
 自行启动、远程或网关重启前的进程不能被接管。若要共享原生 Tela 给其他软件，请设置 `COMFYUI2API_TELA_SHARED=1`（已有服务端原生 API key 也保留共享行为）：可按原任务原生取消，但不允许强停进程。未设置共享时，由网关启动的专用 Tela 使用每次启动的新内部凭据；只从网关端点提交，画布无需配置这个凭据。凭据不写任务和配置接口；私有数据目录中的实例文件仅供网关重启后查询旧回执，不能据此结束旧 PID。不要把启动器指向会把 GPU 工作移交给独立守护进程的代理或外壳。
 - 高级参数由部署者在 `COMFYUI2API_LAUNCH_COMFYUI_ARGS` 或 `COMFYUI2API_LAUNCH_TELA_ARGS` 设置为 JSON 字符串数组（例如 Tela 的 `["--checkpoint","h3.safetensors"]`），不使用 shell。监听固定在 127.0.0.1，端口取现有引擎地址；网页不接受命令、路径或任意参数。远程引擎仍沿用独立部署。
-- 启动日志写在数据目录的 `engine-logs/comfyui.log` 和 `engine-logs/tela.log`。引擎独立运行，关闭控制台或重启 comfyui2api 不会主动关闭已启动的引擎。
+- 启动日志写在数据目录的 `engine-logs/comfyui.log` 和 `engine-logs/tela.log`。引擎独立运行，关闭控制台或重启 Media2API 不会主动关闭已启动的引擎。
 
 已有服务端令牌的部署，控制台 API 仍要求 Bearer header，不接受 URL token。无令牌的本机控制台从同一地址发起写操作时携带 `X-ComfyUI2API-Local-Engine: 1`：`GET /api/local-engines`、`PUT /api/local-engines/{comfyui|tela}/settings`、`POST /api/local-engines/{comfyui|tela}/start`（不带启动参数）。引擎通过自己的健康接口报告在线；端口被别的程序占用时不会再启动。
 
@@ -348,33 +353,35 @@ POST /v1/images/generations
 #### Windows：确认启动器拿到的是哪一套配置
 
 1. 在 Windows「编辑账户的环境变量」中设置上面列出的变量。EXE 填文件本身，ROOT 填含 `main.py` 的目录；含空格的路径不加外层引号。令牌沿用部署者管理的值，不要把它贴到日志、URL 或命令历史里。启用服务端令牌后，使用此网关的其他客户端也必须配置匹配的令牌。
-2. 在原先启动 comfyui2api 的终端，从本仓库运行 `powershell -NoProfile -File .\scripts\serve-local.ps1 -CheckOnly`。`InProcess` 是该终端传给子进程的值是否存在，`InUser` 是当前 Windows 账户的用户级配置是否存在，`Same` 说明两者是否相同。只显示布尔值；这不是对其他账户的 Windows 服务或已经运行的进程的检测。
+2. 在原先启动 Media2API 的终端，从本仓库运行 `powershell -NoProfile -File .\scripts\serve-local.ps1 -CheckOnly`。`InProcess` 是该终端传给子进程的值是否存在，`InUser` 是当前 Windows 账户的用户级配置是否存在，`Same` 说明两者是否相同。只显示布尔值；这不是对其他账户的 Windows 服务或已经运行的进程的检测。
 3. 若两列不同，关闭旧的启动器（包括长期打开的 IDE/终端宿主），从开始菜单新开 PowerShell，再按原方式重启。画布托管时要重新启动真正启动网关的 `dev:local` 父进程，仅重启子进程可能仍会继承旧值。不要同时启动第二个网关。
 4. 单独运行本网关时，也可以在停好旧网关后使用 `powershell -NoProfile -File .\scripts\serve-local.ps1 -UseUserEnvironment -Port 8300`（端口换成自己的）。此模式明确选择当前用户保存的启动相关变量，清除本次进程中已不在用户级配置的对应变量；仅影响这次子进程，不改注册表、浏览器、其他进程或令牌。若依赖仅在终端或机器作用域设置的值，**不要加该开关**。这个前台辅助入口只绑定 127.0.0.1；高级部署和服务账户仍按原命令启动。
 5. 确认新进程显示「回环直连免令牌」或「服务端令牌已配置」，并在「实例」检查路径和运行状态。启动后，ComfyUI 通过 `/system_stats` 验证在线，Tela 通过 `/health` 验证在线；网关本身的 `/health` 不代表 GPU 引擎已就绪。失败时查看对应的 `engine-logs` 日志，不用提交生成任务。
 
 ### 输出图库
 
-控制台的侧栏「输出图库」展示通过 comfyui2api 已归档的图片和视频，包括 ComfyUI 与 Tela 的产物。可按类型筛选、预览和下载；桌面端将指针移到视频卡片上可静音预播。图库不扫描其他程序的输出目录，也不展示参考图等输入素材。
+控制台的侧栏「输出图库」展示通过 Media2API 已归档的图片和视频，包括 ComfyUI 与 Tela 的产物。可按类型筛选、预览和下载，查看与归档键严格对应的任务参数，并明确确认后永久删除。桌面端将指针移到视频卡片上可静音预播。图库不扫描其他程序的输出目录，也不展示参考图等输入素材。
 
 `GET /api/output-gallery?kind=all&limit=24` 按归档时间倒序返回 `{data,next}`。类型支持 `all`、`image`、`video`，每页最多 50 个产物。可用 `q` 参数按显示文件名搜索（字面子串，最多 200 字符，ASCII 字母不区分大小写）。翻页时把返回的 `next` 原样作为 `after` 参数，并保留相同的 `kind` 和 `q`。
+
+`GET /api/output-gallery/{id}/parameters` 读取可核实的任务/历史参数，旧数据缺失时不猜测。`DELETE /api/output-gallery/{id}` 请求体须显式给出 `{"confirmId":"<原 storageKey>","permanent":true}`，成功才移除图库归档。`id` 必须整体 URL 编码；此删除不可恢复。
 
 
 ### 真实生成请求按需启动本机引擎
 
-先按上面的“本机引擎”说明配置可信可执行文件（ComfyUI 还需根目录），在启动 comfyui2api 的同一进程设置 `COMFYUI2API_LAUNCH_ON_DEMAND=1` 并重启。默认关闭；只配置手动启动入口不会开启按需启动。
+先按上面的“本机引擎”说明配置可信可执行文件（ComfyUI 还需根目录）。真实生成默认按需启动，设置 `COMFYUI2API_LAUNCH_ON_DEMAND=0` 并重启网关可关闭。
 
 图片（生成/编辑）、视频（包括 pinned）、语音及控制台工作流“运行”在选定本机 ComfyUI 后，先检查该地址的 `/system_stats`。Tela 视频/预设只检查自己的 `/health`；`ready:false` 会等待，不重启。已在线的服务直接复用，其他回环进程占用端口会报错。仅已授权的本机直连或有效的 `Authorization: Bearer` 请求能触发启动，查询参数令牌不能启动本机进程。使用“实例”页已保存的启动设置，不接收请求里的路径、命令或启动参数。两种引擎互不代启；RunningHub、远程引擎、已接受任务的查询/重连、模型列表、健康检查和 `/v1` 的参数试跑不会启动本机进程。
 
-等待发生在创建本次生成任务并发送给上游**之前**，并发请求共享同一次预热，保留各自的生成任务。代理和客户端的 HTTP 超时应涵盖预热时间。默认等待 120 秒；可设 `COMFYUI2API_LAUNCH_TIMEOUT_MS` 为 100–600000 的整数毫秒。超时返回 HTTP 504（`local_engine_start_timeout`），本次生成尚未提交；仍在启动的子进程不会被杀掉，后续请求不会重复启动。查看数据目录 `engine-logs/comfyui.log` 或 `engine-logs/tela.log` 后重试。启动失败不会在后台重放原请求；正常提交后的重试/恢复仍遵循各接口原有的幂等契约。
+等待发生在向上游发送真实生成请求**之前**。进入引擎准备阶段可能先建立本地任务行，便于在任务页查看等待和启动日志；纯资源拒绝仍可能没有任务记录。并发请求共享预热，保留各自的生成任务。代理和客户端的 HTTP 超时应涵盖预热时间。默认等待 120 秒；可设 `COMFYUI2API_LAUNCH_TIMEOUT_MS` 为 100–600000 的整数毫秒。超时返回 HTTP 504（`local_engine_start_timeout`），本次生成尚未提交；仍在启动的子进程不会被杀掉，后续请求不会重复启动。查看数据目录 `engine-logs/comfyui.log` 或 `engine-logs/tela.log` 后重试。启动失败不会在后台重放原请求；正常提交后的重试/恢复仍遵循各接口原有的幂等契约。
 
 ### 同机 Tela 与 ComfyUI 的显存、内存交接
 
-两套本机地址接到同一个 comfyui2api 后，手动启动与真实生成共享按到达顺序处理的入口。切换时先等原引擎的准备中请求、已接受的任务（含长视频分段）和上游队列都结束，再让网关启动的那个子进程退出。网关同时确认原进程退出、原端口不再监听，才准许另一个引擎启动或接单。不会为切换取消旧任务。相同引擎可继续并行使用，但后到的请求不会抢在已排队的另一引擎前面。
+两套本机地址接到同一个 Media2API 网关后，手动启动与真实生成共享按到达顺序处理的入口。切换时先等原引擎的准备中请求、已接受的任务（含长视频分段）和上游队列都结束，再让网关启动的那个子进程退出。网关同时确认原进程退出、原端口不再监听，才准许另一个引擎启动或接单。不会为切换取消旧任务。相同引擎可继续并行使用，但后到的请求不会抢在已排队的另一引擎前面。
 
-- 推荐按上文配置两套本机启动器，启用 `COMFYUI2API_LAUNCH_ON_DEMAND=1`，并把生成请求统一发给这一个网关。初次接入若已用其他启动器单独运行，请等任务结束后从原启动器退出。未启用按需启动时，首次离线目标仍需手动启动；本次网关曾为交接退出的受管引擎，可由已授权的新任务按原配置唤回。
+- 推荐按上文配置两套本机启动器，保留默认按需启动（或显式设置 `COMFYUI2API_LAUNCH_ON_DEMAND=1`），并把生成请求统一发给这一个网关。初次接入若已用其他启动器单独运行，请等任务结束后从原启动器退出。未启用按需启动时，首次离线目标仍需手动启动；本次网关曾为交接退出的受管引擎，可由已授权的新任务按原配置唤回。
 - 快捷控制与本机引擎面板显示等待交接的请求数。状态接口每行新增 `resourceHandoff: { waiting, peer }`，这是提交前的等待；此时还没有新上游生成任务。等待默认最多 10 分钟，可用 `COMFYUI2API_HANDOFF_TIMEOUT_MS` 配置 100–3600000 毫秒。前置等待超时或客户端断开，不会在后台补交；已提交的任务仍按原任务生命周期处理。代理和客户端的有效响应头超时需要覆盖交接与启动时间（例如设为 300 秒的客户端会先断开）。
-- `local_engine_handoff_external` 表示另一个引擎的端口已有外部进程，或上次网关留下的子进程可能仍存活。请用原启动器核对并安全关闭，再由本机引擎面板启动。网关不会按旧 PID、端口或进程名终止程序。ComfyUI 的 `/free` 接收回执和 Tela 的显存停放都不能证明主机内存已释放，因此不能用它们代替上述交接。
+- `local_engine_handoff_external` 表示另一个引擎的端口已有外部进程，或上次网关留下的子进程可能仍存活。请用原启动器核对并关闭，或使用本机引擎面板的显式两阶段身份核验关闭。自动交接不会仅凭旧 PID、端口或进程名终止程序。ComfyUI 的 `/free` 接收回执和 Tela 的显存停放都不能证明主机内存已释放，因此不能用它们代替上述交接。
 - 作用范围是网关调度的本机引擎和各自的配置地址；RunningHub、远程推理、试跑、历史查询不参加切换。直接向底层进程提交、另一个网关、或自定义工作流节点再启动的外部程序，均不受这把锁约束。不要混用这些入口。验证的是两个指定引擎的进程生命周期，不是整机 RAM/VRAM 归零，也不会清理其他程序。
 
 ### Tela 转换预设的 LoRA
@@ -385,9 +392,11 @@ POST /v1/images/generations
 
 ### 顶栏本机引擎控制
 
-控制台右上角的 ComfyUI、Tela 入口分别报告引擎状态。启动仍使用实例页的已保存设置和服务端固定启动配置。关闭与取消启动共用 `POST /api/local-engines/{comfyui|tela}/stop`，请求体为 `{"instanceId":"<状态接口返回的当前受管进程标识>"}`，遵循和启动相同的本机直连或 Bearer 授权规则；同一请求可附加 `"force": true` 强制关闭。网关重启后不会接管仍存活的旧进程。
+控制台右上角的 ComfyUI、Tela 入口分别报告引擎状态。启动仍使用实例页的已保存设置和服务端固定启动配置。兼容的受管实例关闭与取消启动端点是 `POST /api/local-engines/{comfyui|tela}/stop`，请求体为 `{"instanceId":"<状态接口返回的当前受管进程标识>"}`，遵循和启动相同的本机直连或 Bearer 授权规则；同一请求可附加 `"force": true` 强制关闭。网关重启后不会接管仍存活的旧进程参与自动交接或任务取消。
 
-面板的普通「关闭引擎」只能关闭由当前网关启动、且仍匹配原地址和标识的子进程。正在准备、排队或执行任务、或队列未知时普通关闭会拒绝；此时面板显示「强制关闭」，确认后跳过队列检查，只对原受管子进程发退出请求（POSIX 使用 SIGTERM，1.5 秒后仍未退出再对同一子进程发 SIGKILL；[Windows 上 Node 会直接终止该进程](https://nodejs.org/api/child_process.html#subprocesskillsignal)，不保证优雅关机），并把该引擎未完成的本机任务如实收敛（Tela 任务标记失败、保留原回执；ComfyUI 任务取消），不会自动重试。强制关闭同样不按 PID、端口或进程名查找，也不接管外部进程。启动预检阶段可取消；普通关闭仍须从 ComfyUI `/queue` 或 Tela `/health` 确认队列为空。接受退出请求后先显示“正在退出”，收到退出事件才允许重新启动。通过本服务提交的生成与关闭互斥；如有绕过网关直连上游的客户端，先暂停它们再关闭，因为这些客户端不受网关调度锁控制。
+兼容端点的普通「关闭引擎」只能关闭由当前网关启动、且仍匹配原地址和标识的子进程。正在准备、排队或执行任务、或队列未知时普通关闭会拒绝；调用兼容端点时可明确使用 `force:true` 跳过队列检查，只对原受管子进程发退出请求（POSIX 使用 SIGTERM，1.5 秒后仍未退出再对同一子进程发 SIGKILL；[Windows 上 Node 会直接终止该进程](https://nodejs.org/api/child_process.html#subprocesskillsignal)，不保证优雅关机），并把该引擎未完成的本机任务如实收敛（Tela 任务标记失败、保留原回执；ComfyUI 任务取消），不会自动重试。强制关闭同样不按 PID、端口或进程名查找，也不接管外部进程。启动预检阶段可取消；普通关闭仍须从 ComfyUI `/queue` 或 Tela `/health` 确认队列为空。接受退出请求后先显示“正在退出”，收到退出事件才允许重新启动。通过本服务提交的生成与关闭互斥；如有绕过网关直连上游的客户端，先暂停它们再关闭，因为这些客户端不受网关调度锁控制。
+
+控制台当前采用两阶段手动关闭：`POST /api/local-engines/{driver}/manual-stop-preview`（空请求体 `{}`）核对当前受管或经本机身份识别的外部进程，返回 `confirmationId`、`managed`、`busy`、`base`。随后 `POST /api/local-engines/{driver}/manual-stop` 提交 `{"confirmationId":"..."}`，只接受本次短时确认票据。若用户明确关闭，允许中断该引擎现有工作；成功返回 `stopped:true` 及受影响 `interruptedJobs`。编号过期、目标变化、无法核实进程身份时返回错误，不关闭别的程序。与自动资源交接或单任务取消不同，此手动入口允许关闭经识别的外部本机实例，但不接管任意远程服务，不接受客户端给出的 PID、路径或命令。
 
 
 自动资源协调也等受管子进程真正退出后再发 `after`。受管进程未退出、队列不可确认或仍有生成请求准备提交时不归还；若引擎是独立启动的，网关不终止它，资源是否足够仍由接收 `after` 的服务判断。并发提交共享正在执行的 `before` 调用。Tela 健康检查报告 `draining` 时，按需生成立即返回 HTTP 409（`local_engine_stopping`），不会等满预热超时或提交任务。
@@ -398,3 +407,9 @@ POST /v1/images/generations
 - 默认 90 秒没有新进展，任务显示「核对中」，并额外核对同源 /health。明确空队列连续至少三次、持续 30 秒与原回执矛盾，或状态持续不可核实至少三次和 30 秒，结束本地等待。
 - 队列非空但 25 分钟仍无可核实进展，只把本地等待归档，不把远端任务当成已失败，也不释放仍被原引擎实际占用的 GPU。任务列表显示「后台复查」，最后显示「结果未核实」。后台只按原回执 GET，按各轮之间 30 秒、2 分钟、5 分钟和 15 分钟最多 4 轮；重启不重置预算。晚到的成片挂回原任务，不生成新任务。确认原受管实例已更换时不会向新监听器读取同号结果。
 - 对应本地归档的 OpenAI 兼容状态为 failed，error.code 为 tela_observation_archived；它不是上游执行失败的证明。可通过 COMFYUI2API_TELA_STALL_WARN_MS、COMFYUI2API_TELA_STALL_LIMIT_MS、COMFYUI2API_TELA_UNAVAILABLE_MS 和 COMFYUI2API_TELA_STATUS_TIMEOUT_MS 配置阈值（毫秒，正整数）。
+
+### 检查与更新本机引擎
+
+- `GET /api/local-engines/{comfyui|tela}/update` 检查版本，返回 `status`、`canUpdate`、消息和可核实的 `currentVersion` / `latestVersion`、官方 `releaseUrl`。检查不安装软件。
+- 当 ComfyUI 为可快进的官方 master 源码安装且已停止、工作区干净、目标提交可核实时，可用 `POST /api/local-engines/comfyui/update` 携带刚查到的 `{"currentVersion":"…","latestVersion":"…"}` 执行精确快进。版本改变或运行状态变化则重新检查。不会回退、清除本地修改、切换分支或安装 Python 依赖。
+- Tela 只核实已装版本与官方稳定发行版本；由于二进制、依赖库和 CUDA 组合必须匹配，不提供单文件覆盖式更新。使用官方发行包及其升级说明。

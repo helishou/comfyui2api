@@ -77,7 +77,7 @@ async function requestLocalEngineUpdate(driver: LocalEngineName, checked?: Check
         !["current", "available", "unsupported", "blocked", "updated", "unknown"].includes(result.status) ||
         typeof result.message !== "string" || typeof result.canUpdate !== "boolean" ||
         [result.currentVersion, result.latestVersion, result.releaseUrl].some(value => value !== undefined && typeof value !== "string")) {
-        throw new Error("服务端未返回有效的引擎版本信息，请检查 comfyui2api 版本并重新检查更新");
+        throw new Error("服务端未返回有效的引擎版本信息，请检查 Media2API 网关版本并重新检查更新");
     }
     return result;
 }

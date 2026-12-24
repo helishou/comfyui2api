@@ -100,7 +100,7 @@
     "engines": {
         "node": "^22.16.0 || >=24.0.0"
     },
-    "description": "ComfyUI / RunningHub 媒体执行引擎：工作流执行、H3 续写身份、RunningHub 云执行与媒体归档",
+    "description": "Media2API · 统一媒体生成网关：ComfyUI、Tela、RunningHub、OpenAI 兼容 API、任务管理与媒体归档",
     "types": "./dist/index.d.ts",
     "repository": {
         "type": "git",

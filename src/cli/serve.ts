@@ -3,7 +3,9 @@ import { createEngine } from "../server/engine.js";
 import { createEngineServer } from "../server/http.js";
 import { scheduleRetention } from "../storage/retention.js";
 
-const USAGE = `用法：
+const USAGE = `Media2API · 媒体生成网关（兼容 comfyui2api 命令）
+
+用法：
   comfyui2api serve [选项]
 
 选项：
@@ -44,7 +46,7 @@ function main() {
     const localOnly = host === "127.0.0.1" || host === "::1" || host === "localhost";
     const server = createEngineServer(engine, { token: token || undefined, syncTimeoutMs, allowLocalEngineControl: localOnly });
     server.listen(port, host, () => {
-        console.log(`comfyui2api 已启动：http://${host}:${port}`);
+        console.log(`Media2API 已启动：http://${host}:${port}`);
         console.log(`  数据目录 ${engine.dirs.dataDir}`);
         console.log(`  媒体目录 ${engine.dirs.mediaDir}`);
         console.log(`  ComfyUI  ${engine.bridge.getUrl()}`);
