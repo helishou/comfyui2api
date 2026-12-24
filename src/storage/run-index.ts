@@ -34,30 +34,41 @@ function taskProjection(prefix: string) {
     const media = `CASE WHEN json_type(${result}, '$.media') IN ('array','object') THEN json_extract(${result}, '$.media') ELSE '[]' END`;
     return `'task', ${prefix}id, 'task:' || ${prefix}id, ${prefix}created_at,
         substr(${textAt(input, "$.prompt")}, 1, 512),
-        coalesce(${textAt(params, "$.model")}, ${textAt(input, "$.model")}),
-        nullif(${textAt(input, "$.workflow")}, 'custom'),
+        coalesce(${textAt(params, "$.executionRoute.requestedModel")}, ${textAt(params, "$.model")}, ${textAt(input, "$.model")}),
+        coalesce(${textAt(params, "$.executionRoute.workflowId")}, nullif(${textAt(input, "$.workflow")}, 'custom')),
         CASE WHEN json_type(${input}, '$.longVideo') = 'object' AND json_type(${params}, '$.longVideo') = 'object'
             AND json_extract(${params}, '$.parentTaskId') IS NULL THEN 1 ELSE 0 END,
-        ${mediaRefs([media, valid(prefix + "outputs_json")])}`;
+        ${mediaRefs([media, valid(prefix + "outputs_json")])},
+        CASE WHEN json_type(${params}, '$.executionRoute')='object'
+            AND length(json_extract(${params}, '$.executionRoute')) <= 8192
+            THEN json_extract(${params}, '$.executionRoute') END`;
 }
 function logProjection(prefix: string) {
+    const params = valid(prefix + "params_json");
     return `'log', ${prefix}id, CASE WHEN nullif(trim(${prefix}runtime_task_id), '') IS NULL THEN 'log:' || ${prefix}id
         ELSE 'task:' || ${prefix}runtime_task_id END, ${prefix}created_at,
-        NULL,NULL,NULL,0, ${mediaRefs([valid(prefix + "outputs_json")])}`;
+        NULL,NULL,NULL,0, ${mediaRefs([valid(prefix + "outputs_json")])},
+        CASE WHEN json_type(${params}, '$.executionRoute')='object'
+            AND length(json_extract(${params}, '$.executionRoute')) <= 8192
+            THEN json_extract(${params}, '$.executionRoute') END`;
 }
 
 export function installRunIndex(db: DatabaseSync) {
-    if (db.prepare("SELECT 1 FROM engine_meta WHERE key = 'run_index_version' AND value = '1'").get()) return;
+    if (db.prepare("SELECT 1 FROM engine_meta WHERE key = 'run_index_version' AND value = '2'").get()) return;
     db.exec("BEGIN IMMEDIATE");
     try {
+        // Rebuild derived data only, never mutate or delete source history.
+        db.exec(`DROP TRIGGER IF EXISTS run_task_insert; DROP TRIGGER IF EXISTS run_task_update; DROP TRIGGER IF EXISTS run_task_delete;
+            DROP TRIGGER IF EXISTS run_log_insert; DROP TRIGGER IF EXISTS run_log_update; DROP TRIGGER IF EXISTS run_log_delete;
+            DROP TABLE IF EXISTS run_sources;`);
         db.exec(`CREATE TABLE IF NOT EXISTS run_sources (
             source TEXT NOT NULL, owner TEXT NOT NULL, run_id TEXT NOT NULL, created_at TEXT NOT NULL,
             prompt_hint TEXT, model_hint TEXT, workflow_hint TEXT, long_parent INTEGER NOT NULL,
-            media_refs TEXT NOT NULL, PRIMARY KEY (source, owner)) WITHOUT ROWID;
+            media_refs TEXT NOT NULL, execution_route TEXT, PRIMARY KEY (source, owner)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS run_source_order ON run_sources(run_id, source, created_at DESC, owner DESC);`);
         for (const [source, table, project, columns] of [
             ["task", "tasks", taskProjection, "input_json,params_json,outputs_json,result_json"],
-            ["log", "generation_logs", logProjection, "runtime_task_id,outputs_json"],
+            ["log", "generation_logs", logProjection, "runtime_task_id,outputs_json,params_json"],
         ] as const) {
             const insert = `INSERT OR REPLACE INTO run_sources SELECT ${project("NEW.")};`;
             const remove = `DELETE FROM run_sources WHERE source = '${source}' AND owner = OLD.id;`;
@@ -67,7 +78,7 @@ export function installRunIndex(db: DatabaseSync) {
                 CREATE TRIGGER IF NOT EXISTS run_${source}_delete AFTER DELETE ON ${table} BEGIN ${remove} END;
                 INSERT OR REPLACE INTO run_sources SELECT ${project("s.")} FROM ${table} AS s;`);
         }
-        db.exec("INSERT OR REPLACE INTO engine_meta VALUES ('run_index_version','1'); COMMIT");
+        db.exec("INSERT OR REPLACE INTO engine_meta VALUES ('run_index_version','2'); COMMIT");
     } catch (e) {
         db.exec("ROLLBACK");
         throw e;

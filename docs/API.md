@@ -96,6 +96,8 @@ JSON body。文生图用 `generations`；带参考图用 `edits`（multipart，`
 
 `status` 是 OpenAI 词表 `queued / in_progress / completed / failed`（引擎内部 `running/succeeded/cancelled` 已被转换）。完成后 `GET /v1/videos/{id}/content` 流式返回已归档视频字节（支持 HEAD、单范围 `Range: bytes=...`、206/416；保留文件名）；未完成回 409 `video_not_ready`。
 
+视频提交、参数预演和状态回读新增 `execution_route`：原请求模型 `requestedModel`、稳定模型 ID（若为模型目录记录）、实际工作流 ID 和当时标题 `workflowId/workflowTitle`、引擎 `engine`、场景 `scenario/requestedScenario`、参考数量及选路方式 `match`。Tela 另保留预设来源和已提交模型 `sourceWorkflow/nativeModel`；原引擎状态报告当前 checkpoint 时记录 `observedModel`。不参与 provider 参数与计费；同一个已接受的请求 ID 回原任务与其保存的路线，不再进行全能模型裁决。任务列表/详情从同一历史快照投影，无法确认旧任务子工作流时不会按当前配置猜测。
+
 参考素材与 `seconds`/`size`/`seed` 等参数同图片端点；工作流的时长参数通过 `durationTarget` 等配置映射；Tela 使用原生 `frames` / `seconds`。具体参数由目标模型声明。
 
 **固定工作流版本**（用于依据已确认的工作流计划去重）：

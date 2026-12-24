@@ -32,11 +32,17 @@ const telaTitleOf = (title: string) => title.replace(/\s*·\s*Tela\s*$/, "");
 /** Tela preset IDs are opaque hashes (`tela-h3-preset-<hash>`); resolve them to the preset's
  * readable title so task rows and the detail drawer show a name. The raw ID stays reachable
  * through tooltips and through `model` for filtering. */
-export function runTitle(run: Pick<RunSummary, "model" | "workflow" | "kind">, presets?: Map<string, TelaPresetName>) {
+export function runTitle(run: Pick<RunSummary, "model" | "workflow" | "kind" | "executionRoute">, presets?: Map<string, TelaPresetName>) {
+    const route = run.executionRoute;
+    if (route) {
+        const name = route.requestedModel;
+        const workflow = route.workflowTitle || route.workflowId;
+        return { name, source: name === route.workflowId && route.match === "direct" ? undefined : workflow, raw: route.workflowId };
+    }
     const preset = presets && typeof run.model === "string" && run.model.startsWith("tela-h3-preset-") ? presets.get(run.model) : undefined;
     return {
         name: preset ? telaTitleOf(preset.title) : runName(run),
-        source: preset ? shortName(preset.sourceWorkflow) : undefined,
+        source: preset ? shortName(preset.sourceWorkflow) : run.workflow && run.workflow !== run.model ? shortName(run.workflow) : undefined,
         raw: run.model ?? undefined,
     };
 }

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { EngineDatabase } from "../storage/database.js";
+import type { ExecutionRoute } from "../runtime/execution-route.js";
 
 /** Legacy fingerprints deliberately omit transient server metadata; explicit request keys bind
  * to the actual submitted JSON/files, before LLM routing or randomized seeds can change it. */
@@ -86,11 +87,11 @@ export function imageBatches(db: EngineDatabase) {
     };
 }
 
-export type ImagePlan = { name: string; revision: string; inputsDigest: string };
+export type ImagePlan = { name: string; revision: string; inputsDigest: string; executionRoute?: ExecutionRoute };
 export const imagePlanDigest = (value: unknown) => digest(stable(value, true));
 
-/** The durable plan stores ONLY the workflow name and two hashes. Never save request
- * bodies, uploads, prompts, external credentials, model defaults or arbitrary metadata here. */
+/** The durable plan stores the workflow name, two hashes and bounded route identity.
+ * Never save request bodies, uploads, prompts, credentials, model defaults or arbitrary metadata here. */
 export function imagePlans(db: EngineDatabase) {
     const get = db.prepare("SELECT plan_json FROM image_request_batches WHERE request_key = ?");
     const set = db.prepare("UPDATE image_request_batches SET plan_json = ? WHERE request_key = ? AND plan_json IS NULL");

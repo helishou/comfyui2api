@@ -154,7 +154,10 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
     const errorText = detail.error ? diagnosticText(detail.error) : null;
     const advice = detail.telaObservation ? null : runAdvice(detail.status, detail.error);
     const title = runTitle(detail, telaPresets);
-    const workflowDisplay = detail.workflow || title.source;
+    const route = detail.executionRoute;
+    const workflowDisplay = title.source || detail.workflow;
+    const sceneLabel = { text: "纯文本", single: "单参考", multi: "多参考" };
+    const matchLabel = { direct: "直接调用", scene: "场景路由", literal: "字面命中", soft: "弱命中", rule: "模型规则", default: "场景默认" };
     const changeLog = (value: string) => {
         setManualLink("");
         setParams(old => { const next = new URLSearchParams(old); if (value === "task") next.delete("log"); else next.set("log", value.slice(4)); return next; }, { replace: true });
@@ -182,7 +185,7 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
                 <Button size="small" type="text" icon={<LinkOutlined />} aria-label="复制详情链接" title="复制详情链接" onClick={copyLink} />
             </div>
             <div className="run-detail-meta">
-                {workflowDisplay && workflowDisplay !== title.name && <span title={workflowDisplay}>{workflowDisplay}</span>}
+                {!route && workflowDisplay && workflowDisplay !== title.name && <span title={workflowDisplay}>子流：{workflowDisplay}</span>}
                 <span>提交于 {formatLocalTime(detail.createdAt)}</span>
                 {live ? <span>耗时 {formatElapsed(now - new Date(detail.createdAt).getTime())}</span>
                     : detail.durationMs != null && <span>耗时 {formatDuration(detail.durationMs)}</span>}
@@ -191,6 +194,23 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
                 <Progress size="small" aria-label="执行进度" percent={Math.min(100, Math.max(0, Math.round(detail.progress * 100)))} />}
             {manualLink && <label className="run-manual-link">请手动复制详情链接<input value={manualLink} readOnly onFocus={e => e.target.select()} /></label>}
         </header>
+        {route && <section aria-label="实际执行路线" className="run-execution-route">
+            <Typography.Text strong>执行路线</Typography.Text>
+            <dl className="run-facts">
+                <dt>请求模型</dt><dd>{route.requestedModel}</dd>
+                <dt>实际工作流</dt><dd title={route.workflowId}>{route.workflowTitle || route.workflowId}</dd>
+                <dt>工作流 ID</dt><dd><Typography.Text copyable>{route.workflowId}</Typography.Text></dd>
+                <dt>引擎</dt><dd>{route.engine === "tela" ? "Tela" : route.engine === "runninghub" ? "RunningHub" : "ComfyUI"}</dd>
+                {route.nativeModel && <><dt>提交模型 / 档案</dt><dd>{route.nativeModel}</dd></>}
+                {route.observedModel && route.observedModel !== route.nativeModel && <><dt>实际模型</dt><dd>{route.observedModel}</dd></>}
+                <dt>匹配场景</dt><dd>{sceneLabel[route.scenario]} · {route.referenceCount} 个参考
+                    {route.requestedScenario !== route.scenario && `（从${sceneLabel[route.requestedScenario]}回退）`}</dd>
+                <dt>选路依据</dt><dd>{matchLabel[route.match]}{route.matchedTriggers?.length ? ` · ${route.matchedTriggers.join("、")}` : ""}</dd>
+                {route.reason && <><dt>说明</dt><dd>{route.reason}</dd></>}
+            </dl>
+        </section>}
+        {!route && detail.kind === "tela:video" && !detail.workflow && <small className="run-asset-note">历史任务未记录实际子工作流，无法还原当时的选路。</small>}
+        {!route && detail.historicalOmni && <small className="run-asset-note">历史选路来自本任务对应日志；当时未记录完整匹配场景及模型快照。</small>}
         {(failure || detail.telaObservation || errorText || advice) && <Alert type={failure ? "error" : "warning"} showIcon
             message={detail.telaObservation === "checking" ? "已结束前台等待，后台正在核对原任务" : detail.telaObservation === "archived" ? "远端结果未能核实，已保留原任务记录" : failure ? "任务失败" : detail.status === "awaiting_confirmation" ? "等待确认" : "执行提示"}
             description={<div>{errorText ? <Typography.Paragraph copyable className="run-error-text">{errorText}</Typography.Paragraph>

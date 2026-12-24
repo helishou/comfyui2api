@@ -223,7 +223,10 @@ export function TasksPage() {
                     return <div className="run-name"><a href={`?${taskRowParams(view, row.id, params).toString()}`} title={[name, source, raw].filter(Boolean).join("\n")} onClick={(event) => {
                         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                         event.preventDefault(); open(row.id);
-                    }}>{shortName(name)}</a><Typography.Text type="secondary" copyable={{ text: id }} title={id}>{id.slice(0, 12)}</Typography.Text>
+                    }}>{shortName(name)}</a>
+                        {source && <Typography.Text type="secondary" ellipsis={{ tooltip: [source, raw].filter(Boolean).join("\n") }}>子流：{shortName(source)}</Typography.Text>}
+                        {!source && row.kind === "tela:video" && !row.executionRoute && !row.workflow && <Typography.Text type="secondary">子流未记录</Typography.Text>}
+                        <Typography.Text type="secondary" copyable={{ text: id }} title={id}>{id.slice(0, 12)}</Typography.Text>
                         <Typography.Text className="tasks-page-compact-time" type="secondary">{formatLocalTime(row.createdAt)}</Typography.Text>
                         {(compact || standard) && row.error && <Typography.Text className="task-inline-error" type="danger" ellipsis={{ tooltip: row.error }}>{row.error}</Typography.Text>}
                         {compact && row.outputCount > 0 && <div className="task-inline-output">

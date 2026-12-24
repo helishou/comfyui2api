@@ -10,6 +10,7 @@ import { telaRefOptions, telaRequestParameters, type TelaRefOptions } from "./te
 import { normalizeTelaKnots, TELA_SAMPLERS, type TelaFrame } from "./tela-options.js";
 import { resolveTelaSchedule } from "./tela-schedule.js";
 import { sharedLogger } from "../logger.js";
+import { readExecutionRoute, type ExecutionRoute } from "./execution-route.js";
 
 const telaLog = () => sharedLogger("tela");
 
@@ -241,7 +242,7 @@ export class TelaH3 {
     /** Lazy provision row: the first engine-preparation event creates the task row so
      * the run is visible while waiting, while pure resource refusals create none.
      * Mirrors WorkflowExecutor.provisionSink. */
-    provisionSink(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string, requested?: RecordedResolution) {
+    provisionSink(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string, requested?: RecordedResolution, route?: ExecutionRoute) {
         const chosenCheckpoint = this.effectiveCheckpoint(checkpoint);
         const submitted = { ...input, ...(chosenCheckpoint ? { model: chosenCheckpoint } : {}) };
         // Store the effective bridge request, without inline media or provider credentials.
@@ -261,6 +262,8 @@ export class TelaH3 {
             first_frame: Boolean(input["first-frame"]), last_frame: Boolean(input["last-frame"]),
         });
         const { prompt: safePrompt, ...params } = settings;
+        const executionRoute = readExecutionRoute(route);
+        if (executionRoute) params.executionRoute = executionRoute;
         if (typeof input.preview === "boolean" || typeof input.preview === "string") params.preview = input.preview;
         const taskInput = {
             ...(typeof safePrompt === "string" ? { prompt: safePrompt } : {}),
@@ -706,6 +709,17 @@ export class TelaH3 {
                 await this.deliverPendingCancel(id);
                 if (signal.aborted) return;
             }
+            // Capture model identity even if the first verified reply is terminal.
+            // Keep the submitted model separately: provider choice may differ.
+            const model = typeof job.model === "string" && job.model ? job.model : undefined;
+            if (model && model !== reportedModel) {
+                reportedModel = model;
+                const route = readExecutionRoute(this.tasks.get(id)?.params.executionRoute);
+                const actualModel = route && readExecutionRoute({ ...route, observedModel: model });
+                if (actualModel) this.update(id, { params: { executionRoute: actualModel } });
+                this.tasks.addEvent(id, "tela.model", { taskId: remote, model });
+                telaLog().info(`Tela 模型 ${model}`);
+            }
             if (job.status === "completed") {
                 if (this.cancellation(id)) this.cancelState(id, "already_terminal", "原任务已完成，成片仅保留在该历史任务。", remote);
                 this.tasks.addEvent(id, "tela.output_ready", { taskId: remote, origin: this.base });
@@ -732,12 +746,6 @@ export class TelaH3 {
                 save({error:null,...(progress>(this.tasks.getState?.(id)?.progress??0)?{progress}:{})});
             }
             // 把「第几步、加载了什么」写进执行记录：远端元数据只在变化时落库。
-            const model = typeof job.model === "string" && job.model ? job.model : undefined;
-            if (model && model !== reportedModel) {
-                reportedModel = model;
-                this.tasks.addEvent(id, "tela.model", { taskId: remote, model });
-                telaLog().info(`Tela 模型 ${model}`);
-            }
             const elapsed = Number(job.elapsed_s);
             const frames = Number(job.frames);
             const percent = Number.isFinite(job.progress) ? Math.min(100, Math.max(0, Math.round(Number(job.progress)))) : undefined;

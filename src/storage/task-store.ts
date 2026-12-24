@@ -33,9 +33,11 @@ const SUMMARY = `id, kind, status, progress, '{}' AS input_json, result_json, er
 
 // OpenAI 视频状态还要两个原字符串。不要为此把整份工作流和输入素材搬回 JS。
 const VIDEO_OPTIONS = `CASE WHEN json_valid(params_json)
-    THEN json_patch(json_object('seconds', json_extract(params_json, '$.seconds'), 'size', json_extract(params_json, '$.size')),
+    THEN json_patch(json_patch(json_object('seconds', json_extract(params_json, '$.seconds'), 'size', json_extract(params_json, '$.size')),
         CASE WHEN kind = 'tela:video' AND json_type(params_json, '$.preview') IN ('true','false','text')
-            THEN json_object('preview', params_json -> '$.preview') ELSE '{}' END)
+            THEN json_object('preview', params_json -> '$.preview') ELSE '{}' END),
+        CASE WHEN json_type(params_json, '$.executionRoute')='object' AND length(json_extract(params_json, '$.executionRoute'))<=8192
+            THEN json_object('executionRoute',params_json -> '$.executionRoute') ELSE '{}' END)
     ELSE '{}' END`;
 
 export type EngineTaskStore = TaskStore & {

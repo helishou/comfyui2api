@@ -469,8 +469,18 @@ export type GenerationLog = {
 
 export type RunOutput = { width?: number; height?: number; url: string; mimeType?: string; storageKey?: string; name?: string };
 export type RunStatus = "awaiting_confirmation" | "queued" | "running" | "succeeded" | "failed" | "cancelled";
+export type ExecutionRoute = {
+    version: 1; requestedModel: string; modelId?: string; modelName?: string;
+    workflowId: string; workflowTitle?: string; sourceWorkflow?: string; nativeModel?: string; observedModel?: string;
+    engine: "comfyui" | "tela" | "runninghub";
+    scenario: "text" | "single" | "multi"; requestedScenario: "text" | "single" | "multi";
+    referenceCount: number; match: "direct" | "scene" | "literal" | "soft" | "rule" | "default";
+    matchedTriggers?: string[]; reason?: string; resolverModel?: string;
+};
 /** id is the opaque identity of an execution, not necessarily a task or a log ID. */
 export type RunSummary = {
+    executionRoute?: ExecutionRoute;
+    historicalOmni?: boolean;
     workflowPhase?: string;
     telaObservation?: "checking"|"archived";
     id: string; taskId: string | null; runtimeTaskId: string | null; logId: string | null;

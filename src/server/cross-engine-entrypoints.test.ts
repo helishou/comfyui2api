@@ -357,10 +357,15 @@ test("mock mode returns a ComfyUI video artifact matching the requested resoluti
     assert.equal(task.model, name, "mock 任务记录解析到的工作流名");
     assert.equal(task.executor, "comfyui", "mock 任务记录执行平台，平台列不再退化成 kind");
     // 任务列表（/api/runs）按 model/executor 归档，不能显示成只有 kind 的 video。
-    const run = (await (await req("/api/runs?limit=10")).json()) as { data: Array<{ taskId?: string; model?: string | null; platform?: string | null }> };
+    const run = (await (await req("/api/runs?limit=10")).json()) as { data: Array<{ taskId?: string; model?: string | null; workflow?: string | null; platform?: string | null; executionRoute?: { requestedModel: string; workflowId: string } }> };
     const listed = run.data.find(row => row.taskId === body.id);
     assert.ok(listed, "mock 任务出现在运行列表里");
-    assert.equal(listed.model, name);
+    // The runtime's original model is still the executed workflow, but the
+    // task-center row must preserve both requested aggregate and actual target.
+    assert.equal(listed.model, "matrix-model");
+    assert.equal(listed.workflow, name);
+    assert.equal(listed.executionRoute?.requestedModel, "matrix-model");
+    assert.equal(listed.executionRoute?.workflowId, name);
     // mock 现在也落一条 workflow 生成日志（任务详情要看得到引用素材与参数），平台列与真实工作流同口径。
     assert.equal(listed.platform, "workflow");
     assert.ok((await (await req(`/api/runs/${encodeURIComponent("task:" + body.id)}`)).json()).logs?.length, "mock 任务有生成日志");

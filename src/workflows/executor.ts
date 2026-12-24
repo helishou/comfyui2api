@@ -1,4 +1,5 @@
 import { workflowResolution } from "./recorded-resolution.js";
+import { readExecutionRoute } from "../runtime/execution-route.js";
 import { captureManualStopFence, pinLocalTask, MANUAL_STOP_REASON } from "../runtime/manual-stop-fence.js";
 import { isWorkflowMediaOutput } from "./media-output.js";
 import { retainRunInput, type LoggedInput, type InputKind } from "./input-references.js";
@@ -1064,11 +1065,13 @@ export class WorkflowExecutor {
     private provisionSink(clientTaskId: string | undefined, name: string | undefined,
         fieldValues: FieldValues, plan: Record<string, unknown> | undefined, requestSignature?: string) {
         let row: RuntimeTask | undefined;
+        const executionRoute = readExecutionRoute(fieldValues.__executionRoute);
         const input = plan
             ? { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: plan }
             : { workflow: "custom", prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null };
         const params = {
             model: name ?? "",
+            ...(executionRoute ? { executionRoute } : {}),
             ...(plan ? { longVideo: plan } : {}),
             ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}),
         };
@@ -1145,6 +1148,8 @@ export class WorkflowExecutor {
         delete incomingValues.__requestedResolution;
         const rawRoute = incomingValues.__route as { requestedModel?: unknown; omni?: unknown } | undefined;
         delete incomingValues.__route;
+        const executionRoute = readExecutionRoute(incomingValues.__executionRoute);
+        delete incomingValues.__executionRoute;
         const routeInfo = rawRoute && typeof rawRoute === "object"
             ? {
                   requestedModel: String(rawRoute.requestedModel ?? ""),
@@ -1405,21 +1410,22 @@ export class WorkflowExecutor {
         // 长片分段准备可能经历异步上传，期间取消的父任务不能启动新段。
         if (parentTaskId && readTaskState(this.tasks, parentTaskId)?.status === "cancelled") throw new Error("父任务已取消");
         checkStop();
-        const taskParams = { ...params, ...(parentTaskId ? { parentTaskId } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) };
+        const taskParams = { ...params, ...(executionRoute ? { executionRoute } : {}), ...(parentTaskId ? { parentTaskId } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) };
         const taskInput = { workflow: "custom", fields: persistedFieldValues, prompt: promptText, resolutionSnapshot: workflowResolution(config.fields || [], prepared, requestedResolution) };
         const task = existingTask
             ?? (clientTaskId
                 ? this.tasks.create(clientTaskId, "workflow", taskInput, taskParams)
                 : this.tasks.create("workflow", taskInput, taskParams));
+        let actualTask = task;
         if (existingTask) {
             // 预置行只有最小 input/params（模型名 + 触发启动事件）；进入执行前重写为真实值。
-            this.tasks.update(task.id, { input: taskInput, params: taskParams });
+            actualTask = this.tasks.update(task.id, { input: taskInput, params: taskParams });
         }
         pinLocalTask(this.tasks, task.id, "comfyui", url);
 
         // 任务列表要能看出「这条跑的是哪个工作流」：子任务原先只把名字放在 params 里，
         // tasks.model 一直为空，任务页「工作流」列整列显示「—」。
-        if (name) this.tasks.update(task.id, { model: String(name), executor: "comfyui" });
+        if (name) actualTask = this.tasks.update(task.id, { model: String(name), executor: "comfyui" });
         // 预览桥节点只做展示，节点被裁剪/改号时降级为「无预览」，绝不阻断生成。
         // 本地链 convertComfyWorkflowToApi 与 removeEmptyMediaNodes 都保持节点原 id。
         const requestedPreviewNodeId = typeof config.previewNodeId === "string" ? config.previewNodeId : "";
@@ -1440,7 +1446,7 @@ export class WorkflowExecutor {
         const execution = new ComfyExecution(url, controller, target => this.bridge.cancelPromptExecution(url, target, task.id));
         this.comfyExecutions.set(task.id, execution);
         this.events?.publish({ type: "task.updated", entityId: task.id, payload: task });
-        return { task, prepared, execution, promptText, persistedFieldValues, inputRefs, projectId, nodeId, name, configTitle: config.title, outputNodes: Array.isArray(config.outputNodes) ? config.outputNodes : [], previewNodeId, parentTaskId, ...(latentV15SlotFolder ? { latentV15SlotFolder } : {}), llmReport, routeInfo, dynamicLora, seed: actualSeed };
+        return { task: actualTask, prepared, execution, promptText, persistedFieldValues, inputRefs, projectId, nodeId, name, configTitle: config.title, outputNodes: Array.isArray(config.outputNodes) ? config.outputNodes : [], previewNodeId, parentTaskId, ...(latentV15SlotFolder ? { latentV15SlotFolder } : {}), llmReport, routeInfo, dynamicLora, seed: actualSeed };
     }
 
     /**
@@ -1493,7 +1499,7 @@ export class WorkflowExecutor {
             runtimeTaskId: task.id,
             platform: "workflow",
             workflow: name || "unknown",
-            ...(routeInfo ? { model: routeInfo.requestedModel } : {}),
+            ...(task.params.executionRoute ? { model: readExecutionRoute(task.params.executionRoute)?.requestedModel } : routeInfo ? { model: routeInfo.requestedModel } : {}),
             prompt: promptText,
             references: inputRefs,
             inputCounts: inputRefs.reduce<Record<string, number>>((counts, ref) => { counts[ref.type] = (counts[ref.type] || 0) + 1; return counts; }, {}),
@@ -1506,6 +1512,7 @@ export class WorkflowExecutor {
             configTitle,
             ...(llmReport ? { llm: llmReport } : {}),
             ...(routeInfo ? { omni: routeInfo.omni } : {}),
+            ...(task.params.executionRoute ? { executionRoute: readExecutionRoute(task.params.executionRoute) } : {}),
             ...(dynamicLora ? { dynamicLora } : {}),
         };
         let logId: string | undefined;
@@ -1845,7 +1852,7 @@ export class WorkflowExecutor {
             if (longVideo) {
                 const parent = provision?.task ?? this.tasks.create(clientTaskId || crypto.randomUUID(), "workflow",
                     { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: longVideo.plan },
-                    { model: name ?? "", longVideo: longVideo.plan, ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) },
+                    { model: name ?? "", longVideo: longVideo.plan, ...(readExecutionRoute(fieldValues.__executionRoute) ? { executionRoute: readExecutionRoute(fieldValues.__executionRoute) } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) },
                 );
                 pinLocalTask(this.tasks, parent.id, "comfyui", comfyUrl);
 
@@ -1916,12 +1923,14 @@ export class WorkflowExecutor {
         let logParams: Record<string, unknown> | undefined;
         if (this.db) {
             try {
-                logParams = { fields: ctx.persistedFieldValues, inputRefVersion: 2, configTitle: ctx.configTitle, mock: true };
+                logParams = { fields: ctx.persistedFieldValues, inputRefVersion: 2, configTitle: ctx.configTitle, mock: true,
+                    ...(ctx.task.params.executionRoute ? { executionRoute: readExecutionRoute(ctx.task.params.executionRoute) } : {}) };
                 logId = this.db.createGenerationLog({
                     projectId: "workflow",
                     runtimeTaskId: ctx.task.id,
                     platform: "workflow",
                     workflow: name || "unknown",
+                    ...(ctx.task.params.executionRoute ? { model: readExecutionRoute(ctx.task.params.executionRoute)?.requestedModel } : {}),
                     prompt: ctx.promptText,
                     references: ctx.inputRefs,
                     inputCounts: ctx.inputRefs.reduce<Record<string, number>>((counts, ref) => { counts[ref.type] = (counts[ref.type] || 0) + 1; return counts; }, {}),
@@ -1952,10 +1961,12 @@ export class WorkflowExecutor {
         if (!this.runningHub) throw new Error("执行引擎没有启用 RunningHub，无法运行「运行位置=cloud」的工作流");
         const profileId = String(config.runningHubProfileId || "").trim();
         if (!profileId) throw new Error("这个工作流的运行位置是 cloud，但没有绑定 RunningHub 工作流档案：请在基本配置里选择「RunningHub 档案」");
-        const { __requestedResolution: _resolution, ...providerFields } = fieldValues;
+        const { __requestedResolution: _resolution, __executionRoute: route, __route: _legacyRoute, ...providerFields } = fieldValues;
+        const executionRoute = readExecutionRoute(route);
         const values = runningHubValues(providerFields);
         const task = await this.runningHub.runWorkflow(profileId, providerFields, values, {
             outputNodes: config.outputNodes ?? [],
+            ...(executionRoute ? { executionRoute } : {}),
             ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}),
         }, clientTaskId);
         if (!wait) return { taskId: task.id };

@@ -2,11 +2,15 @@ import type { EngineDatabase } from "./database.js";
 import { parseJson } from "./database.js";
 import { toLog, type LogRow } from "./persistence.js";
 import type { GenerationLogFilter, GenerationLog } from "../contracts.js";
+import { readExecutionRoute } from "../runtime/execution-route.js";
 
 export type RunFilter = { status?: string; model?: string; platform?: string; q?: string; from?: string; to?: string; sort?: string; order?: string };
 export type RunRow = {
     id: string; taskId: string | null; runtimeTaskId: string | null; logId: string | null; logCount: number;
     kind: string | null; status: string; progress: number | null; model: string | null; workflow: string | null;
+    executionRouteJson?: string | null;
+    historicalOmni?: string | null;
+    workflowTitle?: string | null;
     workflowPhase?: string | null;
     telaObservation?: "checking"|"archived"|null;
     platform: string | null; prompt: string | null; error: string | null;
@@ -36,8 +40,17 @@ function runs(keyClause = "") {
                  AND (NOT json_valid(t.result_json) OR coalesce(json_extract(t.result_json,'$.workflowObservation.phase'),'') <> 'sampling')
                  THEN NULL ELSE t.progress END AS progress,
             CASE WHEN t.kind='workflow' AND coalesce(h.long_parent,0)=0 AND json_valid(t.result_json)
-                 THEN json_extract(t.result_json,'$.workflowObservation.phase') END AS workflowPhase, coalesce(nullif(l.model,''),nullif(t.model,''),h.model_hint) AS model,
-            coalesce(nullif(l.workflow,''),h.workflow_hint) AS workflow,
+                 THEN json_extract(t.result_json,'$.workflowObservation.phase') END AS workflowPhase,
+            coalesce(json_extract(h.execution_route,'$.requestedModel'),json_extract(s.execution_route,'$.requestedModel'),
+                nullif(l.model,''),nullif(t.model,''),h.model_hint) AS model,
+            coalesce(json_extract(h.execution_route,'$.workflowId'),json_extract(s.execution_route,'$.workflowId'),
+                nullif(l.workflow,''),h.workflow_hint,
+                CASE WHEN t.kind='workflow' THEN nullif(t.model,'') END,
+                CASE WHEN t.kind='tela:video' AND nullif(t.model,'') LIKE 'tela-h3-preset-%' THEN t.model END) AS workflow,
+            coalesce(h.execution_route,s.execution_route) AS executionRouteJson,
+            coalesce(json_extract(h.execution_route,'$.workflowTitle'),json_extract(s.execution_route,'$.workflowTitle')) AS workflowTitle,
+            CASE WHEN json_valid(l.params_json) AND json_type(l.params_json,'$.omni')='object'
+                AND json_extract(l.params_json,'$.omni.workflow')=l.workflow THEN 'omni' END AS historicalOmni,
             coalesce(nullif(l.platform,''),nullif(t.executor,''),t.kind) AS platform,
             substr(coalesce(nullif(l.prompt,''), h.prompt_hint),1,512) AS prompt,
             substr(CASE WHEN t.id IS NULL THEN l.error WHEN t.status='failed' THEN coalesce(t.error,l.error) ELSE t.error END,1,512) AS error,
@@ -57,6 +70,7 @@ function runs(keyClause = "") {
         LEFT JOIN generation_logs l ON l.id=(
             SELECT i.owner FROM run_sources i WHERE i.run_id=o.run_id AND i.source='log'
             ORDER BY i.created_at DESC,i.owner DESC LIMIT 1)
+        LEFT JOIN run_sources s ON s.source='log' AND s.owner=l.id
     )`;
 }
 
@@ -73,7 +87,7 @@ function where(filter: RunFilter) {
         const key = `%${filter.q.replace(/[\\%_]/g, "\\$&")}%`;
         // Only explicit searches examine full prompts and older snapshots. No cross-run text matching.
         const like = (s: string) => `${s} LIKE ? ESCAPE '\\'`;
-        const current = ["r.id","r.model","r.workflow","r.error","r.prompt"].map(like);
+        const current = ["r.id","r.model","r.workflow","r.workflowTitle","r.error","r.prompt"].map(like);
         const history = ["l.id","l.prompt","l.workflow","l.model","l.error"].map(like);
         add(`(${current.join(" OR ")} OR EXISTS(SELECT 1 FROM run_sources x JOIN generation_logs l ON l.id=x.owner
             WHERE x.run_id=r.id AND x.source='log' AND (${history.join(" OR ")}))
@@ -129,8 +143,10 @@ function refsFor(db: EngineDatabase, ids: string[]) {
 }
 
 function item(row: RunRow, outputs: RunOutput[]) {
-    const { reclaimTarget, telaObservation, workflowPhase, ...value } = row;
+    const { reclaimTarget, telaObservation, workflowPhase, executionRouteJson, historicalOmni, workflowTitle: _title, ...value } = row;
+    const executionRoute = readExecutionRoute(parseJson<unknown>(executionRouteJson ?? "", null));
     return { ...value, ...(workflowPhase ? {workflowPhase} : {}), ...(telaObservation?{telaObservation}:{}), outputCount: outputs.length, previewOutputs: outputs.slice(0,3),
+        ...(executionRoute ? { executionRoute } : historicalOmni ? { historicalOmni: true } : {}),
         canCancel: Boolean(value.taskId && active(value.status)),
         canReclaim: Boolean(reclaimTarget && ["failed","cancelled"].includes(value.status)) };
 }
