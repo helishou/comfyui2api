@@ -20,7 +20,7 @@ type Draft = {
     sampler?: string;
     loras: LoraRow[];
 };
-type Catalog = { data: string[]; samplers: string[]; enabled: boolean; error?: string };
+type Catalog = { data: string[]; loras: string[]; samplers: string[]; enabled: boolean; error?: string };
 
 function fromPreset(preset: TelaPreset): Draft {
     const d = preset.defaults;
@@ -82,7 +82,7 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
         setCatalog(null);
         api.telaCheckpoints()
             .then(setCatalog)
-            .catch(() => setCatalog({ data: [], samplers: [], enabled: false, error: "读取 Tela 可选模型与采样器失败" }));
+            .catch(() => setCatalog({ data: [], loras: [], samplers: [], enabled: false, error: "读取 Tela 可选模型与采样器失败" }));
         // 仅在打开或切换预设时重置草稿，避免父组件刷新打断编辑
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open, preset?.id]);
@@ -178,7 +178,12 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
                     <Button size="small" icon={<PlusOutlined />} onClick={() => patch({ loras: [...draft.loras, { file: "", strength: 1 }] })}>添加</Button>
                 </Space>
                 {draft.loras.length ? draft.loras.map((lora, index) => <Space key={index} size={8} wrap>
-                    <Input style={{ width: 320 }} value={lora.file} onChange={e => setLora(index, { file: e.target.value })} placeholder="裸文件名，如 motion.safetensors" />
+                    <Select style={{ width: 320 }} allowClear showSearch
+                        placeholder="选择 LoRA 文件（裸文件名）"
+                        value={lora.file || undefined}
+                        onChange={value => setLora(index, { file: value ?? "" })}
+                        options={[...new Set([...(catalog?.loras ?? []), ...draft.loras.map(row => row.file).filter(Boolean)])].map(id => ({ label: id, value: id }))}
+                        notFoundContent={catalog?.error ? "Tela 未返回 LoRA 列表，可先启动 Tela" : "无可用 LoRA"} />
                     <InputNumber style={{ width: 120 }} value={lora.strength} min={-10} max={10} step={0.05}
                         onChange={v => setLora(index, { strength: typeof v === "number" ? v : 0 })} />
                     <Button type="text" danger icon={<DeleteOutlined />} aria-label={`删除第 ${index + 1} 个 LoRA`}

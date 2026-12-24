@@ -4,10 +4,31 @@
 .event-match-summary { color: var(--muted); font-size: 12px; margin: 8px 0 }
 .run-timeline li[data-level=error] { --event-tone: var(--danger) }
 .run-timeline li[data-level=warning] { --event-tone: var(--warning) }
+<<<<<<< Updated upstream
 .run-timeline li[data-level]:not([data-level=info])::before { background: var(--event-tone) }
 .event-level { font-size: 12px; color: var(--event-tone); margin-inline-start: 0 }
 .event-facts { color: var(--text-secondary); font-size: 12px }
 .event-reason { margin: 0 0 4px; white-space: pre-wrap; line-height: 1.5 }
+=======
+.event-body { min-width: 0; overflow-wrap: anywhere }
+.event-body time { color: var(--muted); margin-inline-end: 8px }
+.event-level { font-size: 12px; color: var(--event-tone); margin-inline-start: 8px }
+.event-facts { margin-top: 3px; color: var(--text-secondary); font-size: 12px }
+.event-reason { margin: 4px 0 0; white-space: pre-wrap; line-height: 1.5 }
+.event-track { position: relative; height: 18px; border-left: 1px solid var(--border) }
+.event-bar { position: absolute; top: 4px; height: 10px; min-width: 3px; border-radius: 3px; background: var(--accent); opacity: .9 }
+.event-dot { position: absolute; top: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); transform: translateX(-4px) }
+.run-timeline li[data-level]:not([data-level=info]) .event-bar,
+.run-timeline li[data-level]:not([data-level=info]) .event-dot { background: var(--event-tone) }
+.event-duration { color: var(--muted); font-size: 12px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums }
+@media (max-width: 520px) {
+    .run-timeline { --wf-cols: minmax(0, 1fr) 54px }
+    .event-axis { display: none }
+    .run-timeline li .event-body { grid-column: 1 / -1; margin-bottom: 2px }
+    .run-timeline li .event-track { grid-column: 1; grid-row: 2 }
+    .run-timeline li .event-duration { grid-column: 2; grid-row: 2; align-self: center }
+}
+>>>>>>> Stashed changes
 
 .event-step-group details { min-width: 0 }
 .event-step-list > summary, .event-step > summary { cursor: pointer; line-height: 1.5; padding: 4px 0; overflow-wrap: anywhere; color: var(--text-secondary) }
@@ -21,6 +42,7 @@
 .event-step summary time { white-space: nowrap }
 .event-step .run-raw { max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere }
 @media(max-width:500px) { .event-step-list .event-slowest { display: block; margin-inline-start: 16px } }
+<<<<<<< Updated upstream
 
 /* Keep the original timestamp available. A short clock on narrow screens leaves room for the event itself. */
 .run-timeline li.event-record, .run-timeline li.event-step-group {
@@ -48,3 +70,9 @@
     .event-record > time { line-height: 44px }
     .event-record .event-summary { padding-block: 12px }
 }
+=======
+.event-repeat-row { border-top: 1px solid var(--border); padding: 6px 0; font-size: 12px }
+.event-repeat-row time { color: var(--muted); margin-inline-end: 8px; font-variant-numeric: tabular-nums }
+.event-repeat-row .event-facts { margin-top: 0; display: inline }
+.event-repeat-row .event-reason { display: inline; margin-inline-start: 8px }
+>>>>>>> Stashed changes

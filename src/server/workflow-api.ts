@@ -13,6 +13,7 @@ import { convertApiWorkflowToUi, loadObjectInfo } from "../workflows/api-to-ui.j
 import nodePath from "node:path";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { findLoraChain, listLoras, setLoraChain, type LoraSlot } from "../workflows/lora-chain.js";
+import { listLocalLoras } from "../comfyui/local-lora-catalog.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import { clearCompileCache } from "./llm.js";
 import { listModelEntries, pruneWorkflowReferences, workflowCapability, type ModelCapability } from "../models/registry.js";
@@ -92,9 +93,13 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         return { status: 200, body: { data: listTelaPresets(engine.settings), enabled: Boolean(engine.tela) } };
     }
     if (path === "/api/tela-workflows/checkpoints" && method === "GET") {
-        if (!engine.tela) return { status: 200, body: { data: [], samplers: TELA_SAMPLERS, enabled: false, error: "尚未配置 Tela 服务" } };
-        try { return { status: 200, body: { data: await engine.tela.videoCheckpoints(), samplers: TELA_SAMPLERS, enabled: true } }; }
-        catch { return { status: 200, body: { data: [], samplers: TELA_SAMPLERS, enabled: true, error: "无法读取 Tela 模型目录，请检查服务与鉴权" } }; }
+        if (!engine.tela) return { status: 200, body: { data: [], loras: [], samplers: TELA_SAMPLERS, enabled: false, error: "尚未配置 Tela 服务" } };
+        try {
+            const [data, loras] = await Promise.all([engine.tela.videoCheckpoints(), engine.tela.videoLoras()]);
+            return { status: 200, body: { data, loras, samplers: TELA_SAMPLERS, enabled: true } };
+        } catch {
+            return { status: 200, body: { data: [], loras: [], samplers: TELA_SAMPLERS, enabled: true, error: "无法读取 Tela 模型目录，请检查服务与鉴权" } };
+        }
     }
     if (method === "PUT" && path.startsWith("/api/tela-workflows/")) {
         const id = path.slice("/api/tela-workflows/".length);
@@ -102,8 +107,9 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         const payload = await body();
         let checkpoints: string[] | undefined;
         if (engine.tela && typeof payload.checkpoint === "string" && payload.checkpoint.trim()) {
+            // 校验仅在目录可读时做：Tela 没启动也不该挡住整次保存，目录读不到就保留原值。
             try { checkpoints = await engine.tela.videoCheckpoints(); }
-            catch { return error(409, "无法读取 Tela 模型目录，请检查服务与鉴权后重试"); }
+            catch { /* 目录不可达：跳过成员校验 */ }
         }
         try {
             const preset = editTelaPreset(engine.settings, id, payload, checkpoints);
@@ -445,10 +451,14 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             const raw = detail.workflow as Record<string, unknown>;
             const graph = (Array.isArray(raw?.nodes) ? convertComfyWorkflowToApi(raw) : raw ?? {}) as never;
             const comfyUrl = String(engine.settings.get("comfyui.url") || "http://127.0.0.1:8188");
-            const [available, current] = await Promise.all([
+            const [remote, local, current] = await Promise.all([
                 listLoras(comfyUrl),
+                listLocalLoras(String(engine.settings.get("comfyui.localRootDir") || "")).catch(() => [] as string[]),
                 Promise.resolve(findLoraChain(graph as never)),
             ]);
+            // ComfyUI 没启动时 object_info 拿不到，退回本地 models/loras 文件清单，
+            // 否则下拉永远显示「ComfyUI 未返回 LoRA 列表」。
+            const available = [...new Set([...remote, ...local])].sort((a, b) => a.localeCompare(b));
             return { status: 200, body: { available, current } };
         }
         if (suffix?.[1] === "layout" && method === "GET") {

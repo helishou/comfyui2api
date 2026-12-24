@@ -1,16 +1,15 @@
 import type { SortState } from "./table-sort.js";
-import type { LibraryCapability, LibraryEngine } from "./workflow-library.js";
+import { librarySortValues, type LibraryCapability, type LibraryEngine } from "./workflow-library.js";
 
 const capabilities = ["all", "image", "video", "audio", "text", "workflow"] as const;
 const engines = ["all", "comfyui", "tela"] as const;
-const sortableKeys = ["title", "name", "capability", "runTarget", "fieldCount"] as const;
 
 export function readLibraryView(params: URLSearchParams) {
     const rawPage = params.get("page") ?? "";
     const numericPage = Number(rawPage);
     const page = /^[1-9]\d*$/.test(rawPage) && Number.isSafeInteger(numericPage) ? numericPage : 1;
     const [key, order, extra] = (params.get("sort") ?? "").split(":");
-    const sortKey = sortableKeys.find(candidate => candidate === key);
+    const sortKey = Object.keys(librarySortValues).find(candidate => candidate === key);
     const sort: SortState = sortKey && extra === undefined && (order === "descend" || order === "ascend")
         ? { key: sortKey, order } : null;
     const capability: LibraryCapability = capabilities.find(value => value === params.get("cap")) ?? "all";

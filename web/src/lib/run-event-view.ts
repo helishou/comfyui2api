@@ -18,6 +18,7 @@ const problems = new Map<string, [Level, string]>([
 ]);
 const names = new Map(Object.entries({
     sampling_started: "开始采样", progress: "执行进度", comfy_reclaimed: "已重新连接实例", execution_started: "开始执行",
+    custom_http_call: "自定义 HTTP 调用",
     output_rescue_diagnostics: "检查可恢复产物", progress_channel_connecting: "正在连接进度通道",
     progress_channel_connected: "进度通道已连接", progress_channel_closed: "进度通道已关闭",
 }));
@@ -33,7 +34,7 @@ function excerpt(value: unknown, max = 650): string {
 /** Read only the documented WS envelope and compact/native node events. Unknown
  * packets (including truncated messages) must remain individually inspectable. */
 const record = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
-const steps = new Set(["executing", "node_started", "node_start", "execution_node_start", "节点开始"]);
+const steps = new Set(["executing", "node_started", "node_start", "execution_node_start", "execution_node_started", "节点开始"]);
 function stepInfo(event: RunEvent) {
     const p = event.payload ?? {}, ws = event.type === "ws_message_received";
     const envelope = record(p.message), d = ws ? record(envelope.data) : p;
@@ -92,6 +93,42 @@ export function describeEvent(event: RunEvent) {
     }
     if (event.type === "progress" && typeof p.value === "number" && Number.isFinite(p.value)
         && typeof p.total === "number" && Number.isFinite(p.total) && p.total > 0) facts.push(p.value + " / " + p.total);
+    if (["engine_handoff_wait", "engine_autostart", "engine_spawned", "engine_ready"].includes(event.type)) {
+        if (typeof p.driver === "string") facts.push(excerpt(p.driver, 40));
+        if (typeof p.reason === "string") facts.push(excerpt(p.reason, 160));
+        if (typeof p.phase === "string") facts.push(excerpt(p.phase, 80));
+        if (typeof p.pid === "number" && Number.isFinite(p.pid)) facts.push(`PID ${p.pid}`);
+        if (typeof p.timeoutMs === "number" && Number.isFinite(p.timeoutMs)) facts.push(`超时 ${Math.round(p.timeoutMs)} ms`);
+    }
+    if (event.type === "custom_http_call") {
+        const phase = p.phase === "before" ? "before" : p.phase === "after" ? "after" : "HTTP";
+        const method = excerpt(p.method, 8), url = excerpt(p.url, 240);
+        if (method || url) facts.push(`${phase} · ${[method, url].filter(Boolean).join(" ")}`);
+        if (typeof p.status === "number" && Number.isFinite(p.status)) facts.push(`HTTP ${p.status}`);
+        if (typeof p.durationMs === "number" && Number.isFinite(p.durationMs)) facts.push(`${Math.round(p.durationMs)} ms`);
+        const detail = excerpt(p.detail, 240);
+        if (detail && detail !== `HTTP ${p.status}`) facts.push(`结果 ${detail}`);
+        if (p.outcome === "unknown") { level = "warning"; reason = "HTTP 请求结果未确认"; }
+        else if (p.outcome === "rejected") { level = "warning"; reason = "对端拒绝 HTTP 请求"; }
+    }
+    if (event.type === "tela.progress") {
+        if (typeof p.steps === "number" && Number.isFinite(p.steps) && p.steps > 0) facts.push(`${p.steps} 步`);
+        const percent = excerpt(p.progress, 12);
+        if (percent) facts.push(`${percent}%`);
+        if (typeof p.elapsedS === "number" && Number.isFinite(p.elapsedS)) facts.push(`已用 ${Math.round(p.elapsedS)}s`);
+        if (typeof p.frames === "number" && Number.isFinite(p.frames)) facts.push(`${p.frames} 帧`);
+    }
+    if (event.type === "tela.schedule" && typeof p.steps === "number" && Number.isFinite(p.steps) && p.steps > 0) {
+        facts.push(`${p.steps} 步`);
+        const source = p.source === "request" ? "请求指定" : p.source === "launch" ? "启动参数" : p.source === "preset" ? "预设" : undefined;
+        if (source) facts.push(source);
+    }
+    if (event.type === "tela.preview_step" && typeof p.step === "number" && typeof p.steps === "number"
+        && Number.isFinite(p.steps) && p.steps > 0) facts.push(`第 ${p.step} / ${p.steps} 步`);
+    if (event.type === "tela.model") {
+        const model = excerpt(p.model, 120);
+        if (model) facts.push(model);
+    }
     if (level !== "info" && !reason) {
         reason = excerpt(p.error) || excerpt(p.originalError) || excerpt(p.reason);
         if (!reason && Array.isArray(p.errors)) reason = p.errors.slice(0, 3).map(v => excerpt(v, 180)).filter(Boolean).join("；");
@@ -122,14 +159,46 @@ export function timelineRows(events: RunEvent[]) {
     }).map(describeEvent);
 }
 
-export type TimelineGroup = { steps: boolean; rows: EventView[] };
+// 关键里程碑保持独立成行，不参与同类型折叠；错误/提醒本身也不会折叠。
+const atomicTypes = new Set([
+    "status", "remote_status", "submitted", "result", "error", "cancelled", "remote_cancelled",
+    "custom_http_call", "engine_handoff_wait", "engine_autostart", "engine_spawned", "engine_ready",
+    "local_engine.bound", "tela.model", "tela.output_ready", "tela.cancel", "generation_timing",
+]);
+const repeatable = (row: EventView) => row.level === "info" && !row.step && !atomicTypes.has(row.event.type);
+
+/** 同类型连续事件组的区间摘要：只展示首末发生变化的 facts，并合并「已用 0s → 52s」这类共同前缀。 */
+export function repeatSummary(rows: EventView[]): string[] {
+    const first = rows[0]?.facts ?? [], last = rows.at(-1)?.facts ?? [];
+    const summary: string[] = [];
+    let changes = 0;
+    for (let i = 0; i < Math.min(first.length, last.length); i++) {
+        const a = first[i], b = last[i];
+        if (a === b) {
+            // 组内恒定的关键事实（例如「6 步」）不能因没有变化而从组头消失。
+            if (/^\d+\s*步$/.test(a) && !summary.includes(a)) summary.push(a);
+            continue;
+        }
+        if (changes >= 2) continue;
+        changes++;
+        const space = a.indexOf(" "), shared = space > 0 ? a.slice(0, space + 1) : "";
+        summary.push(shared && shared !== a && shared !== b && b.startsWith(shared)
+            ? `${shared}${a.slice(shared.length)} → ${b.slice(shared.length)}` : `${a} → ${b}`);
+    }
+    return summary;
+}
+
+export type TimelineGroup = { steps: boolean; repeat: boolean; rows: EventView[] };
 export function groupTimeline(rows: EventView[]): TimelineGroup[] {
     const groups: TimelineGroup[] = [];
     for (const row of rows) {
         const prev = groups.at(-1);
         if (row.step && row.level === "info" && prev?.steps && prev.rows[0].step?.scope === row.step.scope)
             prev.rows.push(row);
-        else groups.push({ steps: Boolean(row.step) && row.level === "info", rows: [row] });
+        else if (repeatable(row) && prev?.repeat && prev.rows[0].event.type === row.event.type)
+            prev.rows.push(row);
+        else groups.push({ steps: Boolean(row.step) && row.level === "info", repeat: repeatable(row), rows: [row] });
     }
+    for (const group of groups) if (group.repeat && group.rows.length < 2) group.repeat = false;
     return groups;
 }

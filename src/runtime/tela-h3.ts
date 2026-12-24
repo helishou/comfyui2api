@@ -8,6 +8,7 @@ import { retainRunInput, type LoggedInput } from "../workflows/input-references.
 import { safeSettings } from "./generation-settings.js";
 import { telaRefOptions, telaRequestParameters, type TelaRefOptions } from "./tela-request-parameters.js";
 import { normalizeTelaKnots, TELA_SAMPLERS, type TelaFrame } from "./tela-options.js";
+import { resolveTelaSchedule } from "./tela-schedule.js";
 import { sharedLogger } from "../logger.js";
 
 const telaLog = () => sharedLogger("tela");
@@ -185,29 +186,50 @@ export class TelaH3 {
         return same && key ? {authorization:`Bearer ${key}`} : undefined;
     }
 
-    async videoCheckpoints(): Promise<string[]> {
+    /** /v1/models 原始行；失败抛错，调用方按需决定是否降级。 */
+    private async modelRows(): Promise<Array<Record<string, any>>> {
         const response = await this.request(this.base.replace(/\/videos$/, "/models"), { signal: AbortSignal.timeout(4000) });
         if (!response.ok) throw new Error(`Tela 模型目录返回 HTTP ${response.status}`);
         const body = await response.json() as { data?: unknown };
         if (!Array.isArray(body.data)) throw new Error("Tela 模型目录格式无效");
-        return [...new Set<string>(body.data.flatMap(row => row?.capabilities?.video === true && row.upscaler !== true
+        return body.data as Array<Record<string, any>>;
+    }
+
+    async videoCheckpoints(): Promise<string[]> {
+        const rows = await this.modelRows();
+        return [...new Set<string>(rows.flatMap(row => row?.capabilities?.video === true && row.upscaler !== true
             && typeof row.id === "string" && row.id.trim() ? [row.id] : []))].sort();
+    }
+
+    /** 可选 LoRA 文件名：优先 capabilities.lora，其次非视频、非超分器的 .safetensors 行。 */
+    async videoLoras(): Promise<string[]> {
+        const rows = await this.modelRows();
+        const loraRows = rows.filter(row => row?.capabilities?.lora === true);
+        const picked = loraRows.length
+            ? loraRows
+            : rows.filter(row => typeof row.id === "string" && /\.safetensors$/i.test(row.id)
+                && row.capabilities?.video !== true && row.upscaler !== true);
+        return [...new Set<string>(picked.flatMap(row => typeof row.id === "string" && row.id.trim() ? [row.id] : []))].sort();
     }
 
     effectiveCheckpoint(override?: string) { return override ?? this.options.model; }
 
-    run(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string, requested?: RecordedResolution) {
+    /** Lazy provision row: the first engine-preparation event creates the task row so
+     * the run is visible while waiting, while pure resource refusals create none.
+     * Mirrors WorkflowExecutor.provisionSink. */
+    provisionSink(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string, requested?: RecordedResolution) {
         const chosenCheckpoint = this.effectiveCheckpoint(checkpoint);
         const submitted = { ...input, ...(chosenCheckpoint ? { model: chosenCheckpoint } : {}) };
         // Store the effective bridge request, without inline media or provider credentials.
         const { size, seconds, prompt, frames, seed, steps, cfg, sampler, knots, audio, options, refs, videos, audios } = input;
+        const schedule = resolveTelaSchedule(input);
         const settings = safeSettings({
             prompt, negative_prompt: input["prompt-neg"], size,
             ...(typeof size === "string" && /^\d+x\d+$/.test(size) ? {
                 width: Number(size.split("x")[0]), height: Number(size.split("x")[1]),
             } : {}),
             seconds: seconds === undefined ? undefined : String(seconds),
-            frames, fps: 24, seed, steps, cfg, sampler, knots, audio_mode: audio, checkpoint: chosenCheckpoint,
+            frames, fps: 24, seed, steps: schedule?.steps ?? steps, cfg, sampler, knots, audio_mode: audio, checkpoint: chosenCheckpoint,
             loras: Array.isArray(options) ? options.filter(value => typeof value === "string" && value.startsWith("lora=")) : undefined,
             reference_count: Array.isArray(refs) ? refs.length : 0,
             video_reference_count: Array.isArray(videos) ? videos.length : 0,
@@ -222,13 +244,54 @@ export class TelaH3 {
             requestParameters: telaRequestParameters(submitted),
             resolutionSnapshot: readResolution({ ...requested, submittedSize: size }),
         };
-        captureManualStopFence(this.tasks, "tela", this.serviceUrl());
-        const task = clientTaskId ? this.tasks.create(clientTaskId, TELA_TASK_KIND, taskInput, params)
-            : this.tasks.create(TELA_TASK_KIND, taskInput, params);
-        pinLocalTask(this.tasks, task.id, "tela", this.serviceUrl(), this.managed?.capture());
-        this.update(task.id, { model, executor: "tela" });
-        this.start(task.id, submitted);
-        return task;
+        let row: RuntimeTask | undefined, pinned = false;
+        const ensure = () => {
+            if (row) { row = this.tasks.get(row.id) ?? row; return row; }
+            captureManualStopFence(this.tasks, "tela", this.serviceUrl());
+            row = clientTaskId ? this.tasks.create(clientTaskId, TELA_TASK_KIND, taskInput, params)
+                : this.tasks.create(TELA_TASK_KIND, taskInput, params);
+            return row;
+        };
+        const annotate = (current: RuntimeTask) => {
+            // 模型与执行器身份优先落库：交接等待期 capture() 会因原进程仍在退出而拒绝，
+            // 不能因此丢掉模型名，也不能提前把 pinned 置真导致后续无法补绑实例。
+            this.update(current.id, { model, executor: "tela" });
+            if (pinned) return;
+            pinLocalTask(this.tasks, current.id, "tela", this.serviceUrl(), this.managed?.capture());
+            pinned = true;
+        };
+        const currentRow = () => (row ? this.tasks.get(row.id) ?? row : undefined);
+        return {
+            get task() { return currentRow(); },
+            notify: (event: string, detail?: Record<string, unknown>) => {
+                try {
+                    const current = ensure();
+                    this.tasks.addEvent(current.id, event, detail ?? {});
+                    annotate(current);
+                } catch { /* 日志失败不阻断启动 */ }
+            },
+            fail: (error: unknown) => {
+                if (!row) return;
+                const message = error instanceof Error ? error.message : String(error);
+                if (this.tasks.getState?.(row.id)?.status === "queued") {
+                    try { annotate(row); } catch { /* 绑定未完成时模型字段也已写入 */ }
+                    this.update(row.id, { status: "failed", error: message });
+                }
+            },
+            submit: () => {
+                const current = ensure();
+                annotate(current);
+                this.submit(current.id, submitted);
+                return currentRow() ?? current;
+            },
+        };
+    }
+    run(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string, requested?: RecordedResolution) {
+        return this.provisionSink(input, model, checkpoint, clientTaskId, requested).submit();
+    }
+    /** Start observing and posting an already provisioned task after engine preparation. */
+    submit(id: string, input?: Record<string, unknown>) {
+        this.start(id, input);
     }
 
     private receipt(id: string) {
@@ -507,6 +570,9 @@ export class TelaH3 {
 
     private async execute(id: string, signal: AbortSignal, input?: Record<string, unknown>) {
         const prior = this.receipt(id);
+        const recordedSteps = Number(this.tasks.get(id)?.params?.steps);
+        const steps = Number.isSafeInteger(recordedSteps) && recordedSteps >= 1 && recordedSteps <= 100 ? recordedSteps : undefined;
+        const schedule = resolveTelaSchedule(input ?? {});
         let remote = prior?.taskId;
         if (!remote) {
             if (!input) {
@@ -530,6 +596,7 @@ export class TelaH3 {
             if (typeof job.id !== "string" || !job.id.trim()) throw new Error("Tela 提交结果未知：未返回任务 ID；请先检查 Tela 队列，勿直接重试");
             remote = job.id;
             this.tasks.addEvent(id, "submitted", { provider: "tela", taskId: remote, origin: this.base, ...(typeof job.created_at === "number" ? {remoteCreated:job.created_at}:{}), ...(instance ? {managedInstanceId:instance} : {}) });
+            if (steps) this.tasks.addEvent(id, "tela.schedule", { taskId: remote, steps, ...(schedule ? { source: schedule.source } : {}) });
         }
         // Covers cancel during the submission POST, and restart after recording intent.
         // Never replay an interrupted DELETE blindly: a missing row is not a cancellation receipt.
@@ -654,7 +721,8 @@ export class TelaH3 {
             if (bucket > reportedBucket) {
                 reportedBucket = bucket;
                 this.tasks.addEvent(id, "tela.progress", {
-                    taskId: remote, ...(percent !== undefined ? { progress: percent } : {}),
+                    taskId: remote, ...(steps ? { steps } : {}),
+                    ...(percent !== undefined ? { progress: percent } : {}),
                     ...(Number.isFinite(elapsed) ? { elapsedS: Math.round(elapsed) } : {}),
                     ...(Number.isFinite(frames) ? { frames } : {}),
                 });

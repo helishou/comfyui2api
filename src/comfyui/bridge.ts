@@ -796,15 +796,12 @@ export class ComfyUiBackend {
                     const { dataUrl, step, total, mime } = frame;
                     this.livePreviews.set(task.id, { promptId, dataUrl, step, total, mime });
                 },
-                onProgress: (progress) => {
+                onProgress: (progress, value, total, promptId) => {
                     this.updateTask(task.id, { progress });
-<<<<<<< HEAD
-=======
                     if (!sampling) {
                         sampling = true;
                         this.deps.tasks.addEvent(task.id, "sampling_started", { promptId, value, total });
                     }
->>>>>>> 09a166e2f89d1d1ae927294bef96ff9f0a8fbf8c
                 },
                 submit: async connect => {
                     const body = await submitTrackedPrompt({

@@ -57,10 +57,19 @@ export function workflowLibraryTotals(entries: LibraryEntry[]) {
     return { originals, presets };
 }
 
-export function selectedOriginals(entries: LibraryEntry[], selected: readonly string[]) {
+export function selectedEntries(entries: LibraryEntry[], selected: readonly string[]) {
     const keys = new Set(selected);
-    return entries.flatMap(row => row.kind === "source" && keys.has(row.key) ? [row.source.name] : []);
+    return entries.filter(row => keys.has(row.key));
 }
+
+/** 可排序列的唯一定义：键即 URL sort 参数，取值函数即 sortRows 的口径。新增可排序列只在这里加一条。 */
+export const librarySortValues: Record<string, (row: LibraryEntry, runCounts?: ReadonlyMap<string, number>) => unknown> = {
+    title: row => row.kind === "preset" ? row.preset.title : row.source.title || row.source.name,
+    name: row => row.kind === "preset" ? row.preset.sourceWorkflow : row.source.name,
+    capability: row => row.kind === "preset" ? "video" : sourceCapability(row.source),
+    runTarget: row => row.kind === "source" ? row.source.config?.runTarget ?? "local" : "Tela",
+    runs: (row, runCounts) => runCounts?.get(row.kind === "source" ? row.source.name : row.preset.id) ?? 0,
+};
 
 export function telaSourceLabel(source: WorkflowSummary | undefined, sourceState: SourceListState) {
     if (source) return "原工作流";

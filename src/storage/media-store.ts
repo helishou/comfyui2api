@@ -204,6 +204,20 @@ export function createEngineMediaStore(db: EngineDatabase): MediaStore {
             try { fs.unlinkSync(file.filePath); } catch (error) {
                 if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
             }
+            // DB 记录的路径可能陈旧（改名/迁移后未校正），在媒体根目录按 storageKey 再找一份。
+            const name = storageKey.split(":").slice(1).join(":");
+            if (name) {
+                const root = mediaRoot();
+                for (const category of ["output", "input", "temp"]) {
+                    const dir = path.join(root, category);
+                    if (!fs.existsSync(dir)) continue;
+                    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                        if (entry.isFile() && entry.name.startsWith(name + ".")) {
+                            try { fs.unlinkSync(path.join(dir, entry.name)); } catch {}
+                        }
+                    }
+                }
+            }
             db.prepare("DELETE FROM media_files WHERE storage_key = ?").run(storageKey);
             return 1;
         },

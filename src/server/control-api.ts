@@ -465,6 +465,12 @@ async function handleStats(engine: Engine, method: string, path: string, url: UR
             },
         };
     }
+    if (path === "/api/stats/runs") {
+        const rows = engine.db.prepare(
+            "SELECT model, COUNT(*) AS runs FROM tasks WHERE model IS NOT NULL AND model <> '' GROUP BY model",
+        ).all() as Array<{ model: string; runs: number }>;
+        return { status: 200, body: { data: rows.map(row => ({ model: row.model, runs: Number(row.runs) })) } };
+    }
     if (path === "/api/stats/routing") {
         // 选路质量：literal/soft/rule 越高越好，default 表示「提示词没命中、退回场景默认」。
         const filter = statFilterOf(url);

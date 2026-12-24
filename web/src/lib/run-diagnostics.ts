@@ -40,9 +40,12 @@ const eventNames: Record<string, string> = {
     remote_cancelled: "上游已取消", oom_retry: "显存不足，开始恢复", oom_retry_exhausted: "显存恢复未成功",
     generation_timing: "记录执行耗时", llm_preparse: "前置解析", output_materialization: "归档产物",
     mock_dry_run: "工作流干跑校验",
+    custom_http_call: "自定义 HTTP 调用",
+    engine_handoff_wait: "等待引擎交接", engine_autostart: "自动启动本机引擎",
+    engine_spawned: "已启动引擎进程", engine_ready: "本机引擎就绪",
     ws_execution_error: "上游执行报错", intermediate: "收到中间产物",
     execution_node_started: "节点开始", execution_cached: "命中缓存",
-    "tela.model": "加载模型", "tela.progress": "Tela 进度", "tela.preview_step": "采样进度",
+    "tela.model": "加载模型", "tela.progress": "Tela 进度", "tela.preview_step": "采样进度", "tela.schedule": "采样步数",
 };
 export function eventLabel(event: RunEvent) {
     if (event.type === "status" && typeof event.payload?.status === "string")

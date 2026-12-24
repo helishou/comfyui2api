@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Card, Input, InputNumber, Popconfirm, Select, Space, Switch, Tag, Typography } from "antd";
 
-import { api, getToken, customCallsDefaults, type LocalEngineName, type LocalEngineProfile, type LocalEngineStatus, type LocalEngineUpdate } from "../api";
+import { api, getToken, customCallsDefaults, type CustomCallsProfile, type LocalEngineCallsHandoff, type LocalEngineName, type LocalEngineProfile, type LocalEngineStatus, type LocalEngineUpdate } from "../api";
 import { localEngineAccessIssue, type AccessIssue } from "../lib/local-engine-access";
 
 import { localEngineWait } from "../lib/local-engine-wait";
@@ -82,7 +82,6 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
     const [draft, setDraft] = useState<LocalEngineProfile | null>(null);
     const [busy, setBusy] = useState<EngineAction | null>(null);
     const profile = draft ?? row.profile;
-    const calls = profile.calls ?? customCallsDefaults;
     function edit(update: Partial<LocalEngineProfile>) {
         setDraft({ ...profile, ...update });
     }
@@ -91,7 +90,7 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
         setBusy("save");
         try {
             await api.saveLocalEngineSettings(row.driver, row.driver === "comfyui" ? { device: profile.device, vram: profile.vram ?? "auto" }
-                : { device: profile.device, idleUnload: profile.idleUnload ?? null, calls });
+                : { device: profile.device, idleUnload: profile.idleUnload ?? null });
             await refresh();
             setDraft(null);
             message.success("已保存，启动参数下次启动生效");
@@ -105,21 +104,11 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
         catch (error) { message.error((error as Error).message); }
         finally { await refresh(); setBusy(null); }
     }
-    const pendingReturnId = row.callsHandoff?.pendingReturnId;
-    async function confirmReturn(id: string) {
-        if (busy) return;
-        setBusy("confirm");
-        try { await api.confirmTelaReturn(id); }
-        catch (error) { message.error((error as Error).message); }
-        finally { await refresh(); setBusy(null); }
-    }
     const { text, color } = phases[row.phase];
     const wait = localEngineWait(row);
     return (
         <Card size="small" title={<Space>{labels[row.driver]}<Tag color={color}>{text}</Tag>
             {wait && <Tag color="processing">{wait.label}</Tag>}
-            {row.callsHandoff && row.callsHandoff.state !== "idle" && <Tag color={row.callsHandoff.state === "calling-after" ? "processing" : "warning"}>
-                {row.callsHandoff.state === "active" ? "自定义调用：等待任务终态" : row.callsHandoff.state === "after-unknown" ? "交接暂停：after 结果未知" : "自定义调用：after 触发中"}</Tag>}
         </Space>}
             extra={<Button type="primary" onClick={() => void start()} loading={busy === "start"}
                 disabled={!row.configured || Boolean(wait) || (["online", "starting", "stopping"].includes(row.phase) || row.phase === "unreachable" && row.managed) || Boolean(draft || busy)}>启动 {labels[row.driver]}</Button>}>
@@ -148,39 +137,7 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
                 </Space>
                 <EngineUpdateControls key={JSON.stringify([row.driver, row.configured, row.url, row.instanceId, row.phase])}
                     driver={row.driver} busy={busy} setBusy={setBusy} refresh={refresh} />
-                {row.driver === "tela" && (
-                    <Space wrap size={12}>
-                        <Space size={6} title="在引擎生命周期点触发你配置的 HTTP 调用：before 在启动/提交任务前；一批任务跑完后先停掉受管的 tela 与 comfyui（释放内存），再触发 after。引擎不做资源判断，载不载由对端当场决定（如 strata /router/load 内存闸门）；after 完成前，新一批请求会等待；若完成状态未知则暂停，需核对对端后解除。">
-                            <Switch checked={calls.enabled} disabled={Boolean(busy)} onChange={(enabled) => edit({ calls: { ...calls, enabled } })} />
-                            <Typography.Text>自定义调用</Typography.Text>
-                        </Space>
-                        <Space size={4}>
-                            <label htmlFor="calls-before">before</label>
-                            <Select aria-label="before 方法" size="small" style={{ width: 74 }} value={calls.before?.method ?? "POST"}
-                                disabled={Boolean(busy)} onChange={(method) => edit({ calls: { ...calls, before: { method, url: calls.before?.url ?? "" } } })}
-                                options={[{ value: "POST", label: "POST" }, { value: "GET", label: "GET" }]} />
-                            <Input id="calls-before" style={{ width: 250 }} placeholder="如 http://127.0.0.1:8080/router/unload"
-                                value={calls.before?.url ?? ""} disabled={Boolean(busy)}
-                                onChange={(event) => edit({ calls: { ...calls, before: { method: calls.before?.method ?? "POST", url: event.target.value } } })} />
-                        </Space>
-                        <Space size={4}>
-                            <label htmlFor="calls-after">after</label>
-                            <Select aria-label="after 方法" size="small" style={{ width: 74 }} value={calls.after?.method ?? "POST"}
-                                disabled={Boolean(busy)} onChange={(method) => edit({ calls: { ...calls, after: { method, url: calls.after?.url ?? "" } } })}
-                                options={[{ value: "POST", label: "POST" }, { value: "GET", label: "GET" }]} />
-                            <Input id="calls-after" style={{ width: 250 }} placeholder="如 http://127.0.0.1:8080/router/load"
-                                value={calls.after?.url ?? ""} disabled={Boolean(busy)}
-                                onChange={(event) => edit({ calls: { ...calls, after: { method: calls.after?.method ?? "POST", url: event.target.value } } })} />
-                        </Space>
-                    </Space>
-                )}
             </Space>
-            {pendingReturnId && <Alert style={{ marginTop: 10 }} showIcon type="warning" message="上次 after 没有返回完成结果"
-                description="先到对端确认上一轮载入已结束。仅在确认后解除暂停，下一次提交才会发送 before。"
-                action={<Popconfirm key={pendingReturnId} title="已核实这次对端操作已结束？" okText="已核实，解除暂停" cancelText="返回"
-                    onConfirm={() => confirmReturn(pendingReturnId)}>
-                    <Button size="small" loading={busy === "confirm"} disabled={Boolean(busy)}>解除暂停</Button>
-                </Popconfirm>} />}
             {(row.reason || row.error || row.notice) && <Alert showIcon style={{ marginTop: 10 }} type={row.error ? "error" : "info"} message={row.error || row.reason || row.notice} />}
             {row.url && <Typography.Text type="secondary" style={{ display: "block", marginTop: 8 }}>{row.url}</Typography.Text>}
         </Card>
@@ -204,18 +161,76 @@ function SetupGuide({ driver }: { driver: LocalEngineName }) {
     </details>;
 }
 
-type View = { rows: LocalEngineStatus[]; issue?: AccessIssue; pending?: boolean };
+function CustomCallsCard({ calls, handoff, refresh }: { calls: CustomCallsProfile; handoff: LocalEngineCallsHandoff; refresh: () => Promise<void> }) {
+    const { message } = App.useApp();
+    const [draft, setDraft] = useState<CustomCallsProfile | null>(null);
+    const [busy, setBusy] = useState(false);
+    const value = draft ?? calls;
+    const edit = (patch: Partial<CustomCallsProfile>) => setDraft({ ...value, ...patch });
+    async function save() {
+        if (!draft || busy) return;
+        setBusy(true);
+        try { await api.saveLocalEngineCalls(value); await refresh(); setDraft(null); message.success("通用 before/after 设置已保存"); }
+        catch (error) { message.error((error as Error).message); }
+        finally { setBusy(false); }
+    }
+    async function confirmReturn() {
+        if (busy || !handoff.pendingReturnId) return;
+        setBusy(true);
+        try { await api.confirmLocalEngineReturn(handoff.pendingReturnId); await refresh(); }
+        catch (error) { message.error((error as Error).message); }
+        finally { setBusy(false); }
+    }
+    return <Card size="small" title={<Space>通用引擎调用{handoff.state !== "idle" && <Tag color={handoff.state === "calling-after" ? "processing" : "warning"}>
+        {handoff.state === "active" ? "等待本轮任务结束" : handoff.state === "after-unknown" ? "after 结果待核实" : "after 执行中"}</Tag>}</Space>}>
+        <Space direction="vertical" style={{ width: "100%" }} size={8}>
+            <Typography.Text type="secondary">适用于 ComfyUI 和 Tela：before 在本机引擎启动或提交任务前触发；本轮任务全部结束后，after 在受管引擎退出后触发。</Typography.Text>
+            <Space wrap size={12}>
+                <Space size={6}>
+                    <Switch checked={value.enabled} disabled={busy} onChange={(enabled) => edit({ enabled })} />
+                    <Typography.Text>启用</Typography.Text>
+                </Space>
+                <Space size={4}>
+                    <label htmlFor="calls-before">before</label>
+                    <Select aria-label="before 方法" size="small" style={{ width: 74 }} value={value.before?.method ?? "POST"}
+                        disabled={busy} onChange={(method) => edit({ before: { method, url: value.before?.url ?? "" } })}
+                        options={[{ value: "POST", label: "POST" }, { value: "GET", label: "GET" }]} />
+                    <Input id="calls-before" style={{ width: 250 }} placeholder="如 http://127.0.0.1:8080/router/unload"
+                        value={value.before?.url ?? ""} disabled={busy}
+                        onChange={(event) => edit({ before: { method: value.before?.method ?? "POST", url: event.target.value } })} />
+                </Space>
+                <Space size={4}>
+                    <label htmlFor="calls-after">after</label>
+                    <Select aria-label="after 方法" size="small" style={{ width: 74 }} value={value.after?.method ?? "POST"}
+                        disabled={busy} onChange={(method) => edit({ after: { method, url: value.after?.url ?? "" } })}
+                        options={[{ value: "POST", label: "POST" }, { value: "GET", label: "GET" }]} />
+                    <Input id="calls-after" style={{ width: 250 }} placeholder="如 http://127.0.0.1:8080/router/load"
+                        value={value.after?.url ?? ""} disabled={busy}
+                        onChange={(event) => edit({ after: { method: value.after?.method ?? "POST", url: event.target.value } })} />
+                </Space>
+                <Button onClick={() => void save()} loading={busy} disabled={!draft || busy}>保存</Button>
+            </Space>
+            {handoff.state === "after-unknown" && <Alert showIcon type="warning" message="上次 after 没有确认完成"
+                description="先核实对端操作已结束，再解除暂停；下一次任务提交时会触发 before。"
+                action={<Popconfirm title="已核实对端操作结束？" okText="解除暂停" cancelText="返回" onConfirm={() => void confirmReturn()}>
+                    <Button size="small" disabled={busy}>解除暂停</Button>
+                </Popconfirm>} />}
+        </Space>
+    </Card>;
+}
+
+type View = { rows: LocalEngineStatus[]; calls: CustomCallsProfile; callsHandoff: LocalEngineCallsHandoff; issue?: AccessIssue; pending?: boolean };
 export function LocalEngineControls({ onOpenTokenSettings }: { onOpenTokenSettings: () => void }) {
-    const [view, setView] = useState<View>({ rows: [], pending: true });
+    const [view, setView] = useState<View>({ rows: [], calls: customCallsDefaults, callsHandoff: { state: "idle" }, pending: true });
     const sequence = useRef(0);
     const refresh = useCallback(async () => {
         const ticket = ++sequence.current;
         const sentToken = Boolean(getToken());
         try {
-            const { data } = await api.localEngines();
-            if (ticket === sequence.current) setView({ rows: data });
+            const { data, calls, callsHandoff } = await api.localEngines();
+            if (ticket === sequence.current) setView({ rows: data, calls: calls ?? customCallsDefaults, callsHandoff: callsHandoff ?? { state: "idle" } });
         } catch (cause) {
-            if (ticket === sequence.current) setView({ rows: [], issue: localEngineAccessIssue(cause, sentToken) });
+            if (ticket === sequence.current) setView({ rows: [], calls: customCallsDefaults, callsHandoff: { state: "idle" }, issue: localEngineAccessIssue(cause, sentToken) });
         }
     }, []);
     const transitioning = view.rows.some(row => row.phase === "starting" || row.phase === "stopping" || Boolean(localEngineWait(row)));
@@ -233,6 +248,7 @@ export function LocalEngineControls({ onOpenTokenSettings }: { onOpenTokenSettin
             <Typography.Text type="secondary">启动 comfyui2api 所在主机上的已安装引擎。保存参数不会重启运行中的引擎；只有通过引擎健康检查才会显示在线。检查更新不会安装软件。支持直接更新时，检查结果里会显示“立即更新”。</Typography.Text>
             {view.issue && <Alert type="warning" showIcon message={accessMessages[view.issue]}
                 action={(view.issue === "browser-token" || view.issue === "wrong-token") && <Button size="small" onClick={onOpenTokenSettings}>打开接口设置</Button>} />}
+            {!view.issue && <CustomCallsCard calls={view.calls} handoff={view.callsHandoff} refresh={refresh} />}
             {drivers.map(driver => {
                 const row = view.rows.find(item => item.driver === driver);
                 return <div key={driver}>

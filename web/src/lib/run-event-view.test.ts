@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunEvent } from "./run-diagnostics";
-import { describeEvent, matchEvents, timelineRows, groupTimeline } from "./run-event-view";
+import { describeEvent, matchEvents, timelineRows, groupTimeline, repeatSummary } from "./run-event-view";
 
 function make(type: string, payload: Record<string, unknown> = {}, id = 1): RunEvent {
     return { id, type, taskId: "example", createdAt: "2026-12-21T08:00:00Z", payload };
@@ -75,6 +75,14 @@ test("node messages share a compact group without losing same-second nodes, repe
     assert.equal(raw.length, 8);
     assert.equal(groupTimeline(timelineRows(raw)).flatMap(g => g.rows).length, 7);
 });
+test("real gateway execution_node_started events collapse by prompt into one summary", () => {
+    const nodeStart = (id: number, step: number, nodeId: string) => make("execution_node_started", { promptId: "prompt-1", step, nodeId }, id);
+    const rows = timelineRows([nodeStart(1, 25, "nf_v17.0.0.20"), nodeStart(2, 26, "nf_v17.0.0.25")]);
+    const groups = groupTimeline(rows);
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].steps, true);
+    assert.deepEqual(groups[0].rows.map(row => row.step?.index), [25, 26]);
+});
 test("do not infer durations, silently swallow failures or group unrelated/truncated websocket events", () => {
     for (const payload of [
         { type: "executing", message: { type: "executing", data: { node: null } } },
@@ -97,6 +105,7 @@ test("legacy progress bursts remain inspectable without separate rows in the def
     assert.equal(groups[0].rows[999].step?.amount, "1000 / 1000");
 });
 
+<<<<<<< Updated upstream
 test("nf_v17 legacy native node_start records remain distinct, searchable and carry only recorded timing", () => {
     const nodes = Array.from({ length: 8 }, (_, i) => make("node_start", {
         node_id: "nf_v17.0.0." + (i + 13), step: i + 13,
@@ -108,4 +117,56 @@ test("nf_v17 legacy native node_start records remain distinct, searchable and ca
     assert.equal(groups[0].rows[1].step?.duration, undefined);
     assert.equal(matchEvents(groups[0].rows, "nf_v17.0.0.14").matches[0].step?.index, 14);
     assert.equal(groups[1].rows[0].event.type, "unfamiliar_packet");
+=======
+test("custom HTTP call exposes the recorded response detail in facts and search", () => {
+    const row = describeEvent(make("custom_http_call", {
+        phase: "before", method: "POST", url: "http://127.0.0.1:8080/router/unload",
+        outcome: "accepted", status: 200, durationMs: 2739, detail: "unloaded strata",
+    }));
+    assert.equal(row.level, "info");
+    assert.ok(row.facts.includes("结果 unloaded strata"));
+    assert.equal(matchEvents([row], "unloaded strata").matches.length, 1);
+    const rejected = describeEvent(make("custom_http_call", {
+        phase: "after", method: "POST", url: "http://127.0.0.1:8080/router/load",
+        outcome: "rejected", status: 409, durationMs: 12, detail: "Bearer private-key",
+    }));
+    assert.equal(rejected.level, "warning");
+    assert.ok(rejected.facts.includes("结果 Bearer [已隐藏]"));
+});
+
+test("Tela progress, preview step, schedule and model events expose distinguishing facts", () => {
+    const progress = describeEvent(make("tela.progress", { progress: 10, elapsedS: 0, frames: 168 }));
+    assert.deepEqual(progress.facts, ["10%", "已用 0s", "168 帧"]);
+    assert.equal(matchEvents([progress], "168 帧").matches.length, 1);
+    const stepped = describeEvent(make("tela.progress", { steps: 6, progress: 10, elapsedS: 0, frames: 168 }));
+    assert.deepEqual(stepped.facts, ["6 步", "10%", "已用 0s", "168 帧"]);
+    assert.deepEqual(describeEvent(make("tela.schedule", { steps: 6, source: "preset" })).facts, ["6 步", "预设"]);
+    assert.deepEqual(describeEvent(make("tela.preview_step", { step: 5, steps: 20 })).facts, ["第 5 / 20 步"]);
+    assert.deepEqual(describeEvent(make("tela.model", { model: "minimax_h3" })).facts, ["minimax_h3"]);
+    const group = groupTimeline(timelineRows([
+        make("tela.progress", { steps: 6, progress: 1, elapsedS: 0 }, 1),
+        make("tela.progress", { steps: 6, progress: 99, elapsedS: 28 }, 2),
+    ]));
+    assert.deepEqual(repeatSummary(group[0].rows), ["6 步", "1% → 99%", "已用 0s → 28s"]);
+});
+
+test("consecutive same-type info events collapse into one expandable group without losing milestones", () => {
+    const progress = (percent: number, elapsedS: number, id: number) => make("tela.progress", { progress: percent, elapsedS, frames: percent * 17 }, id);
+    const raw = [
+        make("custom_http_call", { phase: "before", method: "POST", url: "http://127.0.0.1:8080/router/unload", outcome: "accepted", status: 200 }, 1),
+        progress(1, 0, 2), progress(10, 26, 3), progress(20, 52, 4),
+        make("status", { status: "running" }, 5),
+        progress(30, 78, 6), progress(40, 104, 7),
+        make("error", { error: "upstream failed" }, 8),
+        progress(50, 130, 9),
+    ];
+    const rows = timelineRows(raw);
+    const groups = groupTimeline(rows);
+    assert.deepEqual(groups.map(g => [g.repeat, g.rows.length]), [
+        [false, 1], [true, 3], [false, 1], [true, 2], [false, 1], [false, 1],
+    ]);
+    assert.deepEqual(repeatSummary(groups[1].rows), ["1% → 20%", "已用 0s → 52s"]);
+    assert.equal(matchEvents(rows, "10%").matches.length, 1, "search still reaches individual events inside a group");
+    assert.equal(matchEvents(rows, "upstream failed").counts.error, 1);
+>>>>>>> Stashed changes
 });

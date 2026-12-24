@@ -143,7 +143,7 @@ export class PromptEvents {
                 }
                 break;
             case "executing":
-<<<<<<< HEAD
+                if (String(data.node ?? "") !== this.lastSample?.node) this.lastSample = undefined;
                 if (data.node === null) {
                     if (this.preset) this.complete(now);
                 } else if (data.node != null && String(data.node) !== this.lastNode) {
@@ -151,10 +151,6 @@ export class PromptEvents {
                     this.lastNode = String(data.node);
                     callbacks.onNodeStart?.(this.lastNode, promptId);
                 }
-=======
-                if (String(data.node ?? "") !== this.lastSample?.node) this.lastSample = undefined;
-                if (this.preset && data.node === null) this.complete(now);
->>>>>>> 09a166e2f89d1d1ae927294bef96ff9f0a8fbf8c
                 break;
             case "execution_success":
                 if (data.output && typeof data.output === "object" && Object.keys(data.output).length) {

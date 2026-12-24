@@ -41,7 +41,11 @@ async function fixture(t: TestContext, overwriteIgnored = false) {
             assert.match(url, /^https:\/\/api\.github\.com\/repos\/Comfy-Org\/ComfyUI\//);
             if (url.endsWith("/git/ref/heads/master")) return { ref: "refs/heads/master", object: { type: "commit", sha: next } };
             if (url.includes("/compare/")) return { status: "ahead", merge_base_commit: { sha: old } };
-            if (url.endsWith("/releases/latest")) return { tag_name: "v0.49.0" };
+            if (url.includes("/releases?")) return [
+                { tag_name: "v0.49.0", draft: false, prerelease: false },
+                { tag_name: "v0.49.3", draft: false, prerelease: true },
+                { tag_name: "v0.49.4", draft: true, prerelease: true },
+            ];
             throw Error("unexpected URL");
         },
         // Production fetch uses the fixed official HTTPS source; test transfer uses an isolated local Git remote.
@@ -121,7 +125,8 @@ test("portable stable comparisons are numeric; unknown builds do not infer curre
     const base = await tmp(t);
     const ctx: UpdateContext = { env: { COMFYUI2API_LAUNCH_COMFYUI_ROOT: base, COMFYUI2API_LAUNCH_TELA_EXE: process.execPath },
         localBase: "http://127.0.0.1:8765", beforeWrite: async () => undefined,
-        dependencies: { json: async url => url.endsWith("/system_stats") ? { system: { comfyui_version: "0.48.0" } } : { tag_name: "v0.10.0" },
+        dependencies: { json: async url => url.endsWith("/system_stats") ? { system: { comfyui_version: "0.48.0" } }
+            : url.includes("/releases?") ? [{ tag_name: "v0.10.0", draft: false, prerelease: false }] : { tag_name: "v0.10.0" },
             telaVersion: async () => "v0.9.9" } };
     const tela = await localEngineUpdate("tela", ctx);
     assert.equal(tela.status, "available"); assert.equal(tela.canUpdate, false); assert.equal(tela.latestVersion, "v0.10.0");
@@ -134,15 +139,29 @@ test("portable stable comparisons are numeric; unknown builds do not infer curre
     const portable = await localEngineUpdate("comfyui", ctx); assert.equal(portable.status, "available"); assert.equal(portable.canUpdate, false);
     assert.equal(portable.currentVersion, "v0.1.0");
     ctx.dependencies!.json = async () => { throw Error("temporary upstream failure with private path"); };
+    ctx.dependencies!.latestReleaseTag = async () => "v0.10.0";
+    const fallback = await localEngineUpdate("comfyui", ctx);
+    assert.equal(fallback.status, "available"); assert.equal(fallback.latestVersion, "v0.10.0", "public GitHub redirect bypasses REST API rate limits");
+    ctx.dependencies!.latestReleaseTag = async () => { throw Error("offline"); };
     const offline = await localEngineUpdate("comfyui", ctx); assert.equal(offline.status, "unknown"); assert.equal(offline.currentVersion, "v0.1.0");
     assert.doesNotMatch(offline.message, /private/);
+});
+test("fixed or detached ComfyUI checkout reports its stable release version without suggesting a branch switch", async t => {
+    const f = await fixture(t);
+    await git(f.root, "checkout", "--detach", f.old);
+    const result = await localEngineUpdate("comfyui", f.ctx);
+    assert.equal(result.status, "available", result.message);
+    assert.equal(result.currentVersion, "v0.48.0");
+    assert.equal(result.latestVersion, "v0.49.3");
+    assert.equal(result.canUpdate, false);
+    assert.match(result.message, /原安装工具升级/);
 });
 test("online Tela reports official health version without launching any executable", async () => {
     let execs = 0;
     const ctx: UpdateContext = { env: { COMFYUI2API_LAUNCH_TELA_EXE: process.execPath }, localBase: "http://127.0.0.1:8765",
         beforeWrite: async () => "active", dependencies: {
             json: async url => url.endsWith("/health") ? { ok: true, ready: true, abi_version: 1, jobs_queued: 0, jobs_in_progress: 1, version: "0.8.0" }
-                : { tag_name: "v0.9.0" }, telaVersion: async () => { execs++; return "v0.1.0"; } } };
+                : url.includes("/releases?") ? [{ tag_name: "v0.9.0", draft: false, prerelease: false }] : { tag_name: "v0.9.0" }, telaVersion: async () => { execs++; return "v0.1.0"; } } };
     const result = await localEngineUpdate("tela", ctx);
     assert.equal(result.currentVersion, "v0.8.0"); assert.equal(result.status, "available"); assert.equal(execs, 0);
     ctx.dependencies!.json = async url => url.endsWith("/health") ? { ok: true, version: "0.8.0" } : { tag_name: "v0.9.0" };

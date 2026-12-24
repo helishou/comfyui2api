@@ -14,6 +14,12 @@ test("return from workflow run or Tela try preserves the whole list view", () =>
     }
 });
 
+test("runs sort key is accepted", () => {
+    assert.deepEqual(readLibraryView(new URLSearchParams("sort=runs:descend")).sort, { key: "runs", order: "descend" });
+    assert.deepEqual(readLibraryView(new URLSearchParams("sort=runs:ascend")).sort, { key: "runs", order: "ascend" });
+    assert.equal(readLibraryView(new URLSearchParams("sort=fieldCount:descend")).sort, null);
+});
+
 test("bad route filters are ignored and external URLs are never returned", () => {
     const view = new URLSearchParams("page=1e2&cap=invalid&engine=invalid&sort=title%3Aascend%3Aextra");
     assert.equal(libraryViewQuery(view), "");

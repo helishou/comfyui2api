@@ -130,6 +130,25 @@ test("统计接口：按工作流聚合时长 + 标准参数值筛选 + 可选�
     }
 });
 
+test("运行次数按任务 model 计数", async () => {
+    const app = await boot();
+    try {
+        const t1 = app.engine.tasks.create("workflow", { prompt: "a" }, {});
+        app.engine.tasks.update(t1.id, { model: "A.json", executor: "comfyui" });
+        const t2 = app.engine.tasks.create("workflow", { prompt: "b" }, {});
+        app.engine.tasks.update(t2.id, { model: "A.json", executor: "comfyui" });
+        const t3 = app.engine.tasks.create("tela:video", { prompt: "c" }, {});
+        app.engine.tasks.update(t3.id, { model: "tela-preset-1", executor: "tela" });
+        const runs = await (await app.call("/api/stats/runs")).json() as { data: Array<{ model: string; runs: number }> };
+        assert.deepEqual(runs.data.sort((a, b) => a.model.localeCompare(b.model)), [
+            { model: "A.json", runs: 2 },
+            { model: "tela-preset-1", runs: 1 },
+        ]);
+    } finally {
+        await app.close();
+    }
+});
+
 test("统计上限：运行时可调、超限明确上报、限额写回规范化", async () => {
     const app = await boot();
     try {

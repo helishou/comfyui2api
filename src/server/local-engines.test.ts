@@ -165,8 +165,8 @@ for (const concurrent of [false, true]) {
             for (let i = 0; i < 50 && !hits.includes("/after"); i++) await wait(20);
             assert.deepEqual(hits, ["/before", "/after"]);
             const result = await api("GET", "/api/local-engines", async () => ({}));
-            const rows = (result.body as { data: Array<{ driver: string; callsHandoff?: { state: string } }> }).data;
-            assert.equal(rows.find(r => r.driver === "tela")?.callsHandoff?.state, "idle");
+            const body = result.body as { callsHandoff?: { state: string } };
+            assert.equal(body.callsHandoff?.state, "idle");
         } finally {
             api.disposeCustomCalls();
             engine.close();

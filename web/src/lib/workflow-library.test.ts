@@ -3,7 +3,7 @@ import test from "node:test";
 
 import type { TelaPreset, WorkflowSummary } from "../api.js";
 import {
-    filterWorkflowLibrary, selectedOriginals, telaPresetAvailability, telaSourceLabel, workflowLibraryTotals,
+    filterWorkflowLibrary, selectedEntries, telaPresetAvailability, telaSourceLabel, workflowLibraryTotals,
 } from "./workflow-library.js";
 
 const first: WorkflowSummary = { name: "a/shared.json", title: "同名工作流", capability: "video", config: null };
@@ -46,10 +46,11 @@ test("original names, current titles, preset titles and exact/partial model IDs 
     assert.deepEqual(rows.map(row => row.kind), ["preset"]);
 });
 
-test("bulk operations can receive only visible original file names", () => {
+test("bulk selection keeps both originals and Tela presets", () => {
     const rows = filterWorkflowLibrary([first], [preset, orphan], query);
-    assert.deepEqual(selectedOriginals(rows, [`source:${first.name}`, `preset:${orphan.id}`, "source:hidden.json"]), [first.name]);
-    assert.deepEqual(selectedOriginals(rows, [`preset:${orphan.id}`]), []);
+    assert.deepEqual(selectedEntries(rows, [`source:${first.name}`, `preset:${orphan.id}`, "source:hidden.json"]).map(row => row.key),
+        [`source:${first.name}`, `preset:${orphan.id}`]);
+    assert.deepEqual(selectedEntries(rows, [`preset:${orphan.id}`]).map(row => row.key), [`preset:${orphan.id}`]);
 });
 
 test("source lookup states and execution readiness remain separate", () => {

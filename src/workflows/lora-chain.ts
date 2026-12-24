@@ -19,6 +19,33 @@ export type LoraSlot = { name: string; strength: number };
 const LORA_TYPES = new Set(["LoraLoaderModelOnly", "LoraLoader"]);
 const MODEL_SOURCES = new Set(["UNETLoader", "CheckpointLoaderSimple", "CheckpointLoader", "DiffusionModelLoader"]);
 
+/** 内置 LoRA 槽位：像 NanFengH3MultiReferenceGeneratorV17 这种「一个节点包整条生成链」的，
+ * 模型加载和 LoRA 都在节点内部，顶层图里没有 UNETLoader / CheckpointLoader。 */
+type NativeLoraSlot = { index: number; file: string; strength: string; enabled: string };
+function nativeLoraSlots(inputs: Record<string, unknown> | undefined): NativeLoraSlot[] {
+    if (!inputs) return [];
+    const slots: NativeLoraSlot[] = [];
+    for (const key of Object.keys(inputs)) {
+        const match = /^LoRA(\d+)$/.exec(key);
+        if (match) slots.push({ index: Number(match[1]), file: key, strength: `${key}强度`, enabled: `${key}启用` });
+    }
+    return slots.sort((a, b) => a.index - b.index);
+}
+
+export function findNativeLoraNode(graph: ApiGraph): { id: string; slots: NativeLoraSlot[] } | null {
+    for (const [id, node] of Object.entries(graph)) {
+        const slots = nativeLoraSlots(node?.inputs);
+        if (slots.length) return { id, slots };
+    }
+    return null;
+}
+
+/** 节点内置槽位里的「空」占位：未选时是 '未选择'（或空串）。 */
+function isEmptyLoraValue(value: unknown): boolean {
+    const text = String(value ?? "").trim();
+    return !text || text.startsWith("未选择");
+}
+
 function isLink(value: unknown): value is [string, number] {
     return Array.isArray(value) && typeof value[0] === "string";
 }
@@ -40,6 +67,19 @@ export async function listLoras(comfyUrl: string, timeoutMs = 8000): Promise<str
 
 /** 读出图里的 LoRA 槽位，按模型链顺序。 */
 export function findLoraChain(graph: ApiGraph): Array<{ id: string; name: string; strength: number }> {
+    // 内置槽位模式（南风等整链节点）：直接读节点输入，不走 LoraLoader 链。
+    const native = findNativeLoraNode(graph);
+    if (native) {
+        const inputs = graph[native.id]?.inputs ?? {};
+        const slots: Array<{ id: string; name: string; strength: number }> = [];
+        for (const slot of native.slots) {
+            const name = String(inputs[slot.file] ?? "");
+            if (isEmptyLoraValue(name)) continue;
+            const strength = Number(inputs[slot.strength]);
+            slots.push({ id: native.id, name, strength: Number.isFinite(strength) ? strength : 1 });
+        }
+        return slots;
+    }
     const slots: Array<{ id: string; name: string; strength: number; depth: number }> = [];
     for (const [id, node] of Object.entries(graph)) {
         if (!LORA_TYPES.has(String(node?.class_type))) continue;
@@ -114,13 +154,37 @@ function findInsertion(graph: ApiGraph): { source: [string, number]; consumers: 
  */
 export function setLoraChain(graph: ApiGraph, slots: LoraSlot[], idPrefix = "lora_mgr_"): ApiGraph {
     const next: ApiGraph = JSON.parse(JSON.stringify(graph));
+    const valid = slots.filter((slot) => slot && String(slot.name || "").trim());
+
+    // 内置槽位模式：写进生成节点自己的 LoRA1~LoRA8 输入，不插 LoraLoader 节点。
+    const native = findNativeLoraNode(next);
+    if (native) {
+        if (valid.length > native.slots.length) {
+            throw new Error(`该工作流的生成节点内置 LoRA 槽位只有 ${native.slots.length} 个（LoRA1~LoRA${native.slots.length}），一次最多加 ${native.slots.length} 个`);
+        }
+        const inputs = next[native.id].inputs ?? (next[native.id].inputs = {});
+        native.slots.forEach((slot, position) => {
+            const picked = valid[position];
+            if (picked) {
+                inputs[slot.file] = String(picked.name).trim();
+                if (slot.strength in inputs) inputs[slot.strength] = Number(picked.strength ?? 1);
+                if (slot.enabled in inputs) inputs[slot.enabled] = true;
+            } else if (!isEmptyLoraValue(inputs[slot.file])) {
+                // 曾经填过、现在删掉的槽位：退回空占位并关掉开关；本来就空的不动。
+                inputs[slot.file] = "未选择";
+                if (slot.enabled in inputs) inputs[slot.enabled] = false;
+            }
+        });
+        if ("启用LoRA" in inputs) inputs["启用LoRA"] = valid.length > 0;
+        return next;
+    }
+
     const { source, consumers } = findInsertion(next);
     if (!source[0]) throw new Error("找不到模型源节点（UNETLoader / CheckpointLoader），无法加 LoRA");
 
     // 删掉旧 LoRA 节点
     for (const id of findLoraChain(next).map((slot) => slot.id)) delete next[id];
 
-    const valid = slots.filter((slot) => slot && String(slot.name || "").trim());
     let tail: [string, number] = source;
     valid.forEach((slot, index) => {
         const base = `${idPrefix}${index + 1}`;

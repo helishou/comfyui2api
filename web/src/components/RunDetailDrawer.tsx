@@ -1,10 +1,6 @@
-<<<<<<< HEAD
 import { useCallback, useRef, useState } from "react";
-=======
 import { resolutionRows } from "../lib/run-resolution";
 import { outputsForLog } from "../lib/run-history";
-import { useCallback, useState } from "react";
->>>>>>> 09a166e2f89d1d1ae927294bef96ff9f0a8fbf8c
 import { Alert, App as AntApp, Button, Drawer, Empty, Progress, Select, Spin, Tabs, Tag, Typography } from "antd";
 import { CopyOutlined, LinkOutlined, ReloadOutlined } from "@ant-design/icons";
 import { useSearchParams } from "react-router-dom";
@@ -176,12 +172,8 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
                 {(detail.logs.length > 1 || (isTela && detail.logs.length > 0)) && <label className="run-log-picker">查看记录<Select aria-label="选择提交记录" value={log ? "log:" + log.id : "task"} onChange={changeLog}
                     options={[...(isTela ? [{ value: "task", label: "任务提交给 Tela 的请求" }] : []), ...detail.logs.map((item, i) => ({
                         value: "log:" + item.id, label: `${i === 0 ? "最近日志 · " : "日志 · "}${formatLocalTime(item.createdAt)} · ${runStatusLabel(item.status)}` }))]} /></label>}
-<<<<<<< HEAD
+                {wfResolution.length>0 && <RunInputSpecs metrics={wfResolution} outputCount={detail.outputs.length} openOutputs={showOutputs} />}
                 {log ? <RunLogPanel key={log.id} opened={log} detail={detail} showOutputs={showOutputs} /> :
-=======
-                {wfResolution.length>0 && <RunInputSpecs metrics={wfResolution} outputCount={detail.outputs.length} openOutputs={()=>setTab("outputs")} />}
-                {log ? <RunLogPanel key={log.id} opened={log} detail={detail} showOutputs={() => setTab("outputs")} /> :
->>>>>>> 09a166e2f89d1d1ae927294bef96ff9f0a8fbf8c
                     isTela ? <>
                         <RunInputLayout references={telaReferences} distinguishAnchors
                             emptyMessage={telaInputNote(detail)}>

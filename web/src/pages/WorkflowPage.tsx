@@ -147,6 +147,11 @@ function guessType(node: FlatNode, input: FlatNode["inputs"][number]): WorkflowF
     if (/^LoadImage$/i.test(node.classType)) return "image";
     if (/^LoadVideo$/i.test(node.classType)) return "video";
     if (/^LoadAudio$/i.test(node.classType)) return "audio";
+    // 整链节点（南风等）把媒体槽位做成节点输入：图片1~9 / 视频1~3 / 音频1~3，
+    // 值是 '未选择' 占位字符串，靠值类型分不出来，只能按输入名认。
+    if (/^(图片|image)/i.test(input.name)) return "image";
+    if (/^(视频|video)/i.test(input.name)) return "video";
+    if (/^(音频|audio)/i.test(input.name)) return "audio";
     if (input.type === "number") return "number";
     if (input.type === "boolean") return "boolean";
     return "text";

@@ -119,10 +119,11 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
     useEffect(() => () => { if (operationTimer.current) window.clearInterval(operationTimer.current); }, []);
 
     const load = useCallback(() => {
-        Promise.all([api.models(), api.workflows(), api.llmState()])
-            .then(([modelResult, workflowResult, llmResult]) => {
+        Promise.all([api.models(), api.workflows(), api.llmState(), api.telaWorkflows().catch(() => ({ data: [] as { id: string; title: string }[] }))])
+            .then(([modelResult, workflowResult, llmResult, telaResult]) => {
                 setModels(modelResult.data.filter((item) => item.origin === "omni" || item.omni));
-                setWorkflows(workflowResult.data);
+                const telaEntries: WorkflowSummary[] = telaResult.data.map(row => ({ name: row.id, title: row.title, capability: "video", config: null }));
+                setWorkflows([...workflowResult.data, ...telaEntries]);
                 setLlmModels(llmResult.models);
                 const defaults = llmResult.defaults ?? { analyze: "", index: "", route: "" };
                 setTplDefault(defaults);

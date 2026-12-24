@@ -46,30 +46,17 @@ const POLL_MS = 1500;
 const RECOVERY_POLL_MS = 2000;
 const MEDIA_GRACE_MS = 60_000;
 
-/** 节点生命周期 → 执行记录 + 引擎日志：先记「第几步、什么节点、加载了什么模型」。 */
+/** 记录执行阶段与缓存摘要；普通节点开始属于高频实现细节，不逐条落事件或引擎日志。 */
 function promptActivity(tasks: Pick<TaskStore, "addEvent">, taskId: string, nodes?: Record<string, PromptNodeInfo>) {
     const log = sharedLogger("comfyui");
-    let step = 0;
     return {
         started(promptId: string) {
             log.info(`开始执行 promptId=${promptId}`);
         },
-        nodeStarted(nodeId: string, promptId: string) {
-            const info = nodes?.[nodeId];
-            const models = info?.models ?? [];
-            step += 1;
-            tasks.addEvent(taskId, "execution_node_started", {
-                promptId, step, nodeId,
-                ...(info?.type ? { nodeType: info.type } : {}),
-                ...(info?.title ? { nodeName: info.title } : {}),
-                ...(models.length ? { models } : {}),
-            });
-            log.info(`第 ${step} 步 · 节点 ${nodeId}${info?.type ? ` (${info.type})` : ""}${info?.title ? ` ${info.title}` : ""}${models.length ? ` · 模型 ${models.join("、")}` : ""}`);
-        },
         cached(nodeIds: string[], promptId: string) {
             const models = [...new Set(nodeIds.flatMap(nodeId => nodes?.[nodeId]?.models ?? []))];
             tasks.addEvent(taskId, "execution_cached", {
-                promptId, count: nodeIds.length, nodes: nodeIds.slice(0, 12),
+                promptId, count: nodeIds.length,
                 ...(models.length ? { models: models.slice(0, 8) } : {}),
             });
             log.info(`命中缓存 ${nodeIds.length} 个节点${models.length ? ` · 模型 ${models.join("、")}` : ""}`);
@@ -102,10 +89,6 @@ export async function observePrompt(options: Observation) {
         onExecutionStart: promptId => {
             activity.started(promptId);
             options.onExecutionStart?.(promptId);
-        },
-        onNodeStart: (node, promptId) => {
-            activity.nodeStarted(node, promptId);
-            options.onNodeStart?.(node, promptId);
         },
         onNodesCached: (nodes, promptId) => {
             activity.cached(nodes, promptId);

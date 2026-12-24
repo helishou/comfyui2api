@@ -17,7 +17,7 @@ import type {ManagedTelaStop} from "../runtime/tela-h3.js";
 import { localEngineUpdate, updateResult, type UpdateDependencies, type UpdatePair } from "./local-engine-updates.js";
 import type { ApiResult } from "./workflow-api.js";
 import type { ProvisionNotify } from "../contracts.js";
-import { createCustomCalls, defaultCustomCalls, UnknownHandoffError, type CallSpec, type CustomCalls } from "./custom-calls.js";
+import { createCustomCalls, defaultCustomCalls, UnknownHandoffError, type CallSpec, type CustomCallRecord, type CustomCalls } from "./custom-calls.js";
 import { TELA_TASK_KIND } from "../runtime/tela-h3.js";
 type JsonResult = Extract<ApiResult, { body: unknown }>; 
 
@@ -34,6 +34,7 @@ const engineSlots = new WeakMap<Engine, Slots>();
 // This documented server address is a read-only discovery hint, never a launch or dispatch target.
 const defaultTelaBase = "http://127.0.0.1:8765";
 const defaults: Profile = { device: null, vram: "auto", idleUnload: null };
+const callsKey = "local-engines.calls";
 
 export class LaunchError extends Error {
     constructor(readonly status: number, message: string, readonly code = "local_engine_start_failed") { super(message); }
@@ -106,7 +107,7 @@ async function observeHealth(base: string, driver: Driver, opts: ProbeOptions = 
         const body = await response.json();
         if (driver === "tela") {
             if (body?.ok !== true || typeof body.ready !== "boolean") return null;
-            const idle = queueCount(body.jobs_queued) && queueCount(body.jobs_in_progress)
+            const idle = body.ready && queueCount(body.jobs_queued) && queueCount(body.jobs_in_progress)
                 ? body.jobs_queued === 0 && body.jobs_in_progress === 0 : undefined;
             if (discovering && idle === undefined) return null;
             return { phase: body.status === "draining" ? "stopping" : body.ready ? "online" : "starting", idle };
@@ -201,6 +202,12 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         const stored = { ...defaults, ...(engine.settings.get(`local-engines.${driver}`) as Partial<Profile> ?? {}) };
         return driver === "tela" ? { ...stored, calls: { ...defaultCustomCalls, ...(stored.calls ?? {}) } } : stored;
     };
+    // Calls predate the global setting and were stored under Tela. Read that value
+    // as a migration fallback, but apply the effective setting to every local driver.
+    const callsOf = (): CustomCalls => {
+        const global = engine.settings.get(callsKey);
+        return global === undefined ? profileOf("tela").calls ?? defaultCustomCalls : parseCalls(global);
+    };
     async function config(driver: Driver, destination = target(driver)) {
         if (!destination) return { destination, reason: driver === "tela"
             ? "请为服务端 COMFYUI2API_TELA_URL 设置同机回环 HTTP 地址（可带 /v1）"
@@ -294,8 +301,18 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     };
 
     // 自定义协调调用：引擎只在生命周期点发调用，资源判断由对端当场做（如 strata /router/load 的内存闸门）。引擎不做 RAM 轮询。
+    const callRecords: CustomCallRecord[] = [];
+    const attachCallRecords = (taskId?: string, notify?: ProvisionNotify) => {
+        if (!notify && !taskId) return;
+        for (const record of callRecords.splice(0)) {
+            try {
+                if (notify) notify("custom_http_call", record);
+                else if (taskId) engine.tasks.addEvent(taskId, "custom_http_call", record);
+            } catch { /* an audit event must never block the generation lifecycle */ }
+        }
+    };
     const calls = handoffs.get(engine) ?? createCustomCalls({
-        settings: () => profileOf("tela").calls,
+        settings: callsOf,
         pendingReturn: {
             read: () => {
                 const id = engine.settings.get(pendingReturnKey);
@@ -304,6 +321,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             write: id => id ? engine.settings.set(pendingReturnKey, id) : engine.settings.delete(pendingReturnKey),
         },
         log: (line) => console.log(line),
+        onCall: record => callRecords.push(record),
     });
     handoffs.set(engine, calls);
     async function fireCustomBefore() {
@@ -319,23 +337,65 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     const noteCalls = (line: string) => console.log(`[custom-calls] ${line}`);
     let disposed = false;
     let settlementRequested = false;
+    let lastLocalCallTaskId: string | undefined;
     let settling = false;
     let wakeAgain = false;
+    // 状态化归还：只停「自本次启动以来确实跑完过任务且此后无新任务进入」的那个进程实例，
+    // 取代原先按启动时长一刀切禁停的 60s 时间补丁。批次持有标志由外层批量调度器显式登记/释放。
+    const settledInstances: Partial<Record<Driver, string>> = {};
+    const batchHolds = new Map<string, number>();
+    function pruneBatchHolds() {
+        const now = Date.now();
+        for (const [id, expiresAt] of batchHolds) if (expiresAt <= now) batchHolds.delete(id);
+    }
+
+    // stop() 对刚启动的进程留一段闸（local_engine_starting，默认 60 s），防止把刚载完权重的
+    // 新进程误杀成 exit 15。结算撞上这道闸时，之前只记一行日志就结束：after 再没事件来重试，一直挂着
+    // （实测 2026-12-24 14:44 那次 tela 55 s 成功 → before 已让卡，after 没发，直到服务重启才弄清）。
+    // 下面按闸门剩余时间排一次重试，闸一过就重进 checkSettlement。
+    const freshEngineGuardMs = (() => {
+        const raw = Number(env.COMFYUI2API_FRESH_ENGINE_GUARD_MS);
+        return Number.isFinite(raw) && raw >= 0 && raw <= 600_000 ? raw : 60_000;
+    })();
+    const settleRetryTimers: Partial<Record<Driver, ReturnType<typeof setTimeout>>> = {};
+    function scheduleSettleRetry(driver: Driver, delayMs: number) {
+        if (disposed) return;
+        const pending = settleRetryTimers[driver];
+        if (pending) clearTimeout(pending);
+        const timer = setTimeout(() => {
+            if (settleRetryTimers[driver] === timer) delete settleRetryTimers[driver];
+            if (!disposed) checkSettlement();
+        }, delayMs);
+        timer.unref?.();
+        settleRetryTimers[driver] = timer;
+    }
 
     async function requestManagedStop(driver: Driver) {
         const slot = slots[driver];
         if (!slot.child || !slot.instanceId || slot.stopping) return;
+        if (settledInstances[driver] !== slot.instanceId) return;
         try { await stop(driver, slot.instanceId, "coordination"); }
-        catch (error) { noteCalls(`${driver} 停止被拒：${error instanceof Error ? error.message : String(error)}`); }
+        catch (error) {
+            noteCalls(`${driver} 停止被拒：${error instanceof Error ? error.message : String(error)}`);
+            if (error instanceof LaunchError && error.code === "local_engine_starting") {
+                const elapsed = slot.startedAt !== undefined ? Date.now() - slot.startedAt : 0;
+                const wait = Math.max(0, freshEngineGuardMs - elapsed) + 250;
+                noteCalls(`${driver} 刚到 ${Math.round(elapsed / 1000)} s，${Math.ceil(wait / 1000)} s 后重试归还`);
+                scheduleSettleRetry(driver, wait);
+            }
+        }
     }
 
     // A Tela terminal arms the return. Later gateway admissions, task terminals and
     // actual child exits re-check it. No timeout is evidence that memory was released.
-    const settlingBlocked = () => slots.tela.exitUnproven || slots.tela.stopLock==="cancel" || slots.tela.waiting || slots.comfyui.waiting || slots.tela.pending || slots.comfyui.pending || stopProblem("tela") || stopProblem("comfyui");
+    const settlingBlocked = () => {
+        pruneBatchHolds();
+        return batchHolds.size > 0 || slots.tela.exitUnproven || slots.tela.stopLock==="cancel" || slots.tela.waiting || slots.comfyui.waiting || slots.tela.pending || slots.comfyui.pending || stopProblem("tela") || stopProblem("comfyui");
+    };
     function checkSettlement() {
         if (disposed || !settlementRequested) return;
         if (settling) { wakeAgain = true; return; }
-        if (calls.state !== "active" || !profileOf("tela").calls?.enabled) { settlementRequested = false; return; }
+        if (calls.state !== "active" || !callsOf().enabled) { settlementRequested = false; return; }
         if (settlingBlocked()) return;
         settling = true;
         void Promise.all([requestManagedStop("tela"), requestManagedStop("comfyui")]).then(async () => {
@@ -343,7 +403,11 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             // process identity/exit and settings after those awaits, before sending after.
             if (disposed || slots.tela.child || slots.comfyui.child || settlingBlocked()) return;
             settlementRequested = false;
+            delete settledInstances.tela;
+            delete settledInstances.comfyui;
             await calls.fireAfter();
+            attachCallRecords(lastLocalCallTaskId);
+            lastLocalCallTaskId = undefined;
         }).catch(error => { noteCalls(`归还资源前检查失败：${String(error)}`); }).finally(() => {
             settling = false;
             if (wakeAgain) { wakeAgain = false; checkSettlement(); }
@@ -356,7 +420,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         if (disposed || !failedLaunch || slots.tela.pending || slots.comfyui.pending) return;
         if (slots.tela.child || stopProblem("tela") || stopProblem("comfyui")) return;
         failedLaunch = false;
-        if (profileOf("tela").calls?.enabled) void calls.fireAfter();
+        if (callsOf().enabled) void calls.fireAfter();
     }
     const recheckAfterAdmissions = () => { restoreFailedLaunch(); checkSettlement(); };
     // A half-read request has no known provider or task row yet. Share this
@@ -384,7 +448,12 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         if(task?.result?.telaObservationArchived===true)return;
         if (!task || !["succeeded", "failed", "cancelled"].includes(String(task.status))) return;
         if (failedLaunch) return restoreFailedLaunch();
-        if ((task.kind === TELA_TASK_KIND || task.executor === "tela") && calls.state === "active") settlementRequested = true;
+        if ((task.kind === TELA_TASK_KIND || task.executor === "tela" || task.executor === "comfyui") && calls.state === "active") {
+            settlementRequested = true;
+            const driver: Driver = task.executor === "comfyui" && task.kind !== TELA_TASK_KIND ? "comfyui" : "tela";
+            settledInstances[driver] = slots[driver].instanceId;
+            lastLocalCallTaskId = String((event as { entityId?: unknown }).entityId || "") || lastLocalCallTaskId;
+        }
         checkSettlement();
     });
 
@@ -444,8 +513,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             managed, instanceId: managed ? slot.instanceId : undefined, canStop: managed && !blocked,
             manualStopAvailable: Boolean((managed || actual || listeningWithoutHealth || probeBase && activeTasks) && !slot.manualStopActive),
             stopReason: slowExit ? "进程还未退出，未再次发送终止请求；请检查引擎或原启动器。" : blocked ? unavailableStop(blocked) : undefined,
-            url: probeBase, profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram } : { device: profile.device, idleUnload: profile.idleUnload, calls: profile.calls },
-            callsHandoff: driver === "tela" ? { state: calls.state, ...(calls.pendingReturnId ? { pendingReturnId: calls.pendingReturnId } : {}) } : undefined };
+            url: probeBase, profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram } : { device: profile.device, idleUnload: profile.idleUnload } };
     }
     function rejectDraining(phase: Health["phase"] | null) {
         if (phase === "stopping") throw new LaunchError(409, "引擎正在退出，本次未提交；请在退出后重试", "local_engine_stopping");
@@ -517,10 +585,10 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 checkTarget(driver, destination);
                 if (slot.cancelled) return;
                 signal?.throwIfAborted();
-                // 启动 Tela 前先触发自定义调用的 before（如给 strata 让卡）：权重载入会把 RAM 推过看门狗阈值。
+                // The global before hook applies before either local engine starts.
+                await fireCustomBefore();
+                coordinated = calls.state === "active";
                 if (driver === "tela") {
-                    await fireCustomBefore();
-                    coordinated = calls.state === "active";
                     // A slow coordination hook can yield the port to a completely different
                     // process. The first socket check no longer describes the spawn boundary.
                     if (!slot.cancelled && !signal?.aborted && await launchPortOccupied(destination)) {
@@ -547,9 +615,10 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 const child = spawn(command.executable, command.args, { cwd: command.cwd, env: command.env, shell: false,
                     detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", log.fd, log.fd] });
                 slot.child = child;
+                delete settledInstances[driver];
                 if (child.pid) engine.settings.set(processKey(driver), { instanceId: slot.instanceId, pid: child.pid, base: destination.base });
                 slot.evicted = false;
-                if (driver === "tela") failedLaunch = false;
+                failedLaunch = false;
                 slot.startedAt = Date.now();
                 const recordExit = (event: "exit" | "spawn-error", code: number | null, signal: NodeJS.Signals | null) => {
                     // Parent-side evidence survives restart. Never record args, env or job data.
@@ -624,6 +693,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         // An automatic stop still checking the queue can yield to new work.
         // Its last synchronous rejectBusy() will observe this lease before TERM.
         if (slot.manualStopActive || slot.stopping || slot.stopLock === "manual" || slot.stopLock === "handoff" || slot.stopLock === "cancel" || slot.exitUnproven) throw new LaunchError(409, unavailableStop(slot.stopping ? "stopping" : "checking"), "local_engine_stopping");
+        delete settledInstances[driver];
         slot.uses++;
         let released = false;
         return () => {
@@ -688,11 +758,15 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 }
                 if (idle !== true) throw new LaunchError(409, unavailableStop(idle === false ? "busy" : "unknown"),
                     idle === false ? "local_engine_stop_busy" : "local_engine_stop_unknown");
+                // 刚启动的进程尚未证明空闲：上个任务终态武装的归还检查会在新进程
+                // ready 后误判空闲并提前停掉它，表现为加载完权重就 exit 15。
+                if (slot.startedAt !== undefined && Date.now() - slot.startedAt < freshEngineGuardMs)
+                    throw new LaunchError(409, unavailableStop("checking"), "local_engine_starting");
                 signal?.throwIfAborted();
             }
             if (!child.kill("SIGTERM")) throw new LaunchError(409, "系统未接受退出请求，未强制关闭。", "local_engine_stop_failed");
             slot.stopRequestedBy = requestedBy;
-            if (requestedBy === "handoff") slot.evicted = true;
+            if (requestedBy === "handoff" || requestedBy === "coordination") slot.evicted = true;
             slot.stopping = true;
             slot.stoppingSince = Date.now();
             if (force) {
@@ -831,8 +905,8 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     // a process whose host memory/exit cannot be verified.
     async function acquire(driver: Driver, url: string, canControl: boolean, opts: {
         signal?: AbortSignal; manual?: boolean; onDemand?: boolean;
-    } = {}): Promise<() => void> {
-        if (driver === "tela" && calls.state === "after-unknown" && profileOf("tela").calls?.enabled)
+    } = {}, notify?: ProvisionNotify): Promise<() => void> {
+        if (calls.state === "after-unknown" && callsOf().enabled)
             throw new LaunchError(409, new UnknownHandoffError().message, "local_engine_handoff_unknown");
         const dest = targetOf(url, driver);
         if (!dest) return () => {};
@@ -863,6 +937,11 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 throw new LaunchError(409, "交接期间引擎地址已改变，请核对本机引擎设置后再提交。", "local_engine_handoff_identity");
         };
         const pause = async () => { try { await delay(180, undefined, { signal }); } catch { signal.throwIfAborted(); } };
+        let waitNoted = false;
+        const wait = async (reason: string) => {
+            if (!waitNoted) { waitNoted = true; notify?.("engine_handoff_wait", { driver, base: url, reason }); }
+            await pause();
+        };
         slot.waiting++;
         let turn: (() => void) | undefined;
         try {
@@ -872,11 +951,13 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 if (other.updating) throw new LaunchError(409, `${peerName} 正在更新，请稍后再试。`, "local_engine_updating");
                 if (other.stopping && Date.now() - (other.stoppingSince ?? Date.now()) > 30_000)
                     throw new LaunchError(504, `${peerName} 已收到退出请求但进程仍在，未启动新引擎；请查看其启动器和日志。`, "local_engine_handoff_exit_timeout");
+                if (slot.stopping && slot.stopRequestedBy === "coordination" && Date.now() - (slot.stoppingSince ?? Date.now()) > 30_000)
+                    throw new LaunchError(504, "引擎协调退出超过 30 秒仍未完成，未提交新任务；请查看其日志。", "local_engine_handoff_exit_timeout");
                 if (slot.manualStopActive) throw stopInterrupt();
-                if (other.manualStopActive || other.pending || other.stopLock || other.stopping || slot.stopping && slot.stopRequestedBy === "handoff") { await pause(); continue; }
+                if (other.manualStopActive || other.pending || other.stopLock || other.stopping || slot.stopping && (slot.stopRequestedBy === "handoff" || slot.stopRequestedBy === "coordination")) { await wait("engine_stopping"); continue; }
                 // Protect the gap before a local task row exists and the entire
                 // lifetime of accepted/long-video jobs after this HTTP request.
-                if (other.uses || hasWork(peer)) { await pause(); continue; }
+                if (other.uses || hasWork(peer)) { await wait("peer_work"); continue; }
                 if (!other.child) {
                     guardOldChild(peer);
                     if (await launchPortOccupied(peerDest)) {
@@ -897,7 +978,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     if (await launchPortOccupied(dest)) throw new LaunchError(409, "目标端口已被占用；未停止另一个引擎。", "local_engine_handoff_identity");
                 }
                 check();
-                if (slots.unclassified || other.uses || hasWork(peer)) { await pause(); continue; }
+                if (slots.unclassified || other.uses || hasWork(peer)) { await wait("peer_work"); continue; }
                 const id = other.instanceId;
                 if (id && other.child) {
                     try { await stop(peer, id, "handoff", signal); }
@@ -907,7 +988,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                             throw new LaunchError(409, `无法从 ${peerName} 核实队列为空，未停止进程或提交任务；请检查原引擎的队列接口与授权。`, "local_engine_handoff_queue_unknown");
                     }
                 }
-                await pause();
+                await wait("handoff_settle");
             }
         } finally { turn?.(); clearTimeout(timer); slot.waiting--; checkSettlement(); }
     }
@@ -915,8 +996,11 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     async function prepareGeneration(driver: Driver, url: string, canControl: boolean, onDemand: boolean, signal: AbortSignal, notify?: ProvisionNotify) {
         if (targetOf(url,driver)) signal=AbortSignal.any([signal,stopEpoch(driver)]);
 
-        const release = await acquire(driver, url, canControl, { onDemand, signal });
+        const release = await acquire(driver, url, canControl, { onDemand, signal }, notify);
         try {
+            signal.throwIfAborted();
+            await fireCustomBefore();
+            if (notify) attachCallRecords(undefined, notify);
             signal.throwIfAborted();
             if (onDemand || targetOf(url, driver) && slots[driver].evicted) await ensureReady(driver, url, canControl, notify);
             signal.throwIfAborted();
@@ -954,15 +1038,43 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 // Read-only evidence: an idle worker is only startable when the actual dispatch
                 // setting allows it and the configured local destination passes launch preflight.
                 const rows = await Promise.all((["comfyui", "tela"] as const).map(driver => status(driver, capabilities?.onDemand)));
-                return { status: 200, body: { data: rows.map(row => ({ ...row, generationEnabled: capabilities?.generationEnabled })) } };
+                return { status: 200, body: { data: rows.map(row => ({ ...row, generationEnabled: capabilities?.generationEnabled })),
+                    calls: callsOf(), callsHandoff: { state: calls.state,
+                        ...(calls.pendingReturnId ? { pendingReturnId: calls.pendingReturnId } : {}) } } };
             }
-            if (pathname === "/api/local-engines/tela/confirm-return" && method === "POST") {
+            if (pathname === "/api/local-engines/calls" && method === "PUT") {
+                const configured = parseCalls(await body());
+                engine.settings.set(callsKey, configured);
+                return { status: 200, body: { calls: configured, callsHandoff: { state: calls.state,
+                    ...(calls.pendingReturnId ? { pendingReturnId: calls.pendingReturnId } : {}) } } };
+            }
+            if (pathname === "/api/local-engines/calls/batch-hold" && method === "POST") {
+                const input = await body();
+                if (Object.keys(input).some(key => !["id", "ttlMs"].includes(key))
+                    || typeof input.id !== "string" || !input.id.trim() || input.id.length > 128
+                    || (input.ttlMs !== undefined && (typeof input.ttlMs !== "number" || !Number.isSafeInteger(input.ttlMs) || input.ttlMs < 10_000 || input.ttlMs > 600_000)))
+                    return errorResult(400, "批次持有参数无效：需 1-128 字符的 id，可选 10000-600000 毫秒的 ttlMs");
+                const ttlMs = typeof input.ttlMs === "number" ? input.ttlMs : 120_000;
+                pruneBatchHolds();
+                batchHolds.set(input.id.trim(), Date.now() + ttlMs);
+                return { status: 200, body: { ok: true, holds: batchHolds.size } };
+            }
+            if (pathname === "/api/local-engines/calls/batch-hold/release" && method === "POST") {
+                const input = await body();
+                if (Object.keys(input).length !== 1 || typeof input.id !== "string" || !input.id.trim())
+                    return errorResult(400, "释放批次持有必须携带 id");
+                batchHolds.delete(input.id.trim());
+                pruneBatchHolds();
+                checkSettlement();
+                return { status: 200, body: { ok: true, holds: batchHolds.size } };
+            }
+            if ((pathname === "/api/local-engines/calls/confirm-return" || pathname === "/api/local-engines/tela/confirm-return") && method === "POST") {
                 const input = await body();
                 if (Object.keys(input).length !== 1 || typeof input.pendingReturnId !== "string") {
-                    return errorResult(400, "解除暂停必须确认当前这次交接");
+                    return errorResult(400, "解除暂停必须确认这次自定义调用");
                 }
                 if (!calls.confirmReturn(input.pendingReturnId)) return errorResult(409, "这次交接已变化，请刷新后核对", "local_engine_handoff_changed");
-                return { status: 200, body: await status("tela") };
+                return { status: 200, body: { calls: callsOf(), callsHandoff: { state: calls.state } } };
             }
             const consoleMatch = /^\/api\/local-engines\/(comfyui|tela)\/(logs|terminal)$/.exec(pathname);
             if (consoleMatch) {
@@ -1011,7 +1123,13 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 return {status:200,body:await manual[driver].confirm(ctx,input.confirmationId)};
             }
             if (match[2] === "settings" && method === "PUT") {
-                engine.settings.set(`local-engines.${driver}`, parseProfile(driver, await body()));
+                const input = await body();
+                // A pre-upgrade installation may still have global-call settings under
+                // the Tela profile. Preserve them when saving Tela startup parameters.
+                const legacyCalls = driver === "tela" && input.calls === undefined ? profileOf("tela").calls : undefined;
+                engine.settings.set(`local-engines.${driver}`, parseProfile(driver, {
+                    ...input, ...(legacyCalls ? { calls: legacyCalls } : {}),
+                }));
                 return { status: 200, body: await status(driver) };
             }
             if (match[2] === "start" && method === "POST") {
@@ -1040,5 +1158,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             throw error;
         }
     }
-    return Object.assign(handle, { ensureReady, beginUse, acquire, prepareGeneration, beginMediaSubmission, preparingMedia: () => slots.admissions > 0, stopEpoch, fireCustomBefore, disposeCustomCalls: () => { disposed = true; slots.onDrained.delete(recheckAfterAdmissions); unsubscribeCalls(); } });
+    return Object.assign(handle, { ensureReady, beginUse, acquire, prepareGeneration, beginMediaSubmission, preparingMedia: () => slots.admissions > 0, stopEpoch, fireCustomBefore,
+        attachCustomCallRecords: (target: string | ProvisionNotify) => typeof target === "string" ? attachCallRecords(target) : attachCallRecords(undefined, target),
+        disposeCustomCalls: () => { disposed = true; batchHolds.clear(); for (const timer of Object.values(settleRetryTimers)) if (timer) clearTimeout(timer); slots.onDrained.delete(recheckAfterAdmissions); unsubscribeCalls(); } });
 }

@@ -5,7 +5,7 @@ import { isLongVideoParent, persistableComfyEndpoint } from "./long-video-recove
 export type WorkflowPhase = "preparing" | "submitting" | "accepted" | "pending" | "executing" | "quiet" | "sampling" | "checking" | "archived";
 export type WorkflowObservation = {
     phase: WorkflowPhase; at: number; url?: string; promptId?: string; value?: number; total?: number;
-    outputNodes?: string[]; attempts?: number; nextAt?: number; previousPromptIds?: string[];
+    outputNodes?: string[]; attempts?: number; missingChecks?: number; nextAt?: number; previousPromptIds?: string[];
 };
 export function workflowObservation(task: RuntimeTask): WorkflowObservation | undefined {
     const state = task.result?.workflowObservation as WorkflowObservation | undefined;
@@ -39,6 +39,10 @@ export function createWorkflowObservationRecovery(tasks: TaskStore, options: {
     const life = new AbortController();
     const pending = new Map<string, ReturnType<typeof setTimeout> | null>();
     const retryMs = options.retryMs ?? 30_000;
+    // A ComfyUI restart can leave the original in-memory queue unavailable for
+    // several minutes. Keep the exact receipt parked and retry with a capped
+    // backoff instead of turning three transport failures into a terminal miss.
+    const retryDelay = (attempt: number) => Math.min(5 * 60_000, retryMs * 2 ** Math.min(Math.max(0, attempt - 1), 4));
     function active(id: string) {
         if (life.signal.aborted || options.owns(id)) return;
         const task = tasks.get(id);
@@ -83,13 +87,10 @@ export function createWorkflowObservationRecovery(tasks: TaskStore, options: {
         if (initial?.phase === "checking" && (initial.nextAt ?? 0) > Date.now()) {
             schedule(id, Math.min(retryMs, initial.nextAt! - Date.now())); return;
         }
-        if (initial?.phase === "checking" && (initial.attempts ?? 0) >= 3) {
-            end(task, "原工作流回执仍未核实；核对次数已用完，未重新生成。", true); return;
-        }
         pending.set(id, null);
         try {
             const attempts = (initial?.attempts ?? 0) + 1;
-            recordWorkflowPhase(tasks, id, "checking", { url, promptId, outputNodes, attempts, nextAt: Date.now() + retryMs });
+            recordWorkflowPhase(tasks, id, "checking", { url, promptId, outputNodes, attempts, nextAt: Date.now() + retryDelay(attempts) });
             let found: ComfyPromptMatch | undefined;
             let checked = false;
             try { found = await lookupComfyPrompt(url, id, AbortSignal.any([life.signal, AbortSignal.timeout(10_000)]),
@@ -99,14 +100,33 @@ export function createWorkflowObservationRecovery(tasks: TaskStore, options: {
             if (!task || target(task).url !== url || target(task).promptId !== promptId) return;
             if (found && !initial?.previousPromptIds?.includes(found.promptId)) {
                 tasks.addEvent(id, "submitted", { comfyUrl: url, promptId: found.promptId, ...(outputNodes ? { outputNodes } : {}), reclaimed: true });
-                recordWorkflowPhase(tasks, id, "accepted", { promptId: found.promptId, attempts: 0, nextAt: undefined });
+                recordWorkflowPhase(tasks, id, "accepted", { promptId: found.promptId, attempts: 0, missingChecks: 0, nextAt: undefined });
                 options.resume(id, { ...found, url }); return;
             }
-            if (attempts >= 3 || (checked && promptId && !found)) {
-                end(task, "未能核实原工作流的执行回执；已结束本地等待，保留原任务用于接回，不会自动重新生成。", true); return;
+            if (checked && !found) {
+                const missingChecks = (initial?.missingChecks ?? 0) + 1;
+                if (missingChecks >= 3) {
+                    end(task, "ComfyUI 已恢复，但连续三次未找到原工作流回执；原任务未重新提交。", true); return;
+                }
+                const nextAt = Date.now() + retryDelay(attempts);
+                recordWorkflowPhase(tasks, id, "checking", { url, promptId, outputNodes, attempts, missingChecks, nextAt });
+                schedule(id, retryDelay(attempts));
+                return;
             }
-            schedule(id, retryMs);
-        } catch (error) { if (!life.signal.aborted) console.warn("[workflows:recover] 原任务核对未完成", error); }
+            schedule(id, retryDelay(attempts));
+        } catch (error) {
+            if (life.signal.aborted) return;
+            // Transport errors cannot prove that ComfyUI forgot the task. Leave
+            // it checking and retain the same promptId until the original engine
+            // becomes reachable again.
+            const current = active(id);
+            if (current && target(current).promptId === promptId && target(current).url === url) {
+                const attempts = Number(workflowObservation(current)?.attempts || 1);
+                const nextAt = Date.now() + retryDelay(attempts);
+                recordWorkflowPhase(tasks, id, "checking", { url, promptId, outputNodes, attempts, missingChecks: 0, nextAt });
+                schedule(id, retryDelay(attempts));
+            } else console.warn("[workflows:recover] 原任务核对未完成", error instanceof Error ? error.message : String(error));
+        }
         finally { if (pending.get(id) === null) pending.delete(id); }
     }
     return { start, close() {

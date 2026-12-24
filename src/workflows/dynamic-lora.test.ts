@@ -103,3 +103,32 @@ test("applyDynamicLoras 空列表原样返回，id 冲突时换前缀", () => {
     assert.deepEqual(applied.nodeIds, ["_dyn_lora_1"]);
     assert.equal(applied.workflow.dyn_lora_1.class_type, "Note");
 });
+
+test("applyDynamicLoras 内置槽位节点：追加进节点 LoRA 输入，不插节点", () => {
+    const graph: G = {
+        nf_v17: {
+            class_type: "NanFengH3MultiReferenceGeneratorV17",
+            inputs: {
+                "启用LoRA": false,
+                "LoRA1": "OLD.safetensors", "LoRA1强度": 1, "LoRA1启用": true,
+                "LoRA2": "未选择", "LoRA2强度": 0.8, "LoRA2启用": false,
+            },
+        },
+        nf_output: { class_type: "NanFengSaveVideoV3", inputs: { images: ["nf_v17", 0] } },
+    };
+    const applied = applyDynamicLoras(graph, [
+        { name: "NEW.safetensors", strength: 0.7 },
+        { name: "OVERFLOW.safetensors", strength: 0.5 },
+    ]);
+    assert.deepEqual(applied.applied, [{ name: "NEW.safetensors", strength: 0.7 }], "只剩一个空槽位，第二个不放");
+    assert.deepEqual(applied.nodeIds, []);
+    assert.deepEqual(applied.appendedTo, ["nf_v17"]);
+    assert.deepEqual(applied.existingLoraIds, ["nf_v17"]);
+    const inputs = (applied.workflow.nf_v17 as { inputs: Record<string, unknown> }).inputs!;
+    assert.equal(inputs["LoRA1"], "OLD.safetensors");
+    assert.equal(inputs["LoRA2"], "NEW.safetensors");
+    assert.equal(inputs["LoRA2强度"], 0.7);
+    assert.equal(inputs["LoRA2启用"], true);
+    assert.equal(inputs["启用LoRA"], true);
+    assert.equal(Object.keys(applied.workflow).length, 2, "不新增节点");
+});

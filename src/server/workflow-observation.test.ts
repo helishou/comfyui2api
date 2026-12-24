@@ -14,19 +14,19 @@ test("startup repairs interrupted ordinary local workflows from pinned receipts;
     const options={ dirs:{dataDir,mediaDir:path.join(dataDir,"media")},comfyUrl:"http://reconfigured.test" };
     const pinned="http://original.test";
     const first=createEngine(options);
-    for (const id of ["pre","legacy","gone","cancel","offline","accepted","lost"]) {
+    for (const id of ["pre","legacy","gone","cancel","offline","long-offline","accepted","lost"]) {
         first.tasks.create(id,"workflow",{workflow:"custom"},{});first.tasks.update(id,{status:"running",progress:.05});
         first.tasks.addEvent(id,"local_engine.bound",{base:pinned,driver:"comfyui"});
     }
     recordWorkflowPhase(first.tasks,"pre","preparing",{url:pinned});
     recordWorkflowPhase(first.tasks,"legacy","submitting",{url:pinned});
-    for (const id of ["gone","accepted","offline","cancel"])
+    for (const id of ["gone","accepted","offline","long-offline","cancel"])
         first.tasks.addEvent(id,"submitted",{comfyUrl:pinned,promptId:"p-"+id,outputNodes:["1"]});
     first.db.prepare("UPDATE tasks SET updated_at = ?, created_at = ? WHERE id IN (\u0027legacy\u0027,\u0027lost\u0027)").run(new Date(Date.now()-10*3600_000).toISOString(),new Date(Date.now()-10*3600_000).toISOString());
     first.close();
     const app=createEngine(options);
     t.after(()=>{app.close();fs.rmSync(dataDir,{recursive:true,force:true});});
-    let offline=true;
+    let offline=true, longOffline=true;
     const seen:string[]=[];
     const output=(id:string)=>({prompt:[1,"p-"+id,{},{client_id:id}],status:{status_str:"success",completed:true},
         outputs:{"1":{images:[{filename:id+".png",type:"output"}]}}});
@@ -39,6 +39,7 @@ test("startup repairs interrupted ordinary local workflows from pinned receipts;
         if(u.pathname==="/history/p-gone")return Response.json({});
         if(u.pathname==="/history/p-accepted")return Response.json({"p-accepted":output("accepted")});
         if(u.pathname==="/history/p-offline")return offline?new Response(null,{status:503}):Response.json({"p-offline":output("offline")});
+        if(u.pathname==="/history/p-long-offline")return longOffline?new Response(null,{status:503}):Response.json({"p-long-offline":output("long-offline")});
         if(u.pathname==="/history/p-cancel") return new Response(null,{status:503});
         if(u.pathname==="/view")return new Response(Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489","hex"));
         throw new Error(u.pathname);
@@ -47,13 +48,32 @@ test("startup repairs interrupted ordinary local workflows from pinned receipts;
     t.mock.timers.enable({apis:["setTimeout","Date"],now});
     await app.bridge.reapOrphanTasks(true);
     assert.equal(app.tasks.get("pre")?.status,"failed");assert.match(app.tasks.get("pre")!.error!,/未发出/);
-    assert.equal(app.tasks.get("gone")?.status,"failed");assert.match(app.tasks.get("gone")!.error!,/未能核实/);
+    assert.equal(app.tasks.get("gone")?.status,"running");
     assert.equal(app.tasks.get("offline")?.result?.workflowObservation && (app.tasks.get("offline")!.result!.workflowObservation as any).phase,"checking");
+    assert.equal(app.tasks.get("long-offline")?.result?.workflowObservation && (app.tasks.get("long-offline")!.result!.workflowObservation as any).phase,"checking");
     assert.equal(listRuns(app.db,{},100,0).data.find(r=>r.taskId==="offline")?.progress,null);
     app.cancelTask("cancel");
     const spin=async (id:string)=>{for(let i=0;i<200 && app.tasks.get(id)?.status==="running";i++)await tick();assert.equal(app.tasks.get(id)?.status,"succeeded")};
-    await spin("lost");await spin("accepted");offline=false;
-    t.mock.timers.tick(30_001);await tick();await spin("offline");
+    await spin("lost");
+    await spin("accepted");
+    // First two exact, healthy misses are not enough to discard the original ID.
+    t.mock.timers.tick(30_001);for(let i=0;i<5;i++)await tick();
+    assert.equal(app.tasks.get("gone")?.status,"running");
+    t.mock.timers.tick(60_001);for(let i=0;i<5;i++)await tick();
+    assert.equal(app.tasks.get("gone")?.status,"failed");assert.match(app.tasks.get("gone")!.error!,/连续三次未找到原工作流回执/);
+
+    // A longer ComfyUI restart must keep the original prompt receipt parked
+    // beyond three consecutive transport failures, then resume it when online.
+    t.mock.timers.tick(30_001);for(let i=0;i<5;i++)await tick();
+    t.mock.timers.tick(60_001);for(let i=0;i<5;i++)await tick();
+    offline=false;
+    t.mock.timers.tick(120_001);for(let i=0;i<5;i++)await tick();
+    await spin("offline");
+    t.mock.timers.tick(120_001);for(let i=0;i<5;i++)await tick();
+    assert.equal(app.tasks.get("long-offline")?.status,"running");
+    assert.equal((app.tasks.get("long-offline")?.result?.workflowObservation as any)?.phase,"checking");
+    longOffline=false;
+    t.mock.timers.tick(240_001);for(let i=0;i<5;i++)await tick();await spin("long-offline");
     t.mock.timers.tick(30_001);for(let i=0;i<20;i++)await tick();
     assert.equal(app.tasks.get("cancel")?.status,"cancelled");
     assert.equal(app.tasks.get("legacy")?.status,"failed");

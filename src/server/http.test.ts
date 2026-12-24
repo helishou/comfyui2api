@@ -8,6 +8,7 @@ import test from "node:test";
 
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
+import { TELA_H3_MODEL } from "../runtime/tela-h3.js";
 import { clearWorkflowLivePreview, publishWorkflowLivePreview } from "../workflows/live-preview.js";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489", "hex");
@@ -93,6 +94,27 @@ test("服务：健康检查、鉴权、模型列表", async () => {
         await new Promise<void>((resolve) => server.close(() => resolve()));
         engine.close();
         await comfy.close();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("服务：Tela 模型详情声明可验证的宽高字段", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "comfyui2api-tela-fields-"));
+    const engine = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, tela: { url: "http://127.0.0.1:9" } });
+    const server = createEngineServer(engine, { syncTimeoutMs: 20_000 });
+    const base = await listen(server);
+    try {
+        const detail = await api(base)(`/v1/models/${TELA_H3_MODEL}`);
+        assert.equal(detail.status, 200);
+        const body = await detail.json() as { fields: Array<{ id: string; type: string; step: number }> };
+        const width = body.fields.find(field => field.id === "width");
+        const height = body.fields.find(field => field.id === "height");
+        assert.ok(width && height, "Tela 详情应声明 width/height 字段");
+        assert.equal(width.type, "slider");
+        assert.equal(height.step, 32);
+    } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        engine.close();
         fs.rmSync(root, { recursive: true, force: true });
     }
 });

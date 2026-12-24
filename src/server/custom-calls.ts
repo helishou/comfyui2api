@@ -11,6 +11,16 @@ import { randomUUID } from "node:crypto";
 
 export type CallSpec = { method: "GET" | "POST"; url: string; timeoutMs?: number };
 export type CustomCalls = { enabled: boolean; before?: CallSpec; after?: CallSpec };
+export type CustomCallRecord = {
+    phase: "before" | "after";
+    method: CallSpec["method"];
+    url: string;
+    outcome: "accepted" | "rejected" | "unknown";
+    status?: number;
+    durationMs: number;
+    /** 响应体摘要（最多 200 字符）或异常说明，便于在任务执行记录里核对调用结果。 */
+    detail?: string;
+};
 export type CallsState = "idle" | "active" | "calling-after" | "after-unknown";
 
 export const defaultCustomCalls: CustomCalls = { enabled: false };
@@ -30,6 +40,7 @@ type Options = {
     fetchImpl?: typeof fetch;
     now?: () => number;
     log?: (line: string) => void;
+    onCall?: (record: CustomCallRecord) => void;
 };
 
 export function createCustomCalls(options: Options) {
@@ -48,14 +59,27 @@ export function createCustomCalls(options: Options) {
     }
 
     async function fire(spec: CallSpec, which: "before" | "after", fallbackTimeout: number): Promise<{ ok: boolean; detail: string; status?: number; transport?: boolean }> {
+        const startedAt = now();
+        const record = (result: { ok: boolean; detail: string; status?: number; transport?: boolean; responseBody?: string }) => {
+            let url = "local HTTP endpoint";
+            try { const parsed = new URL(spec.url); url = parsed.origin + parsed.pathname; } catch { /* validated settings */ }
+            const outcome = result.transport || [202, 408, 429].includes(result.status ?? 0) || (result.status ?? 0) >= 500
+                ? "unknown" as const : result.ok ? "accepted" as const : "rejected" as const;
+            const detail = result.transport ? result.detail
+                : result.detail !== `HTTP ${result.status}` ? result.detail : result.responseBody || result.detail;
+            try { options.onCall?.({ phase: which, method: spec.method, url, outcome, ...(result.status === undefined ? {} : { status: result.status }), durationMs: Math.max(0, now() - startedAt), ...(detail ? { detail } : {}) }); }
+            catch { /* diagnostics must not affect the call lifecycle */ }
+        };
         try {
             const response = await fetchImpl(spec.url, {
                 method: spec.method,
                 signal: AbortSignal.timeout(spec.timeoutMs ?? fallbackTimeout), redirect: "error",
             });
             let detail = `HTTP ${response.status}`;
+            let responseBody = "";
             try {
                 const text = (await response.text()).slice(0, 200);
+                responseBody = text;
                 if (text) {
                     try {
                         const parsed = JSON.parse(text) as { detail?: unknown; error?: { message?: unknown } };
@@ -68,11 +92,15 @@ export function createCustomCalls(options: Options) {
                 if (which === "after") throw error;
             }
             if (!response.ok) note(`${which} 调用被拒：${detail}`);
-            return { ok: response.ok, detail, status: response.status };
+            const result = { ok: response.ok, detail, status: response.status, responseBody };
+            record(result);
+            return result;
         } catch (error) {
             const detail = String(error);
             note(`${which} 调用异常：${detail}`);
-            return { ok: false, detail, transport: true };
+            const result = { ok: false, detail, transport: true };
+            record(result);
+            return result;
         }
     }
 
@@ -83,7 +111,8 @@ export function createCustomCalls(options: Options) {
             const cfg = options.settings();
             if (!cfg?.enabled) return;
             if (state === "after-unknown") throw new UnknownHandoffError();
-            if (!cfg.before || state === "active" || now() < failedUntil) return;
+            if (!cfg.before) { if (cfg.after) state = "active"; return; }
+            if (state === "active" || now() < failedUntil) return;
             const result = await fire(cfg.before, "before", beforeTimeoutMs);
             if (result.ok) {
                 failedUntil = 0;
@@ -144,5 +173,5 @@ export function createCustomCalls(options: Options) {
 }
 
 export class UnknownHandoffError extends Error {
-    constructor() { super("上一轮 after 的完成状态未知，本次未提交。请在对端确认操作结束后，到 Tela 自定义调用面板解除暂停，再重试。"); }
+    constructor() { super("上一轮 after 的完成状态未知，本次未提交。请在对端确认操作结束后，到通用引擎调用面板解除暂停，再重试。"); }
 }

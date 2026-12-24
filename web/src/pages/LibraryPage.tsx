@@ -8,7 +8,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, type WorkflowSummary, type EngineModel, type TelaPreset } from "../api";
 import { sortRows, sortStateFrom, sortableColumn } from "../lib/table-sort";
 import {
-    filterWorkflowLibrary, selectedOriginals, sourceCapability, telaPresetAvailability, telaSourceLabel,
+    filterWorkflowLibrary, librarySortValues, selectedEntries, sourceCapability, telaPresetAvailability, telaSourceLabel,
     workflowLibraryTotals, type LibraryCapability, type LibraryEngine, type LibraryEntry, type SourceListState,
 } from "../lib/workflow-library";
 import { readLibraryView, withLibraryReturn } from "../lib/workflow-library-location";
@@ -42,17 +42,6 @@ const ENGINES: Array<{ value: LibraryEngine; label: string }> = [
 const PAGE_SIZE = 20;
 const workflowUrl = (name: string) => `/w/${encodeURIComponent(name)}`;
 const telaTryUrl = (id: string) => `/try?model=${encodeURIComponent(id)}`;
-
-function librarySortValue(row: LibraryEntry, key: string): unknown {
-    switch (key) {
-        case "title": return row.kind === "preset" ? row.preset.title : row.source.title || row.source.name;
-        case "name": return row.kind === "preset" ? row.preset.sourceWorkflow : row.source.name;
-        case "capability": return CAP_META[row.kind === "preset" ? "video" : sourceCapability(row.source)]?.label;
-        case "runTarget": return row.kind === "source" ? row.source.config?.runTarget ?? "local" : "Tela";
-        case "fieldCount": return row.kind === "source" ? row.source.fieldCount : undefined;
-        default: return undefined;
-    }
-}
 
 export function LibraryPage() {
     const { message, modal } = AntApp.useApp();
@@ -96,6 +85,7 @@ export function LibraryPage() {
     };
     const setPage = (value: number) => setQueryFilter("page", value === 1 ? "" : String(value));
     const [selected, setSelected] = useState<string[]>([]);
+    const [runCounts, setRunCounts] = useState<Map<string, number>>(new Map());
     const [importOpen, setImportOpen] = useState(false);
     const [uploadName, setUploadName] = useState("");
 
@@ -166,6 +156,9 @@ export function LibraryPage() {
         }).catch(() => { if (current()) setPresetState("error"); });
         // A failure loading Omni metadata must not block browseable workflows.
         void api.models().then(result => { if (current()) setModels(result.data); }).catch(() => undefined);
+        void api.runCounts().then(result => {
+            if (current()) setRunCounts(new Map(result.data.map(row => [row.model, row.runs])));
+        }).catch(() => undefined);
         void Promise.all([loadSources, loadPresets]).then(() => { if (current()) setLoading(false); });
     }, []);
 
@@ -180,7 +173,7 @@ export function LibraryPage() {
     const filtered = useMemo(() => filterWorkflowLibrary(rows, tela.data, {
         engine, capability: cap, keyword,
     }), [rows, tela.data, engine, cap, keyword]);
-    const sortedRows = useMemo(() => sortRows(filtered, sort, librarySortValue), [filtered, sort]);
+    const sortedRows = useMemo(() => sortRows(filtered, sort, (row, key) => librarySortValues[key]?.(row, runCounts)), [filtered, sort, runCounts]);
     const capCounts = useMemo(() => Object.fromEntries(CAPS.map(({ value }) => [
         value,
         filterWorkflowLibrary(rows, tela.data, { engine, capability: value, keyword }).length,
@@ -190,7 +183,8 @@ export function LibraryPage() {
     const sourceByName = useMemo(() => new Map(rows.map(source => [source.name, source])), [rows]);
     const presetDetail = tela.data.find(preset => preset.id === presetDetailId);
     const originalDetail = originalDetailName ? sourceByName.get(originalDetailName) : undefined;
-    const pickedNames = selectedOriginals(filtered, selected);
+    const picked = selectedEntries(filtered, selected);
+    const pickedLabel = (row: LibraryEntry) => row.kind === "source" ? row.source.title || row.source.name : row.preset.title || row.preset.id;
     const currentPage = Math.min(page, Math.max(1, Math.ceil(filtered.length / PAGE_SIZE)));
 
     useEffect(() => { setSelected([]); }, [keyword, cap, engine]);
@@ -275,25 +269,27 @@ export function LibraryPage() {
             .catch((error: Error) => message.error(error.message));
 
     const removeMany = () => {
-        if (!pickedNames.length) return;
-        runOperation("批量删除工作流", `共 ${pickedNames.length} 个`, pickedNames.map((name) => ({
-            label: name,
-            run: () => api.remove(name),
+        if (!picked.length) return;
+        runOperation("批量删除工作流", `共 ${picked.length} 个`, picked.map((row) => ({
+            label: pickedLabel(row),
+            run: () => row.kind === "source" ? api.remove(row.source.name) : api.removeTelaWorkflow(row.preset.id),
         })), (failed) => {
             if (failed) message.error(`${failed} 个删除失败`);
-            else message.success(`已删除 ${pickedNames.length} 个`);
+            else message.success(`已删除 ${picked.length} 个`);
             setSelected([]);
             load();
         });
     };
 
     const exportSelected = () => {
-        if (!pickedNames.length) return;
-        runOperation("批量导出工作流", `共 ${pickedNames.length} 个`, pickedNames.map((name) => ({
-            label: name,
-            run: () => api.exportWorkflowUi(name).then((value) => downloadJson(`${stemOf(name)}.json`, value.workflow)),
+        if (!picked.length) return;
+        runOperation("批量导出工作流", `共 ${picked.length} 个`, picked.map((row) => ({
+            label: pickedLabel(row),
+            run: () => row.kind === "source"
+                ? api.exportWorkflowUi(row.source.name).then((value) => downloadJson(`${stemOf(row.source.name)}.json`, value.workflow))
+                : Promise.resolve(downloadJson(`${stemOf(row.preset.id)}.tela.json`, row.preset)),
         })), (failed) => {
-            if (!failed) message.success(`已导出 ${pickedNames.length} 个`);
+            if (!failed) message.success(`已导出 ${picked.length} 个`);
         });
     };
 
@@ -463,15 +459,15 @@ export function LibraryPage() {
                     action={<Button size="small" onClick={load}>重试</Button>} />
             ) : null}
 
-            {pickedNames.length ? (
+            {picked.length ? (
                 <div className="selection-bulk-bar" role="status">
-                    <span className="selection-bulk-bar__count">已选择 <strong>{pickedNames.length}</strong> 个原工作流</span>
+                    <span className="selection-bulk-bar__count">已选择 <strong>{picked.length}</strong> 个工作流</span>
                     <Space size={6} wrap>
                         <Button size="small" icon={<CheckOutlined />}
-                            onClick={() => setSelected(filtered.flatMap(row => row.kind === "source" ? [row.key] : []))}>全选当前原工作流</Button>
+                            onClick={() => setSelected(filtered.map(row => row.key))}>全选当前工作流</Button>
                         <Button size="small" icon={<CloseOutlined />} onClick={() => setSelected([])}>取消选择</Button>
                         <Button size="small" icon={<DownloadOutlined />} onClick={exportSelected}>导出</Button>
-                        <Popconfirm title={`删除选中的 ${pickedNames.length} 个原工作流？`} description="关联的 Tela 预设会保留。"
+                        <Popconfirm title={`删除选中的 ${picked.length} 个工作流？`} description="原工作流与 Tela 预设各自独立删除，互不牵连。"
                             okText="删除" cancelText="取消" onConfirm={removeMany}>
                             <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
                         </Popconfirm>
@@ -485,14 +481,13 @@ export function LibraryPage() {
                         {!sortedRows.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无匹配的工作流" /> : null}
                         {sortedRows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE).map(row => (
                             <div className="workflow-library__compact-row" key={row.key}>
-                                {row.kind === "source" ? (
-                                    <Checkbox aria-label={`选择 ${row.source.title || row.source.name}`} checked={selected.includes(row.key)}
-                                        onChange={event => setSelected(current => event.target.checked ? [...current, row.key] : current.filter(key => key !== row.key))} />
-                                ) : null}
+                                <Checkbox aria-label={`选择 ${row.kind === "source" ? row.source.title || row.source.name : row.preset.title || row.preset.id}`} checked={selected.includes(row.key)}
+                                    onChange={event => setSelected(current => event.target.checked ? [...current, row.key] : current.filter(key => key !== row.key))} />
                                 <div className="workflow-library__compact-info">
                                     {renderIdentity(row)}
                                     <div className="workflow-library__compact-meta">
                                         {renderCapability(row)}
+                                        <span>运行 {runCounts.get(row.kind === "source" ? row.source.name : row.preset.id) ?? 0} 次</span>
                                         {row.kind === "preset" ? sourceLink(row.preset) : renderOmni(row)}
                                     </div>
                                 </div>
@@ -515,10 +510,9 @@ export function LibraryPage() {
                         setQueryFilter("sort", next ? `${next.key}:${next.order}` : "");
                     }}
                     pagination={{ current: currentPage, onChange: setPage, showSizeChanger: false, pageSize: PAGE_SIZE, hideOnSinglePage: true }}
-                    rowSelection={engine === "tela" ? undefined : {
+                    rowSelection={{
                         selectedRowKeys: selected,
                         onChange: keys => setSelected(keys.map(String)),
-                        getCheckboxProps: row => ({ disabled: row.kind !== "source" }),
                     }}
                     columns={[
                         { title: "标题", width: 288, ...sortableColumn("title", sort), render: (_, row) => renderIdentity(row) },
@@ -527,11 +521,10 @@ export function LibraryPage() {
                             render: (_, row) => row.kind === "preset" ? sourceLink(row.preset)
                                 : <Typography.Text type="secondary" ellipsis={{ tooltip: row.source.name }} copyable={{ text: row.source.name }}>{row.source.name}</Typography.Text>,
                         },
-                        { title: "字段", width: 65, ...sortableColumn("fieldCount", sort), render: (_, row) => row.kind === "source" && row.source.fieldCount !== undefined ? `${row.source.fieldCount} 个` : "—" },
                         { title: "类型", width: 75, ...sortableColumn("capability", sort), render: (_, row) => renderCapability(row) },
                         { title: "全能触发词", width: 150, render: (_, row) => renderOmni(row) },
+                        { title: "运行次数", width: 80, ...sortableColumn("runs", sort), render: (_, row) => runCounts.get(row.kind === "source" ? row.source.name : row.preset.id) ?? 0 },
                         { title: "运行位置", width: 90, ...sortableColumn("runTarget", sort), render: (_, row) => row.kind === "source" ? row.source.config?.runTarget ?? "local" : "Tela" },
-                        { title: "输出节点", width: 90, ellipsis: true, render: (_, row) => row.kind === "source" ? row.source.config?.outputNodes?.join(", ") || "叶子" : "—" },
                         { title: "操作", key: "actions", width: 148, fixed: "right", render: (_, row) => renderActions(row) },
                     ]}
                 />

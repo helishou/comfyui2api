@@ -34,6 +34,26 @@ test("reads a bounded UTF-8 tail; never leaks partial credentials at either boun
     }
 });
 
+test("keeps model paths and API-key notices visible while hiding credentials", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-console-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const dir = path.join(root, "engine-logs");
+    await fs.mkdir(dir);
+    const visible = [
+        "serve API key required on /v1/* routes",
+        "model text_encoder=D:/Tela/models\\text_encoders\\qwen3vl_32b_minimax_h3_ultra_uncensored_heretic_int8_convrot.safetensors [explicit]",
+        "model lora=D:/ComfyUIV16/ComfyUI/models/loras/Minimax/pika_h3_flex_ref2va_v1_bf16.safetensors [path]",
+    ];
+    const hidden = [
+        "Authorization: Bearer hidden123",
+        "api_key=sk-abcdefgh12345678",
+        "raw private_value",
+    ];
+    await fs.writeFile(path.join(dir, "tela.log"), [...visible, ...hidden].join("\n") + "\n");
+    const page = await tail(root, "tela", null, true, false, ["private_value"]);
+    assert.deepEqual(page.lines, [...visible, ...hidden.map(() => "[敏感内容已隐藏]")]);
+});
+
 test("native Windows desktop launch uses a constant no-profile helper and separate directory data", () => {
     const env = {SystemRoot: "C:\\Windows", SESSIONNAME:"Console", TELA_API_KEY:"do-not-pass"};
     const a = nativeConsoleSpec("D:\\模型 & 数据", env, "win32")!;

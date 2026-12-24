@@ -46,7 +46,7 @@
     "class_type": "MiniMaxH3MemoryEfficientSageAttentionPatch",
     "inputs": {
       "model": [
-        "lora_mgr_2",
+        "lora_mgr_3",
         0
       ]
     },
@@ -764,10 +764,24 @@
         0
       ],
       "lora_name": "Minimax\\丝袜质感.safetensors",
-      "strength_model": 0.6
+      "strength_model": 0.5
     },
     "_meta": {
       "title": "LoRA 2"
+    }
+  },
+  "lora_mgr_3": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "lora_mgr_2",
+        0
+      ],
+      "lora_name": "Minimax\\H3_COMBAT_V3.safetensors",
+      "strength_model": 0.4
+    },
+    "_meta": {
+      "title": "LoRA 3"
     }
   }
 }

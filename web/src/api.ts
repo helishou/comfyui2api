@@ -82,7 +82,7 @@ async function requestLocalEngineUpdate(driver: LocalEngineName, checked?: Check
     return result;
 }
 
-export type CustomCallSpec = { method: "GET" | "POST"; url: string };
+export type CustomCallSpec = { method: "GET" | "POST"; url: string; timeoutMs?: number };
 export type CustomCallsProfile = { enabled: boolean; before?: CustomCallSpec; after?: CustomCallSpec };
 export const customCallsDefaults: CustomCallsProfile = { enabled: false };
 export type LocalEngineProfile = { device: number | null; vram?: "auto" | "low" | "high" | "none"; idleUnload?: number | null; calls?: CustomCallsProfile };
@@ -102,8 +102,8 @@ export type LocalEngineStatus = {
     notice?: string;
     profile: LocalEngineProfile;
     resourceHandoff?: { waiting: number; peer: LocalEngineName };
-    callsHandoff?: { state: "idle" | "active" | "calling-after" | "after-unknown"; pendingReturnId?: string };
 };
+export type LocalEngineCallsHandoff = { state: "idle" | "active" | "calling-after" | "after-unknown"; pendingReturnId?: string };
 
 export type ExposedModel = { id: string; title?: string; capability?: string; driver?: string; channel?: string };
 
@@ -530,7 +530,7 @@ export const api = {
     ),
     workflow: (name: string) => call<WorkflowDetail>(`/api/workflows/${encodeURIComponent(name)}`),
     telaWorkflows: () => call<{ data: TelaPreset[]; enabled: boolean }>("/api/tela-workflows"),
-    telaCheckpoints: () => call<{ data: string[]; samplers: string[]; enabled: boolean; error?: string }>("/api/tela-workflows/checkpoints"),
+    telaCheckpoints: () => call<{ data: string[]; loras: string[]; samplers: string[]; enabled: boolean; error?: string }>("/api/tela-workflows/checkpoints"),
     updateTelaWorkflow: (id: string, patch: { title?: string; checkpoint?: string; defaults?: TelaPresetDefaults; loras?: Array<{ file: string; strength: number }> }) =>
         call<{ preset: TelaPreset; enabled: boolean }>(`/api/tela-workflows/${encodeURIComponent(id)}`, {
             method: "PUT", body: JSON.stringify(patch),
@@ -635,11 +635,13 @@ export const api = {
     localEngineLog: (name: LocalEngineName, revision: string, signal: AbortSignal) =>
         call<LocalEngineLogTail>(`/api/local-engines/${name}/logs?revision=${encodeURIComponent(revision)}`, { cache: "no-store", signal }),
     openEngineTerminal: (name: LocalEngineName) => call<{ opened: boolean }>(`/api/local-engines/${name}/terminal`, { method: "POST", body: "{}" }),
-    localEngines: () => call<{ data: LocalEngineStatus[] }>("/api/local-engines"),
+    localEngines: () => call<{ data: LocalEngineStatus[]; calls: CustomCallsProfile; callsHandoff: LocalEngineCallsHandoff }>("/api/local-engines"),
     checkLocalEngineUpdate: (name: LocalEngineName) => requestLocalEngineUpdate(name),
     applyLocalEngineUpdate: (name: LocalEngineName, checked: CheckedVersions) => requestLocalEngineUpdate(name, checked),
     saveLocalEngineSettings: (name: LocalEngineName, profile: LocalEngineProfile) =>
         call<LocalEngineStatus>(`/api/local-engines/${name}/settings`, { method: "PUT", body: JSON.stringify(profile) }),
+    saveLocalEngineCalls: (calls: CustomCallsProfile) =>
+        call<{ calls: CustomCallsProfile; callsHandoff: LocalEngineCallsHandoff }>("/api/local-engines/calls", { method: "PUT", body: JSON.stringify(calls) }),
     stopLocalEngine: (name: LocalEngineName, instanceId: string, force = false) =>
         call<LocalEngineStatus>(`/api/local-engines/${name}/stop`, { method: "POST", body: JSON.stringify(force ? { instanceId, force: true } : { instanceId }) }),
     previewManualStop: (name: LocalEngineName) => call<{confirmationId:string; managed:boolean; busy:boolean; base:string}>(
@@ -647,8 +649,8 @@ export const api = {
     confirmManualStop: (name: LocalEngineName, confirmationId:string) => call<{stopped:boolean; interruptedJobs:number}>(
         `/api/local-engines/${name}/manual-stop`, {method:"POST",body:JSON.stringify({confirmationId})}),
 
-    confirmTelaReturn: (pendingReturnId: string) =>
-        call<LocalEngineStatus>("/api/local-engines/tela/confirm-return", { method: "POST", body: JSON.stringify({ pendingReturnId }) }),
+    confirmLocalEngineReturn: (pendingReturnId: string) =>
+        call<{ calls: CustomCallsProfile; callsHandoff: LocalEngineCallsHandoff }>("/api/local-engines/calls/confirm-return", { method: "POST", body: JSON.stringify({ pendingReturnId }) }),
     startLocalEngine: (name: LocalEngineName) =>
         call<LocalEngineStatus>(`/api/local-engines/${name}/start`, { method: "POST" }),
     instances: (probe = false) => call<{ data: ComfyInstance[]; comfyUrl: string }>(`/api/instances?probe=${probe ? "1" : "0"}`),
@@ -660,6 +662,7 @@ export const api = {
         const query = new URLSearchParams(Object.entries(filter).filter(([, value]) => value !== undefined && value !== "") as Array<[string, string]>).toString();
         return call<WorkflowStatsResponse>(`/api/stats/workflows${query ? `?${query}` : ""}`);
     },
+    runCounts: () => call<{ data: Array<{ model: string; runs: number }> }>("/api/stats/runs"),
     statsRouting: (filter: Record<string, string | undefined> = {}) => {
         const query = new URLSearchParams(Object.entries(filter).filter(([, value]) => value !== undefined && value !== "") as Array<[string, string]>).toString();
         return call<RoutingStatsResponse>(`/api/stats/routing${query ? `?${query}` : ""}`);

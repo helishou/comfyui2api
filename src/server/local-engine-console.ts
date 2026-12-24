@@ -12,11 +12,14 @@ const maxRows = 400;
 export type Tail = { revision: string; modifiedAt?: string; unchanged?: boolean; lines?: string[];
     clipped?: boolean; incomplete?: boolean; available: boolean; managed: boolean; terminal: boolean };
 
-const sensitiveName = /(?:authorization|set-cookie|cookie|password|passwd|secret|credential|api[_ -]?key|private[_ -]?key|access[_ -]?key|token|signature|signed[_ -]?url|x-amz-)/i;
+// Only hide actual credential values: a bare "API key required" notice or a long
+// model filename/path must stay readable in the engine console.
+const credentialPair = /(?:authorization|proxy-authorization|set-cookie|cookie|password|passwd|secret|credential|api[_ -]?key|private[_ -]?key|access[_ -]?key|token|signature|signed[_ -]?url|x-amz-)\s*[:=]\s*\S/i;
+const credentialToken = /\b(?:sk[-_]|gh[pousr]_|github_pat_|hf_)[a-z0-9_-]{8,}|(?<![A-Za-z0-9_./\\:-])[A-Za-z0-9+_=-]{48,}(?![A-Za-z0-9_./\\:-])/i;
 function scrub(s: string, values: readonly string[]) {
     const line = s.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");
-    if (sensitiveName.test(line) || /\b(?:bearer|basic)\s+\S|:\/\/[^\s/]+:[^\s/@]+@|data:[^,]*;base64,|\/\S*[?&][^ \t]*=|-----BEGIN .*KEY|-----END .*KEY/i.test(line) ||
-        /\b(?:sk[-_]|gh[pousr]_|github_pat_|hf_)[a-z0-9_-]{8,}|[A-Za-z0-9+/_=-]{48,}/i.test(line) ||
+    if (credentialPair.test(line) || /\b(?:bearer|basic)\s+\S|:\/\/[^\s/]+:[^\s/@]+@|data:[^,]*;base64,|\/\S*[?&][^ \t]*=|-----BEGIN .*KEY|-----END .*KEY/i.test(line) ||
+        credentialToken.test(line) ||
         values.some(v => v && line.includes(v))) return "[敏感内容已隐藏]";
     return line.length > 1600 ? line.slice(0, 1600) + " …" : line;
 }

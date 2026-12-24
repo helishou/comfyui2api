@@ -8,7 +8,7 @@ import test from "node:test";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
 import { localEngineApi } from "./local-engines.js";
-import { createCustomCalls, defaultCustomCalls, type CustomCalls } from "./custom-calls.js";
+import { createCustomCalls, type CustomCalls } from "./custom-calls.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -120,41 +120,40 @@ test("关闭或未配置时从不触发", async () => {
     assert.deepEqual(stub.calls, ["POST before"]);
 });
 
-test("tela 设置校验自定义调用并物化默认值；comfyui 不接受", async () => {
+test("通用自定义调用设置校验，兼容从旧 Tela profile 读取", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "custom-calls-settings-"));
     const engine = createEngine({ dirs: { dataDir: root } });
     const api = localEngineApi(engine, {});
-    const put = (driver: string, input: unknown) => api("PUT", `/api/local-engines/${driver}/settings`, async () => input as Record<string, unknown>);
+    const put = (input: unknown) => api("PUT", "/api/local-engines/calls", async () => input as Record<string, unknown>);
     const get = () => api("GET", "/api/local-engines", async () => ({}));
-    type Row = { driver: string; profile: { calls?: unknown }; callsHandoff?: unknown };
+    type List = { data: Array<{ driver: string; profile: { calls?: unknown } }>; calls: CustomCalls; callsHandoff: { state: string } };
     try {
-        const initial = (await get()).body as { data: Row[] };
-        assert.deepEqual(initial.data.find((row) => row.driver === "tela")!.profile.calls, defaultCustomCalls);
-        assert.deepEqual(initial.data.find((row) => row.driver === "tela")!.callsHandoff, { state: "idle" });
-        assert.equal(initial.data.find((row) => row.driver === "comfyui")!.callsHandoff, undefined);
+        engine.settings.set("local-engines.tela", { calls: { enabled: true,
+            before: { method: "POST", url: "http://127.0.0.1:8080/legacy-before" } } });
+        const initial = (await get()).body as List;
+        assert.equal(initial.calls.enabled, true, "legacy Tela-stored calls remain effective for all engines");
+        assert.deepEqual(initial.callsHandoff, { state: "idle" });
 
-        const saved = await put("tela", {
-            device: null, idleUnload: null,
-            calls: { enabled: true, before: { method: "POST", url: "http://127.0.0.1:8080/router/unload" }, after: { method: "POST", url: "http://127.0.0.1:8080/router/load", timeoutMs: 300_000 } },
+        const saved = await put({
+            enabled: true, before: { method: "POST", url: "http://127.0.0.1:8080/router/unload" }, after: { method: "POST", url: "http://127.0.0.1:8080/router/load", timeoutMs: 300_000 },
         });
         assert.equal(saved.status, 200);
-        assert.deepEqual((saved.body as { profile: { calls?: unknown } }).profile.calls, {
+        assert.deepEqual((saved.body as { calls: unknown }).calls, {
             enabled: true,
             before: { method: "POST", url: "http://127.0.0.1:8080/router/unload" },
             after: { method: "POST", url: "http://127.0.0.1:8080/router/load", timeoutMs: 300_000 },
         });
 
-        assert.equal((await put("tela", { calls: { enabled: false, before: { method: "GET", url: "http://127.0.0.1:8080/unload?wait=1800" } } })).status, 200, "查询参数允许");
-        assert.equal((await put("tela", { calls: { enabled: false, before: { url: "http://evil.example/x" } } })).status, 400);
-        assert.equal((await put("tela", { calls: { enabled: false, before: { url: "http://127.0.0.1:8080/x#frag" } } })).status, 400);
-        assert.equal((await put("tela", { calls: { enabled: false, before: { method: "PUT", url: "http://127.0.0.1:8080/x" } } })).status, 400);
-        assert.equal((await put("tela", { calls: { enabled: false, before: { url: "" } } })).status, 400);
-        assert.equal((await put("tela", { calls: { enabled: false, before: { url: "http://127.0.0.1:8080/x", timeoutMs: 10 } } })).status, 400);
-        assert.equal((await put("tela", { calls: { enabled: true } })).status, 400, "启用时必须至少配置一个调用");
-        assert.equal((await put("comfyui", { device: 1, vram: "auto", calls: { enabled: true, before: { url: "http://127.0.0.1:8080/x" } } })).status, 400);
+        assert.equal((await put({ enabled: false, before: { method: "GET", url: "http://127.0.0.1:8080/unload?wait=1800" } })).status, 200, "查询参数允许");
+        assert.equal((await put({ enabled: false, before: { url: "http://evil.example/x" } })).status, 400);
+        assert.equal((await put({ enabled: false, before: { url: "http://127.0.0.1:8080/x#frag" } })).status, 400);
+        assert.equal((await put({ enabled: false, before: { method: "PUT", url: "http://127.0.0.1:8080/x" } })).status, 400);
+        assert.equal((await put({ enabled: false, before: { url: "" } })).status, 400);
+        assert.equal((await put({ enabled: false, before: { url: "http://127.0.0.1:8080/x", timeoutMs: 10 } })).status, 400);
+        assert.equal((await put({ enabled: true })).status, 400, "启用时必须至少配置一个调用");
 
-        const after = (await get()).body as { data: Row[] };
-        assert.equal((after.data.find((row) => row.driver === "tela")!.profile.calls as CustomCalls).enabled, false, "无效输入不得破坏已存设置");
+        const after = (await get()).body as List;
+        assert.equal(after.calls.enabled, false, "无效输入不得破坏已存设置");
     } finally {
         api.disposeCustomCalls();
         engine.close();
@@ -173,25 +172,25 @@ test("任务终态编排：一批跑完才触发 after；非 tela 事件与关�
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "custom-calls-flow-"));
     const engine = createEngine({ dirs: { dataDir: root } });
     const api = localEngineApi(engine, {});
-    const put = (input: unknown) => api("PUT", "/api/local-engines/tela/settings", async () => input as Record<string, unknown>);
+    const put = (input: unknown) => api("PUT", "/api/local-engines/calls", async () => input as Record<string, unknown>);
     try {
-        await put({ calls: { enabled: true, before: { method: "POST", url: base + "/before" }, after: { method: "POST", url: base + "/after" } } });
+        await put({ enabled: true, before: { method: "POST", url: base + "/before" }, after: { method: "POST", url: base + "/after" } });
         await api.fireCustomBefore();
         assert.deepEqual(hits, ["/before"]);
-        // 非 tela 任务终态：不触发编排。
-        engine.bus.publish({ type: "task.updated", entityId: "x", payload: { kind: "workflow", status: "succeeded" } });
+        // Remote task terminals do not end a local-engine batch.
+        engine.bus.publish({ type: "task.updated", entityId: "x", payload: { kind: "workflow", executor: "runninghub", status: "succeeded" } });
         await sleep(60);
-        assert.deepEqual(hits, ["/before"], "非 tela 任务终态不触发 after");
-        // tela 任务终态：一批跑完（无任务）→ 无受管引擎可停（记日志跳过）→ 触发 after。
-        engine.bus.publish({ type: "task.updated", entityId: "y", payload: { kind: "tela:video", status: "succeeded" } });
+        assert.deepEqual(hits, ["/before"], "remote task terminal does not trigger after");
+        // A ComfyUI local task terminal uses the same shared after lifecycle.
+        engine.bus.publish({ type: "task.updated", entityId: "y", payload: { kind: "workflow", executor: "comfyui", status: "succeeded" } });
         for (let attempt = 0; attempt < 100 && hits.length < 2; attempt++) await sleep(20);
         assert.deepEqual(hits, ["/before", "/after"]);
-        const status = (await api("GET", "/api/local-engines", async () => ({}))).body as { data: Array<{ driver: string; callsHandoff?: { state: string } }> };
-        assert.equal(status.data.find((row) => row.driver === "tela")!.callsHandoff!.state, "idle");
+        const status = (await api("GET", "/api/local-engines", async () => ({}))).body as { callsHandoff: { state: string } };
+        assert.equal(status.callsHandoff.state, "idle");
         // 关闭后：before/after 都不再触发。
-        await put({ calls: { enabled: false, before: { method: "POST", url: base + "/before" }, after: { method: "POST", url: base + "/after" } } });
+        await put({ enabled: false, before: { method: "POST", url: base + "/before" }, after: { method: "POST", url: base + "/after" } });
         await api.fireCustomBefore();
-        engine.bus.publish({ type: "task.updated", entityId: "z", payload: { kind: "tela:video", status: "failed" } });
+        engine.bus.publish({ type: "task.updated", entityId: "z", payload: { kind: "workflow", executor: "comfyui", status: "failed" } });
         await sleep(60);
         assert.deepEqual(hits, ["/before", "/after"], "关闭后不再触发");
     } finally {
@@ -199,6 +198,54 @@ test("任务终态编排：一批跑完才触发 after；非 tela 事件与关�
         engine.close();
         await fs.rm(root, { recursive: true, force: true });
         await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+});
+
+test("ComfyUI 提交也触发通用 before，并等本地批次结束后触发 after", async () => {
+    const hits: string[] = [];
+    const peer = http.createServer((req, res) => { hits.push(String(req.url)); res.end("{}"); });
+    const peerBase = await new Promise<string>((resolve) => peer.listen(0, "127.0.0.1", () =>
+        resolve(`http://127.0.0.1:${(peer.address() as { port: number }).port}`)));
+    const comfy = http.createServer((_req, res) => res.end(JSON.stringify({ system: {}, devices: [] })));
+    const comfyBase = await new Promise<string>((resolve) => comfy.listen(0, "127.0.0.1", () =>
+        resolve(`http://127.0.0.1:${(comfy.address() as { port: number }).port}`)));
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "custom-calls-comfyui-"));
+    const engine = createEngine({ dirs: { dataDir: root }, comfyUrl: comfyBase });
+    const api = localEngineApi(engine, {});
+    try {
+        await api("PUT", "/api/local-engines/calls", async () => ({ enabled: true,
+            before: { method: "POST", url: peerBase + "/before" }, after: { method: "POST", url: peerBase + "/after" } }));
+        const first = engine.tasks.create("workflow", {}, {});
+        const second = engine.tasks.create("workflow", {}, {});
+        engine.tasks.update(first.id, { status: "running", executor: "comfyui" });
+        engine.tasks.update(second.id, { status: "running", executor: "comfyui" });
+        const notify = (event: string, detail?: unknown) => engine.tasks.addEvent(first.id, event, detail ?? {});
+        const release = await api.prepareGeneration("comfyui", comfyBase, false, false, new AbortController().signal, notify);
+        assert.deepEqual(hits, ["/before"], "ComfyUI submit preparation fires the global before hook");
+        const beforeRecord = engine.tasks.events(first.id).find(event => event.type === "custom_http_call")?.payload;
+        assert.deepEqual({ ...beforeRecord, durationMs: undefined }, {
+            phase: "before", method: "POST", url: peerBase + "/before", outcome: "accepted", status: 200, durationMs: undefined, detail: "{}",
+        });
+        assert.equal(typeof beforeRecord?.durationMs, "number");
+
+        release();
+        const firstDone = engine.tasks.update(first.id, { status: "succeeded" });
+        engine.bus.publish({ type: "task.updated", entityId: first.id, payload: firstDone });
+        await sleep(60);
+        assert.deepEqual(hits, ["/before"], "after waits for the whole ComfyUI batch");
+        const secondDone = engine.tasks.update(second.id, { status: "succeeded" });
+        engine.bus.publish({ type: "task.updated", entityId: second.id, payload: secondDone });
+        for (let attempt = 0; attempt < 100 && hits.length < 2; attempt++) await sleep(20);
+        assert.deepEqual(hits, ["/before", "/after"]);
+        const afterRecord = engine.tasks.events(second.id).find(event => event.type === "custom_http_call")?.payload;
+        assert.deepEqual({ ...afterRecord, durationMs: undefined }, {
+            phase: "after", method: "POST", url: peerBase + "/after", outcome: "accepted", status: 200, durationMs: undefined, detail: "{}",
+        });
+        assert.equal(typeof afterRecord?.durationMs, "number");
+    } finally {
+        api.disposeCustomCalls(); engine.close();
+        await fs.rm(root, { recursive: true, force: true });
+        await Promise.all([peer, comfy].map(server => new Promise<void>(resolve => server.close(() => resolve()))));
     }
 });
 
@@ -240,16 +287,15 @@ test("unconfirmed return survives SQLite restart; HTTP rejects before executor a
     let engine = createEngine(opts), gateway: http.Server | undefined;
     const api = localEngineApi(engine, {});
     try {
-        const cfg = { calls: { enabled: true, before: { method: "POST", url: origin + "/before" },
-            after: { method: "POST", url: origin + "/after" } } };
-        assert.equal((await api("PUT", "/api/local-engines/tela/settings", async () => cfg)).status, 200);
+        const cfg = { enabled: true, before: { method: "POST", url: origin + "/before" },
+            after: { method: "POST", url: origin + "/after" } };
+        assert.equal((await api("PUT", "/api/local-engines/calls", async () => cfg)).status, 200);
         await api.fireCustomBefore();
         engine.bus.publish({ type: "task.updated", entityId: "finished", payload: { kind: "tela:video", status: "succeeded" } });
         let id = "";
         for (let i = 0; i < 100 && !id; i++) {
             const { body } = await api("GET", "/api/local-engines", async () => ({}));
-            id = (body as { data: Array<{ callsHandoff?: { pendingReturnId?: string } }> }).data
-                .find(row => row.callsHandoff?.pendingReturnId)?.callsHandoff?.pendingReturnId || "";
+            id = (body as { callsHandoff?: { pendingReturnId?: string } }).callsHandoff?.pendingReturnId || "";
             if (!id) await sleep(10);
         }
         assert.ok(id); assert.deepEqual(hits, ["/before", "/after"]);
@@ -265,13 +311,43 @@ test("unconfirmed return survives SQLite restart; HTTP rejects before executor a
         assert.equal((await result.json() as { error: { code: string } }).error.code, "local_engine_handoff_unknown");
         const receipt = await fetch(base + "/v1/video-submissions/" + requestId, { headers });
         assert.equal((await receipt.json() as { outcome: string }).outcome, "not_submitted");
-        assert.equal((await post("/api/local-engines/tela/confirm-return", { pendingReturnId: "stale" })).status, 409);
-        assert.equal((await post("/api/local-engines/tela/confirm-return", { pendingReturnId: id })).status, 200);
-        assert.equal((await post("/api/local-engines/tela/confirm-return", { pendingReturnId: id })).status, 409);
+        assert.equal((await post("/api/local-engines/calls/confirm-return", { pendingReturnId: "stale" })).status, 409);
+        assert.equal((await post("/api/local-engines/calls/confirm-return", { pendingReturnId: id })).status, 200);
+        assert.equal((await post("/api/local-engines/calls/confirm-return", { pendingReturnId: id })).status, 409);
         assert.deepEqual(hits, ["/before", "/after"], "neither a withheld submission nor a confirmation invokes the peer");
     } finally {
         if (gateway) await close(gateway);
         api.disposeCustomCalls(); engine.close();
         await close(peer); await fs.rm(root, { recursive: true, force: true });
     }
+});
+
+test("custom HTTP call records include the response body or transport error as detail, bounded", async () => {
+    const records: Array<{ outcome: string; status?: number; detail?: string }> = [];
+    const cases = [
+        { body: JSON.stringify({ detail: "unloaded strata" }), status: 200, expect: "unloaded strata" },
+        { body: JSON.stringify({ error: { message: "insufficient free RAM" } }), status: 409, expect: "insufficient free RAM" },
+        { body: "x".repeat(500), status: 200, expect: "x".repeat(200) },
+    ];
+    for (const item of cases) {
+        const calls = createCustomCalls({
+            settings: () => ({ enabled: true, before: { method: "POST", url: "http://127.0.0.1:9/before" } }),
+            fetchImpl: async () => new Response(item.body, { status: item.status }),
+            onCall: (record) => records.push(record),
+        });
+        await calls.fireBefore();
+    }
+    const failing = createCustomCalls({
+        settings: () => ({ enabled: true, before: { method: "POST", url: "http://127.0.0.1:9/before" } }),
+        fetchImpl: async () => { throw new Error("connect ECONNREFUSED"); },
+        onCall: (record) => records.push(record),
+    });
+    await failing.fireBefore();
+
+    assert.deepEqual(records.map(r => [r.status, r.outcome, r.detail]), [
+        [200, "accepted", "unloaded strata"],
+        [409, "rejected", "insufficient free RAM"],
+        [200, "accepted", "x".repeat(200)],
+        [undefined, "unknown", "Error: connect ECONNREFUSED"],
+    ]);
 });

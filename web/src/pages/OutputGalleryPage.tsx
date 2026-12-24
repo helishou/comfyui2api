@@ -299,10 +299,11 @@ export default function OutputGalleryPage() {
             </div>}
         </Modal>
         <Modal title={deleteTarget ? `永久删除「${deleteTarget.name}」？` : "永久删除产物"} open={deleteTarget !== null}
+            zIndex={1100}
             onOk={() => void deleteOutput()} onCancel={() => { if (!deleteInFlight.current) setDeleteTarget(null); }}
             okText="永久删除" cancelText="取消" okButtonProps={{ danger: true }} cancelButtonProps={{ autoFocus: true, disabled: deleting }} confirmLoading={deleting}
             closable={!deleting} mask={{ closable: false }} keyboard={!deleting} focusTriggerAfterClose>
-            <p>这会移除图库中的归档文件，无法恢复。指向这份归档的链接将失效，任务记录和其他产物会保留。</p>
+            <p>这会从图库移除归档，并删除磁盘上的本地文件，无法恢复。指向这份归档的链接将失效，任务记录和其他产物会保留。</p>
             {deleteError && <Alert type="error" showIcon message="删除失败" description={deleteError} />}
         </Modal>
 

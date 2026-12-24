@@ -102,7 +102,7 @@ test("排队轮询不重复查 history；非目标历史和完整文件的运行
     assert.deepEqual(app.events, ["task.updated", "task.completed"]);
 });
 
-test("WS 节点生命周期写入执行记录：步骤、节点类型、缓存与带节点的进度", { timeout: 5000 }, async t => {
+test("WS 执行记录保留阶段、缓存摘要与采样进度，不逐节点写日志", { timeout: 5000 }, async t => {
     // 第一轮 history 故意为空：确保节点消息都在任务结束前到达，而不是先归档再收帧。
     let polls = 0;
     const app = fixture(t, url => url.pathname === "/history/p1" && ++polls > 1 ? Response.json({ p1: { status, outputs: good } }) : undefined);
@@ -118,9 +118,8 @@ test("WS 节点生命周期写入执行记录：步骤、节点类型、缓存�
     app.send("execution_success", { output: good });
     await running;
     const rows = app.tasks.events(id);
-    assert.deepEqual(rows.filter(e => e.type === "execution_node_started").map(e => [e.payload.step, e.payload.nodeId, e.payload.nodeType]),
-        [[1, "9", "SaveImage"]]);
-    assert.deepEqual(rows.filter(e => e.type === "execution_cached").map(e => [e.payload.count, e.payload.nodes]), [[2, ["1", "2"]]]);
+    assert.equal(rows.filter(e => e.type === "execution_node_started").length, 0, "ordinary node starts are not persisted individually");
+    assert.deepEqual(rows.filter(e => e.type === "execution_cached").map(e => [e.payload.count, e.payload.nodes]), [[2, undefined]], "cache hits keep a count without a node-id list");
     assert.deepEqual(rows.filter(e => e.type === "progress").map(e => [e.payload.value, e.payload.nodeId]), [[1, "9"]]);
 });
 

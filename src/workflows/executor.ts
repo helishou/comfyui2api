@@ -1406,8 +1406,7 @@ export class WorkflowExecutor {
         if (parentTaskId && readTaskState(this.tasks, parentTaskId)?.status === "cancelled") throw new Error("父任务已取消");
         checkStop();
         const taskParams = { ...params, ...(parentTaskId ? { parentTaskId } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) };
-<<<<<<< HEAD
-        const taskInput = { workflow: "custom", fields: persistedFieldValues, prompt: promptText };
+        const taskInput = { workflow: "custom", fields: persistedFieldValues, prompt: promptText, resolutionSnapshot: workflowResolution(config.fields || [], prepared, requestedResolution) };
         const task = existingTask
             ?? (clientTaskId
                 ? this.tasks.create(clientTaskId, "workflow", taskInput, taskParams)
@@ -1416,12 +1415,6 @@ export class WorkflowExecutor {
             // 预置行只有最小 input/params（模型名 + 触发启动事件）；进入执行前重写为真实值。
             this.tasks.update(task.id, { input: taskInput, params: taskParams });
         }
-=======
-        const taskInput = { workflow: "custom", fields: persistedFieldValues, prompt: promptText, resolutionSnapshot: workflowResolution(config.fields || [], prepared, requestedResolution) };
-        const task = clientTaskId
-            ? this.tasks.create(clientTaskId, "workflow", taskInput, taskParams)
-            : this.tasks.create("workflow", taskInput, taskParams);
->>>>>>> 09a166e2f89d1d1ae927294bef96ff9f0a8fbf8c
         pinLocalTask(this.tasks, task.id, "comfyui", url);
 
         // 任务列表要能看出「这条跑的是哪个工作流」：子任务原先只把名字放在 params 里，

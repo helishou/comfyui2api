@@ -116,11 +116,11 @@ test("production Comfy and Tela requests single-flight startup, wait for readine
     await until(async()=>(await (await call("/api/local-engines")).json()).data.find((r:any)=>r.driver==="tela").resourceHandoff.waiting===2);
     assert.deepEqual(await read("tela.pids"),[],"opposite driver must not warm up alongside ComfyUI");
     for(const driver of ["comfyui","tela"]) assert.deepEqual(await read(driver+".posts"),[]);
-    // 本地设计：进入启动阶段就先落一条可归属的预置行（engine_autostart 是任务日志第一条），
-    // 但尚未向引擎提交任何 prompt。
+    // 本地设计：进入启动/交接等待阶段就先落可归属的预置行，但尚未向引擎提交任何 prompt。
     const startup=engine.tasks.list();
-    assert.equal(startup.length,1);
-    assert.equal(startup[0].status,"queued");
+    assert.equal(startup.filter(row=>row.executor==="comfyui").length,1);
+    assert.equal(startup.filter(row=>row.executor==="tela").length,1);
+    assert.ok(startup.every(row=>row.status==="queued"));
     assert.equal((await call("/api/tasks?activity=1",undefined,false)).status,401);
     assert.deepEqual(await (await call("/api/tasks?activity=1")).json(),{object:"engine.activity.v1",busy:true},
         "cold submissions are in flight (provision row exists, no prompt submitted yet)");
@@ -140,7 +140,7 @@ test("production Comfy and Tela requests single-flight startup, wait for readine
     assert.deepEqual((await read("tela.posts")).map(p=>JSON.parse(p).body.prompt).sort(),["already ready","second video","video"]);
 });
 
-test("timeout never creates or submits a generation, reuses the pending child when retried",async t=>{
+test("timeout leaves a visible failed provision row without submitting, reuses the pending child when retried",async t=>{
     const {engine,read,call,ready,tela}=await setup(t,1000);
     // Separate OS spawn/listen timing from the timed request: the first test covers the
     // cold launcher. Here the exact worker is listening but deliberately not ready.
@@ -153,13 +153,17 @@ test("timeout never creates or submits a generation, reuses the pending child wh
     assert.equal(initialPids.length,1);
     const payload={model:"tela-h3",prompt:"after timeout"};
     const timed=await call("/v1/videos",payload); assert.equal(timed.status,504);assert.equal((await timed.json()).error.code,"local_engine_start_timeout");
-    assert.equal(engine.tasks.list().length,0); assert.deepEqual(await read("tela.posts"),[]);
+    const startup=engine.tasks.list();
+    assert.equal(startup.length,1);
+    assert.equal(startup[0].status,"failed");
+    assert.match(startup[0].error??"",/就绪超时/);
+    assert.deepEqual(await read("tela.posts"),[]);
     await ready("tela");
     await until(async()=>await workerReady()===true);
     assert.deepEqual(await read("tela.posts"),[]); // Readiness does not replay the expired request.
     const retried=await call("/v1/videos",payload);
     assert.equal(retried.status,200,await retried.text());
-    await until(async()=>engine.tasks.list().length===1&&engine.tasks.list()[0].status==="succeeded");
+    await until(async()=>engine.tasks.list().some(row=>row.status==="succeeded"));
     assert.equal((await read("tela.posts")).length,1);assert.deepEqual(await read("tela.pids"),initialPids);
 });
 
@@ -189,9 +193,9 @@ test("exact endpoint, remote/cloud exclusion, port ownership and missing launch 
     engine.bridge.setUrl(occupied);
     const stale=await running;assert.equal(stale.status,409);assert.equal((await stale.json()).error.code,"local_engine_target_changed");
     const startupRows=engine.tasks.list();
-    assert.equal(startupRows.length,2,"启动阶段失败的提交各留下一条可归属的 failed 行");
+    assert.ok(startupRows.length>=2,"启动/交接阶段失败的提交各留下一条可归属的 failed 行");
     assert.ok(startupRows.every(row=>row.status==="failed"));
-    assert.ok(startupRows.every(row=>engine.tasks.events(row.id)[0]?.type==="engine_autostart"));
+    assert.ok(startupRows.filter(row=>row.executor==="comfyui").every(row=>engine.tasks.events(row.id)[0]?.type==="engine_autostart"));
     assert.deepEqual(await read("comfyui.posts"),[]);assert.deepEqual(await read("tela.pids"),[]);
 });
 
@@ -242,7 +246,7 @@ for (const loadingFirst of [false, true]) {
         assert.equal(result.status, 409);
         assert.equal((await result.json()).error.code, "local_engine_stopping");
         assert.deepEqual(await read("tela.pids"), []);
-        assert.equal(engine.tasks.list().length, 0);
+        assert.ok(engine.tasks.list().every(row=>row.status==="failed"));
         assert.equal(posts, 0);
     });
 }
@@ -337,3 +341,24 @@ for (const reusedId of [true, false]) {
         assert.equal((await read("tela.posts")).length,1);
     });
 }
+
+test("Tela submission is visible with preparation events before the engine becomes ready",async t=>{
+    const {engine,read,call,ready}=await setup(t,7000);
+    // 让对端 ComfyUI 占着资源，使 Tela 进入交接等待；这期间任务行就必须已经可见。
+    const peer=engine.tasks.create("workflow",{},{"model":"peer"});
+    engine.tasks.update(peer.id,{status:"running",executor:"comfyui"});
+    const pending=call("/v1/videos",{model:"tela-h3",prompt:"wait visible"});
+    const row=await until(async()=>engine.tasks.list().find(r=>r.kind==="tela:video"));
+    assert.equal(row.status,"queued");
+    assert.equal(row.executor,"tela");
+    assert.ok(engine.tasks.events(row.id).some(e=>e.type==="engine_handoff_wait"),"交接等待要记在任务事件里");
+    assert.deepEqual(await read("tela.posts"),[],"尚未向 Tela 提交生成");
+    engine.tasks.update(peer.id,{status:"succeeded"});
+    await ready("tela");
+    const res=await pending;
+    assert.equal(res.status,200,await res.text());
+    await until(async()=>engine.tasks.events(row.id).some(e=>e.type==="submitted"));
+    const events=engine.tasks.events(row.id);
+    assert.ok(events.some(e=>e.type==="engine_autostart"),"自动启动事件要落在同一条任务上");
+    assert.ok((events.find(e=>e.type==="submitted")?.createdAt??"") >= row.createdAt,"预置行创建时间早于上游提交");
+});

@@ -11,7 +11,7 @@
  * 放在 workflows/ 而不是 server/：执行器和 server 层都要用，反向依赖会成环。
  */
 
-import { findLoraChain, setLoraChain, type LoraSlot } from "./lora-chain.js";
+import { findLoraChain, findNativeLoraNode, setLoraChain, type LoraSlot } from "./lora-chain.js";
 
 export type DynamicLora = { name: string; strength: number };
 export type DynamicLoraParse = { loras: DynamicLora[]; warnings: string[] };
@@ -124,6 +124,18 @@ export type DynamicLoraApply = {
  */
 export function applyDynamicLoras(graph: Record<string, unknown>, loras: DynamicLora[]): DynamicLoraApply {
     if (!loras.length) return { workflow: graph, applied: [], nodeIds: [], appendedTo: [], existingLoraIds: [] };
+
+    // 内置槽位模式（南风等整链节点）：追加进节点自己的 LoRA1~LoRA8，不插 LoraLoader 节点。
+    const native = findNativeLoraNode(graph as never);
+    if (native) {
+        const existing = findLoraChain(graph as never);
+        const room = Math.max(0, native.slots.length - existing.length);
+        const extra = loras.slice(0, room);
+        if (!extra.length) return { workflow: graph, applied: [], nodeIds: [], appendedTo: [], existingLoraIds: [...new Set(existing.map((slot) => slot.id))] };
+        const workflow = setLoraChain(graph as never, [...existing, ...extra] as LoraSlot[]) as Record<string, unknown>;
+        return { workflow, applied: extra, nodeIds: [], appendedTo: [native.id], existingLoraIds: [...new Set(existing.map((slot) => slot.id))] };
+    }
+
     const prefix = uniquePrefix(graph, "dyn_lora_");
     const { ids: existingIds, ends } = existingChain(graph);
     const existingLoraIds = [...existingIds];

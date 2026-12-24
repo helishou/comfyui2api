@@ -12,6 +12,17 @@ export type UpdateResult = Partial<UpdatePair> & { driver: UpdateDriver; status:
 const repository = { comfyui: "Comfy-Org/ComfyUI", tela: "sfumato-ai/tela" } as const;
 const api = (driver: UpdateDriver) => "https://api.github.com/repos/" + repository[driver];
 const release = (driver: UpdateDriver) => "https://github.com/" + repository[driver] + "/releases/latest";
+async function latestReleaseTag(driver: UpdateDriver) {
+    const response = await fetch(release(driver), { method: "GET", redirect: "manual", signal: AbortSignal.timeout(10_000),
+        headers: { "User-Agent": "comfyui2api-engine-updates", Accept: "text/html" } });
+    if (response.status < 300 || response.status >= 400) { await response.body?.cancel(); throw new Error("release redirect"); }
+    const location = response.headers.get("location");
+    if (!location) throw new Error("release redirect");
+    const target = new URL(location, release(driver));
+    const expectedPath = `/` + repository[driver] + "/releases/tag/";
+    if (target.origin !== "https://github.com" || !target.pathname.startsWith(expectedPath)) throw new Error("release redirect");
+    return decodeURIComponent(target.pathname.slice(expectedPath.length));
+}
 const officialGit = "https://github.com/Comfy-Org/ComfyUI.git";
 const hash = /^[0-9a-f]{40}$/;
 const version = /^v?(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
@@ -61,8 +72,8 @@ async function telaVersion(file: string, env: NodeJS.ProcessEnv) {
 }
 const fetchSource = (dir: string, sha: string, env: NodeJS.ProcessEnv) => runGit(dir,
     ["fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance", officialGit, sha], env);
-export type UpdateDependencies = { fetchSource: typeof fetchSource; json: typeof json; telaVersion: typeof telaVersion };
-const defaults: UpdateDependencies = { json, telaVersion, fetchSource };
+export type UpdateDependencies = { fetchSource: typeof fetchSource; json: typeof json; telaVersion: typeof telaVersion; latestReleaseTag: typeof latestReleaseTag };
+const defaults: UpdateDependencies = { json, telaVersion, fetchSource, latestReleaseTag };
 export type UpdateContext = {
     env: NodeJS.ProcessEnv; localBase?: string; beforeWrite: () => Promise<string | undefined>;
     expected?: UpdatePair; dependencies?: Partial<UpdateDependencies>;
@@ -127,9 +138,22 @@ async function versionFile(root: string) {
     return undefined;
 }
 async function published(driver: UpdateDriver, deps: UpdateDependencies) {
-    const response = await deps.json(api(driver) + "/releases/latest");
-    const tag = normalizeVersion(response?.tag_name);
-    if (!tag || response.draft || response.prerelease) throw new Error("release metadata");
+    // GitHub 的 /releases/latest 只取非 prerelease 的最新发布，版本号更高的 prerelease 会被漏掉。
+    // 按 semver 取列表里最高版本（非 draft），再用 redirect 兜底限流。
+    try {
+        const list = await deps.json(api(driver) + "/releases?per_page=30");
+        if (Array.isArray(list)) {
+            let best: string | undefined;
+            for (const item of list) {
+                if (item?.draft) continue;
+                const tag = normalizeVersion(item?.tag_name);
+                if (tag && (!best || compareVersions(tag, best) > 0)) best = tag;
+            }
+            if (best) return best;
+        }
+    } catch { /* GitHub's unauthenticated REST API is commonly rate limited; use its public latest-release redirect. */ }
+    const tag = normalizeVersion(await deps.latestReleaseTag(driver));
+    if (!tag) throw new Error("release metadata");
     return tag;
 }
 function compareVersions(a: string, b: string) {
@@ -181,6 +205,11 @@ export async function localEngineUpdate(driver: UpdateDriver, ctx: UpdateContext
         catch (err) {
             if (!(err instanceof Guard)) throw err;
             currentVersion = await versionFile(root!); latestVersion = await published(driver, deps).catch(() => undefined);
+            if (currentVersion && latestVersion) {
+                const comparison = compareVersions(currentVersion, latestVersion);
+                if (comparison >= 0) return out("unsupported", `已确认官方最新稳定版 ${latestVersion}；当前 ${currentVersion} 不低于该版本。${err.message}`, false);
+                return out("available", `发现官方稳定版 ${latestVersion}，高于当前 ${currentVersion}。${err.message} 请用原安装工具升级，不会切换分支或覆盖本地文件。`, false);
+            }
             return out("blocked", err.message + (latestVersion ? " 可对照官方稳定发行版。" : ""));
         }
         const ref = await deps.json(api(driver) + "/git/ref/heads/master");
