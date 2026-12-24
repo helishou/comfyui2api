@@ -105,7 +105,6 @@ test("legacy progress bursts remain inspectable without separate rows in the def
     assert.equal(groups[0].rows[999].step?.amount, "1000 / 1000");
 });
 
-<<<<<<< Updated upstream
 test("nf_v17 legacy native node_start records remain distinct, searchable and carry only recorded timing", () => {
     const nodes = Array.from({ length: 8 }, (_, i) => make("node_start", {
         node_id: "nf_v17.0.0." + (i + 13), step: i + 13,
@@ -117,7 +116,8 @@ test("nf_v17 legacy native node_start records remain distinct, searchable and ca
     assert.equal(groups[0].rows[1].step?.duration, undefined);
     assert.equal(matchEvents(groups[0].rows, "nf_v17.0.0.14").matches[0].step?.index, 14);
     assert.equal(groups[1].rows[0].event.type, "unfamiliar_packet");
-=======
+});
+
 test("custom HTTP call exposes the recorded response detail in facts and search", () => {
     const row = describeEvent(make("custom_http_call", {
         phase: "before", method: "POST", url: "http://127.0.0.1:8080/router/unload",
@@ -168,5 +168,4 @@ test("consecutive same-type info events collapse into one expandable group witho
     assert.deepEqual(repeatSummary(groups[1].rows), ["1% → 20%", "已用 0s → 52s"]);
     assert.equal(matchEvents(rows, "10%").matches.length, 1, "search still reaches individual events inside a group");
     assert.equal(matchEvents(rows, "upstream failed").counts.error, 1);
->>>>>>> Stashed changes
 });
