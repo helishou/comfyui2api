@@ -96,3 +96,16 @@ test("legacy progress bursts remain inspectable without separate rows in the def
     assert.equal(groups[0].rows.length, 1000);
     assert.equal(groups[0].rows[999].step?.amount, "1000 / 1000");
 });
+
+test("nf_v17 legacy native node_start records remain distinct, searchable and carry only recorded timing", () => {
+    const nodes = Array.from({ length: 8 }, (_, i) => make("node_start", {
+        node_id: "nf_v17.0.0." + (i + 13), step: i + 13,
+        ...(i === 0 ? { duration_ms: 19100 } : {}),
+    }, i + 1));
+    const groups = groupTimeline(timelineRows([...nodes, make("unfamiliar_packet", { node: "nf_v17.0.0.13" }, 10)]));
+    assert.deepEqual(groups.map(g => [g.steps, g.rows.length]), [[true, 8], [false, 1]]);
+    assert.equal(groups[0].rows[0].step?.duration, 19100);
+    assert.equal(groups[0].rows[1].step?.duration, undefined);
+    assert.equal(matchEvents(groups[0].rows, "nf_v17.0.0.14").matches[0].step?.index, 14);
+    assert.equal(groups[1].rows[0].event.type, "unfamiliar_packet");
+});

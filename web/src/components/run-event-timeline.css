@@ -5,10 +5,9 @@
 .run-timeline li[data-level=error] { --event-tone: var(--danger) }
 .run-timeline li[data-level=warning] { --event-tone: var(--warning) }
 .run-timeline li[data-level]:not([data-level=info])::before { background: var(--event-tone) }
-.event-body { min-width: 0; overflow-wrap: anywhere }
-.event-level { font-size: 12px; color: var(--event-tone); margin-inline-start: 8px }
-.event-facts { margin-top: 3px; color: var(--text-secondary); font-size: 12px }
-.event-reason { margin: 4px 0 0; white-space: pre-wrap; line-height: 1.5 }
+.event-level { font-size: 12px; color: var(--event-tone); margin-inline-start: 0 }
+.event-facts { color: var(--text-secondary); font-size: 12px }
+.event-reason { margin: 0 0 4px; white-space: pre-wrap; line-height: 1.5 }
 
 .event-step-group details { min-width: 0 }
 .event-step-list > summary, .event-step > summary { cursor: pointer; line-height: 1.5; padding: 4px 0; overflow-wrap: anywhere; color: var(--text-secondary) }
@@ -22,3 +21,30 @@
 .event-step summary time { white-space: nowrap }
 .event-step .run-raw { max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere }
 @media(max-width:500px) { .event-step-list .event-slowest { display: block; margin-inline-start: 16px } }
+
+/* Keep the original timestamp available. A short clock on narrow screens leaves room for the event itself. */
+.run-timeline li.event-record, .run-timeline li.event-step-group {
+    grid-template-columns: max-content minmax(0, 1fr); column-gap: 10px; row-gap: 0;
+    padding: 2px 0 2px 14px; align-items: start;
+}
+.run-timeline li.event-record { grid-template-columns: max-content minmax(0, 1fr) auto }
+.event-record > time, .event-step-group > time { line-height: 28px; white-space: nowrap }
+.event-summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 7px; min-width: 0; padding: 4px 0; line-height: 20px; overflow-wrap: anywhere }
+.event-data-button {
+    display: inline-grid; place-items: center; min-width: 28px; min-height: 28px; padding: 0; border: 0;
+    border-radius: 4px; color: var(--muted); background: transparent; cursor: pointer;
+}
+.event-data-button:hover, .event-data-button[aria-expanded=true] { color: var(--accent); background: var(--surface-raised, rgba(128, 128, 128, .1)) }
+.event-data-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.event-record .event-reason, .event-raw-panel { grid-column: 2 / -1; min-width: 0; overflow-wrap: anywhere }
+.event-raw-panel .run-raw { margin: 2px 0 6px; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere }
+@media (max-width: 600px) {
+    .run-timeline li.event-record, .run-timeline li.event-step-group { column-gap: 6px; padding-inline-start: 10px }
+    .run-timeline .event-date { display: none }
+    .event-record .event-reason, .event-raw-panel { grid-column: 1 / -1 }
+}
+@media (pointer: coarse) {
+    .event-data-button { min-width: 44px; min-height: 44px }
+    .event-record > time { line-height: 44px }
+    .event-record .event-summary { padding-block: 12px }
+}
