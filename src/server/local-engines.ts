@@ -467,7 +467,14 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     slots.onDrained.add(recheckAfterAdmissions);
     const unsubscribeCalls = engine.bus.subscribe((event) => {
         if (event.type !== "task.updated" && event.type !== "task.completed" && event.type !== "task.failed") return;
-        const task = event.payload as { kind?: string; executor?: string; status?: string; result?: { telaObservationArchived?: boolean } } | null;
+        // Workflow executor publishes task.completed/failed with only a result/error
+        // payload, not the task row. Read the persisted row by entityId so those
+        // terminal events still settle the custom-call handoff (otherwise a batch
+        // whose last task is a ComfyUI workflow never triggers after).
+        const payloadTask = event.payload as { kind?: string; executor?: string; status?: string; result?: { telaObservationArchived?: boolean } } | null;
+        const entityId = String((event as { entityId?: unknown }).entityId || "");
+        const stored = entityId ? engine.tasks.get(entityId) : null;
+        const task = stored ? stored as { kind?: string; executor?: string; status?: string; result?: { telaObservationArchived?: boolean } | null } : payloadTask;
         // A local observation timeout is not evidence that native work or GPU use
         // ended. Only a real terminal receipt (including one recovered later) arms after.
         if(task?.result?.telaObservationArchived===true)return;
@@ -477,7 +484,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             settlementRequested = true;
             const driver: Driver = task.executor === "comfyui" && task.kind !== TELA_TASK_KIND ? "comfyui" : "tela";
             settledInstances[driver] = slots[driver].instanceId;
-            lastLocalCallTaskId = String((event as { entityId?: unknown }).entityId || "") || lastLocalCallTaskId;
+            lastLocalCallTaskId = entityId || lastLocalCallTaskId;
         }
         checkSettlement();
     });

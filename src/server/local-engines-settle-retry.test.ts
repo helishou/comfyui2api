@@ -107,3 +107,44 @@ http.createServer((req, res) => {
     assert.equal(status.callsHandoff.state, "idle");
     assert.notEqual(status.data.find(row => row.driver === "tela")?.phase, "online", "重试归还后受管进程应已停止");
 });
+
+test("workflow terminal event with minimal payload still triggers after once the batch is idle", async t => {
+    const hits: string[] = [];
+    const peer = http.createServer((req, res) => {
+        hits.push(String(req.url));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+    });
+    const peerUrl = await listen(peer);
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-settle-workflow-"));
+    const engine = createEngine({ dirs: { dataDir: root }, comfyUrl: await freeUrl(), tela: { url: await freeUrl() } });
+    const api = localEngineApi(engine, { ...process.env });
+    t.after(async () => {
+        api.disposeCustomCalls();
+        engine.close();
+        await close(peer);
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    });
+    await api("PUT", "/api/local-engines/calls", async () => ({
+        enabled: true,
+        before: { method: "POST", url: `${peerUrl}/before` },
+        after: { method: "POST", url: `${peerUrl}/after` },
+    }));
+    await api.fireCustomBefore();
+    assert.deepEqual(hits, ["/before"]);
+
+    // 同批里 ComfyUI 工作流先跑着，Tela 任务先结束：结算被 busy 挡住。
+    const workflow = engine.tasks.create("workflow", {}, {});
+    engine.tasks.update(workflow.id, { status: "running", executor: "comfyui" });
+    const telaTask = engine.tasks.create("tela:video", {}, {});
+    engine.tasks.update(telaTask.id, { status: "succeeded", executor: "tela" });
+    engine.bus.publish({ type: "task.completed", entityId: telaTask.id, payload: engine.tasks.get(telaTask.id)! });
+    await delay(100);
+    assert.deepEqual(hits, ["/before"], "同批工作流仍在跑时不应归还");
+
+    // 真实 WorkflowExecutor 只发 finalResult 作为 payload（无 status/executor）：仍需按持久化任务行结算。
+    engine.tasks.update(workflow.id, { status: "succeeded", result: { phase: "complete", media: [] } });
+    engine.bus.publish({ type: "task.completed", entityId: workflow.id, payload: { phase: "complete", media: [] } });
+    await until(() => hits.includes("/after"), 5000);
+    assert.deepEqual(hits, ["/before", "/after"]);
+});

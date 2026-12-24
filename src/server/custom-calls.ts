@@ -25,7 +25,8 @@ export type CallsState = "idle" | "active" | "calling-after" | "after-unknown";
 
 export const defaultCustomCalls: CustomCalls = { enabled: false };
 
-const beforeTimeoutMs = 10_000;
+// unload 类 before 会同步停模型、释放显存，实测可到 9-10s；10s 上限会把已完成的卸载误判为超时，状态未进 active，整批跑完也不会补发 after 还原。
+const beforeTimeoutMs = 30_000;
 // 载入类调用同步阻塞至载入完成（strata 模型载入 30-60s+），after 的超时给足。
 const afterTimeoutMs = 300_000;
 // 退避只给端点不可用类失败（传输错误/超时/5xx）：避免每次启动/任务都去锤一个死端点。
