@@ -9,7 +9,10 @@
 .run-loading { display: grid; place-items: center; min-height: 130px }
 .run-detail .run-error-text { margin: 0; white-space: pre-wrap; max-height: 190px; overflow: auto; overflow-wrap: anywhere }
 .run-advice { margin-top: 6px; font-size: 13px }
-.run-live-preview img, .run-live-preview video.run-live-preview-media { max-width: 100%; max-height: 260px; margin-top: 6px; border-radius: 6px }
+.run-live-preview img, .run-live-preview video.run-live-preview-media { max-width: 100%; max-height: min(60vh, 520px); margin-top: 6px; border-radius: 6px }
+.run-live-preview video.run-live-preview-media { width: 100%; background: #000 }
+.run-live-preview-stage { position: relative }
+.run-live-preview-poster { position: absolute; inset: 6px 0 auto 0; width: 100%; max-height: min(60vh, 520px); object-fit: contain; border-radius: 6px; margin: 0 }
 .run-detail-tabs, .run-detail .ant-tabs-tabpane { min-width: 0 }
 .run-detail .ant-tabs-nav { margin-bottom: 12px }
 .run-detail .ant-tabs-tab+.ant-tabs-tab { margin-left: clamp(8px, 3vw, 24px) }

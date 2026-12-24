@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { resolutionRows } from "../lib/run-resolution";
 import { outputsForLog } from "../lib/run-history";
 import { Alert, App as AntApp, Button, Drawer, Empty, Progress, Select, Spin, Tabs, Tag, Typography } from "antd";
@@ -22,6 +22,46 @@ import { RunOutputs } from "./RunOutputs";
 import "./run-detail.css";
 
 const pending = (detail: RunDetail) => detail.telaObservation === "checking" || ["queued", "running", "awaiting_confirmation"].includes(detail.status);
+
+type LivePreviewFrame = NonNullable<NonNullable<RunDetail["task"]>["preview"]>;
+
+/** 视频预览帧换源时浏览器会清空画面（黑屏＝"消失"）：用上一帧的 canvas 截图盖在上面，新源开始播放后移除。 */
+function RunLivePreviewMedia({ preview }: { preview: LivePreviewFrame }) {
+    const videoRef = useRef<HTMLVideoElement>(null);
+    const [poster, setPoster] = useState<string | null>(null);
+    const [ready, setReady] = useState(false);
+    const isVideo = /^video\//.test(preview.mime || "");
+    useEffect(() => { setReady(false); }, [preview.dataUrl]);
+    const capture = () => {
+        const v = videoRef.current;
+        if (!v || !v.videoWidth) return;
+        try {
+            const canvas = document.createElement("canvas");
+            canvas.width = v.videoWidth;
+            canvas.height = v.videoHeight;
+            canvas.getContext("2d")?.drawImage(v, 0, 0);
+            setPoster(canvas.toDataURL("image/jpeg", 0.8));
+        } catch { /* 画不出就黑一下，不阻断播放 */ }
+    };
+    if (!isVideo) return <img alt="执行中的预览帧" src={preview.dataUrl} />;
+    return <div className="run-live-preview-stage">
+        <video ref={videoRef} className="run-live-preview-media" src={preview.dataUrl} autoPlay muted loop playsInline controls preload="auto"
+            onPlaying={() => { setReady(true); capture(); }} />
+        {!ready && poster && <img className="run-live-preview-poster" src={poster} alt="" aria-hidden />}
+    </div>;
+}
+
+/** 轮询间隙 preview 可能短暂缺位：保留最后一次有效帧，运行中不闪空。 */
+function RunLivePreview({ preview }: { preview: LivePreviewFrame | undefined }) {
+    const last = useRef<LivePreviewFrame | null>(null);
+    if (preview?.dataUrl) last.current = preview;
+    const shown = preview?.dataUrl ? preview : last.current;
+    if (!shown?.dataUrl) return null;
+    return <figure className="run-live-preview">
+        <figcaption>实时预览{shown.step != null && shown.total != null ? ` · ${shown.step}/${shown.total}` : ""}</figcaption>
+        <RunLivePreviewMedia preview={shown} />
+    </figure>;
+}
 
 function TaskParameters({ detail, showPrompt }: { detail: RunDetail; showPrompt: boolean }) {
     const { message } = AntApp.useApp();
@@ -158,12 +198,7 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
                 {advice && <div className="run-advice">{advice}</div>}</div>} />}
         {detail.telaPreviewAvailable && detail.taskId &&
             <TelaRunPreview key={detail.taskId} taskId={detail.taskId} auto={auto} />}
-        {detail.task?.preview?.dataUrl && <figure className="run-live-preview">
-            <figcaption>实时预览{detail.task.preview.step != null && detail.task.preview.total != null ? ` · ${detail.task.preview.step}/${detail.task.preview.total}` : ""}</figcaption>
-            {/* H3 展开流等视频工作流的实时预览帧是 mp4 批次（mime=video/*），img 播不了会破图；按 mime 分支渲染。 */}
-            {/^video\//.test(detail.task.preview.mime || "") ? <video className="run-live-preview-media" src={detail.task.preview.dataUrl}
-                autoPlay muted loop playsInline controls preload="auto" /> : <img alt="执行中的预览帧" src={detail.task.preview.dataUrl} />}
-        </figure>}
+        <RunLivePreview preview={detail.task?.preview} />
         <Tabs activeKey={tab} onChange={setTab} className="run-detail-tabs" items={[
             { key: "content", label: "生成内容", children: <div className="run-content">
                 {missing && <Alert type="warning" showIcon message={log ? "链接指定的日志已不存在，以下显示最近一条。" : isTela ? "链接指定的日志已不存在，以下显示任务记录。" : "链接指定的日志已不存在。"} />}
