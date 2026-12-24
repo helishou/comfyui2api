@@ -51,7 +51,7 @@ export function workflowResolution(fields: WorkflowField[], graph: Dict, request
         return v.length && v.every(x=>x===v[0]) ? v[0] : undefined;
     }
     const nodes=Object.values(graph).map(object);
-    const native=nodes.filter(n=>["NanFengH3MultiReferenceGeneratorV15","InfiniteCanvasH3ConfirmedGeneratorV15"].includes(String(n.class_type)));
+    const native=nodes.filter(n=>/^(?:NanFengH3MultiReferenceGenerator|InfiniteCanvasH3ConfirmedGenerator)V(?:15|17)$/.test(String(n.class_type)));
     const conditioning = nodes.filter(n => ["MiniMaxH3ReferenceToVideo","MiniMaxH3ReferenceToVideo2","MiniMaxH3ImageToVideo","MiniMaxH3AudioConditioningT8","JZL_MiniMaxH3ReferenceToVideo2"].includes(String(n.class_type)));
     const explicitPixels = conditioning.map(n => pair(object(n.inputs).width,object(n.inputs).height));
     const expandedSize = explicitPixels.length && explicitPixels.every(size => size && size===explicitPixels[0]) ? explicitPixels[0] : undefined;
