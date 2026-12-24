@@ -8,7 +8,7 @@ export const CONSOLE_HTML = String.raw`<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>comfyui2api 控制台</title>
+<title>Media2API · 媒体生成网关</title>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <style>
   :root { color-scheme: dark; --bg:#111318; --panel:#181b22; --line:#2a2f3a; --text:#e6e9ef; --muted:#8d95a5; --accent:#5aa9ff; --ok:#43c383; --bad:#ff6b6b; }
@@ -51,7 +51,7 @@ export const CONSOLE_HTML = String.raw`<!doctype html>
 </head>
 <body>
 <header>
-  <h1>comfyui2api 控制台</h1>
+  <h1>Media2API · 媒体生成网关</h1>
   <span class="muted" id="health">连接中…</span>
   <span class="spacer"></span>
   <label class="muted">令牌</label>

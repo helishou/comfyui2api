@@ -149,8 +149,8 @@ export function App() {
                 <div className="brand">
                     <span className="brand-mark" aria-hidden />
                     <span className="brand-text">
-                        <span className="brand-name">comfyui2api</span>
-                        <span className="brand-sub">媒体执行引擎</span>
+                        <span className="brand-name">Media2API</span>
+                        <span className="brand-sub">媒体生成网关</span>
                     </span>
                 </div>
                 <span className={`status-pill ${health ? "" : "off"}`} title={healthError || undefined}>
@@ -170,7 +170,7 @@ export function App() {
                         content={
                             <div style={{ width: "min(340px, calc(100vw - 56px))", display: "flex", flexDirection: "column", gap: 10 }}>
                                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                                    此处仅保存浏览器调用接口时使用的令牌。启动本机引擎还需要在 comfyui2api 服务端配置同一令牌。
+                                    此处仅保存浏览器调用接口时使用的令牌。启动本机引擎还需要在 Media2API 网关服务端配置同一令牌。
                                 </Typography.Text>
                                 <Input.Password
                                     placeholder="服务端已配置的控制台令牌"

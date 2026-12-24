@@ -149,7 +149,7 @@ const accessMessages: Record<AccessIssue, string> = {
     "server-token": "请通过 127.0.0.1 直连本机控制台。远程访问需要部署者配置服务端令牌。",
     "browser-token": "服务端已启用鉴权。请在接口设置中填入该服务使用的控制台令牌，然后保存并重连。",
     "wrong-token": "浏览器保存的令牌未通过验证。请核对当前服务地址和令牌，再保存并重连。",
-    unavailable: "读取启动状态失败。请检查 comfyui2api 服务及代理是否可达，再刷新状态。",
+    unavailable: "读取启动状态失败。请检查 Media2API 服务及代理是否可达，再刷新状态。",
 };
 
 function SetupGuide({ driver }: { driver: LocalEngineName }) {
@@ -245,7 +245,7 @@ export function LocalEngineControls({ onOpenTokenSettings }: { onOpenTokenSettin
     return (
         <Space direction="vertical" size={8} style={{ width: "100%" }}>
             <Space><Typography.Title level={5} style={{ margin: 0 }}>本机引擎</Typography.Title><Button size="small" onClick={() => void refresh()}>刷新状态</Button></Space>
-            <Typography.Text type="secondary">启动 comfyui2api 所在主机上的已安装引擎。保存参数不会重启运行中的引擎；只有通过引擎健康检查才会显示在线。检查更新不会安装软件。支持直接更新时，检查结果里会显示“立即更新”。</Typography.Text>
+            <Typography.Text type="secondary">启动 Media2API 所在主机上的已安装引擎。保存参数不会重启运行中的引擎；只有通过引擎健康检查才会显示在线。检查更新不会安装软件。支持直接更新时，检查结果里会显示“立即更新”。</Typography.Text>
             {view.issue && <Alert type="warning" showIcon message={accessMessages[view.issue]}
                 action={(view.issue === "browser-token" || view.issue === "wrong-token") && <Button size="small" onClick={onOpenTokenSettings}>打开接口设置</Button>} />}
             {!view.issue && <CustomCallsCard calls={view.calls} handoff={view.callsHandoff} refresh={refresh} />}
