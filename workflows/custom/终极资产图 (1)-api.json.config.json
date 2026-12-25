@@ -18,7 +18,6 @@
       "input": "image",
       "name": "Image",
       "type": "image",
-      "role": null,
       "reuseFrom": "f_1792478168938_d9vz"
     },
     {
@@ -36,26 +35,17 @@
       "input": "value",
       "name": "头部提示词",
       "type": "text",
-      "default": "Create a new head-neck-and-shoulders portrait of the character in <image1>, keeping their face, hair, skin tone, and any visible outfit at the neckline and shoulders. The camera is at eye level. The view is strictly and perfectly frontal: the head, neck, and shoulders face directly toward the camera, straight-on, with absolutely no turn, no tilt, no three-quarter angle, and no profile. This must be a fully front-facing, en face view. Both eyes are visible and look straight into the lens. The head is upright, with a neutral expression and the mouth closed.\n\nFraming: head, neck, and shoulders only. Both shoulders must be fully visible, centered, symmetrical, and completely inside the frame; the shoulder line should be straight and horizontal. Do not crop, cut off, or hide either shoulder. Crop just below the shoulder line, not at the base of the neck. Do not include the chest, arms, or torso beyond the upper shoulder area. Include the entire top of the head and all hair completely inside the frame, with clear headroom above the crown; do not crop or cut off any part of the top of the head. The frame runs from clearly above the top of the head to just below the shoulders, with the head and both shoulders centered horizontally.\n\nBackground: plain, seamless, light gray background, clearly light gray but still very light, approximately #E8E8E8, not white, not off-white, uniform across the entire frame; soft even studio lighting, no shadows, no gradient, no vignette. Take only the character's identity from <image1> and create a new pose, camera angle, and lighting; use the specified unified light gray background. A single character, no text.\n\nNegative prompt: cropped shoulders, missing shoulders, shoulder cut off, crop at neck base, head-and-neck only, no shoulders, three-quarter view, profile, head turned, head tilted, asymmetric shoulders, cropped top of head, cropped hair, chest visible, arms visible, shadows, pure white background, white background, near-white background, off-white background, too-light background, #F5F5F5 background, background reads as white, background too dark, medium gray background, dark gray background, gradient background, vignette, inconsistent background color, saturated colored background, dramatic lighting, text, watermark, extra character.",
-      "role": null
+      "default": "Create a new head-neck-and-shoulders portrait of the character in <image1>, keeping their face, hair, skin tone, and any visible outfit at the neckline and shoulders. The camera is at eye level. The view is strictly and perfectly frontal: the head, neck, and shoulders face directly toward the camera, straight-on, with absolutely no turn, no tilt, no three-quarter angle, and no profile. This must be a fully front-facing, en face view. Both eyes are visible and look straight into the lens. The head is upright, with a neutral expression and the mouth closed.\n\nFraming: head, neck, and shoulders only. Both shoulders must be fully visible, centered, symmetrical, and completely inside the frame; the shoulder line should be straight and horizontal. Do not crop, cut off, or hide either shoulder. Crop just below the shoulder line, not at the base of the neck. Do not include the chest, arms, or torso beyond the upper shoulder area. Include the entire top of the head and all hair completely inside the frame, with clear headroom above the crown; do not crop or cut off any part of the top of the head. The frame runs from clearly above the top of the head to just below the shoulders, with the head and both shoulders centered horizontally.\n\nBackground: plain, seamless, light gray background, clearly light gray but still very light, approximately #E8E8E8, not white, not off-white, uniform across the entire frame; soft even studio lighting, no shadows, no gradient, no vignette. Take only the character's identity from <image1> and create a new pose, camera angle, and lighting; use the specified unified light gray background. A single character, no text.\n\nNegative prompt: cropped shoulders, missing shoulders, shoulder cut off, crop at neck base, head-and-neck only, no shoulders, three-quarter view, profile, head turned, head tilted, asymmetric shoulders, cropped top of head, cropped hair, chest visible, arms visible, shadows, pure white background, white background, near-white background, off-white background, too-light background, #F5F5F5 background, background reads as white, background too dark, medium gray background, dark gray background, gradient background, vignette, inconsistent background color, saturated colored background, dramatic lighting, text, watermark, extra character."
     },
     {
-      "id": "std_size_option",
-      "node": "715",
-      "input": "aspect_ratio",
-      "name": "尺寸",
-      "type": "dropdown",
-      "role": "size_option",
-      "options": [
-        "1:1 (Square)",
-        "2:3 (Portrait Photo)",
-        "3:2 (Photo)",
-        "3:4 (Portrait Standard)",
-        "4:3 (Standard)",
-        "9:16 (Portrait Widescreen)",
-        "16:9 (Widescreen)",
-        "21:9 (Ultrawide)"
-      ]
+      "id": "seed",
+      "node": "720,727",
+      "input": "noise_seed",
+      "name": "随机种子",
+      "type": "number",
+      "default": -1,
+      "randomEnabled": true,
+      "role": "seed"
     }
   ],
   "mediaInputs": {},
