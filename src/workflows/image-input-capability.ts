@@ -7,21 +7,7 @@ import { convertComfyWorkflowToApi } from './comfyui-workflow-conversion.js';
 export function workflowImageInputs(source: Record<string, unknown>, fields: WorkflowField[], outputNodes?: string[]) {
  const workflow = Array.isArray(source.nodes) ? convertComfyWorkflowToApi(source) : source;
  const claimed = new Set<string>();
- const outputs = outputNodes?.length ? outputNodes : Object.keys(workflow).filter(id => isWorkflowMediaOutput(workflow[id]));
- const reachable = new Set<string>();
- const visit = (id: string) => {
-  if (reachable.has(id)) return;
-  reachable.add(id);
-  const node = workflow[id] as {class_type?:string;inputs?:Record<string,unknown>} | undefined;
-  const branch = node?.class_type === 'ComfySwitchNode' ? selectedSwitchBranch(workflow, node) : null;
-  const indexBranch = node?.class_type === 'easy anythingIndexSwitch' ? selectedIndexSwitchBranch(workflow, node) : null;
-  for (const [name,value] of Object.entries(node?.inputs || {})) {
-   if (branch && (name === 'on_true' || name === 'on_false') && name !== branch) continue;
-   if (indexBranch && /^value\d+$/.test(name) && name !== indexBranch) continue;
-   if (Array.isArray(value) && typeof value[0] === 'string') visit(value[0]);
-  }
- };
- outputs.forEach(visit);
+ const {outputs,reachable} = reachableMediaNodes(workflow,outputNodes);
  const images = fields.filter(field => {
   const ids = field.node.split(',').map(id => id.trim());
   const targets = ids.map(id => `${id}.${field.input}`);
@@ -62,4 +48,24 @@ export function workflowImageInputs(source: Record<string, unknown>, fields: Wor
   } catch { /* Exact executor would reject this missing-media shape. */ }
  }
  return {fields:images,counts};
+}
+
+/** Follow only the active switch branches when advertising media inputs. */
+export function reachableMediaNodes(workflow:Record<string,unknown>,outputNodes?:string[]) {
+ const outputs = outputNodes?.length ? outputNodes : Object.keys(workflow).filter(id => isWorkflowMediaOutput(workflow[id]));
+ const reachable = new Set<string>();
+ const visit = (id: string) => {
+  if (reachable.has(id)) return;
+  reachable.add(id);
+  const node = workflow[id] as {class_type?:string;inputs?:Record<string,unknown>} | undefined;
+  const branch = node?.class_type === 'ComfySwitchNode' ? selectedSwitchBranch(workflow, node) : null;
+  const indexBranch = node?.class_type === 'easy anythingIndexSwitch' ? selectedIndexSwitchBranch(workflow, node) : null;
+  for (const [name,value] of Object.entries(node?.inputs || {})) {
+   if (branch && (name === 'on_true' || name === 'on_false') && name !== branch) continue;
+   if (indexBranch && /^value\d+$/.test(name) && name !== indexBranch) continue;
+   if (Array.isArray(value) && typeof value[0] === 'string') visit(value[0]);
+  }
+ };
+ outputs.forEach(visit);
+ return {outputs,reachable};
 }

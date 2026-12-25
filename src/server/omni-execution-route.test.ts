@@ -65,9 +65,10 @@ test("video submission chooses one actual Omni route, persists it before executi
         }
         if (url.pathname.startsWith("/history/")) {
             const id = url.pathname.slice(9);
-            return json({[id]:{status:{status_str:"success",completed:true},outputs:{"2":{videos:[{filename:"fixture.mp4",type:"output"}]}}}});
+            return json({[id]:{status:{status_str:"success",completed:true},outputs:Object.fromEntries(["2","nf_output"].map(k=>[k,{videos:[{filename:"fixture.mp4",type:"output"}]}]))}});
         }
         if (url.pathname === "/view") return res.writeHead(200,{"content-type":"video/mp4"}).end(video);
+        if (url.pathname === "/object_info/NanFengH3ReleaseAtStartV15") return json({NanFengH3ReleaseAtStartV15:{input:{required:{}}}});
         if (url.pathname === "/queue") return json({queue_running:[],queue_pending:[]});
         if (url.pathname === "/system_stats") return json({system:{},devices:[]});
         if (url.pathname === "/upload/image") { req.resume(); return json({name:"ref.png",subfolder:"",type:"input"}); }
@@ -121,11 +122,12 @@ test("video submission chooses one actual Omni route, persists it before executi
             }});
         const channel = await api("/api/text-channels",{name:"Route mock",baseUrl:llmUrl,apiKey:"fake",models:["fixture-llm"]});
         assert.ok(channel.ok,await channel.text());
+        llmChoice=presetId;
         const a = await submit("武戏");
         assert.equal(a.execution_route.workflowId,presetId);
         assert.equal(a.execution_route.requestedModel,"全能模型V");
         assert.equal(a.execution_route.modelId,primary.id);
-        assert.equal(a.execution_route.match,"literal");
+        assert.equal(a.execution_route.match,"llm"); assert.equal(llmRequests,1);
         assert.equal(a.execution_route.nativeModel,"model.safetensors");
         assert.equal((await terminal(a.id)).status,"succeeded");
         assert.equal(telaPosts.length,1);
@@ -140,6 +142,7 @@ test("video submission chooses one actual Omni route, persists it before executi
         assert.equal((await json("/v1/videos/"+a.id)).execution_route.workflowId,presetId);
 
         // A default Tela scene must not swallow a literal Comfy route.
+        llmChoice=comfyName;
         const dialogue=await submit("文戏");
         assert.equal(dialogue.execution_route.workflowId,comfyName);
         assert.equal(dialogue.execution_route.engine,"comfyui");
@@ -157,17 +160,15 @@ test("video submission chooses one actual Omni route, persists it before executi
         const multi=await submit("争议");
         assert.equal(multi.execution_route.workflowId,comfyName);
         assert.equal((await terminal(multi.id)).status,"succeeded");
-        assert.equal(llmRequests,1);
+        assert.equal(llmRequests,3);
         assert.equal(comfyPosts.length,2);
 
         // LLM veto/invalid selection falls back; do not claim the fallback
         // workflow won a literal match, and do not ask a second time.
         llmChoice="not-a-configured-workflow";
-        const fallback=await submit("争议");
-        assert.equal(fallback.execution_route.workflowId,presetId);
-        assert.equal(fallback.execution_route.match,"default");
-        assert.equal((await terminal(fallback.id)).status,"succeeded");
-        assert.equal(llmRequests,2);
+        const rejected=await api("/v1/videos",{model:"全能模型V",prompt:"争议"});
+        assert.equal(rejected.status,422);assert.equal(telaPosts.length,1);assert.equal(comfyPosts.length,2);
+        assert.equal(llmRequests,4);
         llmChoice=comfyName;
         // Ordinary non-Omni scene selection still works, including single -> multi.
         const sceneModel = createModel(engine,{name:"场景模型",capability:"video",workflows:[comfyName],
@@ -181,9 +182,10 @@ test("video submission chooses one actual Omni route, persists it before executi
         assert.equal((await terminal(sceneFallback.id)).status,"succeeded");
 
         const scene = await submit("没有任何匹配字串","全能模型V");
-        assert.equal(scene.execution_route.match,"default");
+        assert.equal(scene.execution_route.match,"llm");
         assert.equal((await terminal(scene.id)).status,"succeeded");
         const reqId="12345678-1234-1234-1234-123456789abc";
+        llmChoice=presetId;
         const exact = await submit("武戏","全能模型V",reqId);
         assert.equal((await terminal(exact.id)).status,"succeeded");
         const before=telaPosts.length;
@@ -192,8 +194,51 @@ test("video submission chooses one actual Omni route, persists it before executi
         assert.equal(replay.id,exact.id);
         assert.deepEqual(replay.execution_route,{...exact.execution_route,observedModel:"observed-fixture.safetensors"});
         assert.equal(telaPosts.length,before);
-        assert.equal(llmRequests,2);
+        assert.equal(llmRequests,6);
 
+        // Same real HTTP and task ledger as the user's H3 route; fixtures are the checked-in workflows.
+        const repoWorkflow = async (name:string) => {
+            const file=new URL("../../workflows/"+name,import.meta.url);
+            await engine.workflows.upload(name.split("/").pop()!,JSON.parse(fs.readFileSync(file,"utf8")));
+            await engine.workflows.saveConfig(name,JSON.parse(fs.readFileSync(new URL(file.href+".config.json"),"utf8")));
+        };
+        const h3="custom/H3 展开流.json", viggle="custom/ViggleRemake-画布版.json";
+        await repoWorkflow(h3);await repoWorkflow(viggle);
+        const refs = (n:number)=>Object.fromEntries(Array.from({length:n},(_,i)=>["reference_image_"+(i+1),pixel]));
+        const fixed=await submit("四张分镜参考",h3,undefined,{fields:refs(4),keep_prompt:true});
+        assert.deepEqual(fixed.execution_route.inputMedia,{images:4,videos:0,audios:0,firstFrame:0,lastFrame:0});
+        assert.equal(fixed.execution_route.match,"direct");assert.equal(fixed.execution_route.scenario,"multi");
+        const fixedTask=await terminal(fixed.id);assert.equal(fixedTask.status,"succeeded",JSON.stringify(fixedTask.error));
+        assert.equal((await json("/api/runs/"+encodeURIComponent("task:"+fixed.id))).executionRoute.referenceCount,4);
+        const graph4=Object.values(comfyPosts.at(-1)!.prompt as Record<string,{class_type:string;inputs: Record<string,unknown>}>);
+        assert.equal(graph4.filter(n=>n.class_type==="LoadImage"&&n.inputs.image==="ref.png").length,4);
+        assert.equal(llmRequests,6);
+        const real = createModel(engine,{name:"路由实测",capability:"video",workflows:[viggle,h3],routing:{text:viggle,single:viggle,multi:viggle},omni:{enabled:true,indexPrompt:"",model:"fixture-llm",candidates:[viggle,h3].map(workflow=>({workflow,enabled:true,triggers:[workflow===viggle?"Viggle Remake":"H3"]}))}});
+        llmChoice=h3;
+        const selected=await submit("Viggle Remake","路由实测",undefined,{fields:refs(5),keep_prompt:true});
+        assert.equal(selected.execution_route.match,"llm"); assert.equal(selected.execution_route.workflowId,h3);
+        assert.equal(selected.execution_route.referenceCount,5);assert.equal(llmRequests,7);
+        const chosenTask=await terminal(selected.id); assert.equal(chosenTask.status,"succeeded",JSON.stringify(chosenTask.error));
+        const graph5=Object.values(comfyPosts.at(-1)!.prompt as Record<string,{class_type:string;inputs:Record<string,unknown>}>);
+        assert.equal(graph5.filter(n=>n.class_type==="LoadImage"&&n.inputs.image==="ref.png").length,5);
+        const preview=await api("/api/models/omni/route-preview",{prompt:"Viggle Remake",model:"fixture-llm",inputMedia:selected.execution_route.inputMedia,candidates:real.omni!.candidates});
+        assert.equal(preview.status,200); const pre=await preview.json();
+        assert.equal(pre.match,"llm");assert.equal(pre.workflow,h3);assert.ok(pre.excluded.some((r:any)=>r.workflow===viggle));
+        updateModel(engine,real.id,{omni:{...real.omni!,candidates:[{workflow:viggle,enabled:true,triggers:["Viggle Remake"]}]}});
+        const beforeReject=llmRequests, beforeSteps=comfyPosts.length;
+        const none=await api("/v1/videos",{model:"路由实测",prompt:"Viggle Remake",fields:refs(5)});
+        assert.equal(none.status,422);assert.equal(llmRequests,beforeReject);assert.equal(comfyPosts.length,beforeSteps);
+        llmChoice=presetId;
+        // Multipart roles remain separate: the native dry-run uses the same request that was counted.
+        const form=new FormData(); form.append("model",presetId); form.append("dry_run","true");form.append("prompt","mixed");
+        for(const name of ["images","first_frame","last_frame"])form.append(name,new Blob([Buffer.from(pixel.split(",")[1],"base64")],{type:"image/png"}),name+".png");
+        form.append("videos",new Blob([new Uint8Array(video)],{type:"video/mp4"}),"input.mp4");
+        form.append("audios",new Blob([Buffer.from("audio")],{type:"audio/wav"}),"input.wav");
+        const mixed=await fetch(base+"/v1/videos",{method:"POST",headers:{authorization:"Bearer fixture"},body:form});
+        assert.equal(mixed.status,200,await mixed.clone().text()); const mixedBody=await mixed.json();
+        assert.deepEqual(mixedBody.execution_route.inputMedia,{images:1,videos:1,audios:1,firstFrame:1,lastFrame:1});
+        assert.equal(mixedBody.execution_route.referenceCount,1);
+        assert.deepEqual([mixedBody.values.references,mixedBody.values.videos,mixedBody.values.audios,mixedBody.values.first_frame,mixedBody.values.last_frame],[1,1,1,true,true]);
         // Deliberate native failure remains a failed row owned by this route.
         telaFail=true;
         const bad=await submit("武戏","全能模型V");

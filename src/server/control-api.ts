@@ -1,3 +1,5 @@
+import {readInputMedia,sceneCount} from "../runtime/input-media.js";
+import {scenarioFromReferenceCount} from "../models/registry.js";
 import { handleRunApi } from "./run-api.js";
 import { deleteRunSnapshots, listRunSnapshots, summarizeRunSnapshots } from "../storage/runs.js";
 import { handleOutputGallery } from "./output-gallery.js";
@@ -277,11 +279,14 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
     }
     if (path === "/api/models/omni/route-preview" && method === "POST") {
         const payload = await body();
+        const media=readInputMedia(payload.inputMedia);
+        if(payload.inputMedia!==undefined&&!media)return err(400,"inputMedia 必须为五项非负整数，首尾帧各不超过 1");
         return {
             status: 200,
             body: await routeOmniModel(engine, {
                 prompt: String(payload.prompt ?? ""),
-                scenario: (["text", "single", "multi"].includes(String(payload.scenario)) ? payload.scenario : "text") as InputScenario,
+                ...(media?{inputMedia:media}:{}),
+                scenario: media?scenarioFromReferenceCount(sceneCount(media)):(["text", "single", "multi"].includes(String(payload.scenario)) ? payload.scenario : "text") as InputScenario,
                 ...(typeof payload.referenceCount === "number" ? { referenceCount: payload.referenceCount } : {}),
                 candidates: Array.isArray(payload.candidates) ? payload.candidates : [],
                 ...(typeof payload.model === "string" && payload.model ? { modelRef: payload.model } : {}),

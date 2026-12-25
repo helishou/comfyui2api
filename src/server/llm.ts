@@ -1,3 +1,5 @@
+import { eligibleRoutes } from "./route-inputs.js";
+import { emptyMedia, type InputMedia } from "../runtime/input-media.js";
 /**
  * LLM 前置解析：生成前把用户的自然语言提示词编译成「优化后的提示词 + 工作流字段值」。
  *
@@ -1064,7 +1066,7 @@ export function diagnoseOmniIndex(input: {
     if (!candidates.length) {
         issues.push({ level: "error", code: "no_candidates", message: "还没有候选工作流：先点「分析并生成推荐」，或在候选表里手动添加。" });
     } else if (!enabled.length) {
-        issues.push({ level: "error", code: "no_enabled_candidates", message: "所有候选都没勾选，这个全能模型只会用场景默认工作流。", fix: "enable-candidate" });
+        issues.push({ level: "error", code: "no_enabled_candidates", message: "所有候选都没勾选，没有可供大模型选择的工作流，不会提交生成。", fix: "enable-candidate" });
     }
 
     const suggestedTriggers: Record<string, string[]> = {};
@@ -1114,7 +1116,7 @@ export function diagnoseOmniIndex(input: {
             level: "warn",
             code: "default_not_enabled",
             workflow: value,
-            message: `「${scenario}」场景的默认工作流不在已勾选候选里（${shortOmniName(value)}）：它能靠场景默认进入，但提示词命中不到它。`,
+            message: `「${scenario}」场景的默认工作流不在已勾选候选里（${shortOmniName(value)}）：未勾选的工作流不参与大模型选路。`,
             fix: "fix-default",
         });
     }
@@ -1175,7 +1177,7 @@ export function diagnoseOmniIndex(input: {
         issues.push({
             level: "info",
             code: "no_route_rule",
-            message: `只启用了 ${enabled.length} 个候选，建议写「路由规则」说清判定口径（如「有明显武打动作→武戏，对话情绪为主→文戏」）；否则提示词里没有触发词时会直接落场景默认。`,
+            message: `只启用了 ${enabled.length} 个候选，建议写「路由规则」说清判定口径（如「有明显武打动作→武戏，对话情绪为主→文戏」）；无触发词时，大模型仍按用途和输入素材判定。`,
         });
     }
 
@@ -1195,27 +1197,17 @@ export async function routeOmniModel(engine: Engine, options: {
     scenario: InputScenario;
     /** 用户本次实际提供的参考图张数；用于按工作流需求硬过滤。 */
     referenceCount?: number;
+    inputMedia?: InputMedia;
     candidates: OmniCandidate[];
     modelRef?: string;
     /** 该全能模型指定的思考等级；优先于全局解析设置 */
     reasoningEffort?: string;
     /** 模型专属判定规则（用户手写）：注入路由 system，优先级最高 */
     routeRule?: string;
-}): Promise<{ workflow: string | null; matchedTriggers: string[]; reason: string; llm: { model: string; ms: number; error?: string } }> {
-    // 按用户实际上传的参考图张数硬过滤：需要更多图的流直接不参与路由。
-    // 没有精确张数时按 scenario 推断（text=0、single=1、multi=2 作为下限）。
-    const have = options.referenceCount ?? (options.scenario === "text" ? 0 : options.scenario === "single" ? 1 : 2);
-    const allEnabled = options.candidates.filter((item) => item.enabled && item.workflow);
-    const enabled = allEnabled.filter((item) => (item.minImages ?? 0) <= have);
-    if (!enabled.length) {
-        return {
-            workflow: null, matchedTriggers: [],
-            reason: allEnabled.length
-                ? `你提供了 ${have} 张参考图，但勾选的工作流都需要更多图片，已全部排除`
-                : "没有勾选任何候选工作流",
-            llm: { model: "", ms: 0, error: "no_candidates_for_imagecount" },
-        };
-    }
+}): Promise<{ inputMedia:InputMedia;excluded:{workflow:string;reason:string}[];match?:"llm";workflow: string | null; matchedTriggers: string[]; reason: string; llm: { model: string; ms: number; error?: string } }> {
+    const inputMedia=options.inputMedia??emptyMedia(options.referenceCount??(options.scenario==="multi"?2:options.scenario==="single"?1:0));
+    const {enabled,excluded}=await eligibleRoutes(engine,options.candidates,inputMedia);
+    if(!enabled.length)return {inputMedia,excluded,workflow:null,matchedTriggers:[],reason:"没有兼容本次素材的工作流，未提交",llm:{model:"",ms:0,error:"no_eligible_workflow"}};
     const settings = readLlmSettings(engine);
     const modelRef = options.modelRef || settings.defaultModel;
     const lines = enabled.map((item) => `- ${item.workflow}${item.triggers.length ? `｜触发词：${item.triggers.join("、")}` : ""}${item.reason ? `｜用途：${item.reason}` : ""}`);
@@ -1229,7 +1221,7 @@ export async function routeOmniModel(engine: Engine, options: {
             ? `【本模型专属判定规则（优先级最高，先按它判）】\n${String(options.routeRule).trim()}`
             : "",
     }).replace(/\n{3,}/g, "\n\n");
-    const user = `入参场景：${options.scenario}\n用户提示词：${options.prompt.slice(0, 1200)}`;
+    const user = `实际输入素材：${JSON.stringify(inputMedia)}\n入参场景：${options.scenario}\n用户提示词：${options.prompt}`;
     try {
         const { json, call } = await chatJson(engine, {
             modelRef,
@@ -1243,18 +1235,17 @@ export async function routeOmniModel(engine: Engine, options: {
             reasoningEffort: normalizeEffort(options.reasoningEffort) || "off",
         });
         const workflow = String(json.workflow ?? "").trim();
-        // LLM 有时把触发词/标题/indexPrompt 里的短名当成 workflow 返回（如「MiniMax H3」而非
-        // 「MiniMax_H3_T2I.json」）。意图已经对了，这里做名字归一化容错，别用严格相等把它打回 null。
-        const matched = matchOmniWorkflow(workflow, enabled);
+        // An automatic choice is valid only when the LLM named an eligible workflow exactly.
+        const matched = enabled.find(item=>item.workflow===workflow);
         return {
-            workflow: matched?.workflow ?? null,
+            inputMedia,excluded,...(matched?{match:"llm" as const}:{}),workflow: matched?.workflow ?? null,
             matchedTriggers: Array.isArray(json.matchedTriggers) ? json.matchedTriggers.map(String) : [],
-            reason: String(json.reason ?? ""),
+            reason: String(json.reason ?? "") || (matched?"大模型选择此工作流":"大模型未选择有效候选，未提交"),
             llm: { model: call.model, ms: call.ms, ...(workflow && !matched ? { error: `返回的工作流名「${workflow}」未匹配任何候选` } : {}) },
         };
     } catch (error) {
         return {
-            workflow: null,
+            inputMedia,excluded,workflow: null,
             matchedTriggers: [],
             reason: "",
             llm: { model: modelRef, ms: 0, error: error instanceof Error ? error.message : String(error) },

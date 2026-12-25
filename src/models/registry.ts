@@ -1,3 +1,4 @@
+import { readInputMedia, type InputMedia } from "../runtime/input-media.js";
 import { isWorkflowMediaOutput } from "../workflows/media-output.js";
 import type { SettingStore } from "../contracts.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
@@ -37,6 +38,7 @@ export type OmniTestCase = {
     scenario: InputScenario;
     /** 期望命中的工作流名；留空只记录实际结果，不判通过。 */
     expected: string;
+    inputMedia?: InputMedia;
 };
 
 export type OmniConfig = {
@@ -135,7 +137,7 @@ function asOmni(value: unknown): OmniConfig | undefined {
                 const prompt = String(row.prompt ?? "").trim();
                 if (!prompt) return [];
                 const scenario = ["text", "single", "multi"].includes(String(row.scenario)) ? String(row.scenario) as InputScenario : "text";
-                return [{ id: typeof row.id === "string" && row.id ? row.id : `case-${index + 1}`, prompt, scenario, expected: String(row.expected ?? "") }];
+                return [{ id: typeof row.id === "string" && row.id ? row.id : `case-${index + 1}`, prompt, scenario, ...(readInputMedia(row.inputMedia) ? {inputMedia: readInputMedia(row.inputMedia)} : {}), expected: String(row.expected ?? "") }];
             }),
         } : {}),
     };

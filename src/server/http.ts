@@ -1,3 +1,5 @@
+import { collectMedia, bindComfy, telaExtras } from "./route-inputs.js";
+import { emptyMedia, sceneCount, type InputMedia } from "../runtime/input-media.js";
 import { mapVideoWorkflow, nativeVideoSize } from "./h3-video-size.js";
 import { requestedResolution } from "../workflows/recorded-resolution.js";
 import { videoSubmissions } from "./video-submissions.js";
@@ -31,8 +33,8 @@ import { serveArchivedMedia } from "./media-response.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import { isMocked, mockDelay, mockImageSize, mockMediaFile, mockVideoSpec, recordMock } from "./debug-mode.js";
 import { applyReasoningEffort, channelById, forwardChat, resolveTextModel, textModelsExposed } from "./text-channels.js";
-import { compilePrompt, literalTriggerHits, resolveMaxInputChars, routeOmniModel, softTriggerHits, workflowLlmOf } from "./llm.js";
-import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel, scenarioFromReferenceCount, ROUTE_UNSUPPORTED } from "../models/registry.js";
+import { compilePrompt, resolveMaxInputChars, routeOmniModel, workflowLlmOf } from "./llm.js";
+import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel, scenarioFromReferenceCount } from "../models/registry.js";
 import { readExecutionRoute, type ExecutionRoute } from "../runtime/execution-route.js";
 import { publicCatalogExtras, publicTelaModel, telaCatalogItem } from "../models/catalog-extras.js";
 import { bindStyleRecipeStore } from "../models/style-recipe.js";
@@ -260,16 +262,10 @@ function contentDispositionOf(filename: string | null | undefined, fallback = "d
     return `attachment; filename="${ascii || fallback}"; filename*=UTF-8''${encodeURIComponent(stripped)}`;
 }
 
-/**
- * JSON 请求体里的 images/image 也要算参考图。
- * 只数 multipart 上传会让「JSON + data URL/媒体 URL」这种标准 OpenAI 调用被误判成 text 场景，
- * 于是只登记了 multi 路由的图生图模型会直接报「没有带输入素材」。
- */
-function jsonReferenceCount(json: Record<string, unknown>): number {
-    const list = ([] as unknown[]).concat(json.images ?? json.image ?? []);
-    return list.filter((value) => typeof value === "string" && value.trim()).length;
+async function requestInputs(engine:Engine,json:Record<string,unknown>,uploads:NamedUpload[],parts?:MultipartPart[]){
+    try{return await collectMedia(engine,json,uploads,parts);}
+    catch(err){throw new HttpError(400,err instanceof Error?err.message:String(err),{code:"invalid_input_media"});}
 }
-
 function baseUrlOf(req: http.IncomingMessage) {
     const host = req.headers.host || "127.0.0.1";
     const proto = (req.headers["x-forwarded-proto"] as string) || "http";
@@ -281,7 +277,7 @@ function baseUrlOf(req: http.IncomingMessage) {
  * 所以这里先按"模型名/别名 + 参考图数量"解析出工作流，再取实体。
  * 解析不到模型时，退一步按工作流名直调（兼容只传文件名的老调用方）。
  */
-async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 0, prompt = "", pinned = false): Promise<{
+async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia = emptyMedia(), prompt = "", pinned = false, discovery = false): Promise<{
     detail: WorkflowDetail;
     params: Record<string, unknown>;
     routeModel?: { id: string; name: string; scenario: "text" | "single" | "multi" };
@@ -296,14 +292,18 @@ async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 
         /** 字面命中的强度（命中触发词总字数），越大越具体 */
         score?: number;
         /** 本次选路依据：字面命中 / 弱命中（关键字符覆盖）/ 模型专属规则判定 / 都没命中走了场景默认 */
-        match?: "literal" | "soft" | "rule" | "default";
+        match?: "llm";
     };
 }> {
     const raw = String(model ?? "").trim();
     if (!raw) throw new HttpError(400, "缺少 model");
     const name = raw.includes("::") ? raw.split("::").slice(1).join("::") : raw;
 
-    const resolved = resolveModel(engine, name, referenceCount);
+    const count = sceneCount(media);
+    const modelRoute = resolveModel(engine, name, count);
+    const modelEntry = !modelRoute.ok ? readRegistry(engine.settings).find(m=>m.name===name||m.alias===name) : undefined;
+    // Omni doesn't need a default workflow to select an eligible candidate.
+    const resolved = modelEntry?.omni?.enabled ? {ok:true as const, model:modelEntry, workflow:"", scenario:scenarioFromReferenceCount(count), params:modelEntry.params?.[scenarioFromReferenceCount(count)]??{}} : modelRoute;
     if (resolved.ok) {
         let workflow = resolved.workflow;
         const omni = resolved.model.omni;
@@ -314,83 +314,11 @@ async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 
         if (omni?.enabled) {
             // A workflow pin may never call a routing LLM, even to discover a mismatch.
             if (pinned) throw new HttpError(409, "动态模型路由无法固定工作流版本", { code: "workflow_revision_unavailable" });
-            const fallback = omni.defaultByScenario?.[resolved.scenario];
-            if (fallback && fallback !== ROUTE_UNSUPPORTED) workflow = fallback;
-            if (prompt.trim()) {
-                // 先做触发词字面命中（大小写不敏感包含匹配），不依赖解析模型：
-                // 命中唯一 → 直接选；多个命中 → 只让解析模型在命中的候选里裁决；
-                // 都没命中 → 按规则回退到场景默认，不能让解析模型自己"选第一个"
-                // （历史上弱模型会在无命中时乱选通用文生图流，把场景默认覆盖掉）。
-                const allEnabled = omni.candidates.filter((c) => c.enabled && c.workflow);
-                const enabled = allEnabled.filter((c) => (c.minImages ?? 0) <= referenceCount);
-                // 诊断用计数：没有触发词的候选永远命中不到，参考图不够的候选被排除——
-                // 两者都要在 reason 里说清，否则用户只会看到「触发词未命中」，误以为是提示词写得不对。
-                const untrigged = enabled.filter((c) => !(c.triggers ?? []).some((t) => String(t ?? "").trim())).length;
-                const excludedByImages = allEnabled.length - enabled.length;
-                let hits = literalTriggerHits(prompt, enabled);
-                // 字面包含没命中时再走一次「关键字符覆盖」弱匹配：用户把触发词说成
-                // 「这张照片帮我补边扩图」这种中间插语气词的说法很常见，直接回退到场景默认
-                // 会让人以为索引坏了。弱命中同样多命中就交给裁决，不强行拍板。
-                let matchMode: "literal" | "soft" | "default" = hits.length ? "literal" : "default";
-                if (!hits.length) {
-                    const soft = softTriggerHits(prompt, enabled);
-                    if (soft.length) {
-                        hits = soft;
-                        matchMode = "soft";
-                    }
-                }
-                if (hits.length === 1) {
-                    workflow = hits[0].candidate.workflow;
-                    omniInfo = { workflow, matchedTriggers: hits[0].triggers, reason: matchMode === "soft" ? "触发词弱命中（关键字符覆盖），未经解析" : "触发词字面命中，未经解析", ms: 0, model: "", score: hits[0].score, candidates: enabled.length, untrigged, excludedByImages, match: matchMode };
-                } else if (hits.length > 1) {
-                    const routed = await routeOmniModel(engine, {
-                        prompt,
-                        scenario: resolved.scenario,
-                        referenceCount,
-                        candidates: hits.map((h) => h.candidate),
-                        modelRef: omni.model,
-                        reasoningEffort: omni.reasoningEffort,
-                    });
-                    if (routed.workflow) workflow = routed.workflow;
-                    omniInfo = { workflow, matchedTriggers: routed.matchedTriggers,
-                        reason: routed.workflow ? routed.reason : `路由裁决没有选中有效候选（${routed.llm.error || routed.reason || "未命中"}），使用场景默认工作流`,
-                        ms: routed.llm.ms, model: routed.llm.model, ...(routed.llm.error ? { error: routed.llm.error } : {}), score: hits[0].score, candidates: enabled.length, untrigged, excludedByImages, match: routed.workflow ? matchMode : "default" };
-                } else if (String(omni.routeRule ?? "").trim()) {
-                    // 配了「模型专属路由规则」：零命中不直接回退，让解析模型按规则判一次。
-                    // 这是用户显式开启的语义判定（如文武双全模型按「有没有明显武打动作」分流）；
-                    // 没配规则时行为不变——仍然是触发词优先、零命中落场景默认，不无端打模型。
-                    const routed = await routeOmniModel(engine, {
-                        prompt,
-                        scenario: resolved.scenario,
-                        referenceCount,
-                        candidates: enabled,
-                        modelRef: omni.model,
-                        reasoningEffort: omni.reasoningEffort,
-                        routeRule: omni.routeRule,
-                    });
-                    if (routed.workflow) workflow = routed.workflow;
-                    omniInfo = {
-                        workflow,
-                        matchedTriggers: routed.matchedTriggers,
-                        reason: routed.llm.error
-                            ? `按模型路由规则判定失败（${routed.llm.error}），使用场景默认工作流`
-                            : (routed.reason || "按模型路由规则判定"),
-                        ms: routed.llm.ms, model: routed.llm.model,
-                        ...(routed.llm.error ? { error: routed.llm.error } : {}),
-                        candidates: enabled.length, untrigged, excludedByImages, match: routed.workflow ? "rule" : "default",
-                    };
-                } else {
-                    omniInfo = {
-                        workflow, matchedTriggers: [], ms: 0, model: "",
-                        reason: untrigged
-                            ? `触发词未命中（另有 ${untrigged} 个已勾选工作流没有触发词，命中不到，建议在「索引体检」里补齐），按规则使用场景默认工作流`
-                            : "触发词未命中，按规则使用场景默认工作流",
-                        candidates: enabled.length, untrigged, excludedByImages, match: "default",
-                    };
-                }
-            } else {
-                omniInfo = { workflow, matchedTriggers: [], reason: "本次没有提示词，使用场景默认工作流", ms: 0, model: "" };
-            }
+            if (discovery) throw new HttpError(409, "动态模型须根据提交的素材和提示词分析，不能预先固定工作流", {code:"workflow_revision_unavailable"});
+            const routed = await routeOmniModel(engine,{prompt,scenario:scenarioFromReferenceCount(count),inputMedia:media,candidates:omni.candidates,modelRef:omni.model,reasoningEffort:omni.reasoningEffort,routeRule:omni.routeRule});
+            if(!routed.workflow) throw new HttpError(422,routed.reason || routed.llm.error || "没有合适的工作流，未提交",{code:"omni_route_unresolved",inputMedia:media,excluded:routed.excluded});
+            workflow=routed.workflow;
+            omniInfo={workflow,matchedTriggers:routed.matchedTriggers,reason:routed.reason,ms:routed.llm.ms,model:routed.llm.model,match:"llm"};
         }
         const routeModel = { id: resolved.model.id, name: resolved.model.name, scenario: resolved.scenario };
         if (isTelaPresetId(workflow) || workflow === TELA_H3_MODEL) {
@@ -426,13 +354,13 @@ async function resolveWorkflow(engine: Engine, model: unknown, referenceCount = 
  * 造型/图生图链路（影策的 /v1/images/edits）在 mock 下也要能走通，
  * 否则假数据永远只能覆盖文生图那一条。关掉 mock 仍按真实槽位严格路由。
  */
-async function resolveWorkflowForRequest(engine: Engine, model: unknown, referenceCount: number, prompt = ""): ReturnType<typeof resolveWorkflow> {
+async function resolveWorkflowForRequest(engine: Engine, model: unknown, media: InputMedia, prompt = ""): ReturnType<typeof resolveWorkflow> {
     try {
-        return await resolveWorkflow(engine, model, referenceCount, prompt);
+        return await resolveWorkflow(engine, model, media, prompt);
     } catch (error) {
         const code = error instanceof HttpError ? String(error.extra.code ?? "") : "";
-        if (!isMocked(engine) || code !== "route_unsupported" || referenceCount === 0) throw error;
-        return resolveWorkflow(engine, model, 0);
+        if (!isMocked(engine) || code !== "route_unsupported" || !sceneCount(media)) throw error;
+        return resolveWorkflow(engine, model, emptyMedia());
     }
 }
 
@@ -451,21 +379,21 @@ function telaTargetFromModelRoute(engine: Engine, model: unknown, referenceCount
     return isTelaPresetId(target) || target === TELA_H3_MODEL ? target : null;
 }
 
-function routeSnapshot(engine: Engine, model: unknown, count: number, workflowId: string,
+function routeSnapshot(engine: Engine, model: unknown, media: InputMedia, workflowId: string,
     detail?: WorkflowDetail, preset?: TelaPreset, resolved?: Awaited<ReturnType<typeof resolveWorkflow>>,
     directModel?: Awaited<ReturnType<typeof resolveWorkflow>>["routeModel"]): ExecutionRoute {
     const requestedModel = String(model ?? "").trim();
     const registered = resolved?.routeModel ?? directModel;
     const omni = resolved?.omni;
-    const requestedScenario = scenarioFromReferenceCount(count);
+    const requestedScenario = scenarioFromReferenceCount(sceneCount(media));
     const tela = isTelaPresetId(workflowId) || workflowId === TELA_H3_MODEL;
     const driver = tela ? "tela" : detail?.config.runTarget === "cloud" ? "runninghub" : "comfyui";
     const route = readExecutionRoute({ version: 1, requestedModel, modelId: registered?.id, modelName: registered?.name,
         workflowId, workflowTitle: preset?.title || (tela ? "Tela · MiniMax H3" : detail?.config.title),
         sourceWorkflow: preset?.sourceWorkflow, engine: driver,
         nativeModel: tela ? engine.tela?.effectiveCheckpoint(preset?.checkpoint) : detail?.config.runTarget === "cloud" ? detail.config.runningHubProfileId : undefined,
-        requestedScenario, scenario: registered?.scenario ?? requestedScenario, referenceCount: count,
-        match: omni ? omni.match ?? "default" : registered ? "scene" : "direct",
+        requestedScenario, scenario: registered?.scenario ?? requestedScenario, referenceCount: media.images, inputMedia: media,
+        match: omni ? "llm" : registered ? "scene" : "direct",
         matchedTriggers: omni?.matchedTriggers, reason: omni?.reason, resolverModel: omni?.model });
     if (!route) throw new HttpError(400, "无法记录执行工作流身份");
     return route;
@@ -473,15 +401,16 @@ function routeSnapshot(engine: Engine, model: unknown, count: number, workflowId
 
 /** Resolve a dynamic video model once. A scene default is a fallback, not a
  * shortcut around the model's enabled trigger rules. */
-async function resolveVideoRoute(engine: Engine, model: string, count: number, prompt: string, pinned = false, discovery = false) {
+async function resolveVideoRoute(engine: Engine, model: string, media: InputMedia, prompt: string, pinned = false, discovery = false) {
     const name = model.includes("::") ? model.split("::").slice(1).join("::") : model;
+    const count=sceneCount(media);
     const registered = resolveModel(engine, name, count);
     const dynamic = registered.ok && registered.model.omni?.enabled;
     const directTela = dynamic ? null : telaTargetFromModelRoute(engine, model, count);
     if (directTela) return { telaTarget: directTela, resolved: undefined, directModel: registered.ok
         ? { id: registered.model.id, name: registered.model.name, scenario: registered.scenario } : undefined };
-    const resolved = pinned || discovery ? await resolveWorkflow(engine, model, count, prompt, pinned)
-        : await resolveWorkflowForRequest(engine, model, count, prompt);
+    const resolved = pinned || discovery ? await resolveWorkflow(engine, model, media, prompt, pinned, discovery)
+        : await resolveWorkflowForRequest(engine, model, media, prompt);
     const id = resolved.detail.name;
     return { telaTarget: isTelaPresetId(id) || id === TELA_H3_MODEL ? id : null, resolved };
 }
@@ -978,7 +907,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 const rawCount = url.searchParams.get("reference_count") ?? "0";
                 const count = Number(rawCount);
                 if (!/^\d+$/.test(rawCount) || !Number.isSafeInteger(count)) throw new HttpError(400, "reference_count 必须是非负整数");
-                const { telaTarget, resolved } = await resolveVideoRoute(engine, id, count, "", false, true);
+                const { telaTarget, resolved } = await resolveVideoRoute(engine, id, emptyMedia(count), "", false, true);
                 if (telaTarget) {
                     if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
                     const targetPreset = isTelaPresetId(telaTarget)
@@ -1019,7 +948,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             let resolved: Awaited<ReturnType<typeof resolveWorkflow>> | undefined;
             let revision: string | null = null;
             try {
-                resolved = await resolveWorkflow(engine, id);
+                resolved = await resolveWorkflow(engine, id, emptyMedia(), "", false, true);
                 detail = resolved.detail;
                 // Only advertise an executable zero-reference plan, never a catalog fallback.
                 revision = videoWorkflowRevision(resolved, isMocked(engine));
@@ -1040,7 +969,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         }
 
         if ((path === "/v1/images/generations" || path === "/v1/images/edits") && method === "POST") {
-            const { json, uploads } = await parseRequest(req);
+            const { json, uploads, parts } = await parseRequest(req);
+            const {media:inputMedia,entries} = await requestInputs(engine,json,uploads,parts);
             const key = req.headers["idempotency-key"];
             if (key !== undefined && (typeof key !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(key))) {
                 throw new HttpError(400, "Idempotency-Key 需要 1 至 128 位字母、数字或 _ . : -", { code: "invalid_idempotency_key" });
@@ -1048,9 +978,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const explicit = key ? explicitImageIdentity(key, path, json, uploads) : undefined;
 
             const prepare = async () => {
-                const resolved = await resolveWorkflowForRequest(engine, json.model, uploads.length + jsonReferenceCount(json), String(json.prompt ?? ""));
+                const resolved = await resolveWorkflowForRequest(engine, json.model, inputMedia, String(json.prompt ?? ""));
                 const detail = resolved.detail;
-                const mapped = fieldValuesForDetailed(detail.config, json, uploads);
+                const mapped = fieldValuesForDetailed(detail.config, bindComfy(json,detail,entries), []);
                 const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
                 const values = prefetch.values;
                 // 全能模型的路由信息随任务带走：__ 前缀不会被注入 ComfyUI 节点。
@@ -1061,7 +991,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         omni: resolved.omni,
                     };
                 }
-                values.__executionRoute = routeSnapshot(engine, json.model, uploads.length + jsonReferenceCount(json), detail.name, detail, undefined, resolved);
+                values.__executionRoute = routeSnapshot(engine, json.model, inputMedia, detail.name, detail, undefined, resolved);
                 return { detail, mapped, prefetch, values, fields: { ...paramReportFields(mapped.report, mapped.values), ...llmReportOf(prefetch.report) } };
             };
             // dry_run：只回映射结果不跑图。调自定义参数时先这么验，别拿显卡试错。
@@ -1229,8 +1159,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             }
             let invokingExecutor = false;
             try {
-                const count = uploads.length + jsonReferenceCount(json);
-                const selection = await resolveVideoRoute(engine, model, count, String(json.prompt ?? ""), pinned);
+                const {media,entries} = await requestInputs(engine,json,uploads,parts);
+                const selection = await resolveVideoRoute(engine, model, media, String(json.prompt ?? ""), pinned);
                 const { telaTarget } = selection;
                 const preset = telaTarget && isTelaPresetId(telaTarget)
                     ? listTelaPresets(engine.settings).find(row => row.id === telaTarget)
@@ -1239,11 +1169,11 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
                     if (pinned) throw new HttpError(409, "Tela H3 不使用 ComfyUI 工作流版本", { code: "workflow_revision_unavailable" });
                     if (isTelaPresetId(telaTarget) && !preset) throw new HttpError(404, "Tela 预设不存在", { code: "tela_preset_missing" });
-                    const executionRoute = routeSnapshot(engine, model, count, telaTarget, undefined, preset, selection.resolved, selection.directModel);
+                    const executionRoute = routeSnapshot(engine, model, media, telaTarget, undefined, preset, selection.resolved, selection.directModel);
                     if (preset && preset.loras === undefined) throw new HttpError(409,
                         "此 Tela 预设没有已验证的 LoRA 栈，请从原工作流重新转换后再生成", { code: "tela_lora_reconversion_required" });
                     let input: ReturnType<typeof telaH3Input>;
-                    try { input = telaH3Input(withTelaPresetDefaults(json, preset?.defaults), uploads, preset?.frameSlots, parts); }
+                    try { const prepared=telaExtras(json,entries,parts); input = telaH3Input(withTelaPresetDefaults(prepared.json, preset?.defaults), uploads, preset?.frameSlots, prepared.parts); }
                     catch (error) { throw new HttpError(400, error instanceof Error ? error.message : String(error)); }
                     if (preset && !preset.checkpoint) throw new HttpError(409,
                         "此 Tela 工作流未绑定视频模型，请从原工作流重新转换并选择模型", { code: "tela_checkpoint_required" });
@@ -1315,9 +1245,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 if (pinned && revision !== json.expected_workflow_revision) {
                     throw new HttpError(409, "工作流版本已变化，未提交", { code: "workflow_revision_changed" });
                 }
-                const mapped = mapVideoWorkflow(resolved.detail, json, uploads, resolved.params);
+                const mapped = mapVideoWorkflow(resolved.detail, bindComfy(json,resolved.detail,entries), [], resolved.params);
                 const detail = mapped.detail;
-                const executionRoute = routeSnapshot(engine, model, count, detail.name, detail, undefined, resolved);
+                const executionRoute = routeSnapshot(engine, model, media, detail.name, detail, undefined, resolved);
                 const clientId = `comfyui2api-${crypto.randomUUID()}`;
                 const defaults = mergeModelParams(resolved.params, mapped.values);
                 const prefetch = pinned ? { values: defaults, report: null } : await applyLlmPrefetch(engine, detail, defaults, json);
@@ -1645,13 +1575,14 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         }
 
         if (path === "/v1/audio/speech" && method === "POST") {
-            const { json, uploads } = await parseRequest(req);
+            const { json, uploads, parts } = await parseRequest(req);
+            const {media,entries} = await requestInputs(engine,json,uploads,parts);
 
-            const resolved = await resolveWorkflowForRequest(engine, json.model, uploads.length + jsonReferenceCount(json), String(json.prompt ?? ""));
+            const resolved = await resolveWorkflowForRequest(engine, json.model, media, String(json.prompt ?? ""));
             const detail = resolved.detail;
-            const mapped = fieldValuesForDetailed(detail.config, json, uploads);
+            const mapped = fieldValuesForDetailed(detail.config, bindComfy(json,detail,entries), []);
             const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
-            prefetch.values.__executionRoute = routeSnapshot(engine, json.model, uploads.length + jsonReferenceCount(json), detail.name, detail, undefined, resolved);
+            prefetch.values.__executionRoute = routeSnapshot(engine, json.model, media, detail.name, detail, undefined, resolved);
             if (json.dry_run === true || json.dry_run === "true") {
                 // 视频/音频模型也要能看到选路结果：否则「到底路由到文戏还是武戏」只能靠真跑一次才知道。
                 const values: Record<string, unknown> = { ...prefetch.values };

@@ -1,3 +1,4 @@
+import { readInputMedia, type InputMedia } from "./input-media.js";
 import { cleanText } from "./generation-settings.js";
 
 /** A task-owned record of the route actually chosen before submission. Never
@@ -17,7 +18,8 @@ export type ExecutionRoute = {
     scenario: "text" | "single" | "multi";
     requestedScenario: "text" | "single" | "multi";
     referenceCount: number;
-    match: "direct" | "scene" | "literal" | "soft" | "rule" | "default";
+    inputMedia?: InputMedia;
+    match: "llm" | "direct" | "scene" | "literal" | "soft" | "rule" | "default";
     matchedTriggers?: string[];
     reason?: string;
     resolverModel?: string;
@@ -28,7 +30,7 @@ const str = (value: unknown, limit = 512): string | undefined =>
 const oneOf = <T extends string>(value: unknown, values: readonly T[]): value is T =>
     typeof value === "string" && (values as readonly string[]).includes(value);
 const scenes = ["text", "single", "multi"] as const;
-const matches = ["direct", "scene", "literal", "soft", "rule", "default"] as const;
+const matches = ["llm", "direct", "scene", "literal", "soft", "rule", "default"] as const;
 const engines = ["comfyui", "tela", "runninghub"] as const;
 
 /** Project only the bounded identity fields; never leak invocation payloads. */
@@ -44,6 +46,8 @@ export function readExecutionRoute(value: unknown): ExecutionRoute | undefined {
         version: 1, requestedModel, workflowId, engine: input.engine, scenario: input.scenario,
         requestedScenario: input.requestedScenario, referenceCount: Number(input.referenceCount), match: input.match,
     };
+    const media = readInputMedia(input.inputMedia);
+    if (media) route.inputMedia = media;
     for (const key of ["modelId", "modelName", "workflowTitle", "sourceWorkflow", "nativeModel", "observedModel", "reason", "resolverModel"] as const) {
         const text = str(input[key]);
         if (text) route[key] = key === "reason" ? cleanText(text) : text;
