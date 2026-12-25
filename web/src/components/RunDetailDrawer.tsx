@@ -1,3 +1,4 @@
+import { matchLabels, routeInputs, scenarioLabels } from "../lib/route-evidence";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { resolutionRows } from "../lib/run-resolution";
 import { outputsForLog } from "../lib/run-history";
@@ -156,8 +157,7 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
     const title = runTitle(detail, telaPresets);
     const route = detail.executionRoute;
     const workflowDisplay = title.source || detail.workflow;
-    const sceneLabel = { text: "纯文本", single: "单参考", multi: "多参考" };
-    const matchLabel = { direct: "直接调用", scene: "场景路由", literal: "字面命中", soft: "弱命中", rule: "模型规则", default: "场景默认" };
+    const routeInputText = route ? routeInputs(route, detail) : "";
     const changeLog = (value: string) => {
         setManualLink("");
         setParams(old => { const next = new URLSearchParams(old); if (value === "task") next.delete("log"); else next.set("log", value.slice(4)); return next; }, { replace: true });
@@ -203,9 +203,9 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
                 <dt>引擎</dt><dd>{route.engine === "tela" ? "Tela" : route.engine === "runninghub" ? "RunningHub" : "ComfyUI"}</dd>
                 {route.nativeModel && <><dt>提交模型 / 档案</dt><dd>{route.nativeModel}</dd></>}
                 {route.observedModel && route.observedModel !== route.nativeModel && <><dt>实际模型</dt><dd>{route.observedModel}</dd></>}
-                <dt>匹配场景</dt><dd>{sceneLabel[route.scenario]} · {route.referenceCount} 个参考
-                    {route.requestedScenario !== route.scenario && `（从${sceneLabel[route.requestedScenario]}回退）`}</dd>
-                <dt>选路依据</dt><dd>{matchLabel[route.match]}{route.matchedTriggers?.length ? ` · ${route.matchedTriggers.join("、")}` : ""}</dd>
+                <dt>本次输入</dt><dd>{routeInputText}</dd>
+                {route.requestedScenario !== route.scenario && !routeInputText.includes("不一致") && <><dt>场景回执</dt><dd>{scenarioLabels[route.requestedScenario]} → {scenarioLabels[route.scenario]}</dd></>}
+                <dt>选路依据</dt><dd>{matchLabels[route.match] || "未记录"}{route.matchedTriggers?.length ? ` · ${route.matchedTriggers.join("、")}` : ""}</dd>
                 {route.reason && <><dt>说明</dt><dd>{route.reason}</dd></>}
             </dl>
         </section>}

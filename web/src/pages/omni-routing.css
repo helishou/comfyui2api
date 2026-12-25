@@ -1,0 +1,4 @@
+.omni-routing-layout{display:grid;grid-template-columns:minmax(200px,260px) minmax(0,1fr);gap:12px;align-items:start}
+.omni-routing-layout > *{min-width:0}
+.omni-routing-layout .form-row__control>*{max-width:100%}
+@media (max-width:760px){.omni-routing-layout{grid-template-columns:minmax(0,1fr)}.omni-routing-layout .ant-space,.omni-routing-layout .ant-space-item,.omni-routing-layout .ant-select,.omni-routing-layout .ant-input{max-width:100%}.omni-routing-layout .ant-card-head{flex-wrap:wrap}.omni-routing-layout .ant-card-head-wrapper{flex-wrap:wrap;gap:4px;padding:4px 0}}

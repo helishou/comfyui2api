@@ -1,3 +1,4 @@
+import { matchLabels } from "../lib/route-evidence";
 import { resolutionRows } from "../lib/run-resolution";
 import { useState, type ReactNode } from "react";
 import { Alert, App, Button, Space, Tag, Typography } from "antd";
@@ -152,7 +153,7 @@ export function RunLogDiagnostics({ opened, detail }: { opened: GenerationLog; d
         workflow?: string;
         matchedTriggers?: string[];
         reason?: string;
-        match?: "literal" | "soft" | "default";
+        match?: keyof typeof matchLabels;
         candidates?: number;
         untrigged?: number;
         excludedByImages?: number;
@@ -182,7 +183,7 @@ export function RunLogDiagnostics({ opened, detail }: { opened: GenerationLog; d
                         <Space wrap size={6} style={{ marginTop: 4 }}>
                             {omniRoute.match ? (
                                 <Tag color={omniRoute.match === "default" ? "gold" : omniRoute.match === "soft" ? "blue" : "green"}>
-                                    {omniRoute.match === "default" ? "场景默认" : omniRoute.match === "soft" ? "弱命中" : "字面命中"}
+                                    {matchLabels[omniRoute.match] || "未记录"}
                                 </Tag>
                             ) : null}
                             {Array.isArray(omniRoute.matchedTriggers) && omniRoute.matchedTriggers.length ? <Tag bordered={false}>命中：{omniRoute.matchedTriggers.filter(v => typeof v === "string").join("、")}</Tag> : null}

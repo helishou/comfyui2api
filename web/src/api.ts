@@ -349,6 +349,7 @@ export type OmniIndexDiagnosis = {
 };
 
 export type OmniTestCase = {
+    inputMedia?: InputMedia;
     id: string;
     prompt: string;
     scenario: InputScenario;
@@ -469,12 +470,18 @@ export type GenerationLog = {
 
 export type RunOutput = { width?: number; height?: number; url: string; mimeType?: string; storageKey?: string; name?: string };
 export type RunStatus = "awaiting_confirmation" | "queued" | "running" | "succeeded" | "failed" | "cancelled";
+export type InputMedia = { images: number; videos: number; audios: number; firstFrame: number; lastFrame: number };
+export type OmniPreview = {
+    workflow: string | null; matchedTriggers?: string[]; reason: string;
+    llm: { model: string; ms: number; error?: string }; match?: string;
+    inputMedia?: InputMedia; excluded?: { workflow: string; reason: string }[];
+};
 export type ExecutionRoute = {
     version: 1; requestedModel: string; modelId?: string; modelName?: string;
     workflowId: string; workflowTitle?: string; sourceWorkflow?: string; nativeModel?: string; observedModel?: string;
     engine: "comfyui" | "tela" | "runninghub";
     scenario: "text" | "single" | "multi"; requestedScenario: "text" | "single" | "multi";
-    referenceCount: number; match: "direct" | "scene" | "literal" | "soft" | "rule" | "default";
+    referenceCount: number; inputMedia?: InputMedia; match: "llm" | "direct" | "scene" | "literal" | "soft" | "rule" | "default";
     matchedTriggers?: string[]; reason?: string; resolverModel?: string;
 };
 /** id is the opaque identity of an execution, not necessarily a task or a log ID. */
@@ -690,8 +697,8 @@ export const api = {
         call<EngineModel>("/api/models", { method: "POST", body: JSON.stringify(payload) }),
     analyzeOmni: (payload: { workflows?: string[]; hint?: string; model?: string; capability?: ModelCapability; reasoningEffort?: string }) =>
         call<{ recommendations: OmniCandidate[]; indexPrompt: string; llm: { model: string; ms: number; error?: string }; scope?: { capability: string | null; requested: number; matched: number } }>("/api/models/omni/analyze", { method: "POST", body: JSON.stringify(payload) }),
-    routeOmni: (payload: { prompt: string; scenario: InputScenario; candidates: OmniCandidate[]; model?: string; reasoningEffort?: string; routeRule?: string }) =>
-        call<{ workflow: string | null; matchedTriggers: string[]; reason: string; llm: { model: string; ms: number; error?: string } }>("/api/models/omni/route-preview", { method: "POST", body: JSON.stringify(payload) }),
+    routeOmni: (payload: { prompt: string; scenario: InputScenario; inputMedia?: InputMedia; candidates: OmniCandidate[]; model?: string; reasoningEffort?: string; routeRule?: string }) =>
+        call<OmniPreview>("/api/models/omni/route-preview", { method: "POST", body: JSON.stringify(payload) }),
     /** 索引体检：只读检查候选覆盖/默认工作流/触发词重复，返回问题清单与补齐建议 */
     diagnoseOmni: (payload: { modelId?: string; candidates?: OmniCandidate[]; defaultByScenario?: Partial<Record<InputScenario, string>>; indexPrompt?: string; routeRule?: string }) =>
         call<OmniIndexDiagnosis>("/api/models/omni/diagnose", { method: "POST", body: JSON.stringify(payload) }),

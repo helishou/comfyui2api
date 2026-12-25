@@ -1,8 +1,10 @@
+import "./omni-routing.css";
+import { emptyMedia, mediaKeys, mediaLabels, mediaScenario, mediaText, previewEvidence, validMedia } from "../lib/route-evidence";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, App as AntApp, Button, Card, Input, Select, Space, Switch, Table, Tag, Typography } from "antd";
+import { Alert, App as AntApp, Button, Card, Input, InputNumber, Select, Space, Switch, Table, Tag, Typography } from "antd";
 import { DeleteOutlined, PlusOutlined, SafetyCertificateOutlined, ThunderboltOutlined } from "@ant-design/icons";
 
-import { api, type EngineModel, type InputScenario, type ModelCapability, type OmniCandidate, type OmniConfig, type OmniIndexDiagnosis, type OmniTestCase, type WorkflowSummary } from "../api";
+import { api, type InputMedia, type OmniPreview, type EngineModel, type InputScenario, type ModelCapability, type OmniCandidate, type OmniConfig, type OmniIndexDiagnosis, type OmniTestCase, type WorkflowSummary } from "../api";
 import { OperationProgress, type OperationEvent } from "../components/OperationProgress";
 
 const SCENARIOS: Array<{ value: InputScenario; label: string }> = [
@@ -68,9 +70,16 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
     const [analysis, setAnalysis] = useState<{ model: string; ms: number; error?: string; count?: number; scope?: { capability: string | null; requested: number; matched: number } } | null>(null);
     const [candidateQuery, setCandidateQuery] = useState("");
     const [routePrompt, setRoutePrompt] = useState("");
-    const [routeScenario, setRouteScenario] = useState<InputScenario>("text");
+    const [media, setMedia] = useState<InputMedia>({ ...emptyMedia });
+    const routeScenario = mediaScenario(media);
+    const previewSerial = useRef(0);
     const [routing, setRouting] = useState(false);
-    const [routeResult, setRouteResult] = useState<{ workflow: string | null; matchedTriggers: string[]; reason: string; llm: { model: string; ms: number; error?: string } } | null>(null);
+    const [routeResult, setRouteResult] = useState<OmniPreview | null>(null);
+    useEffect(() => {
+        previewSerial.current++;
+        setRouteResult(null);
+        setRouting(false);
+    }, [routePrompt, media, draft.id, draft.candidates, draft.routeRule, draft.model, draft.reasoningEffort]);
     // 解析用例的跑批结果（按用例 id 对应；切换解析模型/候选后清空，避免看着旧结果）
     type CaseResult = { workflow: string | null; matchedTriggers: string[]; reason: string; ms: number; model: string; error?: string; ok: boolean; expected: string };
     const [caseResults, setCaseResults] = useState<Record<string, CaseResult>>({});
@@ -342,20 +351,24 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
             message.warning("先写一句要索引的用户提示词");
             return;
         }
+        const serial = ++previewSerial.current;
+        setRouteResult(null);
         setRouting(true);
         try {
-            setRouteResult(await api.routeOmni({
+            const result = await api.routeOmni({
                 prompt: routePrompt.trim(),
                 scenario: routeScenario,
+                inputMedia: media,
                 candidates: draft.candidates,
                 ...(draft.model ? { model: draft.model } : {}),
                 ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
                 ...(draft.routeRule.trim() ? { routeRule: draft.routeRule.trim() } : {}),
-            }));
+            });
+            if (serial === previewSerial.current) setRouteResult(result);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : String(error));
+            if (serial === previewSerial.current) message.error(error instanceof Error ? error.message : String(error));
         } finally {
-            setRouting(false);
+            if (serial === previewSerial.current) setRouting(false);
         }
     };
 
@@ -368,6 +381,7 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
             id: `case-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
             prompt: fromTrial ? routePrompt.trim() : "",
             scenario: fromTrial ? routeScenario : "text",
+            ...(fromTrial ? { inputMedia: { ...media } } : {}),
             expected: "",
         };
         patch({ testCases: [...draft.testCases, next] });
@@ -418,18 +432,22 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
                 const result = await api.routeOmni({
                     prompt: item.prompt.trim(),
                     scenario: item.scenario,
+                    ...(item.inputMedia ? { inputMedia: item.inputMedia } : {}),
+                    ...(draft.routeRule.trim() ? { routeRule: draft.routeRule.trim() } : {}),
                     candidates: draft.candidates,
                     ...(draft.model ? { model: draft.model } : {}),
                     ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
                 });
+                const proof = previewEvidence(result);
                 const expected = item.expected.trim();
                 results[item.id] = {
                     ...result.llm,
-                    workflow: result.workflow,
-                    matchedTriggers: result.matchedTriggers,
+                    workflow: proof.success ? result.workflow : null,
+                    matchedTriggers: result.matchedTriggers ?? [],
+                    error: result.llm.error || (!proof.success ? proof.label : undefined),
                     reason: result.reason,
                     expected,
-                    ok: expected ? result.workflow === expected : true,
+                    ok: proof.success && (!expected || result.workflow === expected),
                 };
                 setCaseResults({ ...results });
                 setOperation((current) => current ? {
@@ -437,9 +455,9 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
                     percent: Math.round(((index + 1) / cases.length) * 100),
                     events: [...current.events, {
                         label: `用例 ${index + 1}`,
-                        message: `${item.prompt.trim().slice(0, 30)} → ${result.workflow ? titleOf(result.workflow) : "未命中"}${expected ? (result.workflow === expected ? " ✅" : ` ❌ 期望 ${titleOf(expected)}`) : ""}${result.llm.error ? ` · ${result.llm.error}` : ""}`,
+                        message: `${item.prompt.trim().slice(0, 30)} → ${proof.success && result.workflow ? titleOf(result.workflow) : proof.label}${expected ? (results[item.id].ok ? " ✅" : ` ❌ 期望 ${titleOf(expected)}`) : ""}${result.llm.error ? ` · ${result.llm.error}` : ""}`,
                         at: Date.now(),
-                        tone: result.llm.error ? "error" : (expected && result.workflow !== expected ? "error" : "success"),
+                        tone: results[item.id].ok ? "success" : "error",
                     }],
                 } : current);
             }
@@ -571,7 +589,7 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
                 <div className="page-header">
                     <div>
                         <Typography.Title level={4} style={{ margin: 0 }}>全能模型</Typography.Title>
-                        <Typography.Text type="secondary">按入参数量选默认工作流，再用 LLM 前置解析 + 触发词索引到具体工作流。</Typography.Text>
+                        <Typography.Text type="secondary">按实际输入筛掉不兼容的工作流，再由大模型根据提示词选择。</Typography.Text>
                     </div>
                     <Space>
                         <Button icon={<PlusOutlined />} onClick={() => pick(null)}>新建全能模型</Button>
@@ -583,7 +601,7 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
                 </div>
             )}
 
-            <div style={{ display: "grid", gridTemplateColumns: "minmax(200px, 260px) minmax(0, 1fr)", gap: 12, alignItems: "start" }}>
+            <div className="omni-routing-layout">
                 <Card size="small" title={`模型列表（${models.length}）`}>
                     <Space direction="vertical" style={{ width: "100%" }} size={4}>
                         {models.length ? models.map((model) => (
@@ -677,7 +695,7 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
                                     <Input.TextArea rows={3} value={draft.routeRule} onChange={(event) => patch({ routeRule: event.target.value })} placeholder="候选少、靠内容类型二选一时写在这里，例如：有明显武打动作（对打、兵器交锋、高速追车）→ 武戏；以对话、情绪、特写为主 → 文戏" />
                                 </div>
                                 <span className="form-row__hint">
-                                    判定口径，参与实时路由、优先级最高，且「一键 LLM 分析」不会覆盖它。填了它，提示词不含任何触发词时也会让解析模型按规则判一次；留空则保持「触发词命中不到就直接用场景默认」。
+                                    每次自动选路都由大模型判断。规则和候选标签为模型提供线索，不会直接命中工作流。没有合适结果时不会提交生成。
                                 </span>
                             </div>
                         </div>
@@ -768,12 +786,12 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
                             </Space>
                         ) : (
                             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                                只读检查，不改配置、不调解析模型：已勾选却"没有触发词"的工作流永远不会被命中、场景默认工作流是否落在已勾选候选里、触发词有没有重复、候选文件是否还在。
+                                只读检查候选文件、标签和场景配置。缺少标签不等于不能被选中；实际选择由大模型完成。
                             </Typography.Text>
                         )}
                     </Card>
 
-                    <Card size="small" title="入参数量默认工作流">
+                    <Card size="small" title="已有场景配置（不替代大模型选路）">
                         <Space wrap>
                             {SCENARIOS.map((scenario) => (
                                 <Space key={scenario.value} size={4}>
@@ -790,19 +808,26 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
                         </Space>
                     </Card>
 
-                    <Card size="small" title="试跑索引" extra={<Button size="small" loading={routing} onClick={runRoutePreview}>试跑</Button>}>
+                    <Card size="small" title="试跑索引" extra={<Button size="small" aria-label="试跑工作流选择" loading={routing} onClick={runRoutePreview}>试跑</Button>}>
                         <Space direction="vertical" size={8} style={{ width: "100%" }}>
                             <Space wrap>
-                                <Input style={{ width: 360 }} value={routePrompt} onChange={(event) => setRoutePrompt(event.target.value)} placeholder="写一句用户会怎么说话" />
-                                <Select style={{ width: 160 }} value={routeScenario} onChange={setRouteScenario} options={SCENARIOS} />
+                                <Input style={{ width: "min(360px, 100%)" }} value={routePrompt} onChange={(event) => setRoutePrompt(event.target.value)} placeholder="写一句用户会怎么说话" />
+                                </Space>
+                                <Space wrap aria-label="试跑输入素材">{mediaKeys.map(key =>
+                                    <label key={key}>{mediaLabels[key]} {key === "firstFrame" || key === "lastFrame"
+                                        ? <Switch size="small" aria-label={mediaLabels[key]} checked={media[key] === 1} onChange={on => setMedia(m => ({ ...m, [key]: Number(on) }))} />
+                                        : <InputNumber size="small" aria-label={mediaLabels[key] + "数量"} precision={0} min={0} style={{ width: 62 }}
+                                            value={media[key]} onChange={v => setMedia(m => ({ ...m, [key]: Math.max(0, Math.floor(Number(v) || 0)) }))} />}</label>)}
                             </Space>
                             {routeResult ? (
                                 <Alert
-                                    type={routeResult.llm.error ? "warning" : routeResult.workflow ? "success" : "info"}
+                                    type={previewEvidence(routeResult).success ? "success" : "warning"}
                                     showIcon
-                                    message={routeResult.workflow ? `索引到：${titleOf(routeResult.workflow)}` : "未能索引，将使用默认工作流"}
+                                    message={previewEvidence(routeResult).label + (routeResult.workflow ? `：${titleOf(routeResult.workflow)}` : "")}
                                     description={<Space direction="vertical" size={2}>
-                                        {routeResult.matchedTriggers.length ? <Typography.Text>命中触发词：{routeResult.matchedTriggers.join("、")}</Typography.Text> : null}
+                                        {validMedia(routeResult.inputMedia) && <Typography.Text>选路输入：{mediaText(routeResult.inputMedia)}</Typography.Text>}
+                                        {!!routeResult.excluded?.length && <details><summary>不兼容的候选（{routeResult.excluded.length}）</summary>{routeResult.excluded.map(c => <div key={c.workflow}>{titleOf(c.workflow)}：{c.reason}</div>)}</details>}
+                                        {routeResult.matchedTriggers?.length ? <Typography.Text>相关标签：{routeResult.matchedTriggers.join("、")}</Typography.Text> : null}
                                         {routeResult.reason ? <Typography.Text type="secondary">{routeResult.reason}</Typography.Text> : null}
                                         <Typography.Text type="secondary" style={{ fontSize: 11 }}>{routeResult.llm.ms}ms · {routeResult.llm.model}{routeResult.llm.error ? ` · ${routeResult.llm.error}` : ""}</Typography.Text>
                                     </Space>}
@@ -838,7 +863,7 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
                                     columns={[
                                         { title: "#", width: 44, render: (_: unknown, __: OmniTestCase, i: number) => i + 1 },
                                         { title: "用户提示词", width: 210, render: (_: unknown, c: OmniTestCase) => <Input.TextArea autoSize={{ minRows: 1, maxRows: 4 }} value={c.prompt} onChange={(e) => updateCase(c.id, { prompt: e.target.value })} placeholder="写一句用户会怎么说话" /> },
-                                        { title: "场景", width: 120, render: (_: unknown, c: OmniTestCase) => <Select size="small" style={{ width: 110 }} value={c.scenario} onChange={(value) => updateCase(c.id, { scenario: value })} options={SCENARIOS} /> },
+                                        { title: "场景", width: 120, render: (_: unknown, c: OmniTestCase) => <Select size="small" style={{ width: 110 }} value={c.scenario} onChange={(value) => updateCase(c.id, { scenario: value, inputMedia: undefined })} options={SCENARIOS} /> },
                                         { title: "期望工作流", width: 190, render: (_: unknown, c: OmniTestCase) => <Select size="small" allowClear style={{ width: 180 }} placeholder="留空=只记录" value={c.expected || undefined} onChange={(value) => updateCase(c.id, { expected: value ?? "" })} options={enabledWorkflowNames.map((name) => ({ value: name, label: titleOf(name) }))} /> },
                                         { title: "实际结果", width: 230, render: (_: unknown, c: OmniTestCase) => {
                                             const result = caseResults[c.id];

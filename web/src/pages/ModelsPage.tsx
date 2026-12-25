@@ -253,7 +253,7 @@ export function ModelsPage() {
                     </Typography.Title>
                     <span className="page-hint">
                         {tab === "omni"
-                            ? "按入参数量选默认工作流，再用 LLM 前置解析 + 触发词索引到具体工作流"
+                            ? "先核对实际输入，再由大模型选择兼容的工作流"
                             : "多个模型可共用同一工作流；一个模型可按场景分派到不同工作流"}
                     </span>
                 </div>
