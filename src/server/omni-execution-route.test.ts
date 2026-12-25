@@ -42,6 +42,7 @@ test("video submission chooses one actual Omni route, persists it before executi
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "omni-execution-"));
     const telaPosts: Record<string, unknown>[] = [], comfyPosts: Record<string, unknown>[] = [];
     let llmRequests = 0, llmChoice = comfyName, telaFail = false;
+    let offered = "";
     const tela = http.createServer(async (req,res) => {
         const json = (value: unknown, status = 200) => res.writeHead(status, {"content-type":"application/json"}).end(JSON.stringify(value));
         if (req.url === "/health") return json({ok:true,ready:true,jobs_queued:0,jobs_in_progress:0});
@@ -75,9 +76,10 @@ test("video submission chooses one actual Omni route, persists it before executi
         return json({});
     });
     const llm = http.createServer(async (req,res) => {
-        req.resume();
         const json = (value: unknown) => res.writeHead(200, {"content-type":"application/json"}).end(JSON.stringify(value));
         if (req.url?.endsWith("/models")) return json({object:"list",data:[{id:"fixture-llm"}]});
+        let body = ""; for await (const chunk of req) body += chunk;
+        offered = JSON.parse(body).messages.map((m: {content:string}) => m.content).join("\n");
         llmRequests++;
         return json({choices:[{message:{content:JSON.stringify({workflow:llmChoice,matchedTriggers:["争议"],reason:"fixture choice"})}}]});
     });
@@ -249,6 +251,46 @@ test("video submission chooses one actual Omni route, persists it before executi
         assert.equal(anchored.status,200);const anchoredBody=await anchored.json();
         assert.deepEqual(anchoredBody.execution_route.inputMedia,{images:0,videos:0,audios:0,firstFrame:1,lastFrame:1});
         assert.equal(anchoredBody.values.references,0);assert.equal(anchoredBody.values.first_frame,true);assert.equal(anchoredBody.values.last_frame,true);
+        // The candidates visible to the model must accept the same bytes and options as the provider.
+        const ordinaryId=telaPresetId("custom/普通参考.json");
+        const ordinary={...slotsPreset,id:ordinaryId,title:"普通参考",sourceWorkflow:"custom/普通参考.json",frameSlots:[]};
+        engine.settings.set("tela.presets.v1",[slotsPreset,ordinary]);
+        const candidates=[presetId,ordinaryId,h3].map(workflow=>({workflow,enabled:true,triggers:[]}));
+        updateModel(engine,real.id,{omni:{...real.omni!,candidates}});
+        const secondPixel="data:image/png;base64,Ag==";
+        const beforeAlias=llmRequests, beforeAliasPosts=telaPosts.length;
+        llmChoice=presetId;
+        const fromAliases=await submit("按顺序用作首尾帧","路由实测",undefined,{"image[]":[pixel],images:[secondPixel]});
+        assert.ok(offered.includes(presetId)); assert.ok(offered.includes(ordinaryId)); assert.equal(llmRequests,beforeAlias+1);
+        assert.equal((await terminal(fromAliases.id)).status,"succeeded");
+        assert.equal(fromAliases.execution_route.referenceCount,0);
+        assert.deepEqual(fromAliases.execution_route.inputMedia,{images:0,videos:0,audios:0,firstFrame:1,lastFrame:1});
+        assert.deepEqual([telaPosts.at(-1)!["first-frame"],telaPosts.at(-1)!["last-frame"],telaPosts.at(-1)!.refs],[pixel,secondPixel,undefined]);
+        llmChoice=ordinaryId;
+        const modified={data:pixel,prompt_only:true,size:"match",window:"w0-3"};
+        const regular=await submit("保留参考图属性","路由实测",undefined,{"refs[]":[modified],"images[]":[secondPixel],audio:"none"});
+        assert.equal(llmRequests,beforeAlias+2); assert.ok(offered.includes(ordinaryId));
+        assert.equal(offered.includes(presetId),false); assert.equal(offered.includes(h3),false); assert.equal(offered.includes("data:image/"),false);
+        assert.ok(offered.includes('"audios":0'),"audio mode is not an input reference");
+        assert.equal((await terminal(regular.id)).status,"succeeded");
+        assert.equal(regular.execution_route.referenceCount,2);
+        assert.deepEqual(regular.execution_route.inputMedia,{images:2,videos:0,audios:0,firstFrame:0,lastFrame:0});
+        assert.deepEqual(telaPosts.at(-1)!.refs,[modified,{data:secondPixel}]);
+        assert.equal(telaPosts.length,beforeAliasPosts+2);
+
+        // Named anchors plus modified ordinary refs are lossless, even on a frame preset.
+        llmChoice=presetId;
+        const named=await submit("显式首尾帧","路由实测",undefined,{first_frame:pixel,last_frame:secondPixel,fields:{reference_image_1:modified}});
+        assert.ok(offered.includes(presetId));assert.equal((await terminal(named.id)).status,"succeeded");
+        assert.deepEqual(telaPosts.at(-1)!.refs,[modified]);
+        assert.equal(named.execution_route.referenceCount,1);
+
+        updateModel(engine,real.id,{omni:{...real.omni!,candidates:[candidates[0]]}});
+        const calls=llmRequests, posts=telaPosts.length, comfyCount=comfyPosts.length;
+        const incompatible=await api("/v1/videos",{model:"路由实测",prompt:"不能丢弃属性",images:[modified,secondPixel]});
+        assert.equal(incompatible.status,422);const error=(await incompatible.json()).error;
+        assert.equal(error.code,"omni_route_unresolved");assert.ok(JSON.stringify(error).includes("修饰参数"));
+        assert.equal(llmRequests,calls);assert.equal(telaPosts.length,posts);assert.equal(comfyPosts.length,comfyCount);
         engine.settings.set("tela.presets.v1",[{...slotsPreset,frameSlots:[]}]);
         // Deliberate native failure remains a failed row owned by this route.
         telaFail=true;

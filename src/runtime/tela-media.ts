@@ -6,7 +6,7 @@ type Kind = "image" | "video" | "audio";
 type Slot = Kind | TelaFrame;
 type File = { mimeType: string; data: Buffer };
 type Upload = File & { field: string; sourceField?: string };
-export type TelaPart = File & { name: string; filename?: string };
+export type TelaPart = File & { name: string; filename?: string; referenceValue?: unknown };
 type Ref = { data: string; size?: string; window?: string; prompt_only?: boolean };
 
 // JSON order matches Tela's parse_video_json: input_reference, refs, images, videos, audios.
@@ -16,8 +16,18 @@ const keys: Record<string, Slot> = {
     videos: "video", video: "video", audios: "audio", audio_reference: "audio",
     first_frame: "first_frame", "first-frame": "first_frame", last_frame: "last_frame", "last-frame": "last_frame",
 };
+function canonicalKey(key: string): string {
+    const bare = key.replace(/\[\]$/, "");
+    if (/^(?:first[_-]?frame|首帧)$/i.test(bare)) return "first_frame";
+    if (/^(?:last[_-]?frame|尾帧)$/i.test(bare)) return "last_frame";
+    if (bare === "ref") return "refs";
+    if (bare === "image") return "images";
+    if (bare === "video") return "videos";
+    if (bare === "audio_reference" || (bare === "audio" && key !== bare)) return "audios";
+    return bare;
+}
 function slot(key: string): Slot | undefined {
-    key = key.replace(/\[\]$/, "");
+    key = canonicalKey(key);
     return Object.hasOwn(keys, key) ? keys[key] : undefined;
 }
 function validSize(value: unknown, kind: Kind): value is string {
@@ -57,7 +67,8 @@ function wrapRef(value: unknown, kind: Kind, inline: (raw: unknown, kind: Kind) 
     return ref;
 }
 
-export function telaMediaInput(body: Record<string, unknown>, uploads: Upload[], frameSlots: TelaFrame[], parts?: TelaPart[]) {
+/** Decode and validate media once per request; projecting a preset below is pure. */
+export function prepareTelaMedia(body: Record<string, unknown>, uploads: Upload[], parts?: TelaPart[]) {
     const refs: Array<string | Ref> = [], videos: Array<string | Ref> = [], audios: Array<string | Ref> = [];
     const anchors: Partial<Record<TelaFrame, string>> = {};
     let total = 0;
@@ -75,6 +86,7 @@ export function telaMediaInput(body: Record<string, unknown>, uploads: Upload[],
         return `data:${m[1].toLowerCase()};base64,${m[2]}`;
     };
     const add = (key: string, target: Slot, value: unknown, file?: File) => {
+        key = canonicalKey(key);
         if (/^refs?(?:\[\])?$/.test(key)) {
             const data = typeof value === "object" && value !== null ? (value as Record<string, unknown>).data : value;
             const mediaKind = file ? file.mimeType.split("/")[0].toLowerCase() : typeof data === "string" ? /^data:(image|video|audio)\//i.exec(data)?.[1].toLowerCase() : undefined;
@@ -112,31 +124,45 @@ export function telaMediaInput(body: Record<string, unknown>, uploads: Upload[],
             // Preserve the gateway's existing support for arbitrarily named file fields.
             const mediaType = part.mimeType.split("/")[0].toLowerCase();
             const target = slot(part.name) ?? (file ? slot(legacyFiles.get(part.data) ?? (mediaType === "audio" ? "audios" : mediaType)) : undefined);
-            if (target) add(part.name, target, file ? undefined : part.data.toString("utf8"), file ? part : undefined);
+            if (target) add(part.name, target, file ? undefined : part.referenceValue ?? part.data.toString("utf8"), file ? part : undefined);
         }
     } else {
+        // Keep native group precedence; spellings of the same key retain caller order.
+        const byKey = new Map<string, unknown[]>();
+        for (const [raw, value] of Object.entries(body)) {
+            if (value === undefined || !slot(raw)) continue;
+            const key = canonicalKey(raw);
+            const group = byKey.get(key) ?? [];
+            group.push(value);
+            byKey.set(key, group);
+        }
         for (const [key, target] of Object.entries(keys)) {
-            const value = body[key];
-            if (value === undefined) continue;
-            if (Array.isArray(value) && (key === "input_reference" || target === "first_frame" || target === "last_frame")) {
-                throw new Error(`${key} 只能指定一张图片`);
+            for (const value of byKey.get(key) ?? []) {
+                if (Array.isArray(value) && (key === "input_reference" || target === "first_frame" || target === "last_frame")) {
+                    throw new Error(`${key} 只能指定一张图片`);
+                }
+                for (const item of Array.isArray(value) ? value : [value]) add(key, target, item);
             }
-            for (const item of Array.isArray(value) ? value : [value]) add(key, target, item);
         }
         for (const file of uploads) {
             const target = slot(file.sourceField ?? "") ?? slot(file.field);
             if (target) add(file.sourceField ?? file.field, target, undefined, file);
         }
     }
-    if (frameSlots.length) {
-        if (!Object.keys(anchors).length && refs.length === frameSlots.length) {
+    return (frameSlots: TelaFrame[] = []) => {
+        const bound = { ...anchors };
+        const promote = frameSlots.length > 0 && !Object.keys(bound).length && refs.length === frameSlots.length;
+        if (promote) {
             if (refs.some(ref => typeof ref === "object" && Object.keys(ref).length > 1)) throw new Error("带修饰参数的参考图不能转换为首尾帧，请明确传入具名帧");
-            frameSlots.forEach((position, i) => { const ref = refs[i]; anchors[position] = typeof ref === "string" ? ref : ref.data; });
-            refs.length = 0;
+            frameSlots.forEach((position, i) => { const ref = refs[i]; bound[position] = typeof ref === "string" ? ref : ref.data; });
         }
-        const missing = frameSlots.filter(key => anchors[key] === undefined);
+        const missing = frameSlots.filter(key => bound[key] === undefined);
         if (missing.length) throw new Error("此 Tela 预设缺少首尾帧输入：" + missing.join("、") + "；请使用具名图片，或按顺序传入正好 " + frameSlots.length + " 张图片。");
-    }
-    return { ...(refs.length ? { refs } : {}), ...(videos.length ? { videos } : {}), ...(audios.length ? { audios } : {}),
-        ...(anchors.first_frame ? { "first-frame": anchors.first_frame } : {}), ...(anchors.last_frame ? { "last-frame": anchors.last_frame } : {}) };
+        return { ...(!promote && refs.length ? { refs } : {}), ...(videos.length ? { videos } : {}), ...(audios.length ? { audios } : {}),
+            ...(bound.first_frame ? { "first-frame": bound.first_frame } : {}), ...(bound.last_frame ? { "last-frame": bound.last_frame } : {}) };
+    };
+}
+
+export function telaMediaInput(body: Record<string, unknown>, uploads: Upload[], frameSlots: TelaFrame[], parts?: TelaPart[]) {
+    return prepareTelaMedia(body, uploads, parts)(frameSlots);
 }

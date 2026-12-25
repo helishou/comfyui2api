@@ -1,6 +1,8 @@
 import type { Engine } from "./engine.js";
 import { readRegistry, type OmniCandidate } from "../models/registry.js";
 import { isTelaPresetId, listTelaPresets } from "../workflows/tela-preset.js";
+import { prepareTelaMedia, type TelaPart } from "../runtime/tela-media.js";
+import type { TelaFrame } from "../runtime/tela-options.js";
 import { TELA_H3_MODEL } from "../runtime/tela-h3.js";
 import { emptyMedia, type InputMedia, type MediaRole } from "../runtime/input-media.js";
 import type { WorkflowDetail } from "../workflows/store.js";
@@ -75,13 +77,13 @@ export async function collectMedia(engine:Engine, json:Dict, uploads:Upload[], p
         for(const part of parts) {
             const u=byData.get(part.data);
             if(u){const field=!keyRole(part.name)&&namedRole(part.name)?part.name:undefined;add(part.name,undefined,field,u);}
-            else if(keyRole(part.name) && !(part.name==="audio"&&/^(true|false|on|off|auto|0|1)$/i.test(part.data.toString()))) {
+            else if(keyRole(part.name) && !(part.name==="audio"&&/^(true|false|on|off|auto|0|1|generate|forced|none)$/i.test(part.data.toString()))) {
                 add(part.name,part.data.toString("utf8"));
             }
         }
     }else{
         for(const [key,v] of Object.entries(json)) if(keyRole(key)) {
-            if(key==="audio" && (typeof v==="boolean"||typeof v==="string"&&/^(true|false|on|off|auto|0|1)$/i.test(v)))continue;
+            if(key==="audio" && (typeof v==="boolean"||typeof v==="string"&&/^(true|false|on|off|auto|0|1|generate|forced|none)$/i.test(v)))continue;
             for(const item of Array.isArray(v)?v:[v]) add(key,item);
         }
         for(const u of uploads)add(u.sourceField??u.field,undefined,undefined,u);
@@ -109,19 +111,44 @@ export function bindComfy(json:Dict, detail:WorkflowDetail, entries:Entry[]) {
     for(const k of Object.keys(result))if(keyRole(k)&& !(k==="audio"&&typeof result[k]==="boolean"))delete result[k];
     return result;
 }
-/** Preserve native JSON/multipart order and RefBundle options; append Canvas-only named slots. */
-export function telaExtras(json:Dict, entries:Entry[], parts?:Part[]) {
-    const named=entries.filter(e=>e.field&&!e.upload), body={...json};
-    const extra:Part[]=[];
-    for(const e of named){
-        const key=e.role==="firstFrame"?"first_frame":e.role==="lastFrame"?"last_frame":e.role;
-        if(parts)extra.push({name:key,mimeType:"text/plain",data:Buffer.from(String(entryValue(e)))});
-        else if(key==="first_frame"||key==="last_frame")body[key]=entryValue(e);
-        else body[key]=[...(Array.isArray(body[key])?body[key] as unknown[]:body[key]?[body[key]]:[]),entryValue(e)];
-    }
-    return {json:body,parts:parts?[...extra,...parts]:undefined};
+type VideoMediaPlan = ReturnType<typeof prepareTelaMedia>;
+export type RouteMediaCheck = {
+    tela: (slots?: TelaFrame[]) => ReturnType<VideoMediaPlan>;
+    refOptions: boolean;
+};
+
+/** Per-request, no I/O. Eligibility and dispatch project the same validated inputs.
+ * A count-only preview cannot check particular reference values. */
+export function routeMediaCheck(json:Dict, entries:Entry[], uploads:Upload[], parts?:Part[]): RouteMediaCheck {
+    let parsed:VideoMediaPlan|undefined, invalid:Error|undefined;
+    const nativeKey=(e:Entry)=>e.role==="firstFrame"?"first_frame":e.role==="lastFrame"?"last_frame":e.role;
+    return {
+        refOptions: entries.some(e => Object.keys(obj(e.value)).some(k => k !== "data" && k !== "image_url")),
+        tela(slots = []) {
+            if (invalid) throw invalid;
+            if (!parsed) {
+                const body={...json}, extra:TelaPart[]=[];
+                try {
+                    for(const e of entries.filter(e=>e.field&&!e.upload)){
+                        const key=nativeKey(e);
+                        const value=Object.hasOwn(obj(e.value),"image_url") && Object.keys(obj(e.value)).length===1 ? entryValue(e) : e.value;
+                        if(parts)extra.push({name:key,mimeType:"text/plain",data:Buffer.alloc(0),referenceValue:value});
+                        else if(key==="first_frame"||key==="last_frame")body[key]=value;
+                        else body[key]=[...(Array.isArray(body[key])?body[key] as unknown[]:body[key]?[body[key]]:[]),value];
+                    }
+                    const namedUploads=new Map(entries.filter(e=>e.field&&e.upload).map(e=>[e.upload!.data,nativeKey(e)]));
+                    const ordered=parts?.map(p=>namedUploads.has(p.data)?{...p,name:namedUploads.get(p.data)!}:p);
+                    parsed=prepareTelaMedia(body,uploads,ordered?[...extra,...ordered]:undefined);
+                } catch (error) {
+                    invalid = error instanceof Error ? error : new Error(String(error));
+                    throw invalid;
+                }
+            }
+            return parsed(slots);
+        }
+    };
 }
-export async function eligibleRoutes(engine:Engine, candidates:OmniCandidate[], media:InputMedia){
+export async function eligibleRoutes(engine:Engine, candidates:OmniCandidate[], media:InputMedia, check?:RouteMediaCheck){
     const enabled:OmniCandidate[]=[],excluded:{workflow:string;reason:string}[]=[];
     for(const c of candidates){
         if(!c?.enabled||!c.workflow||enabled.some(x=>x.workflow===c.workflow)||excluded.some(x=>x.workflow===c.workflow))continue;
@@ -131,10 +158,15 @@ export async function eligibleRoutes(engine:Engine, candidates:OmniCandidate[], 
                 const preset=listTelaPresets(engine.settings).find(p=>p.id===c.workflow);
                 if(!engine.tela || (isTelaPresetId(c.workflow)&&(!preset?.checkpoint||preset.loras===undefined)))reason="Tela 服务或预设未配置完整";
                 const frames=preset?.frameSlots??[];
-                const missing=frames.filter(k=>!media[k==="first_frame"?"firstFrame":"lastFrame"]);
-                if(missing.length && !(media.firstFrame+media.lastFrame===0 && media.images===frames.length))reason="缺少所需的首尾帧";
+                if (!reason && check) {
+                    try { check.tela(frames); } catch (error) { reason=error instanceof Error?error.message:"Tela 无法接收本次参考素材"; }
+                } else if (!reason) {
+                    const missing=frames.filter(k=>!media[k==="first_frame"?"firstFrame":"lastFrame"]);
+                    if(missing.length && !(media.firstFrame+media.lastFrame===0 && media.images===frames.length))reason="缺少所需的首尾帧";
+                }
             }else{
                 const d=await engine.workflows.get(c.workflow), {slots,cap,fields}=describeSlots(d);
+                if(check?.refOptions)reason="此工作流不能保留参考素材修饰参数";
                 const n=media.images+media.firstFrame+media.lastFrame;
                 if(!cap.imageCounts.includes(n))reason="可接图片数："+(cap.imageCounts.join("、")||"无");
                 for(const r of roles){

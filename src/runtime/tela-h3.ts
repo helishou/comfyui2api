@@ -52,7 +52,7 @@ export function telaPreviewEnabled(task: RuntimeTask) {
         return Boolean(watch?.stage === "in_progress" && Number.isSafeInteger(watch.preview) && watch.preview >= 0);
     } catch { return false; } // Do not forward invalid legacy database values.
 }
-export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ field: string; sourceField?: string; mimeType: string; data: Buffer }>, frameSlots: TelaFrame[] = [], parts?: TelaPart[]) {
+export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ field: string; sourceField?: string; mimeType: string; data: Buffer }>, frameSlots: TelaFrame[] = [], parts?: TelaPart[], boundMedia?: ReturnType<typeof telaMediaInput>) {
     if (body.shots !== undefined && body.shots !== null) {
         throw new Error("Media2API 暂不支持 Tela 原生多镜头参数 shots；本次未提交生成");
     }
@@ -107,7 +107,7 @@ export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ fiel
     if (new Set(negatives).size > 1) throw new Error("负面提示词的多个参数值不一致");
     // Always emit the same key, regardless of which public spelling the caller used.
     if (negatives[0]) out["prompt-neg"] = negatives[0];
-    return Object.assign(out, telaMediaInput(body, uploads, frameSlots, parts));
+    return Object.assign(out, boundMedia ?? telaMediaInput(body, uploads, frameSlots, parts));
 }
 
 /** Snapshot the final bridge inputs, including anchors consumed from ordered refs. */

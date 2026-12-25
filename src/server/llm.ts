@@ -1,4 +1,4 @@
-import { eligibleRoutes } from "./route-inputs.js";
+import { eligibleRoutes, type RouteMediaCheck } from "./route-inputs.js";
 import { emptyMedia, type InputMedia } from "../runtime/input-media.js";
 /**
  * LLM 前置解析：生成前把用户的自然语言提示词编译成「优化后的提示词 + 工作流字段值」。
@@ -1198,6 +1198,7 @@ export async function routeOmniModel(engine: Engine, options: {
     /** 用户本次实际提供的参考图张数；用于按工作流需求硬过滤。 */
     referenceCount?: number;
     inputMedia?: InputMedia;
+    mediaCheck?: RouteMediaCheck;
     candidates: OmniCandidate[];
     modelRef?: string;
     /** 该全能模型指定的思考等级；优先于全局解析设置 */
@@ -1206,7 +1207,7 @@ export async function routeOmniModel(engine: Engine, options: {
     routeRule?: string;
 }): Promise<{ inputMedia:InputMedia;excluded:{workflow:string;reason:string}[];match?:"llm";workflow: string | null; matchedTriggers: string[]; reason: string; llm: { model: string; ms: number; error?: string } }> {
     const inputMedia=options.inputMedia??emptyMedia(options.referenceCount??(options.scenario==="multi"?2:options.scenario==="single"?1:0));
-    const {enabled,excluded}=await eligibleRoutes(engine,options.candidates,inputMedia);
+    const {enabled,excluded}=await eligibleRoutes(engine,options.candidates,inputMedia,options.mediaCheck);
     if(!enabled.length)return {inputMedia,excluded,workflow:null,matchedTriggers:[],reason:"没有兼容本次素材的工作流，未提交",llm:{model:"",ms:0,error:"no_eligible_workflow"}};
     const settings = readLlmSettings(engine);
     const modelRef = options.modelRef || settings.defaultModel;

@@ -1,4 +1,4 @@
-import { collectMedia, bindComfy, telaExtras } from "./route-inputs.js";
+import { collectMedia, bindComfy, routeMediaCheck, type RouteMediaCheck } from "./route-inputs.js";
 import { emptyMedia, sceneCount, type InputMedia } from "../runtime/input-media.js";
 import { mapVideoWorkflow, nativeVideoSize } from "./h3-video-size.js";
 import { requestedResolution } from "../workflows/recorded-resolution.js";
@@ -281,7 +281,7 @@ function baseUrlOf(req: http.IncomingMessage) {
  * 所以这里先按"模型名/别名 + 参考图数量"解析出工作流，再取实体。
  * 解析不到模型时，退一步按工作流名直调（兼容只传文件名的老调用方）。
  */
-async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia = emptyMedia(), prompt = "", pinned = false, discovery = false): Promise<{
+async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia = emptyMedia(), prompt = "", pinned = false, discovery = false, mediaCheck?: RouteMediaCheck): Promise<{
     detail: WorkflowDetail;
     params: Record<string, unknown>;
     routeModel?: { id: string; name: string; scenario: "text" | "single" | "multi" };
@@ -319,7 +319,7 @@ async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia
             // A workflow pin may never call a routing LLM, even to discover a mismatch.
             if (pinned) throw new HttpError(409, "动态模型路由无法固定工作流版本", { code: "workflow_revision_unavailable" });
             if (discovery) throw new HttpError(409, "动态模型须根据提交的素材和提示词分析，不能预先固定工作流", {code:"workflow_revision_unavailable"});
-            const routed = await routeOmniModel(engine,{prompt,scenario:scenarioFromReferenceCount(count),inputMedia:media,candidates:omni.candidates,modelRef:omni.model,reasoningEffort:omni.reasoningEffort,routeRule:omni.routeRule});
+            const routed = await routeOmniModel(engine,{prompt,scenario:scenarioFromReferenceCount(count),inputMedia:media,mediaCheck,candidates:omni.candidates,modelRef:omni.model,reasoningEffort:omni.reasoningEffort,routeRule:omni.routeRule});
             if(!routed.workflow) throw new HttpError(422,routed.reason || routed.llm.error || "没有合适的工作流，未提交",{code:"omni_route_unresolved",inputMedia:media,excluded:routed.excluded});
             workflow=routed.workflow;
             omniInfo={workflow,matchedTriggers:routed.matchedTriggers,reason:routed.reason,ms:routed.llm.ms,model:routed.llm.model,match:"llm"};
@@ -358,9 +358,9 @@ async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia
  * 造型/图生图链路（影策的 /v1/images/edits）在 mock 下也要能走通，
  * 否则假数据永远只能覆盖文生图那一条。关掉 mock 仍按真实槽位严格路由。
  */
-async function resolveWorkflowForRequest(engine: Engine, model: unknown, media: InputMedia, prompt = ""): ReturnType<typeof resolveWorkflow> {
+async function resolveWorkflowForRequest(engine: Engine, model: unknown, media: InputMedia, prompt = "", mediaCheck?: RouteMediaCheck): ReturnType<typeof resolveWorkflow> {
     try {
-        return await resolveWorkflow(engine, model, media, prompt);
+        return await resolveWorkflow(engine, model, media, prompt, false, false, mediaCheck);
     } catch (error) {
         const code = error instanceof HttpError ? String(error.extra.code ?? "") : "";
         if (!isMocked(engine) || code !== "route_unsupported" || !sceneCount(media)) throw error;
@@ -405,7 +405,7 @@ function routeSnapshot(engine: Engine, model: unknown, media: InputMedia, workfl
 
 /** Resolve a dynamic video model once. A scene default is a fallback, not a
  * shortcut around the model's enabled trigger rules. */
-async function resolveVideoRoute(engine: Engine, model: string, media: InputMedia, prompt: string, pinned = false, discovery = false) {
+async function resolveVideoRoute(engine: Engine, model: string, media: InputMedia, prompt: string, pinned = false, discovery = false, mediaCheck?: RouteMediaCheck) {
     const name = model.includes("::") ? model.split("::").slice(1).join("::") : model;
     const count=sceneCount(media);
     const registered = resolveModel(engine, name, count);
@@ -413,8 +413,8 @@ async function resolveVideoRoute(engine: Engine, model: string, media: InputMedi
     const directTela = dynamic ? null : telaTargetFromModelRoute(engine, model, count);
     if (directTela) return { telaTarget: directTela, resolved: undefined, directModel: registered.ok
         ? { id: registered.model.id, name: registered.model.name, scenario: registered.scenario } : undefined };
-    const resolved = pinned || discovery ? await resolveWorkflow(engine, model, media, prompt, pinned, discovery)
-        : await resolveWorkflowForRequest(engine, model, media, prompt);
+    const resolved = pinned || discovery ? await resolveWorkflow(engine, model, media, prompt, pinned, discovery, mediaCheck)
+        : await resolveWorkflowForRequest(engine, model, media, prompt, mediaCheck);
     const id = resolved.detail.name;
     return { telaTarget: isTelaPresetId(id) || id === TELA_H3_MODEL ? id : null, resolved };
 }
@@ -1164,7 +1164,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             let invokingExecutor = false;
             try {
                 const {media,entries} = await requestInputs(engine,json,uploads,parts);
-                const selection = await resolveVideoRoute(engine, model, media, String(json.prompt ?? ""), pinned);
+                const mediaCheck = routeMediaCheck(json, entries, uploads, parts);
+                const selection = await resolveVideoRoute(engine, model, media, String(json.prompt ?? ""), pinned, false, mediaCheck);
                 const { telaTarget } = selection;
                 const preset = telaTarget && isTelaPresetId(telaTarget)
                     ? listTelaPresets(engine.settings).find(row => row.id === telaTarget)
@@ -1177,7 +1178,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     if (preset && preset.loras === undefined) throw new HttpError(409,
                         "此 Tela 预设没有已验证的 LoRA 栈，请从原工作流重新转换后再生成", { code: "tela_lora_reconversion_required" });
                     let input: ReturnType<typeof telaH3Input>;
-                    try { const prepared=telaExtras(json,entries,parts); input = telaH3Input(withTelaPresetDefaults(prepared.json, preset?.defaults), uploads, preset?.frameSlots, prepared.parts); }
+                    try { input = telaH3Input(withTelaPresetDefaults(json, preset?.defaults), uploads, preset?.frameSlots, parts, mediaCheck.tela(preset?.frameSlots)); }
                     catch (error) { throw new HttpError(400, error instanceof Error ? error.message : String(error)); }
                     if (preset && !preset.checkpoint) throw new HttpError(409,
                         "此 Tela 工作流未绑定视频模型，请从原工作流重新转换并选择模型", { code: "tela_checkpoint_required" });
