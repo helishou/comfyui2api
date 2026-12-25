@@ -69,7 +69,7 @@ export async function collectMedia(engine:Engine, json:Dict, uploads:Upload[], p
         entries.push({role:actual,value,...(field?{field}:{}),...(upload?{upload}:{}),nativeKey:key});
     };
     for(const [k,v] of Object.entries(supplied)) if(namedRole(k))add(k,v,k);
-    for(const [k,v] of Object.entries(json)) if(!keyRole(k)&&namedRole(k)&&!(k in supplied))add(k,v,k);
+    for(const [k,v] of Object.entries(json)) if(!keyRole(k)&&namedRole(k))add(k,v,k);
     if(parts){
         const byData=new Map(uploads.map(u=>[u.data,u]));
         for(const part of parts) {
@@ -86,7 +86,11 @@ export async function collectMedia(engine:Engine, json:Dict, uploads:Upload[], p
         }
         for(const u of uploads)add(u.sourceField??u.field,undefined,undefined,u);
     }
-    const media=emptyMedia(); for(const e of entries)media[e.role]++;
+    const occupied=new Set<string>(); const media=emptyMedia();
+    for(const e of entries){
+        if(e.field && occupied.has(e.field))throw new Error("同一输入槽重复提供素材："+e.field);
+        if(e.field)occupied.add(e.field); media[e.role]++;
+    }
     if(media.firstFrame>1||media.lastFrame>1)throw new Error("首帧和尾帧各只能指定一张");
     return {media,entries};
 }
@@ -98,7 +102,8 @@ export function bindComfy(json:Dict, detail:WorkflowDetail, entries:Entry[]) {
     for(const e of entries) {
         if(e.field&&slots.get(e.field)===e.role)continue;
         const id=[...slots].find(([k,r])=>r===e.role&&!bound.has(k))?.[0];
-        if(id){fields[id]=entryValue(e);bound.add(id);}
+        if(!id)throw new Error(`工作流「${detail.config.title||detail.name}」没有足够的 ${e.role} 输入槽；未提交，未丢弃素材`);
+        fields[id]=entryValue(e);bound.add(id);
     }
     const result:Dict={...json,fields};
     for(const k of Object.keys(result))if(keyRole(k)&& !(k==="audio"&&typeof result[k]==="boolean"))delete result[k];

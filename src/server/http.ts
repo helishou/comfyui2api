@@ -262,6 +262,10 @@ function contentDispositionOf(filename: string | null | undefined, fallback = "d
     return `attachment; filename="${ascii || fallback}"; filename*=UTF-8''${encodeURIComponent(stripped)}`;
 }
 
+function bindRequestedMedia(json:Record<string,unknown>,detail:WorkflowDetail,entries:Awaited<ReturnType<typeof collectMedia>>["entries"]){
+    try{return bindComfy(json,detail,entries);}
+    catch(error){throw new HttpError(422,error instanceof Error?error.message:String(error),{code:"media_inputs_unsupported"});}
+}
 async function requestInputs(engine:Engine,json:Record<string,unknown>,uploads:NamedUpload[],parts?:MultipartPart[]){
     try{return await collectMedia(engine,json,uploads,parts);}
     catch(err){throw new HttpError(400,err instanceof Error?err.message:String(err),{code:"invalid_input_media"});}
@@ -980,7 +984,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const prepare = async () => {
                 const resolved = await resolveWorkflowForRequest(engine, json.model, inputMedia, String(json.prompt ?? ""));
                 const detail = resolved.detail;
-                const mapped = fieldValuesForDetailed(detail.config, bindComfy(json,detail,entries), []);
+                const mapped = fieldValuesForDetailed(detail.config, bindRequestedMedia(json,detail,entries), []);
                 const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
                 const values = prefetch.values;
                 // 全能模型的路由信息随任务带走：__ 前缀不会被注入 ComfyUI 节点。
@@ -1169,7 +1173,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
                     if (pinned) throw new HttpError(409, "Tela H3 不使用 ComfyUI 工作流版本", { code: "workflow_revision_unavailable" });
                     if (isTelaPresetId(telaTarget) && !preset) throw new HttpError(404, "Tela 预设不存在", { code: "tela_preset_missing" });
-                    const executionRoute = routeSnapshot(engine, model, media, telaTarget, undefined, preset, selection.resolved, selection.directModel);
+
                     if (preset && preset.loras === undefined) throw new HttpError(409,
                         "此 Tela 预设没有已验证的 LoRA 栈，请从原工作流重新转换后再生成", { code: "tela_lora_reconversion_required" });
                     let input: ReturnType<typeof telaH3Input>;
@@ -1179,6 +1183,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         "此 Tela 工作流未绑定视频模型，请从原工作流重新转换并选择模型", { code: "tela_checkpoint_required" });
                     if (preset?.loras) input.options = telaLoraOptions(preset.loras);
                     const { refs, videos, audios } = input;
+                    // Tela can map ordinary pictures onto first/last-frame anchors. Record the validated provider payload.
+                    const boundMedia:InputMedia={images:Array.isArray(refs)?refs.length:0,videos:Array.isArray(videos)?videos.length:0,audios:Array.isArray(audios)?audios.length:0,firstFrame:input["first-frame"]?1:0,lastFrame:input["last-frame"]?1:0};
+                    const executionRoute = routeSnapshot(engine, model, boundMedia, telaTarget, undefined, preset, selection.resolved, selection.directModel);
                     if (json.dry_run === true || json.dry_run === "true") {
                     return send(res, 200, { object: "params_preview", model, workflow: null, execution_route: executionRoute, values: {
                             size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, preview: input.preview, checkpoint: engine.tela.effectiveCheckpoint(preset?.checkpoint), ...(preset?.loras ? { loras: preset.loras } : {}),
@@ -1245,7 +1252,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 if (pinned && revision !== json.expected_workflow_revision) {
                     throw new HttpError(409, "工作流版本已变化，未提交", { code: "workflow_revision_changed" });
                 }
-                const mapped = mapVideoWorkflow(resolved.detail, bindComfy(json,resolved.detail,entries), [], resolved.params);
+                const mapped = mapVideoWorkflow(resolved.detail, bindRequestedMedia(json,resolved.detail,entries), [], resolved.params);
                 const detail = mapped.detail;
                 const executionRoute = routeSnapshot(engine, model, media, detail.name, detail, undefined, resolved);
                 const clientId = `comfyui2api-${crypto.randomUUID()}`;
@@ -1580,7 +1587,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
             const resolved = await resolveWorkflowForRequest(engine, json.model, media, String(json.prompt ?? ""));
             const detail = resolved.detail;
-            const mapped = fieldValuesForDetailed(detail.config, bindComfy(json,detail,entries), []);
+            const mapped = fieldValuesForDetailed(detail.config, bindRequestedMedia(json,detail,entries), []);
             const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
             prefetch.values.__executionRoute = routeSnapshot(engine, json.model, media, detail.name, detail, undefined, resolved);
             if (json.dry_run === true || json.dry_run === "true") {

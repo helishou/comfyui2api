@@ -213,6 +213,10 @@ test("video submission chooses one actual Omni route, persists it before executi
         const graph4=Object.values(comfyPosts.at(-1)!.prompt as Record<string,{class_type:string;inputs: Record<string,unknown>}>);
         assert.equal(graph4.filter(n=>n.class_type==="LoadImage"&&n.inputs.image==="ref.png").length,4);
         assert.equal(llmRequests,6);
+        const over=await api("/v1/videos",{model:viggle,fields:refs(5),dry_run:true});
+        assert.equal(over.status,422);assert.equal((await over.json()).error.code,"media_inputs_unsupported");
+        const collision=await api("/v1/videos",{model:h3,reference_image_1:pixel,fields:refs(1),dry_run:true});
+        assert.equal(collision.status,400);assert.equal((await collision.json()).error.code,"invalid_input_media");
         const real = createModel(engine,{name:"路由实测",capability:"video",workflows:[viggle,h3],routing:{text:viggle,single:viggle,multi:viggle},omni:{enabled:true,indexPrompt:"",model:"fixture-llm",candidates:[viggle,h3].map(workflow=>({workflow,enabled:true,triggers:[workflow===viggle?"Viggle Remake":"H3"]}))}});
         llmChoice=h3;
         const selected=await submit("Viggle Remake","路由实测",undefined,{fields:refs(5),keep_prompt:true});
@@ -239,6 +243,13 @@ test("video submission chooses one actual Omni route, persists it before executi
         assert.deepEqual(mixedBody.execution_route.inputMedia,{images:1,videos:1,audios:1,firstFrame:1,lastFrame:1});
         assert.equal(mixedBody.execution_route.referenceCount,1);
         assert.deepEqual([mixedBody.values.references,mixedBody.values.videos,mixedBody.values.audios,mixedBody.values.first_frame,mixedBody.values.last_frame],[1,1,1,true,true]);
+        const slotsPreset={...engine.settings.get<any[]>("tela.presets.v1")![0],frameSlots:["first_frame","last_frame"]};
+        engine.settings.set("tela.presets.v1",[slotsPreset]);
+        const anchored=await api("/v1/videos",{model:presetId,prompt:"anchors",images:[pixel,pixel],dry_run:true});
+        assert.equal(anchored.status,200);const anchoredBody=await anchored.json();
+        assert.deepEqual(anchoredBody.execution_route.inputMedia,{images:0,videos:0,audios:0,firstFrame:1,lastFrame:1});
+        assert.equal(anchoredBody.values.references,0);assert.equal(anchoredBody.values.first_frame,true);assert.equal(anchoredBody.values.last_frame,true);
+        engine.settings.set("tela.presets.v1",[{...slotsPreset,frameSlots:[]}]);
         // Deliberate native failure remains a failed row owned by this route.
         telaFail=true;
         const bad=await submit("武戏","全能模型V");
