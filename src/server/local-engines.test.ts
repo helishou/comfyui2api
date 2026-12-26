@@ -265,9 +265,10 @@ http.createServer((_q,r)=>r.end(JSON.stringify({system:{},devices:[]}))).listen(
         assert.equal(childEnv.PYTHONIOENCODING, "utf-8");
     } finally {
         api.disposeCustomCalls();
-        engine.close();
         await killRecordedPids(root);
-        await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        engine.close();
+        await wait(400);
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 });
     }
 });
 
@@ -300,7 +301,7 @@ test("instant managed-child boot failure surfaces a sanitized log summary in sta
 test("restart replaces only an owned managed child after identity checks", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-restart-"));
     await fs.writeFile(path.join(root, "main.py"), `const fs=require("node:fs"),path=require("node:path"),http=require("node:http");
-fs.appendFileSync(path.join(process.cwd(),"pids.txt"),process.pid+"\\n");
+fs.writeFileSync(path.join(process.cwd(),"pid-"+process.pid+".txt"),"1");
 const args=process.argv.slice(2);const port=Number(args[args.indexOf("--port")+1]);
 http.createServer((q,r)=>r.end(q.url==="/queue"?JSON.stringify({queue_running:[],queue_pending:[]}):JSON.stringify({system:{},devices:[]}))).listen(port,"127.0.0.1");`);
     const probe = http.createServer((_req, res) => { res.statusCode = 404; res.end(); });
@@ -315,6 +316,7 @@ http.createServer((q,r)=>r.end(q.url==="/queue"?JSON.stringify({queue_running:[]
         const first = started.body as { instanceId?: string; managed?: boolean };
         assert.equal(first.managed, true);
         assert.ok(first.instanceId);
+        await wait(150); // 让旧 fixture 完成启动写入，再执行重启
         const wrong = await call("/restart", { instanceId: "wrong-instance" });
         assert.equal(wrong.status, 409);
         assert.equal((wrong.body as { error: { code: string } }).error.code, "local_engine_not_owned");
@@ -324,13 +326,17 @@ http.createServer((q,r)=>r.end(q.url==="/queue"?JSON.stringify({queue_running:[]
         assert.equal(second.managed, true);
         assert.equal(second.phase, "online");
         assert.notEqual(second.instanceId, first.instanceId);
-        const pids = (await fs.readFile(path.join(root, "pids.txt"), "utf8")).trim().split("\n").filter(Boolean);
-        assert.equal(pids.length, 2);
-        assert.notEqual(pids[0], pids[1]);
+        const pidFiles = (await fs.readdir(root)).filter(name => /^pid-\d+\.txt$/.test(name));
+        assert.equal(pidFiles.length, 2);
+        assert.notEqual(pidFiles[0], pidFiles[1]);
     } finally {
         api.disposeCustomCalls();
+        for (const name of await fs.readdir(root).catch(() => [] as string[])) {
+            const match = /^pid-(\d+)\.txt$/.exec(name);
+            if (match) { try { process.kill(Number(match[1])); } catch {} }
+        }
         engine.close();
-        await killRecordedPids(root);
-        await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        await wait(400);
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 });
     }
 });
