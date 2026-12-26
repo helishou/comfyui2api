@@ -4,7 +4,7 @@ import { manualStopControl, ManualStopError } from "./manual-engine-stop.js";
 import { identifyLocalEngine } from "./external-engine-stop.js";
 import { beginManualJobStop } from "./manual-engine-stop-jobs.js";
 import { spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, constants } from "node:fs";
+import { appendFileSync, constants, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import net from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
@@ -40,6 +40,22 @@ export class LaunchError extends Error {
     constructor(readonly status: number, message: string, readonly code = "local_engine_start_failed") { super(message); }
 }
 const errorResult = (status: number, message: string, code?: string): JsonResult => ({ status, body: { error: { message, ...(code ? { code } : {}) } } });
+
+// A managed child that dies within seconds of spawn is almost always an environment or
+// bootstrap failure (e.g. a foreign site-packages PIL). Persist a short, path-sanitized
+// summary alongside the exit code so the panel still explains it after a gateway restart.
+const bootFailureKey = (driver: Driver) => `local-engines.boot-failure.${driver}`;
+type BootFailureRecord = { at: string; base: string; code: number | null; signal: string | null; codeHex?: string; uptimeMs: number; message: string; summary?: string };
+function bootLogSummary(logFile: string): string | undefined {
+    try {
+        const lines = readFileSync(logFile, "utf8").slice(-16_384).split(/\r?\n/);
+        for (let i = lines.length - 1; i >= 0; i--) {
+            const match = /^([A-Za-z_][\w.]*(?:Error|Exception): .+)$/.exec(lines[i].trim());
+            if (match) return match[1].replace(/[A-Za-z]:\\(?:[^)\r\n]*)/g, "<path>").slice(0, 220);
+        }
+    } catch { /* 日志不可读时只保留退出码 */ }
+    return undefined;
+}
 
 // Windows recycles PIDs quickly. A stale managed-child PID can belong to an unrelated
 // process (e.g. Vite/node), so PID liveness alone must never be read as "old engine alive".
@@ -195,8 +211,14 @@ function configuredCommand(driver: Driver, profile: Profile, port: number, env: 
             ...(profile.device === null ? [] : ["--device", String(profile.device)]),
             ...(profile.idleUnload === null ? [] : ["--idle-unload-seconds", String(profile.idleUnload)])];
     // Do not inherit the gateway's bearer credentials or unrelated service secrets.
-    const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
-        /^(?:PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|LANG|LC_.*|VIRTUAL_ENV|PYTHON.*|LD_LIBRARY_PATH|CUDA_.*|NVIDIA_.*|HF_HOME|HF_HUB_CACHE|XDG_CACHE_HOME|COMFYUI_MODELS)$/i.test(key) || (driver === "tela" && /^TELA_/i.test(key))));
+    // PYTHONPATH/PYTHONHOME/VIRTUAL_ENV from an IDE, Hermes kernel or venv parent would
+    // hijack the portable ComfyUI interpreter (e.g. PIL _imaging ImportError from a
+    // foreign Python 3.14 venv), so only interpreter-agnostic Python flags survive.
+    const childEnv: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
+        /^(?:PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|LANG|LC_.*|LD_LIBRARY_PATH|CUDA_.*|NVIDIA_.*|HF_HOME|HF_HUB_CACHE|XDG_CACHE_HOME|COMFYUI_MODELS)$/i.test(key)
+        || (driver === "tela" && /^TELA_/i.test(key))));
+    const safePythonKeys = new Set(["PYTHONIOENCODING", "PYTHONUTF8", "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE"]);
+    for (const [key, value] of Object.entries(env)) if (safePythonKeys.has(key.toUpperCase()) && value !== undefined) childEnv[key] = value;
     if (driver === "tela" && env.COMFYUI2API_TELA_API_KEY) childEnv.TELA_API_KEY = env.COMFYUI2API_TELA_API_KEY;
     return { executable, args, cwd: driver === "comfyui" ? root : path.dirname(executable), env: childEnv };
 }
@@ -416,6 +438,10 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         const raw = Number(env.COMFYUI2API_FRESH_ENGINE_GUARD_MS);
         return Number.isFinite(raw) && raw >= 0 && raw <= 600_000 ? raw : 60_000;
     })();
+    const bootFailureUptimeMs = (() => {
+        const raw = Number(env.COMFYUI2API_BOOT_FAILURE_MS);
+        return Number.isFinite(raw) && raw >= 100 && raw <= 60_000 ? raw : 10_000;
+    })();
     const settleRetryTimers: Partial<Record<Driver, ReturnType<typeof setTimeout>>> = {};
     function scheduleSettleRetry(driver: Driver, delayMs: number) {
         if (disposed) return;
@@ -536,6 +562,11 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         const actual = health?.phase ?? null;
         const same = destination?.base === slot.base;
         const owns = same && !!(slot.child || slot.pending);
+        const readBootFailure = (base: string) => {
+            const record = engine.settings.get(bootFailureKey(driver)) as BootFailureRecord | undefined;
+            return record?.base === base ? record : undefined;
+        };
+        const bootFailure = !owns && !actual && destination && !slot.child && !slot.pending ? readBootFailure(destination.base) : undefined;
         // A busy, externally started engine can keep listening while health times out.
         // Offer identity verification; an occupied port alone never authorizes a signal.
         const lookup = !owns && !actual && !reason && destination && await launchPortOccupied(destination)
@@ -544,7 +575,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         const instanceId = slot.instanceId;
         if (owns && actual === "online") slot.seenOnline = true;
         const phase: Phase = slot.manualStopActive || owns && slot.stopping ? "stopping"
-            : actual ?? (owns ? slot.seenOnline ? "unreachable" : "starting" : reason ? "disabled" : listeningWithoutHealth ? "unreachable" : same && slot.error ? "failed" : activeTasks ? "unreachable" : "offline");
+            : actual ?? (owns ? slot.seenOnline ? "unreachable" : "starting" : reason ? "disabled" : listeningWithoutHealth ? "unreachable" : (same && slot.error || bootFailure) ? "failed" : activeTasks ? "unreachable" : "offline");
         let blocked: Parameters<typeof unavailableStop>[0] | undefined;
         if (!same && (slot.child || slot.pending)) blocked = "identity";
         else if (!owns && actual) blocked = "external";
@@ -575,7 +606,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 && !((other.pending || other.child) && other.port === destination.port) && other.updatePort !== destination.port && !(await launchPortOccupied(destination))))
             && target(driver)?.base === destination.base;
         return { driver, phase, resourceHandoff: { waiting: slot.waiting, peer: driver === "tela" ? "comfyui" : "tela" }, configured: !reason, ...(canStartOnDemand === undefined ? {} : { onDemand }),
-            reason: launchReason, notice: phase === "unreachable" && activeTasks ? "引擎健康检查未响应；仍有本地任务等待核实，进度可能是上次记录。系统会继续查询原任务。" : notice, error: phase === "failed" ? slot.error : undefined,
+            reason: launchReason, notice: phase === "unreachable" && activeTasks ? "引擎健康检查未响应；仍有本地任务等待核实，进度可能是上次记录。系统会继续查询原任务。" : notice, error: phase === "failed" ? slot.error ?? bootFailure?.message : undefined,
             managed, instanceId: managed ? slot.instanceId : undefined, canStop: managed && !blocked,
             manualStopAvailable: Boolean((managed || actual || listeningWithoutHealth || probeBase && activeTasks) && !slot.manualStopActive),
             stopReason: slowExit ? "进程还未退出，未再次发送终止请求；请检查引擎或原启动器。" : blocked ? unavailableStop(blocked) : undefined,
@@ -664,6 +695,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         slot.stopRequestedBy = undefined;
         slot.seenOnline = false;
         slot.error = undefined;
+        try { engine.settings.delete(bootFailureKey(driver)); } catch { /* 清理旧诊断失败不影响启动 */ }
         let coordinated = false;
         const launching = Promise.resolve().then(async () => {
             const { command, reason } = await config(driver, destination);
@@ -723,7 +755,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     try { appendFileSync(path.join(logDir, `${driver}.log`), `\n[comfyui2api:managed-child] ${JSON.stringify(record)}\n`); }
                     catch { /* Diagnostics must not affect process/queue accounting. */ }
                 };
-                const ended = (message: string) => {
+                const ended = (message: string, code: number | null, signal: NodeJS.Signals | null) => {
                     if (slot.child !== child) return;
                     try {
                         if (recordFor(driver)?.instanceId === slot.instanceId) engine.settings.delete(processKey(driver));
@@ -732,10 +764,22 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                         forgetPrivateTelaKey(engine.dirs.dataDir,slot.privateInstance);
                         engine.tela?.managedKey(undefined); slot.privateInstance=undefined;
                     }
+                    const uptimeMs = Date.now() - (slot.startedAt ?? Date.now());
                     slot.child = undefined; slot.startedAt = undefined;
                     const crashed = !slot.stopping;
                     slot.error = crashed ? message : undefined; slot.stopping = false;
                     if (crashed) {
+                        if (uptimeMs < bootFailureUptimeMs) {
+                            const summary = bootLogSummary(path.join(logDir, `${driver}.log`));
+                            const codeHex = process.platform === "win32" && code !== null
+                                ? "0x" + (code >>> 0).toString(16).toUpperCase().padStart(8, "0") : undefined;
+                            slot.error = `${message}；启动 ${Math.round(uptimeMs)} 毫秒即退出${summary ? `；日志摘要：${summary}` : ""}`;
+                            const failure: BootFailureRecord = { at: new Date().toISOString(), base: destination.base,
+                                code, signal, ...(codeHex ? { codeHex } : {}), uptimeMs, message: slot.error,
+                                ...(summary ? { summary } : {}) };
+                            try { engine.settings.set(bootFailureKey(driver), failure); }
+                            catch { /* 诊断写入失败不影响状态机 */ }
+                        }
                         try { failTasksBoundToEngineCrash(engine.tasks, event => engine.bus.publish(event as never), driver, destination.base, message); }
                         catch { /* 崩溃收敛不得影响引擎槽位状态机。 */ }
                     }
@@ -748,12 +792,12 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 child.once("exit", (code, signal) => {
                     if (slot.child !== child) return;
                     recordExit("exit", code, signal);
-                    ended(`引擎已退出（${code ?? signal}）；请查看 engine-logs/${driver}.log`);
+                    ended(`引擎已退出（${code ?? signal}）；请查看 engine-logs/${driver}.log`, code, signal);
                 });
                 child.on("error", () => {
                     if (slot.child === child && child.pid === undefined) {
                         recordExit("spawn-error", null, null);
-                        ended(`无法启动引擎；请查看 engine-logs/${driver}.log`);
+                        ended(`无法启动引擎；请查看 engine-logs/${driver}.log`, null, null);
                     }
                 });
                 await new Promise<void>((resolve, reject) => {
@@ -878,6 +922,44 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         } finally {
             if (slot.stopLock === requestedBy) slot.stopLock = undefined;
         }
+    }
+
+    /** 受控重启本服务持有的实例：受控停 → 等确切子进程与端口释放 → 受管拉起 → 等健康。
+     *  外部自启进程与队列/在途任务一律门禁；永不自动重提被中断的任务。 */
+    async function restart(driver: Driver, input: { instanceId?: unknown; force?: unknown }, signal?: AbortSignal) {
+        const slot = slots[driver], destination = target(driver);
+        if (!destination) throw new LaunchError(409, "只能重启已配置的同机回环 HTTP 引擎", "local_engine_not_configured");
+        checkTarget(driver, destination);
+        const { instanceId, force } = input;
+        if (instanceId !== undefined && (typeof instanceId !== "string" || !instanceId))
+            throw new LaunchError(400, "重启请求中的实例标识无效", "local_engine_restart_invalid");
+        if (force !== undefined && typeof force !== "boolean")
+            throw new LaunchError(400, "重启请求只接受 force 布尔值", "local_engine_restart_invalid");
+        if (destination.base !== slot.base || !slot.child || !slot.instanceId || (instanceId && instanceId !== slot.instanceId))
+            throw new LaunchError(409, "本服务未管理这个确切进程；请从原启动器或本机引擎面板启动受管实例。", "local_engine_not_owned");
+        if (slot.updating) throw new LaunchError(409, "引擎正在更新，请稍后重试。", "local_engine_updating");
+        if (slot.manualStopActive || slot.stopLock || slot.stopping || slot.pending)
+            throw new LaunchError(409, unavailableStop("stopping"), "local_engine_stopping");
+        if (stopProblem(driver)) throw new LaunchError(409, unavailableStop("busy"), "local_engine_stop_busy");
+        const expected = slot.instanceId, child = slot.child;
+        await stop(driver, expected, "manual", signal, force === true);
+        // stop() only requests exit; wait for this exact child and the port to be released.
+        const deadline = Date.now() + 30_000;
+        while (slot.child === child || slot.stopping || await launchPortOccupied(destination)) {
+            signal?.throwIfAborted();
+            checkTarget(driver, destination);
+            if ((slot.child && slot.child !== child) || (slot.child && slot.instanceId !== expected))
+                throw new LaunchError(409, "原引擎进程已更换，未执行重启。", "local_engine_not_owned");
+            if (Date.now() >= deadline)
+                throw new LaunchError(504, "等待原引擎进程退出超时，未启动新实例；请查看引擎日志。", "local_engine_restart_exit_timeout");
+            await delay(100);
+        }
+        const release = await acquire(driver, destination.base, true, { manual: true, signal });
+        let launched: Promise<void>;
+        try { launched = start(driver, destination, signal); } finally { release(); }
+        await launched;
+        await ensureReady(driver, destination.base, true);
+        return status(driver);
     }
 
     /** The exact ChildProcess object, original receipt + private launch capability, sole
@@ -1197,7 +1279,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 }
                 return errorResult(405, "不支持的操作");
             }
-            const match = /^\/api\/local-engines\/(comfyui|tela)\/(settings|start|stop|manual-stop-preview|manual-stop|update)$/.exec(pathname);
+            const match = /^\/api\/local-engines\/(comfyui|tela)\/(settings|start|stop|restart|manual-stop-preview|manual-stop|update)$/.exec(pathname);
             if (!match) return errorResult(404, "启动入口不存在");
             const driver = match[1] as Driver;
             if (match[2] === "update" && (method === "GET" || method === "POST")) {
@@ -1250,6 +1332,12 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     return errorResult(400, "关闭请求必须携带当前进程标识，只能附加 force 布尔值");
                 await stop(driver, input.instanceId, "manual", undefined, input.force === true);
                 return { status: 200, body: await status(driver) };
+            }
+            if (match[2] === "restart" && method === "POST") {
+                const input = await body();
+                if (Object.keys(input).some(key => key !== "instanceId" && key !== "force"))
+                    return errorResult(400, "重启请求只接受 instanceId 与 force 参数");
+                return { status: 200, body: await restart(driver, input, capabilities?.signal) };
             }
             return errorResult(405, "不支持的操作");
         } catch (error) {

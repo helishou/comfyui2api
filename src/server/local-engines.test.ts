@@ -234,3 +234,103 @@ http.createServer((_req, res) => res.end(JSON.stringify({ ok: true, ready: true,
         await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
 });
+
+const killRecordedPids = async (root: string) => {
+    const pids = await fs.readFile(path.join(root, "pids.txt"), "utf8").catch(() => "");
+    for (const pid of pids.trim().split("\n").filter(Boolean)) { try { process.kill(Number(pid)); } catch {} }
+};
+
+test("managed ComfyUI spawn strips foreign PYTHON* overrides while keeping encoding flags", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-env-isolation-"));
+    await fs.writeFile(path.join(root, "main.py"), `const fs=require("node:fs"),path=require("node:path"),http=require("node:http");
+fs.appendFileSync(path.join(process.cwd(),"pids.txt"),process.pid+"\\n");
+fs.writeFileSync(path.join(process.cwd(),"child-env.json"),JSON.stringify({PYTHONPATH:process.env.PYTHONPATH??null,PYTHONHOME:process.env.PYTHONHOME??null,VIRTUAL_ENV:process.env.VIRTUAL_ENV??null,PYTHONIOENCODING:process.env.PYTHONIOENCODING??null}));
+const args=process.argv.slice(2);const port=Number(args[args.indexOf("--port")+1]);
+http.createServer((_q,r)=>r.end(JSON.stringify({system:{},devices:[]}))).listen(port,"127.0.0.1");`);
+    const probe = http.createServer((_req, res) => { res.statusCode = 404; res.end(); });
+    const comfyUrl = await listen(probe);
+    await close(probe);
+    const engine = createEngine({ dirs: { dataDir: root }, comfyUrl });
+    const api = localEngineApi(engine, {
+        COMFYUI2API_LAUNCH_COMFYUI_EXE: process.execPath, COMFYUI2API_LAUNCH_COMFYUI_ROOT: root,
+        PYTHONPATH: "C:\\hermes\\installs\\venv\\Lib\\site-packages", PYTHONHOME: "C:\\hermes\\venv",
+        VIRTUAL_ENV: "C:\\hermes\\venv", PYTHONIOENCODING: "utf-8",
+    });
+    try {
+        await api.ensureReady("comfyui", comfyUrl, true);
+        const childEnv = JSON.parse(await fs.readFile(path.join(root, "child-env.json"), "utf8"));
+        assert.equal(childEnv.PYTHONPATH, null);
+        assert.equal(childEnv.PYTHONHOME, null);
+        assert.equal(childEnv.VIRTUAL_ENV, null);
+        assert.equal(childEnv.PYTHONIOENCODING, "utf-8");
+    } finally {
+        api.disposeCustomCalls();
+        engine.close();
+        await killRecordedPids(root);
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+});
+
+test("instant managed-child boot failure surfaces a sanitized log summary in status", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-boot-failure-"));
+    await fs.writeFile(path.join(root, "main.py"),
+        'console.error("Traceback (most recent call last):\\n  from PIL import Image\\n'
+        + "ImportError: cannot import name '_imaging' from 'PIL' (C:\\\\fake\\\\venv\\\\PIL\\\\__init__.py)\"); process.exit(1);");
+    const probe = http.createServer((_req, res) => { res.statusCode = 404; res.end(); });
+    const comfyUrl = await listen(probe);
+    await close(probe);
+    const engine = createEngine({ dirs: { dataDir: root }, comfyUrl });
+    const api = localEngineApi(engine, { COMFYUI2API_LAUNCH_COMFYUI_EXE: process.execPath, COMFYUI2API_LAUNCH_COMFYUI_ROOT: root });
+    try {
+        await assert.rejects(api.ensureReady("comfyui", comfyUrl, true), /日志摘要：ImportError: cannot import name '_imaging'/);
+        const result = await api("GET", "/api/local-engines", async () => ({}));
+        const row = (result.body as { data: Array<{ phase: string; error?: string }> }).data[0];
+        assert.equal(row.phase, "failed");
+        assert.match(row.error!, /日志摘要：ImportError/);
+        assert.equal(row.error!.includes("C:\\fake"), false);
+        const persisted = engine.settings.get("local-engines.boot-failure.comfyui") as { message?: string } | undefined;
+        assert.match(persisted?.message ?? "", /日志摘要：ImportError/);
+    } finally {
+        api.disposeCustomCalls();
+        engine.close();
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test("restart replaces only an owned managed child after identity checks", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-restart-"));
+    await fs.writeFile(path.join(root, "main.py"), `const fs=require("node:fs"),path=require("node:path"),http=require("node:http");
+fs.appendFileSync(path.join(process.cwd(),"pids.txt"),process.pid+"\\n");
+const args=process.argv.slice(2);const port=Number(args[args.indexOf("--port")+1]);
+http.createServer((q,r)=>r.end(q.url==="/queue"?JSON.stringify({queue_running:[],queue_pending:[]}):JSON.stringify({system:{},devices:[]}))).listen(port,"127.0.0.1");`);
+    const probe = http.createServer((_req, res) => { res.statusCode = 404; res.end(); });
+    const comfyUrl = await listen(probe);
+    await close(probe);
+    const engine = createEngine({ dirs: { dataDir: root }, comfyUrl });
+    const api = localEngineApi(engine, { COMFYUI2API_LAUNCH_COMFYUI_EXE: process.execPath, COMFYUI2API_LAUNCH_COMFYUI_ROOT: root });
+    const call = (route: string, input?: unknown) => api("POST", "/api/local-engines/comfyui" + route, async () => input ?? {});
+    try {
+        const started = await call("/start");
+        assert.equal(started.status, 200);
+        const first = started.body as { instanceId?: string; managed?: boolean };
+        assert.equal(first.managed, true);
+        assert.ok(first.instanceId);
+        const wrong = await call("/restart", { instanceId: "wrong-instance" });
+        assert.equal(wrong.status, 409);
+        assert.equal((wrong.body as { error: { code: string } }).error.code, "local_engine_not_owned");
+        const restarted = await call("/restart", { instanceId: first.instanceId });
+        assert.equal(restarted.status, 200);
+        const second = restarted.body as { instanceId?: string; managed?: boolean; phase?: string };
+        assert.equal(second.managed, true);
+        assert.equal(second.phase, "online");
+        assert.notEqual(second.instanceId, first.instanceId);
+        const pids = (await fs.readFile(path.join(root, "pids.txt"), "utf8")).trim().split("\n").filter(Boolean);
+        assert.equal(pids.length, 2);
+        assert.notEqual(pids[0], pids[1]);
+    } finally {
+        api.disposeCustomCalls();
+        engine.close();
+        await killRecordedPids(root);
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+});
