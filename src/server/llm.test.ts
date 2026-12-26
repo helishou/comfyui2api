@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
-import { buildOmniIndexPrompt, clearCompileCache, clipCompileInput, compilePrompt, compileSystemOf, diagnoseOmniIndex, extractJson, fallbackOmniTriggers, literalTriggerHits, matchOmniWorkflow, nodeSummary, normalizeRefHeadings, resolveMaxInputChars, sanitizeParams, softTriggerHits, stripLoraTriggers } from "./llm.js";
+import { buildOmniIndexPrompt, clearCompileCache, clipCompileInput, compilePrompt, compileSystemOf, diagnoseOmniIndex, extractJson, fallbackOmniTriggers, literalTriggerHits, matchOmniWorkflow, nodeSummary, normalizeRefHeadings, normalizeRouteConfidence, resolveMaxInputChars, sanitizeParams, softTriggerHits, stripLoraTriggers } from "./llm.js";
 import { DEFAULT_ANALYZE_PROMPT, DEFAULT_INDEX_PROMPT, DEFAULT_ROUTE_PROMPT, fillOmniPrompt } from "./omni-prompts.js";
 
 /**
@@ -442,15 +442,22 @@ test("全能模型路由：system 提示词不再注入「按触发词匹配」�
     const ctx = await boot();
     try {
         const SENTINEL = "索引表注入哨兵_按触发词匹配工作流";
+        // 候选必须能通过媒体能力校验（工作流真实存在），否则会在打路由模型前被过滤掉。
+        const second = "pipe2.json";
+        fs.writeFileSync(path.join(ctx.root, "workflows", second), JSON.stringify(GRAPH));
+        await ctx.call(`/api/workflows/${encodeURIComponent(second)}/config`, {
+            method: "PUT",
+            body: JSON.stringify({ ...CONFIG, title: "图生四视图", outputNodes: ["9"] }),
+        });
         const resp = await ctx.call("/api/models/omni/route-preview", {
             method: "POST",
             body: JSON.stringify({
                 prompt: "生成资产图",
-                scenario: "single",
+                scenario: "text",
                 indexPrompt: `${SENTINEL}\n画一张图 → 2.1文生图`,
                 candidates: [
-                    { workflow: "custom/2.1文生图-加速开关 (1).json", triggers: ["画一张图"], enabled: true },
-                    { workflow: "custom/图生四视图.json", triggers: ["生成角色四视图"], enabled: true },
+                    { workflow: WORKFLOW, triggers: ["画一张图"], enabled: true },
+                    { workflow: second, triggers: ["生成角色四视图"], enabled: true },
                 ],
             }),
         });
@@ -459,7 +466,8 @@ test("全能模型路由：system 提示词不再注入「按触发词匹配」�
         assert.ok(routeCall, "应发出一次路由 LLM 请求");
         assert.equal(routeCall!.system.includes(SENTINEL), false, "索引表不得注入路由 system 提示词");
         assert.ok(routeCall!.system.includes("不要只做字符串匹配"), "核心的意图匹配规则必须保留");
-        assert.ok(routeCall!.system.includes("custom/2.1文生图-加速开关 (1).json"), "候选清单仍要注入");
+        assert.ok(routeCall!.system.includes("confidence"), "路由必须索取置信度，低置信度不换流");
+        assert.ok(routeCall!.system.includes(WORKFLOW), "候选清单仍要注入");
     } finally {
         ctx.server.close();
         await ctx.upstream.close();
@@ -469,7 +477,7 @@ test("全能模型路由：system 提示词不再注入「按触发词匹配」�
 test("全能模型思考等级：逐模型覆盖全局，路由与解析请求都按所设等级发出", async () => {
     const ctx = await boot();
     try {
-        const candidates = [{ workflow: "custom/2.1文生图.json", triggers: ["画一张图"], enabled: true }];
+        const candidates = [{ workflow: WORKFLOW, triggers: ["画一张图"], enabled: true }];
         const routeWith = async (reasoningEffort?: string) => {
             const resp = await ctx.call("/api/models/omni/route-preview", {
                 method: "POST",
@@ -503,6 +511,19 @@ test("全能模型思考等级：逐模型覆盖全局，路由与解析请求�
         ctx.server.close();
         await ctx.upstream.close();
     }
+});
+
+test("选路置信度归一化：缺省/认不出按 low（不允许换流）", () => {
+    assert.equal(normalizeRouteConfidence("high"), "high");
+    assert.equal(normalizeRouteConfidence(" HIGH "), "high");
+    assert.equal(normalizeRouteConfidence("medium"), "medium");
+    assert.equal(normalizeRouteConfidence("low"), "low");
+    assert.equal(normalizeRouteConfidence(0.9), "high");
+    assert.equal(normalizeRouteConfidence(0.6), "medium");
+    assert.equal(normalizeRouteConfidence(0.2), "low");
+    assert.equal(normalizeRouteConfidence(undefined), "low");
+    assert.equal(normalizeRouteConfidence(""), "low");
+    assert.equal(normalizeRouteConfidence("拿不准"), "low");
 });
 
 test("全能模型路由：LLM 返回触发词/短名时归一化匹配到候选", () => {

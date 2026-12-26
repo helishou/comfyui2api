@@ -23,7 +23,77 @@ import time
 import urllib.error
 import urllib.request
 
-DEFAULT_ENGINE_HOME = os.environ.get("COMFYUI2API_HOME") or os.environ.get("MEDIA_ENGINE_HOME") or r"E:\无限画布\comfyui2api"
+ENGINE_ENTRY_REL = os.path.join("dist", "cli", "serve.js")
+# 引擎目录相对盘根的已知后缀：新结构是 Infinite-Canvas-MCP 子模块，旧版直接在“无限画布”下。
+ENGINE_DIR_SUFFIXES = (
+    os.path.join("无限画布", "Infinite-Canvas-MCP", "comfyui2api"),
+    os.path.join("无限画布", "comfyui2api"),
+)
+
+
+def _fixed_drives() -> list[str]:
+    """本机固定/可移动盘根（如 F:\\）；跳过网络盘与光驱，避免扫 cifs/空光驱时长时间卡顿。"""
+    drives: list[str] = []
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetLogicalDrives.restype = ctypes.c_uint32
+        kernel32.GetDriveTypeW.argtypes = [ctypes.c_wchar_p]
+        kernel32.GetDriveTypeW.restype = ctypes.c_uint32
+        mask = kernel32.GetLogicalDrives()
+        for i in range(26):
+            if not (mask & (1 << i)):
+                continue
+            root = f"{chr(ord('A') + i)}:\\"
+            # DRIVE_REMOVABLE=2, DRIVE_FIXED=3；网络盘(4)/光驱(5)/内存盘(6)/未知(0)不扫。
+            if kernel32.GetDriveTypeW(root) in (2, 3):
+                drives.append(root)
+    except Exception:
+        for letter in "CDEFGH":
+            root = f"{letter}:\\"
+            if os.path.isdir(root):
+                drives.append(root)
+    return drives
+
+
+def _is_engine_home(path: str) -> bool:
+    return bool(path) and os.path.isfile(os.path.join(path, ENGINE_ENTRY_REL))
+
+
+def resolve_engine_home() -> tuple[str | None, str]:
+    """解析引擎目录，返回 (目录或 None, 来源)。
+
+    优先级：COMFYUI2API_HOME / MEDIA_ENGINE_HOME 显式覆盖（即使暂不存在也尊重，不偷偷改扫别的盘）
+    → 枚举所有本地盘 × 已知目录后缀自动探测（盘符漂移 E:/F:/G: 均可自愈，兼容新旧目录层级），
+    多份命中时取 dist/cli/serve.js 最新构建的一个 → 都没有返回 (None, "not-found")，由 _spawn 给可操作日志。
+    """
+    for var in ("COMFYUI2API_HOME", "MEDIA_ENGINE_HOME"):
+        explicit = os.environ.get(var)
+        if explicit:
+            return explicit, f"env:{var}"
+    candidates: list[tuple[float, str]] = []
+    seen: set[str] = set()
+    for drive in _fixed_drives():
+        for suffix in ENGINE_DIR_SUFFIXES:
+            home = os.path.join(drive, suffix)
+            key = os.path.normcase(os.path.normpath(home))
+            if key in seen:
+                continue
+            seen.add(key)
+            if _is_engine_home(home):
+                try:
+                    mtime = os.path.getmtime(os.path.join(home, ENGINE_ENTRY_REL))
+                except OSError:
+                    mtime = 0.0
+                candidates.append((mtime, home))
+    if candidates:
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates[0][1], "auto-scan"
+    return None, "not-found"
+
+
+DEFAULT_ENGINE_HOME, ENGINE_HOME_SOURCE = resolve_engine_home()
 DEFAULT_PORT = int(os.environ.get("COMFYUI2API_PORT") or os.environ.get("MEDIA_ENGINE_PORT") or "8300")
 COMFY_PORT = int(os.environ.get("COMFYUI_PORT", "8188"))
 MAX_RESTARTS = 5
@@ -101,9 +171,22 @@ class EngineSupervisor:
         if _port_open(self.port):
             _log(f"端口 {self.port} 已被占用（另一实例可能正在启动），放弃本次拉起")
             return
+        if not self.engine_home:
+            _log(
+                "未能自动定位引擎目录：已枚举本地固定/可移动盘的 无限画布/Infinite-Canvas-MCP/comfyui2api "
+                "与 无限画布/comfyui2api，均未找到 dist/cli/serve.js。请设置环境变量 COMFYUI2API_HOME "
+                "指向 comfyui2api 仓库目录后重启 ComfyUI；若目录在但 dist 缺失，再在该目录执行 npm run build。"
+            )
+            return
         entry = os.path.join(self.engine_home, "dist", "cli", "serve.js")
         if not os.path.exists(entry):
-            _log(f"找不到引擎入口 {entry}，先在该目录跑 npm run build")
+            drive = os.path.splitdrive(self.engine_home)[0]
+            drive_missing = bool(drive) and not os.path.isdir(drive + os.sep)
+            reason = "所在盘未挂载或目录被移动/改名（盘符漂移）" if drive_missing else "目录存在但缺少构建产物 dist/cli/serve.js"
+            _log(
+                f"找不到引擎入口 {entry}：{reason}。盘符或目录变化请设 COMFYUI2API_HOME 指向实际 comfyui2api 目录；"
+                f"若只是尚未构建，在该目录执行 npm run build。"
+            )
             return
         node = os.environ.get("COMFYUI2API_NODE") or os.environ.get("MEDIA_ENGINE_NODE") or "node"
         command = [

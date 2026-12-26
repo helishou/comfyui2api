@@ -1,4 +1,4 @@
-import { matchLabels } from "../lib/route-evidence";
+import { confidenceLabels, matchLabels } from "../lib/route-evidence";
 import { resolutionRows } from "../lib/run-resolution";
 import { useState, type ReactNode } from "react";
 import { Alert, App, Button, Space, Tag, Typography } from "antd";
@@ -154,6 +154,7 @@ export function RunLogDiagnostics({ opened, detail }: { opened: GenerationLog; d
         matchedTriggers?: string[];
         reason?: string;
         match?: keyof typeof matchLabels;
+        confidence?: keyof typeof confidenceLabels;
         candidates?: number;
         untrigged?: number;
         excludedByImages?: number;
@@ -186,6 +187,7 @@ export function RunLogDiagnostics({ opened, detail }: { opened: GenerationLog; d
                                     {matchLabels[omniRoute.match] || "未记录"}
                                 </Tag>
                             ) : null}
+                            {omniRoute.confidence ? <Tag bordered={false}>置信度 {confidenceLabels[omniRoute.confidence]}</Tag> : null}
                             {Array.isArray(omniRoute.matchedTriggers) && omniRoute.matchedTriggers.length ? <Tag bordered={false}>命中：{omniRoute.matchedTriggers.filter(v => typeof v === "string").join("、")}</Tag> : null}
                             {typeof omniRoute.candidates === "number" ? <Tag bordered={false}>参与候选 {omniRoute.candidates}</Tag> : null}
                             {omniRoute.untrigged ? <Tag color="orange">{omniRoute.untrigged} 个候选没有触发词</Tag> : null}

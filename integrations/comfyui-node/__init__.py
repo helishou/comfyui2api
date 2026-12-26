@@ -3,7 +3,7 @@ comfyui2api 的 ComfyUI 接入点（服务型节点，不提供节点类）。
 
 导入即生效：ComfyUI 启动时拉起 comfyui2api，关闭时把它停掉。
 配置全部走环境变量，不用改这个文件：
-  COMFYUI2API_HOME   引擎目录（默认 E:\\无限画布\\comfyui2api）
+  COMFYUI2API_HOME   引擎目录（不设则自动枚举本地盘的 无限画布/Infinite-Canvas-MCP/comfyui2api，兼容旧 无限画布/comfyui2api，盘符漂移可自愈）
   COMFYUI2API_PORT   引擎端口（默认 8300）
   COMFYUI_PORT        ComfyUI 自己的端口（默认 8188；一般不用改，ComfyUI 会自己传）
 """

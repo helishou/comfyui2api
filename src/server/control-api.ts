@@ -281,14 +281,20 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
         const payload = await body();
         const media=readInputMedia(payload.inputMedia);
         if(payload.inputMedia!==undefined&&!media)return err(400,"inputMedia 必须为五项非负整数，首尾帧各不超过 1");
+        const scenario = media?scenarioFromReferenceCount(sceneCount(media)):(["text", "single", "multi"].includes(String(payload.scenario)) ? payload.scenario : "text") as InputScenario;
+        const defaults = payload.defaultByScenario && typeof payload.defaultByScenario === "object"
+            ? payload.defaultByScenario as Partial<Record<InputScenario, string>>
+            : undefined;
+        const defaultWorkflow = defaults?.[scenario];
         return {
             status: 200,
             body: await routeOmniModel(engine, {
                 prompt: String(payload.prompt ?? ""),
                 ...(media?{inputMedia:media}:{}),
-                scenario: media?scenarioFromReferenceCount(sceneCount(media)):(["text", "single", "multi"].includes(String(payload.scenario)) ? payload.scenario : "text") as InputScenario,
+                scenario,
                 ...(typeof payload.referenceCount === "number" ? { referenceCount: payload.referenceCount } : {}),
                 candidates: Array.isArray(payload.candidates) ? payload.candidates : [],
+                ...(defaultWorkflow && defaultWorkflow !== "__unsupported__" ? { defaultWorkflow } : {}),
                 ...(typeof payload.model === "string" && payload.model ? { modelRef: payload.model } : {}),
                 ...(typeof payload.reasoningEffort === "string" && payload.reasoningEffort ? { reasoningEffort: payload.reasoningEffort } : {}),
                 ...(typeof payload.routeRule === "string" && payload.routeRule.trim() ? { routeRule: payload.routeRule } : {}),

@@ -36,3 +36,10 @@ test("旧试跑返回的匹配不能冒充大模型；无匹配或解析错误�
     assert.equal(previewEvidence({...p,workflow:null}).success,false);
     assert.equal(previewEvidence({...p,match:"llm",llm:{...p.llm,error:"连接中断"}}).success,false);
 });
+test("置信度不足回退场景默认：试跑不标成旧版，标签说明走默认", () => {
+    const p: OmniPreview = { workflow: "viggle", matchedTriggers: [], reason: "置信度中，走默认", llm: { model: "m", ms: 0 }, match: "default", confidence: "medium" };
+    const proof = previewEvidence(p);
+    assert.equal(proof.legacy, false);
+    assert.equal(proof.success, true);
+    assert.match(proof.label, /场景默认/);
+});

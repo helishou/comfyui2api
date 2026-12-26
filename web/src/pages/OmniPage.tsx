@@ -1,5 +1,5 @@
 import "./omni-routing.css";
-import { emptyMedia, mediaKeys, mediaLabels, mediaScenario, mediaText, previewEvidence, validMedia } from "../lib/route-evidence";
+import { confidenceLabels, emptyMedia, mediaKeys, mediaLabels, mediaScenario, mediaText, previewEvidence, validMedia } from "../lib/route-evidence";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, App as AntApp, Button, Card, Input, InputNumber, Select, Space, Switch, Table, Tag, Typography } from "antd";
 import { DeleteOutlined, PlusOutlined, SafetyCertificateOutlined, ThunderboltOutlined } from "@ant-design/icons";
@@ -360,6 +360,7 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
                 scenario: routeScenario,
                 inputMedia: media,
                 candidates: draft.candidates,
+                defaultByScenario: draft.defaults,
                 ...(draft.model ? { model: draft.model } : {}),
                 ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
                 ...(draft.routeRule.trim() ? { routeRule: draft.routeRule.trim() } : {}),
@@ -435,6 +436,7 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
                     ...(item.inputMedia ? { inputMedia: item.inputMedia } : {}),
                     ...(draft.routeRule.trim() ? { routeRule: draft.routeRule.trim() } : {}),
                     candidates: draft.candidates,
+                    defaultByScenario: draft.defaults,
                     ...(draft.model ? { model: draft.model } : {}),
                     ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
                 });
@@ -791,7 +793,7 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
                         )}
                     </Card>
 
-                    <Card size="small" title="已有场景配置（不替代大模型选路）">
+                    <Card size="small" title="场景默认工作流（大模型只有高置信度才会换掉它）">
                         <Space wrap>
                             {SCENARIOS.map((scenario) => (
                                 <Space key={scenario.value} size={4}>
@@ -827,6 +829,7 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
                                     description={<Space direction="vertical" size={2}>
                                         {validMedia(routeResult.inputMedia) && <Typography.Text>选路输入：{mediaText(routeResult.inputMedia)}</Typography.Text>}
                                         {!!routeResult.excluded?.length && <details><summary>不兼容的候选（{routeResult.excluded.length}）</summary>{routeResult.excluded.map(c => <div key={c.workflow}>{titleOf(c.workflow)}：{c.reason}</div>)}</details>}
+                                        {routeResult.confidence ? <Typography.Text>置信度：{confidenceLabels[routeResult.confidence]}{routeResult.match === "default" ? "（不足高置信度，不换流 → 走默认）" : ""}</Typography.Text> : null}
                                         {routeResult.matchedTriggers?.length ? <Typography.Text>相关标签：{routeResult.matchedTriggers.join("、")}</Typography.Text> : null}
                                         {routeResult.reason ? <Typography.Text type="secondary">{routeResult.reason}</Typography.Text> : null}
                                         <Typography.Text type="secondary" style={{ fontSize: 11 }}>{routeResult.llm.ms}ms · {routeResult.llm.model}{routeResult.llm.error ? ` · ${routeResult.llm.error}` : ""}</Typography.Text>

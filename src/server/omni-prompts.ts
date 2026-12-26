@@ -62,9 +62,15 @@ export const DEFAULT_ROUTE_PROMPT = `你是「全能模型」的路由器。根�
 4. 即使只有一个候选也要判断是否适合；都不匹配时返回空 workflow 和原因，不要选默认或第一项。
 5. 已按参考图张数过滤过候选，剩下的都能满足用户提供的图片数，不必再纠结图片数量。
 6. matchedTriggers 只填真正命中的词；reason 一句话说明命中依据或回退原因。
+7. confidence 必填，宁低勿高：
+   - high：用户提示词里【明确说出】了这个候选的触发词/用途，或按「本模型专属判定规则」能直接判出结果，不用猜。
+   - medium：只是「比较像、估计是」的推断，用户没有明说。
+   - low：牵强、勉强沾边，或几个候选都差不多。
+   系统只采信 confidence=high 的大模型选择；medium/low 一律会改用场景默认工作流。
+   所以理由牵强、需要脑补时不要填 high，宁可直接填 medium/low。
 
 【输出】只输出一个 JSON 对象，不要 markdown、不要解释：
-{"workflow":"候选工作流名","matchedTriggers":["命中的触发词"],"reason":"一句话理由"}
+{"workflow":"候选工作流名","matchedTriggers":["命中的触发词"],"confidence":"high|medium|low","reason":"一句话理由"}
 
 【候选工作流】
 {{CANDIDATES}}`;

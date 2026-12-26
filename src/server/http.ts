@@ -33,8 +33,8 @@ import { serveArchivedMedia } from "./media-response.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import { isMocked, mockDelay, mockImageSize, mockMediaFile, mockVideoSpec, recordMock } from "./debug-mode.js";
 import { applyReasoningEffort, channelById, forwardChat, resolveTextModel, textModelsExposed } from "./text-channels.js";
-import { compilePrompt, resolveMaxInputChars, routeOmniModel, workflowLlmOf } from "./llm.js";
-import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel, scenarioFromReferenceCount } from "../models/registry.js";
+import { compilePrompt, resolveMaxInputChars, routeOmniModel, workflowLlmOf, type RouteConfidence } from "./llm.js";
+import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel, scenarioFromReferenceCount, ROUTE_UNSUPPORTED } from "../models/registry.js";
 import { readExecutionRoute, type ExecutionRoute } from "../runtime/execution-route.js";
 import { publicCatalogExtras, publicTelaModel, telaCatalogItem } from "../models/catalog-extras.js";
 import { bindStyleRecipeStore } from "../models/style-recipe.js";
@@ -295,8 +295,10 @@ async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia
         excludedByImages?: number;
         /** 字面命中的强度（命中触发词总字数），越大越具体 */
         score?: number;
-        /** 本次选路依据：字面命中 / 弱命中（关键字符覆盖）/ 模型专属规则判定 / 都没命中走了场景默认 */
-        match?: "llm";
+        /** 本次选路依据：大模型选流 / 置信度不足回退场景默认 */
+        match?: "llm" | "default";
+        /** 大模型自报的置信度（仅 high 才允许换掉场景默认工作流） */
+        confidence?: RouteConfidence;
     };
 }> {
     const raw = String(model ?? "").trim();
@@ -319,10 +321,15 @@ async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia
             // A workflow pin may never call a routing LLM, even to discover a mismatch.
             if (pinned) throw new HttpError(409, "动态模型路由无法固定工作流版本", { code: "workflow_revision_unavailable" });
             if (discovery) throw new HttpError(409, "动态模型须根据提交的素材和提示词分析，不能预先固定工作流", {code:"workflow_revision_unavailable"});
-            const routed = await routeOmniModel(engine,{prompt,scenario:scenarioFromReferenceCount(count),inputMedia:media,mediaCheck,candidates:omni.candidates,modelRef:omni.model,reasoningEffort:omni.reasoningEffort,routeRule:omni.routeRule});
+            // 场景默认工作流是大模型选路的基线：默认取自 omni.defaultByScenario，留空回落到模型场景路由。
+            const requestedScenario = scenarioFromReferenceCount(count);
+            const configuredDefault = omni.defaultByScenario?.[requestedScenario] || omni.defaultByScenario?.[resolved.scenario];
+            const omniDefaultWorkflow = (configuredDefault && configuredDefault !== ROUTE_UNSUPPORTED ? configuredDefault : undefined)
+                ?? (resolved.workflow || undefined);
+            const routed = await routeOmniModel(engine,{prompt,scenario:requestedScenario,inputMedia:media,mediaCheck,candidates:omni.candidates,modelRef:omni.model,reasoningEffort:omni.reasoningEffort,routeRule:omni.routeRule,defaultWorkflow:omniDefaultWorkflow});
             if(!routed.workflow) throw new HttpError(422,routed.reason || routed.llm.error || "没有合适的工作流，未提交",{code:"omni_route_unresolved",inputMedia:media,excluded:routed.excluded});
             workflow=routed.workflow;
-            omniInfo={workflow,matchedTriggers:routed.matchedTriggers,reason:routed.reason,ms:routed.llm.ms,model:routed.llm.model,match:"llm"};
+            omniInfo={workflow,matchedTriggers:routed.matchedTriggers,reason:routed.reason,ms:routed.llm.ms,model:routed.llm.model,match:routed.match??"llm",confidence:routed.confidence};
         }
         const routeModel = { id: resolved.model.id, name: resolved.model.name, scenario: resolved.scenario };
         if (isTelaPresetId(workflow) || workflow === TELA_H3_MODEL) {
@@ -397,7 +404,8 @@ function routeSnapshot(engine: Engine, model: unknown, media: InputMedia, workfl
         sourceWorkflow: preset?.sourceWorkflow, engine: driver,
         nativeModel: tela ? engine.tela?.effectiveCheckpoint(preset?.checkpoint) : detail?.config.runTarget === "cloud" ? detail.config.runningHubProfileId : undefined,
         requestedScenario, scenario: registered?.scenario ?? requestedScenario, referenceCount: media.images, inputMedia: media,
-        match: omni ? "llm" : registered ? "scene" : "direct",
+        match: omni?.match ?? (registered ? "scene" : "direct"),
+        ...(omni?.confidence ? { confidence: omni.confidence } : {}),
         matchedTriggers: omni?.matchedTriggers, reason: omni?.reason, resolverModel: omni?.model });
     if (!route) throw new HttpError(400, "无法记录执行工作流身份");
     return route;

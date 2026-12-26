@@ -1,4 +1,4 @@
-import { matchLabels, routeInputs, scenarioLabels } from "../lib/route-evidence";
+import { confidenceLabels, matchLabels, routeInputs, scenarioLabels } from "../lib/route-evidence";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { resolutionRows } from "../lib/run-resolution";
 import { outputsForLog } from "../lib/run-history";
@@ -205,7 +205,7 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
                 {route.observedModel && route.observedModel !== route.nativeModel && <><dt>实际模型</dt><dd>{route.observedModel}</dd></>}
                 <dt>本次输入</dt><dd>{routeInputText}</dd>
                 {route.requestedScenario !== route.scenario && !routeInputText.includes("不一致") && <><dt>场景回执</dt><dd>{scenarioLabels[route.requestedScenario]} → {scenarioLabels[route.scenario]}</dd></>}
-                <dt>选路依据</dt><dd>{matchLabels[route.match] || "未记录"}{route.matchedTriggers?.length ? ` · ${route.matchedTriggers.join("、")}` : ""}</dd>
+                <dt>选路依据</dt><dd>{matchLabels[route.match] || "未记录"}{route.confidence ? ` · 置信度${confidenceLabels[route.confidence]}` : ""}{route.matchedTriggers?.length ? ` · ${route.matchedTriggers.join("、")}` : ""}</dd>
                 {route.reason && <><dt>说明</dt><dd>{route.reason}</dd></>}
             </dl>
         </section>}

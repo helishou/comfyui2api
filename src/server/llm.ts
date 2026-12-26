@@ -926,6 +926,21 @@ export async function analyzeOmniWorkflows(engine: Engine, options: {
     }
 }
 
+export type RouteConfidence = "high" | "medium" | "low";
+export const ROUTE_CONFIDENCE_LABELS: Record<RouteConfidence, string> = { high: "高", medium: "中", low: "低" };
+
+/** 归一化大模型自报的置信度：接受 high/medium/low（也容忍 0~1 的数字）。
+ * 缺省或认不出按 low——没报把握就不该换掉场景默认工作流。 */
+export function normalizeRouteConfidence(value: unknown): RouteConfidence {
+    if (typeof value === "number" && Number.isFinite(value)) return value >= 0.8 ? "high" : value >= 0.5 ? "medium" : "low";
+    const text = String(value ?? "").trim().toLowerCase();
+    if (["high", "高", "强", "确定"].includes(text)) return "high";
+    if (["medium", "mid", "中", "一般"].includes(text)) return "medium";
+    if (["low", "低", "弱"].includes(text)) return "low";
+    if (text && Number.isFinite(Number(text))) return normalizeRouteConfidence(Number(text));
+    return "low";
+}
+
 /** 把 LLM 返回的 workflow 名归一化后匹配候选：容错触发词/短名/去前缀去后缀。 */
 export function matchOmniWorkflow(returned: string, candidates: OmniCandidate[]): OmniCandidate | undefined {
     const normalize = (value: unknown) => String(value ?? "").trim().toLowerCase()
@@ -1217,10 +1232,12 @@ export async function routeOmniModel(engine: Engine, options: {
     reasoningEffort?: string;
     /** 模型专属判定规则（用户手写）：注入路由 system，优先级最高 */
     routeRule?: string;
-}): Promise<{ inputMedia:InputMedia;excluded:{workflow:string;reason:string}[];match?:"llm";workflow: string | null; matchedTriggers: string[]; reason: string; llm: { model: string; ms: number; error?: string } }> {
+    /** 本场景默认工作流：只有大模型置信度为 high 时才允许换掉它；否则走它 */
+    defaultWorkflow?: string;
+}): Promise<{ inputMedia:InputMedia;excluded:{workflow:string;reason:string}[];match?:"llm"|"default";workflow: string | null; matchedTriggers: string[]; confidence: RouteConfidence; reason: string; llm: { model: string; ms: number; error?: string } }> {
     const inputMedia=options.inputMedia??emptyMedia(options.referenceCount??(options.scenario==="multi"?2:options.scenario==="single"?1:0));
     const {enabled,excluded}=await eligibleRoutes(engine,options.candidates,inputMedia,options.mediaCheck);
-    if(!enabled.length)return {inputMedia,excluded,workflow:null,matchedTriggers:[],reason:"没有兼容本次素材的工作流，未提交",llm:{model:"",ms:0,error:"no_eligible_workflow"}};
+    if(!enabled.length)return {inputMedia,excluded,workflow:null,matchedTriggers:[],confidence:"low",reason:"没有兼容本次素材的工作流，未提交",llm:{model:"",ms:0,error:"no_eligible_workflow"}};
     const settings = readLlmSettings(engine);
     const modelRef = options.modelRef || settings.defaultModel;
     const lines = enabled.map((item) => `- ${item.workflow}${item.triggers.length ? `｜触发词：${item.triggers.join("、")}` : ""}${item.reason ? `｜用途：${item.reason}` : ""}`);
@@ -1250,16 +1267,56 @@ export async function routeOmniModel(engine: Engine, options: {
         const workflow = String(json.workflow ?? "").trim();
         // An automatic choice is valid only when the LLM named an eligible workflow exactly.
         const matched = enabled.find(item=>item.workflow===workflow);
+        const confidence = normalizeRouteConfidence(json.confidence);
+        const llmReason = String(json.reason ?? "").trim();
+        const matchedTriggers = Array.isArray(json.matchedTriggers) ? json.matchedTriggers.map(String) : [];
+        const llmInfo = { model: call.model, ms: call.ms, ...(workflow && !matched ? { error: `返回的工作流名「${workflow}」未匹配任何候选` } : {}) };
+        // 场景默认工作流是基线：只有大模型给出 high 置信度才允许换到别的候选。
+        // 默认没配置（或本次素材不兼容被过滤掉）时没有基线可回退，才直接采信大模型选择。
+        const defaultCandidate = options.defaultWorkflow ? enabled.find(item=>item.workflow===options.defaultWorkflow) : undefined;
+        if (matched) {
+            const switching = !!defaultCandidate && matched.workflow !== defaultCandidate.workflow;
+            // 高置信度也要有硬证据：提示词里真的出现了这个候选的触发词，或按模型专属判定规则命中。
+            // 大模型常把「実は像」的推断报成 high；没命中触发词又没配规则时按 medium 处理，不给换流。
+            const ruleDriven = Boolean(String(options.routeRule ?? "").trim());
+            const triggerHit = literalTriggerHits(options.prompt, [matched]).length > 0;
+            const confident = confidence === "high" && (ruleDriven || triggerHit);
+            if (!switching || confident) {
+                return {
+                    inputMedia,excluded,match:"llm" as const,workflow: matched.workflow,
+                    matchedTriggers,confidence,
+                    reason: llmReason || "大模型选择此工作流",
+                    llm: llmInfo,
+                };
+            }
+            // 理由牵强/置信度不够：不换流，回退场景默认。
+            return {
+                inputMedia,excluded,match:"default" as const,workflow: defaultCandidate!.workflow,
+                matchedTriggers:[],
+                // 自报 high 但没命中触发词（又没配规则）的，按 medium 落盘，免得展示成「高置信度却走默认」。
+                confidence: confidence === "high" && !confident ? "medium" : confidence,
+                reason: `大模型倾向「${shortOmniName(matched.workflow)}」但${confidence !== "high" ? `置信度${ROUTE_CONFIDENCE_LABELS[confidence]}` : "提示词未命中其任何触发词（置信度存疑）"}，不足以换掉场景默认工作流，改用默认${llmReason ? `；大模型理由：${llmReason}` : ""}`,
+                llm: llmInfo,
+            };
+        }
+        if (defaultCandidate) {
+            return {
+                inputMedia,excluded,match:"default" as const,workflow: defaultCandidate.workflow,
+                matchedTriggers:[],confidence,
+                reason: `大模型未给出可靠的换流选择（${llmReason || llmInfo.error || "返回为空"}），使用场景默认工作流`,
+                llm: llmInfo,
+            };
+        }
         return {
-            inputMedia,excluded,...(matched?{match:"llm" as const}:{}),workflow: matched?.workflow ?? null,
-            matchedTriggers: Array.isArray(json.matchedTriggers) ? json.matchedTriggers.map(String) : [],
-            reason: String(json.reason ?? "") || (matched?"大模型选择此工作流":"大模型未选择有效候选，未提交"),
-            llm: { model: call.model, ms: call.ms, ...(workflow && !matched ? { error: `返回的工作流名「${workflow}」未匹配任何候选` } : {}) },
+            inputMedia,excluded,workflow: null,
+            matchedTriggers,confidence,
+            reason: llmReason || (workflow ? "大模型未选择有效候选，未提交" : "大模型未选择有效候选，未提交"),
+            llm: llmInfo,
         };
     } catch (error) {
         return {
             inputMedia,excluded,workflow: null,
-            matchedTriggers: [],
+            matchedTriggers: [],confidence: "low",
             reason: "",
             llm: { model: modelRef, ms: 0, error: error instanceof Error ? error.message : String(error) },
         };

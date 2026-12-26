@@ -20,6 +20,8 @@ export type ExecutionRoute = {
     referenceCount: number;
     inputMedia?: InputMedia;
     match: "llm" | "direct" | "scene" | "literal" | "soft" | "rule" | "default";
+    /** 大模型自报的选路置信度（仅 high 才允许换掉场景默认工作流） */
+    confidence?: "high" | "medium" | "low";
     matchedTriggers?: string[];
     reason?: string;
     resolverModel?: string;
@@ -31,6 +33,7 @@ const oneOf = <T extends string>(value: unknown, values: readonly T[]): value is
     typeof value === "string" && (values as readonly string[]).includes(value);
 const scenes = ["text", "single", "multi"] as const;
 const matches = ["llm", "direct", "scene", "literal", "soft", "rule", "default"] as const;
+const confidences = ["high", "medium", "low"] as const;
 const engines = ["comfyui", "tela", "runninghub"] as const;
 
 /** Project only the bounded identity fields; never leak invocation payloads. */
@@ -48,6 +51,7 @@ export function readExecutionRoute(value: unknown): ExecutionRoute | undefined {
     };
     const media = readInputMedia(input.inputMedia);
     if (media) route.inputMedia = media;
+    if (oneOf(input.confidence, confidences)) route.confidence = input.confidence;
     for (const key of ["modelId", "modelName", "workflowTitle", "sourceWorkflow", "nativeModel", "observedModel", "reason", "resolverModel"] as const) {
         const text = str(input[key]);
         if (text) route[key] = key === "reason" ? cleanText(text) : text;

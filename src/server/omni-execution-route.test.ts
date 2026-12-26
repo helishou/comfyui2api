@@ -41,7 +41,7 @@ test("video submission chooses one actual Omni route, persists it before executi
     });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "omni-execution-"));
     const telaPosts: Record<string, unknown>[] = [], comfyPosts: Record<string, unknown>[] = [];
-    let llmRequests = 0, llmChoice = comfyName, telaFail = false;
+    let llmRequests = 0, llmChoice = comfyName, llmConfidence = "high", telaFail = false;
     let offered = "";
     const tela = http.createServer(async (req,res) => {
         const json = (value: unknown, status = 200) => res.writeHead(status, {"content-type":"application/json"}).end(JSON.stringify(value));
@@ -81,7 +81,7 @@ test("video submission chooses one actual Omni route, persists it before executi
         let body = ""; for await (const chunk of req) body += chunk;
         offered = JSON.parse(body).messages.map((m: {content:string}) => m.content).join("\n");
         llmRequests++;
-        return json({choices:[{message:{content:JSON.stringify({workflow:llmChoice,matchedTriggers:["争议"],reason:"fixture choice"})}}]});
+        return json({choices:[{message:{content:JSON.stringify({workflow:llmChoice,matchedTriggers:["争议"],confidence:llmConfidence,reason:"fixture choice"})}}]});
     });
     const [telaUrl,comfyUrl,llmUrl] = await Promise.all([listen(tela),listen(comfy),listen(llm)]);
     const options = { dirs:{dataDir:root}, databaseFile:path.join(root,"route.sqlite"),
@@ -165,12 +165,36 @@ test("video submission chooses one actual Omni route, persists it before executi
         assert.equal(llmRequests,3);
         assert.equal(comfyPosts.length,2);
 
-        // LLM veto/invalid selection falls back; do not claim the fallback
-        // workflow won a literal match, and do not ask a second time.
-        llmChoice="not-a-configured-workflow";
-        const rejected=await api("/v1/videos",{model:"全能模型V",prompt:"争议"});
-        assert.equal(rejected.status,422);assert.equal(telaPosts.length,1);assert.equal(comfyPosts.length,2);
+        // Low confidence must not swap away from the scene default: the LLM leans
+        // Comfy but only reports medium, so the default Tela preset is used.
+        llmChoice=comfyName; llmConfidence="medium";
+        const unsure=await submit("争议");
+        assert.equal(unsure.execution_route.workflowId,presetId);
+        assert.equal(unsure.execution_route.match,"default");
+        assert.equal(unsure.execution_route.confidence,"medium");
+        assert.equal(unsure.execution_route.matchedTriggers?.length ?? 0,0);
+        assert.match(String(unsure.execution_route.reason),/置信度中.*默认/);
+        assert.equal((await terminal(unsure.id)).status,"succeeded");
+        assert.equal(telaPosts.length,2);assert.equal(comfyPosts.length,2);
         assert.equal(llmRequests,4);
+
+        // Picking the default workflow itself is not a swap: low confidence is kept.
+        llmChoice=presetId; llmConfidence="low";
+        const sameDefault=await submit("武戏");
+        assert.equal(sameDefault.execution_route.workflowId,presetId);
+        assert.equal(sameDefault.execution_route.match,"llm");
+        assert.equal(sameDefault.execution_route.confidence,"low");
+        assert.equal((await terminal(sameDefault.id)).status,"succeeded");
+        assert.equal(telaPosts.length,3);assert.equal(llmRequests,5);
+
+        // Invalid selection with a usable default falls back to the default,
+        // without asking a second time and without claiming a literal match.
+        llmConfidence="high"; llmChoice="not-a-configured-workflow";
+        const rejected=await submit("争议");
+        assert.equal(rejected.execution_route.workflowId,presetId);
+        assert.equal(rejected.execution_route.match,"default");
+        assert.equal((await terminal(rejected.id)).status,"succeeded");
+        assert.equal(telaPosts.length,4);assert.equal(llmRequests,6);
         llmChoice=comfyName;
         // Ordinary non-Omni scene selection still works, including single -> multi.
         const sceneModel = createModel(engine,{name:"场景模型",capability:"video",workflows:[comfyName],
@@ -183,8 +207,13 @@ test("video submission chooses one actual Omni route, persists it before executi
         assert.equal(sceneFallback.execution_route.match,"scene");
         assert.equal((await terminal(sceneFallback.id)).status,"succeeded");
 
+        // No literal trigger hit: even an LLM-reported high confidence cannot swap
+        // away from the scene default; the default workflow is used instead.
         const scene = await submit("没有任何匹配字串","全能模型V");
-        assert.equal(scene.execution_route.match,"llm");
+        assert.equal(scene.execution_route.match,"default");
+        assert.equal(scene.execution_route.workflowId,presetId);
+        assert.match(String(scene.execution_route.reason),/未命中其任何触发词/);
+        assert.equal(scene.execution_route.confidence,"medium");
         assert.equal((await terminal(scene.id)).status,"succeeded");
         const reqId="12345678-1234-1234-1234-123456789abc";
         llmChoice=presetId;
@@ -196,7 +225,7 @@ test("video submission chooses one actual Omni route, persists it before executi
         assert.equal(replay.id,exact.id);
         assert.deepEqual(replay.execution_route,{...exact.execution_route,observedModel:"observed-fixture.safetensors"});
         assert.equal(telaPosts.length,before);
-        assert.equal(llmRequests,6);
+        assert.equal(llmRequests,8);
 
         // Same real HTTP and task ledger as the user's H3 route; fixtures are the checked-in workflows.
         const repoWorkflow = async (name:string) => {
@@ -214,7 +243,7 @@ test("video submission chooses one actual Omni route, persists it before executi
         assert.equal((await json("/api/runs/"+encodeURIComponent("task:"+fixed.id))).executionRoute.referenceCount,4);
         const graph4=Object.values(comfyPosts.at(-1)!.prompt as Record<string,{class_type:string;inputs: Record<string,unknown>}>);
         assert.equal(graph4.filter(n=>n.class_type==="LoadImage"&&n.inputs.image==="ref.png").length,4);
-        assert.equal(llmRequests,6);
+        assert.equal(llmRequests,8);
         const over=await api("/v1/videos",{model:viggle,fields:refs(5),dry_run:true});
         assert.equal(over.status,422);assert.equal((await over.json()).error.code,"media_inputs_unsupported");
         const collision=await api("/v1/videos",{model:h3,reference_image_1:pixel,fields:refs(1),dry_run:true});
@@ -223,7 +252,7 @@ test("video submission chooses one actual Omni route, persists it before executi
         llmChoice=h3;
         const selected=await submit("Viggle Remake","路由实测",undefined,{fields:refs(5),keep_prompt:true});
         assert.equal(selected.execution_route.match,"llm"); assert.equal(selected.execution_route.workflowId,h3);
-        assert.equal(selected.execution_route.referenceCount,5);assert.equal(llmRequests,7);
+        assert.equal(selected.execution_route.referenceCount,5);assert.equal(llmRequests,9);
         const chosenTask=await terminal(selected.id); assert.equal(chosenTask.status,"succeeded",JSON.stringify(chosenTask.error));
         const graph5=Object.values(comfyPosts.at(-1)!.prompt as Record<string,{class_type:string;inputs:Record<string,unknown>}>);
         assert.equal(graph5.filter(n=>n.class_type==="LoadImage"&&n.inputs.image==="ref.png").length,5);
