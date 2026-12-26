@@ -159,10 +159,16 @@ const FIELD_TYPES = new Set(["text", "number", "slider", "boolean", "dropdown", 
 
 export function readLlmSettings(engine: Engine): LlmSettings {
     const raw = engine.settings.get(SETTINGS_KEY) as { defaultModel?: unknown; timeoutMs?: unknown; reasoningEffort?: unknown; omniAnalyzePrompt?: unknown; omniIndexPrompt?: unknown; omniRoutePrompt?: unknown } | null;
-    const first = textModelViews(engine)[0]?.id ?? "";
+    const views = textModelViews(engine);
+    const first = views[0]?.id ?? "";
     const str = (v: unknown) => typeof v === "string" ? v : undefined;
+    // 存量的默认模型可能随渠道弃用失效（如 opencode-go::beam-free 下线）；读时用
+    // resolveTextModel 实测校验（视图 id 是裸模型名、存量存的是 channel::model  qualified 名，
+    // 两者口径不同），失效即回退首个可用文字模型，避免整条视频链在解析模型时硬死。
+    const saved = str(raw?.defaultModel);
+    const valid = saved && resolveTextModel(engine, saved) ? saved : first;
     return {
-        defaultModel: typeof raw?.defaultModel === "string" ? raw.defaultModel : first,
+        defaultModel: valid,
         timeoutMs: Number.isFinite(raw?.timeoutMs) ? Math.max(2_000, Math.min(Number(raw?.timeoutMs), 120_000)) : 12_000,
         reasoningEffort: normalizeEffort(raw?.reasoningEffort),
         ...(str(raw?.omniAnalyzePrompt) ? { omniAnalyzePrompt: str(raw!.omniAnalyzePrompt) } : {}),
@@ -251,7 +257,13 @@ async function chatJson(engine: Engine, options: {
     /** 解析专用的思考等级；空字符串=回退渠道默认。只作用于这条解析请求。 */
     reasoningEffort?: string;
 }): Promise<{ json: Record<string, unknown>; call: LlmCall }> {
-    const target = resolveTextModel(engine, options.modelRef);
+    // 收敛顺序：显式 ref → 引擎默认模型 → 首个可用文字模型。存量调用方/工作流配置里
+    // 可能留着已弃用的 qualified 名（opencode-go::beam-free），任一层解析不到就下移一层，
+    // 三层都空才报缺配置，避免整条视频链在解析模型时硬死。
+    let modelRef = options.modelRef;
+    if (!resolveTextModel(engine, modelRef)) modelRef = readLlmSettings(engine).defaultModel;
+    if (!resolveTextModel(engine, modelRef)) modelRef = textModelViews(engine)[0]?.id ?? "";
+    const target = resolveTextModel(engine, modelRef);
     if (!target) throw new Error(`没有可用的文字模型：${options.modelRef}（先在「文字模型」页接入渠道）`);
     const channel = textModelViews(engine).find((item) => item.channelId === target.channelId);
     const started = Date.now();
