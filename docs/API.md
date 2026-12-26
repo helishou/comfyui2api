@@ -396,6 +396,10 @@ POST /v1/images/generations
 
 控制台右上角的 ComfyUI、Tela 入口分别报告引擎状态。启动仍使用实例页的已保存设置和服务端固定启动配置。兼容的受管实例关闭与取消启动端点是 `POST /api/local-engines/{comfyui|tela}/stop`，请求体为 `{"instanceId":"<状态接口返回的当前受管进程标识>"}`，遵循和启动相同的本机直连或 Bearer 授权规则；同一请求可附加 `"force": true` 强制关闭。网关重启后不会接管仍存活的旧进程参与自动交接或任务取消。
 
+受管实例的受控重启端点是 `POST /api/local-engines/{comfyui|tela}/restart`，遵循与启动/关闭相同的授权规则，请求体可选 `{"instanceId":"<当前受管进程标识>","force":false}`。仅对当前网关持有且标识匹配的受管子进程生效；外部自启实例、地址变化、正在启动/退出或更新中一律返回 409。默认仅在没有准备、排队或执行中的任务时允许，先对该确切子进程发退出请求（跨越刚启动保护与卡死时的队列探活超时），等子进程与端口真正释放后按单一来源命令重新拉起并等待健康检查；`"force": true` 才允许先收敛在途任务。被中断的任务只做收敛、永不自动重投。
+
+受管子进程启动时只传递与解释器无关的环境变量：过滤父进程的 `PYTHONPATH`、`PYTHONHOME`、`VIRTUAL_ENV` 等路径覆盖，仅保留 `PYTHONIOENCODING`、`PYTHONUTF8`、`PYTHONDONTWRITEBYTECODE`、`PYTHONNOUSERSITE` 等编码/字节码开关，避免从 IDE、Hermes 或虚拟环境启动网关时用错的 site-packages 劫持便携 Python。受管进程在启动 10 秒内（可由 `COMFYUI2API_BOOT_FAILURE_MS` 调整，100–60000 毫秒）非正常退出时，退出码与脱敏日志摘要会写入持久化诊断并在 `GET /api/local-engines` 的 `phase:"failed"` / `error` 中呈现，网关重启后仍可查；重新启动或更改引擎地址后清除。
+
 兼容端点的普通「关闭引擎」只能关闭由当前网关启动、且仍匹配原地址和标识的子进程。正在准备、排队或执行任务、或队列未知时普通关闭会拒绝；调用兼容端点时可明确使用 `force:true` 跳过队列检查，只对原受管子进程发退出请求（POSIX 使用 SIGTERM，1.5 秒后仍未退出再对同一子进程发 SIGKILL；[Windows 上 Node 会直接终止该进程](https://nodejs.org/api/child_process.html#subprocesskillsignal)，不保证优雅关机），并把该引擎未完成的本机任务如实收敛（Tela 任务标记失败、保留原回执；ComfyUI 任务取消），不会自动重试。强制关闭同样不按 PID、端口或进程名查找，也不接管外部进程。启动预检阶段可取消；普通关闭仍须从 ComfyUI `/queue` 或 Tela `/health` 确认队列为空。接受退出请求后先显示“正在退出”，收到退出事件才允许重新启动。通过本服务提交的生成与关闭互斥；如有绕过网关直连上游的客户端，先暂停它们再关闭，因为这些客户端不受网关调度锁控制。
 
 控制台当前采用两阶段手动关闭：`POST /api/local-engines/{driver}/manual-stop-preview`（空请求体 `{}`）核对当前受管或经本机身份识别的外部进程，返回 `confirmationId`、`managed`、`busy`、`base`。随后 `POST /api/local-engines/{driver}/manual-stop` 提交 `{"confirmationId":"..."}`，只接受本次短时确认票据。若用户明确关闭，允许中断该引擎现有工作；成功返回 `stopped:true` 及受影响 `interruptedJobs`。编号过期、目标变化、无法核实进程身份时返回错误，不关闭别的程序。与自动资源交接或单任务取消不同，此手动入口允许关闭经识别的外部本机实例，但不接管任意远程服务，不接受客户端给出的 PID、路径或命令。
