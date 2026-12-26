@@ -940,9 +940,11 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         if (slot.updating) throw new LaunchError(409, "引擎正在更新，请稍后重试。", "local_engine_updating");
         if (slot.manualStopActive || slot.stopLock || slot.stopping || slot.pending)
             throw new LaunchError(409, unavailableStop("stopping"), "local_engine_stopping");
-        if (stopProblem(driver)) throw new LaunchError(409, unavailableStop("busy"), "local_engine_stop_busy");
+        if (!force && stopProblem(driver)) throw new LaunchError(409, unavailableStop("busy"), "local_engine_stop_busy");
         const expected = slot.instanceId, child = slot.child;
-        await stop(driver, expected, "manual", signal, force === true);
+        // 显式重启走强制退出以跨越「刚启动保护闸」与卡死时队列探活超时；
+        // 非 force 调用已先经 stopProblem 门禁确认无在途任务，force 调用也只收敛不重投。
+        await stop(driver, expected, "manual", signal, true);
         // stop() only requests exit; wait for this exact child and the port to be released.
         const deadline = Date.now() + 30_000;
         while (slot.child === child || slot.stopping || await launchPortOccupied(destination)) {

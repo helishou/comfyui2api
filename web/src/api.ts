@@ -665,6 +665,8 @@ export const api = {
         call<{ calls: CustomCallsProfile; callsHandoff: LocalEngineCallsHandoff }>("/api/local-engines/calls", { method: "PUT", body: JSON.stringify(calls) }),
     stopLocalEngine: (name: LocalEngineName, instanceId: string, force = false) =>
         call<LocalEngineStatus>(`/api/local-engines/${name}/stop`, { method: "POST", body: JSON.stringify(force ? { instanceId, force: true } : { instanceId }) }),
+    restartLocalEngine: (name: LocalEngineName, instanceId?: string, force = false) =>
+        call<LocalEngineStatus>(`/api/local-engines/${name}/restart`, { method: "POST", body: JSON.stringify({ ...(instanceId ? { instanceId } : {}), ...(force ? { force: true } : {}) }) }),
     previewManualStop: (name: LocalEngineName) => call<{confirmationId:string; managed:boolean; busy:boolean; base:string}>(
         `/api/local-engines/${name}/manual-stop-preview`, {method:"POST",body:"{}"}),
     confirmManualStop: (name: LocalEngineName, confirmationId:string) => call<{stopped:boolean; interruptedJobs:number}>(

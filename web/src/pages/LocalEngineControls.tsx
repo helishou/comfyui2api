@@ -17,7 +17,7 @@ const phases = {
     failed: { text: "启动失败", color: "error" },
 } as const;
 
-type EngineAction = "save" | "start" | "check" | "update" | "confirm";
+type EngineAction = "save" | "start" | "stop" | "restart" | "check" | "update" | "confirm";
 const updateLabels = {
     current: ["已是最新", "success"], available: ["发现更新", "processing"], unsupported: ["不支持直接更新", "default"],
     blocked: ["暂不可更新", "warning"], unknown: ["版本未确认", "warning"], updated: ["已更新", "success"],
@@ -104,14 +104,27 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
         catch (error) { message.error((error as Error).message); }
         finally { await refresh(); setBusy(null); }
     }
+    async function restart() {
+        if (busy || draft || !row.managed || !row.instanceId) return;
+        setBusy("restart");
+        try {
+            await api.restartLocalEngine(row.driver, row.instanceId);
+            message.success(`${labels[row.driver]} 已受控重启`);
+        } catch (error) { message.error((error as Error).message); }
+        finally { await refresh(); setBusy(null); }
+    }
     const { text, color } = phases[row.phase];
     const wait = localEngineWait(row);
     return (
         <Card size="small" title={<Space>{labels[row.driver]}<Tag color={color}>{text}</Tag>
             {wait && <Tag color="processing">{wait.label}</Tag>}
         </Space>}
-            extra={<Button type="primary" onClick={() => void start()} loading={busy === "start"}
-                disabled={!row.configured || Boolean(wait) || (["online", "starting", "stopping"].includes(row.phase) || row.phase === "unreachable" && row.managed) || Boolean(draft || busy)}>启动 {labels[row.driver]}</Button>}>
+            extra={<Space size={8}>
+                {row.managed && row.instanceId && <Button size="small" onClick={() => void restart()} loading={busy === "restart"}
+                    disabled={Boolean(wait || draft || busy) || ["starting", "stopping"].includes(row.phase)}>重启 {labels[row.driver]}</Button>}
+                <Button type="primary" onClick={() => void start()} loading={busy === "start"}
+                    disabled={!row.configured || Boolean(wait) || (["online", "starting", "stopping"].includes(row.phase) || row.phase === "unreachable" && row.managed) || Boolean(draft || busy)}>启动 {labels[row.driver]}</Button>
+            </Space>}>
             <Space direction="vertical" size={10} style={{ width: "100%" }}>
                 {wait && <Alert type="info" message={wait.detail} showIcon />}
                 <Space wrap size={12}>
