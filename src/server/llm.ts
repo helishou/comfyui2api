@@ -1271,46 +1271,16 @@ export async function routeOmniModel(engine: Engine, options: {
         const llmReason = String(json.reason ?? "").trim();
         const matchedTriggers = Array.isArray(json.matchedTriggers) ? json.matchedTriggers.map(String) : [];
         const llmInfo = { model: call.model, ms: call.ms, ...(workflow && !matched ? { error: `返回的工作流名「${workflow}」未匹配任何候选` } : {}) };
-        // 场景默认工作流是基线：只有大模型给出 high 置信度才允许换到别的候选。
-        // 默认没配置（或本次素材不兼容被过滤掉）时没有基线可回退，才直接采信大模型选择。
-        const defaultCandidate = options.defaultWorkflow ? enabled.find(item=>item.workflow===options.defaultWorkflow) : undefined;
-        if (matched) {
-            const switching = !!defaultCandidate && matched.workflow !== defaultCandidate.workflow;
-            // 高置信度也要有硬证据：提示词里真的出现了这个候选的触发词，或按模型专属判定规则命中。
-            // 大模型常把「実は像」的推断报成 high；没命中触发词又没配规则时按 medium 处理，不给换流。
-            const ruleDriven = Boolean(String(options.routeRule ?? "").trim());
-            const triggerHit = literalTriggerHits(options.prompt, [matched]).length > 0;
-            const confident = confidence === "high" && (ruleDriven || triggerHit);
-            if (!switching || confident) {
-                return {
-                    inputMedia,excluded,match:"llm" as const,workflow: matched.workflow,
-                    matchedTriggers,confidence,
-                    reason: llmReason || "大模型选择此工作流",
-                    llm: llmInfo,
-                };
-            }
-            // 理由牵强/置信度不够：不换流，回退场景默认。
-            return {
-                inputMedia,excluded,match:"default" as const,workflow: defaultCandidate!.workflow,
-                matchedTriggers:[],
-                // 自报 high 但没命中触发词（又没配规则）的，按 medium 落盘，免得展示成「高置信度却走默认」。
-                confidence: confidence === "high" && !confident ? "medium" : confidence,
-                reason: `大模型倾向「${shortOmniName(matched.workflow)}」但${confidence !== "high" ? `置信度${ROUTE_CONFIDENCE_LABELS[confidence]}` : "提示词未命中其任何触发词（置信度存疑）"}，不足以换掉场景默认工作流，改用默认${llmReason ? `；大模型理由：${llmReason}` : ""}`,
-                llm: llmInfo,
-            };
-        }
-        if (defaultCandidate) {
-            return {
-                inputMedia,excluded,match:"default" as const,workflow: defaultCandidate.workflow,
-                matchedTriggers:[],confidence,
-                reason: `大模型未给出可靠的换流选择（${llmReason || llmInfo.error || "返回为空"}），使用场景默认工作流`,
-                llm: llmInfo,
-            };
+        // Automatic routing is the LLM's decision, not a keyword or default
+        // override. A low-confidence or invalid decision must stop before execution.
+        if (matched && confidence !== "low") {
+            return { inputMedia, excluded, match: "llm", workflow: matched.workflow,
+                matchedTriggers, confidence, reason: llmReason || "大模型选择此工作流", llm: llmInfo };
         }
         return {
             inputMedia,excluded,workflow: null,
             matchedTriggers,confidence,
-            reason: llmReason || (workflow ? "大模型未选择有效候选，未提交" : "大模型未选择有效候选，未提交"),
+            reason: matched ? "大模型选路置信度不足，未提交" : "大模型未选择有效候选，未提交",
             llm: llmInfo,
         };
     } catch (error) {

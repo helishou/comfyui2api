@@ -25,7 +25,8 @@ import { TELA_TASK_KIND } from "../runtime/tela-h3.js";
 type JsonResult = Extract<ApiResult, { body: unknown }>; 
 
 type Driver = "comfyui" | "tela";
-type Profile = { device: number | null; vram: "auto" | "low" | "high" | "none"; idleUnload: number | null; calls?: CustomCalls };
+type Attention = "auto" | "sage" | "pytorch";
+type Profile = { attention?: Attention; reserveVramGb?: number | null; device: number | null; vram: "auto" | "low" | "high" | "none"; idleUnload: number | null; calls?: CustomCalls };
 type Phase = "disabled" | "offline" | "starting" | "online" | "stopping" | "unreachable" | "failed";
 type Destination = { base: string; port: number };
 type State = { port?: number; base?: string; instanceId?: string; child?: ChildProcess; pending?: Promise<void>;
@@ -118,14 +119,18 @@ function parseCalls(input: unknown): CustomCalls {
 }
 
 function parseProfile(driver: Driver, input: Record<string, unknown>): Profile {
-    const { device = null, vram = "auto", idleUnload = null } = input;
-    const allowed = driver === "comfyui" ? ["device", "vram"] : ["device", "idleUnload", "calls"];
+    const { device = null, vram = "auto", idleUnload = null, attention = "auto", reserveVramGb = null } = input;
+    const allowed = driver === "comfyui" ? ["device", "vram", "attention", "reserveVramGb"] : ["device", "idleUnload", "calls"];
     if (Object.keys(input).some((key) => !allowed.includes(key))) throw new LaunchError(400, "包含不支持的启动参数");
     const integer = (x: unknown, max: number) => x === null || (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= max);
     if (!integer(device, 255) || !integer(idleUnload, 86_400) || !["auto", "low", "high", "none"].includes(vram as string)) {
         throw new LaunchError(400, "GPU 编号、显存模式或空闲卸载秒数无效");
     }
-    return { device, vram, idleUnload, ...(driver === "tela" && input.calls !== undefined ? { calls: parseCalls(input.calls) } : {}) } as Profile;
+    if (driver === "comfyui" && (!(typeof attention === "string" && ["auto", "sage", "pytorch"].includes(attention))
+        || !(reserveVramGb === null || typeof reserveVramGb === "number" && Number.isFinite(reserveVramGb) && reserveVramGb >= 0 && reserveVramGb <= 128))) {
+        throw new LaunchError(400, "注意力后端或预留显存无效");
+    }
+    return { device, vram, idleUnload, ...(driver === "comfyui" ? { attention, reserveVramGb } : {}), ...(driver === "tela" && input.calls !== undefined ? { calls: parseCalls(input.calls) } : {}) } as Profile;
 }
 
 function targetOf(raw: string | undefined, driver: Driver) {
@@ -140,7 +145,7 @@ function targetOf(raw: string | undefined, driver: Driver) {
 
 const queueCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
-type Health = { phase: "online" | "starting" | "stopping"; idle?: boolean };
+type Health = { attentionRequested?: Attention | "other"; phase: "online" | "starting" | "stopping"; idle?: boolean };
 type ProbeOptions = { signal?: AbortSignal; discovering?: boolean; timeoutMs?: number; headers?: HeadersInit };
 async function observeHealth(base: string, driver: Driver, opts: ProbeOptions = {}): Promise<Health | null> {
     const { signal, discovering, timeoutMs = 900, headers } = opts;
@@ -157,7 +162,15 @@ async function observeHealth(base: string, driver: Driver, opts: ProbeOptions = 
             if (discovering && idle === undefined) return null;
             return { phase: body.status === "draining" ? "stopping" : body.ready ? "online" : "starting", idle };
         }
-        return body?.system && Array.isArray(body.devices) ? { phase: "online" } : null;
+        if (!body?.system || !Array.isArray(body.devices)) return null;
+        // Never return argv/paths/credentials to the UI; report only observed flag status.
+        const argv = body.system.argv;
+        const attentionRequested = Array.isArray(argv) ? (
+            argv.includes("--use-sage-attention") ? "sage" :
+            argv.includes("--use-pytorch-cross-attention") ? "pytorch" :
+            argv.some((arg: unknown) => typeof arg === "string" && /^--use-(?:split-cross-attention|quad-cross-attention|flash-attention|ck-attention)$/.test(arg)) ? "other" : "auto"
+        ) : undefined;
+        return { phase: "online", ...(attentionRequested ? { attentionRequested } : {}) };
     } catch { return null; }
 }
 const probe = async (base: string, driver: Driver, opts?: ProbeOptions) => (await observeHealth(base, driver, opts))?.phase ?? null;
@@ -190,7 +203,7 @@ function launchPortOccupied(destination: Destination) {
     return occupied(destination.port).then(inUse => inUse || (new URL(destination.base).hostname === "localhost" && occupied(destination.port, "::1")));
 }
 
-function configuredCommand(driver: Driver, profile: Profile, port: number, env: NodeJS.ProcessEnv) {
+export function configuredCommand(driver: Driver, profile: Profile, port: number, env: NodeJS.ProcessEnv) {
     const prefix = `COMFYUI2API_LAUNCH_${driver.toUpperCase()}`;
     const executable = env[prefix + "_EXE"]?.trim();
     const root = env.COMFYUI2API_LAUNCH_COMFYUI_ROOT?.trim();
@@ -207,8 +220,20 @@ function configuredCommand(driver: Driver, profile: Profile, port: number, env: 
     if (!Array.isArray(extra) || extra.some((v) => typeof v !== "string" || v.includes("\0") || v === "--" || /^--(?:listen|port|cuda-device|device|idle-unload-seconds|lowvram|normalvram|highvram|novram|gpu-only|cpu)(?:=|$)/.test(v))) {
         throw new LaunchError(409, "服务端附加参数无效；监听地址、端口和可在页面设置的参数不能在这里覆盖");
     }
+    // A typed UI selection overrides only the corresponding legacy flag group.
+    // Auto / blank preserves existing deployment arguments exactly.
+    const attentionFlags = /^--use-(?:sage-attention|pytorch-cross-attention|split-cross-attention|quad-cross-attention|flash-attention|ck-attention)(?:=|$)/;
+    const attention = profile.attention ?? "auto";
+    const extraArgs = extra as string[];
+    const effectiveExtra = driver === "comfyui" ? extraArgs.filter((arg, i) =>
+        !(attention !== "auto" && attentionFlags.test(arg))
+        && !(profile.reserveVramGb != null && (/^--reserve-vram(?:=|$)/.test(arg) || extraArgs[i - 1] === "--reserve-vram"))
+    ) : extraArgs;
     const args = driver === "comfyui"
-        ? [path.join(root!, "main.py"), ...extra, "--disable-auto-launch", "--listen", "127.0.0.1", "--port", String(port),
+        ? [path.join(root!, "main.py"), ...effectiveExtra,
+            ...(attention === "sage" ? ["--use-sage-attention"] : attention === "pytorch" ? ["--use-pytorch-cross-attention"] : []),
+            ...(profile.reserveVramGb == null ? [] : ["--reserve-vram", String(profile.reserveVramGb)]),
+            "--disable-auto-launch", "--listen", "127.0.0.1", "--port", String(port),
             ...(profile.device === null ? [] : ["--cuda-device", String(profile.device)]),
             ...(profile.vram === "auto" ? [] : [profile.vram === "none" ? "--novram" : `--${profile.vram}vram`])]
         : ["serve", ...extra, "--listen", `127.0.0.1:${port}`,
@@ -643,7 +668,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             managed, instanceId: managed ? slot.instanceId : undefined, canStop: managed && !blocked,
             manualStopAvailable: Boolean((managed || actual || listeningWithoutHealth || probeBase && activeTasks) && !slot.manualStopActive),
             stopReason: slowExit ? "进程还未退出，未再次发送终止请求；请检查引擎或原启动器。" : blocked ? unavailableStop(blocked) : undefined,
-            url: probeBase, profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram } : { device: profile.device, idleUnload: profile.idleUnload } };
+            url: probeBase, ...(driver === "comfyui" && health?.attentionRequested ? { attentionRequested: health.attentionRequested } : {}), profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram, attention: profile.attention ?? "auto", reserveVramGb: profile.reserveVramGb ?? null } : { device: profile.device, idleUnload: profile.idleUnload } };
     }
     function rejectDraining(phase: Health["phase"] | null) {
         if (phase === "stopping") throw new LaunchError(409, "引擎正在退出，本次未提交；请在退出后重试", "local_engine_stopping");
@@ -1440,7 +1465,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 // the Tela profile. Preserve them when saving Tela startup parameters.
                 const legacyCalls = driver === "tela" && input.calls === undefined ? profileOf("tela").calls : undefined;
                 engine.settings.set(`local-engines.${driver}`, parseProfile(driver, {
-                    ...input, ...(legacyCalls ? { calls: legacyCalls } : {}),
+                    ...input, ...(driver === "comfyui" ? { attention: input.attention === undefined ? profileOf(driver).attention ?? "auto" : input.attention, reserveVramGb: input.reserveVramGb === undefined ? profileOf(driver).reserveVramGb ?? null : input.reserveVramGb } : {}), ...(legacyCalls ? { calls: legacyCalls } : {}),
                 }));
                 return { status: 200, body: await status(driver) };
             }
