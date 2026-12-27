@@ -2,6 +2,7 @@ import { collectMedia, bindComfy, routeMediaCheck, type RouteMediaCheck } from "
 import { emptyMedia, sceneCount, type InputMedia } from "../runtime/input-media.js";
 import { mapVideoWorkflow, nativeVideoSize } from "./h3-video-size.js";
 import { requestedResolution } from "../workflows/recorded-resolution.js";
+import { continuationValues, ContinuationRequestError } from "./video-continuation-contract.js";
 import { videoSubmissions } from "./video-submissions.js";
 import { imageBatches, imageRequestFingerprint, imageIdempotencyKey, explicitImageIdentity, ImageKeyConflict, imagePlans, imagePlanDigest, singleFlight, LegacyImageBatchUnknown, type ImageBatch } from "./image-batches.js";
 export { imageRequestFingerprint, imageIdempotencyKey } from "./image-batches.js";
@@ -808,7 +809,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         res.once("close", disconnected);
         releases.push(() => res.off("close", disconnected));
         if (req.destroyed && !req.complete || res.destroyed) disconnected();
-        if (method === "POST" && (/^\/v1\/(?:images\/(?:generations|edits)|videos(?:\/pinned)?|audio\/speech)$/.test(path)
+        if (method === "POST" && (/^\/v1\/(?:images\/(?:generations|edits)|videos(?:\/(?:pinned|continuation|pinned-continuation))?|audio\/speech)$/.test(path)
             || /^\/api\/workflows\/.+\/run$/.test(path))) {
             const admission = localEngines.beginMediaSubmission();
             releases.push(admission);
@@ -915,6 +916,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         const modelMatch = /^\/v1\/models\/(.+)$/.exec(path);
         if (modelMatch && method === "GET") {
             const id = decodeURIComponent(modelMatch[1]);
+            const bareId = id.includes("::") ? id.split("::").slice(1).join("::") : id;
+            const dynamicEntry = readRegistry(engine.settings).find(item => (item.name === bareId || item.alias === bareId) && item.omni?.enabled);
             const preset = isTelaPresetId(id) ? listTelaPresets(engine.settings).find(row => row.id === id) : undefined;
             if (preset || id === TELA_H3_MODEL && engine.tela) {
                 if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
@@ -938,6 +941,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 return send(res, 200, { ...modelDetailOf(resolved!.detail),
                     workflow_revision: videoWorkflowRevision(resolved!, isMocked(engine)) });
             }
+            if (dynamicEntry) return send(res, 200, { id: bareId, object: "model", capability: dynamicEntry.capability,
+                routing_mode: "llm", workflow_capability_provisional: true, requested_model: bareId, fields: [] });
             // 与 /v1/models 一致：不对外暴露时文字模型详情也不可达（显式 /v1/chat/completions 仍可用）。
             const textModel = textModelsExposed(engine) ? resolveTextModel(engine, id) : null;
             if (textModel) {
@@ -1153,9 +1158,11 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             return send(res, 200, receipt);
         }
 
-        if ((path === "/v1/videos" || path === "/v1/videos/pinned") && method === "POST") {
+        if ((path === "/v1/videos" || path === "/v1/videos/pinned" || path === "/v1/videos/continuation" || path === "/v1/videos/pinned-continuation") && method === "POST") {
             const { json, uploads, parts } = await parseRequest(req);
-            const pinned = path === "/v1/videos/pinned";
+            const pinned = path === "/v1/videos/pinned" || path === "/v1/videos/pinned-continuation";
+            const continuation = path.endsWith("-continuation") || path === "/v1/videos/continuation";
+            if (!continuation && json.continuation !== undefined) throw new HttpError(400, "请使用专用续接提交接口");
             const model = typeof json.model === "string" ? json.model : "";
             const dryRun = json.dry_run === true || json.dry_run === "true";
             const requestId = req.headers["x-canvas-video-request-id"];
@@ -1185,6 +1192,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     ? listTelaPresets(engine.settings).find(row => row.id === telaTarget)
                     : undefined;
                 if (telaTarget) {
+                    if (continuation) throw new HttpError(400, "Tela 不支持 ComfyUI 视频/latent 续接");
                     if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
                     if (pinned) throw new HttpError(409, "Tela H3 不使用 ComfyUI 工作流版本", { code: "workflow_revision_unavailable" });
                     if (isTelaPresetId(telaTarget) && !preset) throw new HttpError(404, "Tela 预设不存在", { code: "tela_preset_missing" });
@@ -1264,6 +1272,12 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 if (pinned && revision !== json.expected_workflow_revision) {
                     throw new HttpError(409, "工作流版本已变化，未提交", { code: "workflow_revision_changed" });
                 }
+                let continuationFields: Record<string, unknown> = {};
+                if (continuation) {
+                    if (mock && !dryRun) throw new HttpError(400, "模拟模式不能证明真实续接");
+                    try { continuationFields = continuationValues(engine, resolved.detail, json.continuation, videoWorkflowRevision(resolved, mock)); }
+                    catch (error) { if (error instanceof ContinuationRequestError) throw new HttpError(400, error.message, { code: "invalid_video_continuation" }); throw error; }
+                }
                 const mapped = mapVideoWorkflow(resolved.detail, bindRequestedMedia(json,resolved.detail,entries), [], resolved.params);
                 const detail = mapped.detail;
                 const executionRoute = routeSnapshot(engine, model, media, detail.name, detail, undefined, resolved);
@@ -1276,6 +1290,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     if (resolved.omni) values.__route = { requestedModel: String(json.model ?? ""), omni: resolved.omni };
                     return send(res, 200, {
                         object: "params_preview", model: detail.name, workflow: detail.name, execution_route: executionRoute, values,
+                        ...(continuation ? { continuation: { requested: true, execution_verified: false } } : {}),
                         ...(revision ? { workflow_revision: revision } : {}),
                         ...paramReportFields(mapped.report, mapped.values), ...llmReportOf(prefetch.report),
                     });
@@ -1376,7 +1391,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 }
                 invokingExecutor = true;
                 const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
-                    { ...prefetch.values, __executionRoute: executionRoute, __requestedResolution: requestedResolution(json) }, clientId, prepareComfy, detail.name, reservation?.row.task_id);
+                    { ...prefetch.values, ...continuationFields, __executionRoute: executionRoute, __requestedResolution: requestedResolution(json) }, clientId, prepareComfy, detail.name, reservation?.row.task_id ?? (continuation ? crypto.randomUUID() : undefined));
                 return send(res, 202, {
                     id: taskId, object: "video", status: "queued", model: detail.name, execution_route: executionRoute,
                     ...(revision ? { workflow_revision: revision } : {}),

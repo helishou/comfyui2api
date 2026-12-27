@@ -165,36 +165,20 @@ test("video submission chooses one actual Omni route, persists it before executi
         assert.equal(llmRequests,3);
         assert.equal(comfyPosts.length,2);
 
-        // Low confidence must not swap away from the scene default: the LLM leans
-        // Comfy but only reports medium, so the default Tela preset is used.
+        // Medium confidence is still an explicit semantic choice; low/invalid stop.
         llmChoice=comfyName; llmConfidence="medium";
         const unsure=await submit("争议");
-        assert.equal(unsure.execution_route.workflowId,presetId);
-        assert.equal(unsure.execution_route.match,"default");
-        assert.equal(unsure.execution_route.confidence,"medium");
-        assert.equal(unsure.execution_route.matchedTriggers?.length ?? 0,0);
-        assert.match(String(unsure.execution_route.reason),/置信度中.*默认/);
+        assert.equal(unsure.execution_route.workflowId,comfyName);
+        assert.equal(unsure.execution_route.match,"llm");
         assert.equal((await terminal(unsure.id)).status,"succeeded");
-        assert.equal(telaPosts.length,2);assert.equal(comfyPosts.length,2);
-        assert.equal(llmRequests,4);
-
-        // Picking the default workflow itself is not a swap: low confidence is kept.
+        assert.equal(comfyPosts.length,3);
         llmChoice=presetId; llmConfidence="low";
-        const sameDefault=await submit("武戏");
-        assert.equal(sameDefault.execution_route.workflowId,presetId);
-        assert.equal(sameDefault.execution_route.match,"llm");
-        assert.equal(sameDefault.execution_route.confidence,"low");
-        assert.equal((await terminal(sameDefault.id)).status,"succeeded");
-        assert.equal(telaPosts.length,3);assert.equal(llmRequests,5);
-
-        // Invalid selection with a usable default falls back to the default,
-        // without asking a second time and without claiming a literal match.
+        const low=await api("/v1/videos",{model:"全能模型V",prompt:"武戏"});
+        assert.equal(low.status,422);
         llmConfidence="high"; llmChoice="not-a-configured-workflow";
-        const rejected=await submit("争议");
-        assert.equal(rejected.execution_route.workflowId,presetId);
-        assert.equal(rejected.execution_route.match,"default");
-        assert.equal((await terminal(rejected.id)).status,"succeeded");
-        assert.equal(telaPosts.length,4);assert.equal(llmRequests,6);
+        const invalid=await api("/v1/videos",{model:"全能模型V",prompt:"争议"});
+        assert.equal(invalid.status,422);
+        assert.equal(telaPosts.length,1);assert.equal(llmRequests,6);
         llmChoice=comfyName;
         // Ordinary non-Omni scene selection still works, including single -> multi.
         const sceneModel = createModel(engine,{name:"场景模型",capability:"video",workflows:[comfyName],
@@ -207,13 +191,11 @@ test("video submission chooses one actual Omni route, persists it before executi
         assert.equal(sceneFallback.execution_route.match,"scene");
         assert.equal((await terminal(sceneFallback.id)).status,"succeeded");
 
-        // No literal trigger hit: even an LLM-reported high confidence cannot swap
-        // away from the scene default; the default workflow is used instead.
+        // A valid semantic selection does not require a literal trigger.
         const scene = await submit("没有任何匹配字串","全能模型V");
-        assert.equal(scene.execution_route.match,"default");
-        assert.equal(scene.execution_route.workflowId,presetId);
-        assert.match(String(scene.execution_route.reason),/未命中其任何触发词/);
-        assert.equal(scene.execution_route.confidence,"medium");
+        assert.equal(scene.execution_route.match,"llm");
+        assert.equal(scene.execution_route.workflowId,comfyName);
+        assert.equal(scene.execution_route.confidence,"high");
         assert.equal((await terminal(scene.id)).status,"succeeded");
         const reqId="12345678-1234-1234-1234-123456789abc";
         llmChoice=presetId;

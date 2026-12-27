@@ -793,7 +793,7 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
                         )}
                     </Card>
 
-                    <Card size="small" title="场景默认工作流（大模型只有高置信度才会换掉它）">
+                    <Card size="small" title="场景默认工作流（保留旧配置，不用于自动兜底）">
                         <Space wrap>
                             {SCENARIOS.map((scenario) => (
                                 <Space key={scenario.value} size={4}>
@@ -829,7 +829,7 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
                                     description={<Space direction="vertical" size={2}>
                                         {validMedia(routeResult.inputMedia) && <Typography.Text>选路输入：{mediaText(routeResult.inputMedia)}</Typography.Text>}
                                         {!!routeResult.excluded?.length && <details><summary>不兼容的候选（{routeResult.excluded.length}）</summary>{routeResult.excluded.map(c => <div key={c.workflow}>{titleOf(c.workflow)}：{c.reason}</div>)}</details>}
-                                        {routeResult.confidence ? <Typography.Text>置信度：{confidenceLabels[routeResult.confidence]}{routeResult.match === "default" ? "（不足高置信度，不换流 → 走默认）" : ""}</Typography.Text> : null}
+                                        {routeResult.confidence ? <Typography.Text>置信度：{confidenceLabels[routeResult.confidence]}{routeResult.match === "default" ? "（历史默认记录）" : ""}</Typography.Text> : null}
                                         {routeResult.matchedTriggers?.length ? <Typography.Text>相关标签：{routeResult.matchedTriggers.join("、")}</Typography.Text> : null}
                                         {routeResult.reason ? <Typography.Text type="secondary">{routeResult.reason}</Typography.Text> : null}
                                         <Typography.Text type="secondary" style={{ fontSize: 11 }}>{routeResult.llm.ms}ms · {routeResult.llm.model}{routeResult.llm.error ? ` · ${routeResult.llm.error}` : ""}</Typography.Text>

@@ -89,7 +89,7 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
         if (busy || !draft) return;
         setBusy("save");
         try {
-            await api.saveLocalEngineSettings(row.driver, row.driver === "comfyui" ? { device: profile.device, vram: profile.vram ?? "auto" }
+            await api.saveLocalEngineSettings(row.driver, row.driver === "comfyui" ? { device: profile.device, vram: profile.vram ?? "auto", attention: profile.attention ?? "auto", reserveVramGb: profile.reserveVramGb ?? null }
                 : { device: profile.device, idleUnload: profile.idleUnload ?? null });
             await refresh();
             setDraft(null);
@@ -146,8 +146,23 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
                                 disabled={Boolean(busy)} onChange={(idleUnload) => edit({ idleUnload })} title="留空使用 Tela 默认值，0 表示不卸载" />
                         </Space>
                     )}
+                    {row.driver === "comfyui" && <>
+                        <Space size={4}>
+                            <Typography.Text>注意力加速</Typography.Text>
+                            <Select aria-label="注意力加速" value={profile.attention ?? "auto"} disabled={Boolean(busy)} onChange={(attention) => edit({ attention })}
+                                options={[{ value: "auto", label: "沿用默认/服务端配置" }, { value: "sage", label: "SageAttention" }, { value: "pytorch", label: "PyTorch SDPA" }]} />
+                        </Space>
+                        <Space size={4}>
+                            <label htmlFor="comfyui-reserve">预留显存 GB</label>
+                            <InputNumber id="comfyui-reserve" min={0} max={128} step={0.5} value={profile.reserveVramGb ?? null} placeholder="默认"
+                                disabled={Boolean(busy)} onChange={reserveVramGb => edit({ reserveVramGb })} />
+                        </Space>
+                    </>}
                     <Button onClick={() => void save()} loading={busy === "save"} disabled={!draft || Boolean(busy)}>保存设置</Button>
                 </Space>
+                {row.driver === "comfyui" && <Typography.Text type="secondary">
+                    {row.attentionRequested ? ("当前进程参数：" + ({ sage: "请求 SageAttention", pytorch: "请求 PyTorch SDPA", auto: "未显式指定", other: "其他注意力后端" }[row.attentionRequested])) : "当前进程注意力参数未核实"}。Sage 需要已安装兼容组件；实际加速以后端启动及采样日志为准。工作流专用 Sage 节点独立生效。
+                </Typography.Text>}
                 <EngineUpdateControls key={JSON.stringify([row.driver, row.configured, row.url, row.instanceId, row.phase])}
                     driver={row.driver} busy={busy} setBusy={setBusy} refresh={refresh} />
             </Space>

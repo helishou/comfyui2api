@@ -341,6 +341,7 @@ POST /v1/images/generations
 
 自行启动、远程或网关重启前的进程不能被接管。若要共享原生 Tela 给其他软件，请设置 `COMFYUI2API_TELA_SHARED=1`（已有服务端原生 API key 也保留共享行为）：可按原任务原生取消，但不允许强停进程。未设置共享时，由网关启动的专用 Tela 使用每次启动的新内部凭据；只从网关端点提交，画布无需配置这个凭据。凭据不写任务和配置接口；私有数据目录中的实例文件仅供网关重启后查询旧回执，不能据此结束旧 PID。不要把启动器指向会把 GPU 工作移交给独立守护进程的代理或外壳。
 - 高级参数由部署者在 `COMFYUI2API_LAUNCH_COMFYUI_ARGS` 或 `COMFYUI2API_LAUNCH_TELA_ARGS` 设置为 JSON 字符串数组（例如 Tela 的 `["--checkpoint","h3.safetensors"]`），不使用 shell。监听固定在 127.0.0.1，端口取现有引擎地址；网页不接受命令、路径或任意参数。远程引擎仍沿用独立部署。
+- ComfyUI 控制台可明确选择 SageAttention（`--use-sage-attention`）或 PyTorch SDPA，并设置预留显存 GB（`--reserve-vram`）。默认继承原服务端参数；显式选项只替换对应参数组，下次启动生效。Sage 需要安装兼容的 Python/CUDA 组件，日志确认实际生效，不能仅凭启动参数保证速度。H3 工作流级专用加速独立于全局选项。
 - 启动日志写在数据目录的 `engine-logs/comfyui.log` 和 `engine-logs/tela.log`。引擎独立运行，关闭控制台或重启 Media2API 不会主动关闭已启动的引擎。
 
 已有服务端令牌的部署，控制台 API 仍要求 Bearer header，不接受 URL token。无令牌的本机控制台从同一地址发起写操作时携带 `X-ComfyUI2API-Local-Engine: 1`：`GET /api/local-engines`、`PUT /api/local-engines/{comfyui|tela}/settings`、`POST /api/local-engines/{comfyui|tela}/start`（不带启动参数）。引擎通过自己的健康接口报告在线；端口被别的程序占用时不会再启动。
@@ -419,3 +420,11 @@ POST /v1/images/generations
 - \GET /api/local-engines/{comfyui|tela}/update\ 检查版本，返回 \status\、\canUpdate\、消息和可核实的 \currentVersion\ / \latestVersion\、官方 eleaseUrl\。检查不安装软件；应用更新时必须携带刚查到的版本对。
 - ComfyUI：支持两种官方源码安装。跟踪官方 \origin/master\ 的 master 分支可执行精确快进；处于官方稳定发布标签（detached HEAD）的安装可在不切换分支的情况下更新到官方最新稳定标签。更新前要求官方来源可核实、Git 配置安全、受跟踪工作区干净；未跟踪文件仅在不会与目标版本冲突时允许保留。不会回退、清除本地修改、切换分支或安装 Python 依赖。
 - Tela：核对官方稳定发行版与本机安装（优先读取运行中 /health 版本，否则在空闲时读取本机 \	ela.exe --version\）。当本机为 Windows x86_64 且能识别 CUDA 变体（cu128/cu134）时，可从官方发布页下载匹配的完整 zip 包，校验 \SHA256SUMS.txt\ 后执行更新。若 Tela 由本服务受管且空闲，会先自动停止、再替换程序目录（\in/lib/include/assets\ 与包内根级许可文件），最后自动重启并做健康验证；非本服务管理的运行实例不会被强制停止。更新保留 \models/\、\cache/\、\output/\、un/\、\logs/\ 和现有启动器；\presets/\ 仅补缺，不覆盖已有本地预设。失败时自动回滚程序目录。
+
+
+### ComfyUI 视频/AV latent 续接（v1）
+
+- `POST /v1/videos/continuation`（如需固定工作流版本：`/v1/videos/pinned-continuation`）的请求体与常规视频接口一致，另有 `continuation: {mode:"latent"|"video", save_latent:boolean, source_task_id?:string, source_video?:string}`。前驱视频必须是实际选中的视频 data URL，不接受本地任意路径；首段只有导出时不需要前驱。
+- 续接命名空间由执行引擎自己的任务 ID 生成。仅来源任务成功且原引擎视频内容 SHA-256、工作流版本及 latent 槽均核验一致才允许复用；不能核验时使用提交的像素视频及音频引导。当前只支持本地 ComfyUI；Tela/RunningHub 通过明确错误拒绝。
+- 延续旧任务结果、普通参考图、首尾帧的语义不变。续接源不计为普通参考槽。任务参数和执行日志记录实际续接机制及 latent 保存结果；没有文件不算保存成功。现有幂等回执仍适用。旧网关不存在新接口时不回退到普通生成。
+- 动态全能模型详情标注 `routing_mode: "llm"` 和 `workflow_capability_provisional: true`，不得使用候选的默认槽位做硬判断；接收真实输入后一次模型分析。低置信度/非法候选拒绝，默认值和触发词不再覆盖语义选择。

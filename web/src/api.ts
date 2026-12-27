@@ -85,7 +85,7 @@ async function requestLocalEngineUpdate(driver: LocalEngineName, checked?: Check
 export type CustomCallSpec = { method: "GET" | "POST"; url: string; timeoutMs?: number };
 export type CustomCallsProfile = { enabled: boolean; before?: CustomCallSpec; after?: CustomCallSpec };
 export const customCallsDefaults: CustomCallsProfile = { enabled: false };
-export type LocalEngineProfile = { device: number | null; vram?: "auto" | "low" | "high" | "none"; idleUnload?: number | null; calls?: CustomCallsProfile };
+export type LocalEngineProfile = { attention?: "auto" | "sage" | "pytorch"; reserveVramGb?: number | null; device: number | null; vram?: "auto" | "low" | "high" | "none"; idleUnload?: number | null; calls?: CustomCallsProfile };
 export type LocalEngineLogTail = { revision: string; modifiedAt?: string; unchanged?: boolean; lines?: string[]; clipped?: boolean; incomplete?: boolean; available: boolean; managed: boolean; terminal: boolean };
 export type LocalEngineStatus = {
     driver: LocalEngineName;
@@ -101,6 +101,7 @@ export type LocalEngineStatus = {
     error?: string;
     notice?: string;
     profile: LocalEngineProfile;
+    attentionRequested?: "auto" | "sage" | "pytorch" | "other";
     resourceHandoff?: { waiting: number; peer: LocalEngineName };
 };
 export type LocalEngineCallsHandoff = { state: "idle" | "active" | "calling-after" | "after-unknown"; pendingReturnId?: string };

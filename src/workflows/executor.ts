@@ -1148,6 +1148,8 @@ export class WorkflowExecutor {
         // __llm / __route 是 http 层塞进 values 的内部报告：取出来后必须从字段副本里摘掉，
         // 否则它们会混进 persistedFieldValues → 任务/生成日志的 fields 里出现一份重复的长 JSON。
         const incomingValues = { ...(fieldValues as Record<string, unknown>) };
+        const engineContinuation = incomingValues.__engineContinuation as { workflow: string; revision: string | null; saveRequested: boolean; sourceTaskId?: string; latentSource?: string; requestedMode: string } | undefined;
+        delete incomingValues.__engineContinuation;
         const llmReport = incomingValues.__llm as Record<string, unknown> | undefined;
         delete incomingValues.__llm;
         // 动态 LoRA（实验性）走独立隐藏键，不能混进字段值被 buildParams 注入节点。
@@ -1206,9 +1208,11 @@ export class WorkflowExecutor {
         // 潜空间续写（H3 节点集成，非侵入）：源段开关让本次运行把采样器 AV latent 无损存进
         // 自己运行目录；上一段开关让本次运行从上一段运行目录载入种子。只动本次执行的克隆图，
         // 存储的原工作流从不改动。仅本机 ComfyUI 适用；缺种子或探测不到结构时回退到加载视频续写。
-        const resumePrev = processedValues.resume_prev === true && typeof processedValues.prev_video === "string" && Boolean(processedValues.prev_video.trim());
-        const latentSave = processedValues.latent_save === true;
-        const latentPrevTask = typeof processedValues.latent_prev_task === "string" ? processedValues.latent_prev_task.trim() : "";
+        const continuationVideo = engineContinuation ? incomingValues.prev_video : processedValues.prev_video;
+        const resumePrev = (engineContinuation ? incomingValues.resume_prev : processedValues.resume_prev) === true && typeof continuationVideo === "string" && Boolean(continuationVideo.trim());
+        const latentSave = (engineContinuation ? incomingValues.latent_save : processedValues.latent_save) === true;
+        const previousLatent = engineContinuation ? incomingValues.latent_prev_task : processedValues.latent_prev_task;
+        const latentPrevTask = typeof previousLatent === "string" ? previousLatent.trim() : "";
         const continuationActive = latentSave || resumePrev;
         const v15 = continuationActive ? findV15Generator(workflowJson) : null;
         const hooks = continuationActive && !v15 ? detectH3AvHooks(workflowJson) : null;
@@ -1216,21 +1220,25 @@ export class WorkflowExecutor {
         let latentLoaded = false;
         let latentV15SlotFolder: string | undefined;
         const localDirect = this.bridge.localH3DirectConfig();
-        const latentLocal = Boolean(parentTaskId && projectId && nodeId && localDirect.ready && this.bridge.isLocalUrl(url));
+        const gatewayRun = engineContinuation ? existingTask?.id || clientTaskId : undefined;
+        const continuationIdentity = gatewayRun && engineContinuation
+            ? { workflow: engineContinuation.workflow, group: "media2api-video", run: gatewayRun }
+            : parentTaskId && projectId && nodeId ? { workflow: projectId, group: nodeId, run: parentTaskId } : undefined;
+        const latentLocal = Boolean(continuationIdentity && localDirect.ready && this.bridge.isLocalUrl(url));
         if (latentLocal && continuationActive && (v15 || hooks)) {
-            const target: H3ContinuationIdentity = { workflow: projectId!, group: nodeId!, run: parentTaskId! };
+            const target: H3ContinuationIdentity = continuationIdentity!;
             const folder = h3ContinuationFolder(target);
             let loadFile: string | null = null;
             let source: H3ContinuationIdentity | undefined;
             if (resumePrev) {
-                source = latentPrevTask ? { workflow: projectId!, group: nodeId!, run: latentPrevTask } : undefined;
+                source = latentPrevTask ? { ...target, run: latentPrevTask } : undefined;
                 loadFile = source ? await findH3ContinuationLatent(localDirect.rootDir, h3ContinuationFolder(source)) : null;
             }
             if (v15 && (latentSave || loadFile)) {
                 const index = loadFile ? 2 : 1;
                 if (loadFile && source) await this.bridge.prepareH3ContinuationSeed(source, target, 1);
                 const applied = applyV15LatentContinuation(workflowJson, {
-                    descriptor: JSON.stringify({ workflow: projectId, node: "nf_v15", group: nodeId, run: parentTaskId, index }),
+                    descriptor: JSON.stringify({ workflow: target.workflow, node: "nf_v15", group: target.group, run: target.run, index }),
                     folder, index,
                 });
                 workflowJson = applied.workflow;
@@ -1266,13 +1274,15 @@ export class WorkflowExecutor {
         // 循环流走原生循环种子机制；V15 填视频参考槽；其余 H3 参考流填/替换视频加载器。
         let continuationSummary: VideoContinuationSummary | VideoReferenceFallbackSummary | undefined;
         if (resumePrev && !latentLoaded) {
-            const prevRef = String(processedValues.prev_video).trim();
+            const prevRef = String(continuationVideo).trim();
             const prevVideoFile = /^(https?:\/\/|\/media\/|data:)/.test(prevRef)
-                ? await uploadMediaRefToComfy(prevRef, "视频续写上一段成片", url, controller.signal, stageLocal, this.mediaBaseUrl)
+                ? await uploadMediaRefToComfy(prevRef, "视频续写上一段成片", url, controller.signal, stageLocal, this.mediaBaseUrl, engineContinuation ? (bytes, mime) => {
+                    const storageKey = retainRunInput(this.media, prevRef, bytes, mime, "video");
+                    inputRefs.push({ fieldId: "continuation_source", name: "续接上一段视频", type: "video", ...(storageKey ? { storageKey } : {}) });
+                } : undefined)
                 : prevRef;
             if (hooks && !hooks.loopId) {
-                const folder = latentLocal && parentTaskId && projectId && nodeId
-                    ? h3ContinuationFolder({ workflow: projectId, group: nodeId, run: parentTaskId }) : undefined;
+                const folder = latentLocal && continuationIdentity ? h3ContinuationFolder(continuationIdentity) : undefined;
                 const applied = applyLatentContinuation(workflowJson, hooks, {
                     ...(folder ? { folder } : {}), save: latentSave && Boolean(folder),
                     loadVideo: { file: prevVideoFile, contextLength: "22", audioContextLength: 24 },
@@ -1284,13 +1294,31 @@ export class WorkflowExecutor {
                 workflowJson = continuation.workflow;
                 continuationSummary = continuation.summary;
             } else if (v15) {
+                if (engineContinuation) {
+                    workflowJson = injectParams(workflowJson, buildParams(config.fields, processedValues, workflowJson));
+                }
                 const applied = applyV15VideoReference(workflowJson, prevVideoFile);
                 workflowJson = applied.workflow;
                 continuationSummary = applied.summary;
             } else {
+                if (engineContinuation) workflowJson = injectParams(workflowJson, buildParams(config.fields, processedValues, workflowJson));
                 const applied = applyVideoReferenceFallback(workflowJson, prevVideoFile);
+                if (engineContinuation && applied.summary.replaced) throw new Error("视频续接不能覆盖已提供的普通视频参考，请保留空槽或选用原生续接工作流");
                 workflowJson = applied.workflow;
                 continuationSummary = applied.summary;
+            }
+        }
+        if (engineContinuation && continuationSummary) {
+            const selected = continuationSummary as VideoReferenceFallbackSummary;
+            if (selected.mode === "reference-slot" || selected.mode === "v15-reference") {
+                const node = workflowJson[selected.targetNode] as WfNode;
+                const input = selected.mode === "v15-reference" ? selected.slot : node?.class_type === "VHS_LoadVideo" ? "video" : "file";
+                for (const field of config.fields || []) {
+                    if (field.input === input && field.node.split(",").map(id=>id.trim()).includes(selected.targetNode)) {
+                        processedValues[field.id] = selected.prevVideoFile;
+                        effectiveFieldValues[field.id] = continuationVideo;
+                    }
+                }
             }
         }
         const promptText = buildPrompt(config.fields, processedValues) || config.title;
@@ -1356,6 +1384,16 @@ export class WorkflowExecutor {
             Object.assign(params[nodeId] as Record<string, unknown>, inputs);
         }
         const full = injectParams(workflowJson, params);
+        // Typed continuation owns the V15 control fields; saved workflow defaults
+        // must not turn the graft off or replace the engine-owned descriptor.
+        if (engineContinuation && latentSummary?.family === "v15") {
+            const node = full[latentSummary.generatorNode] as WfNode;
+            const original = workflowJson[latentSummary.generatorNode] as WfNode;
+            if (node?.inputs && original?.inputs) {
+                node.inputs["启用潜空间续写"] = true;
+                node.inputs["潜空间续写任务"] = original.inputs["潜空间续写任务"];
+            }
+        }
         // 展开流可选自定义 Sigma：空序列回退默认调度器，填写则校验后生效（不改其它工作流）
         resolveOptionalManualSigmas(full);
         // 关键修复「image_qwen_image_2_1_image_edit 传入所有图」：
@@ -1419,7 +1457,12 @@ export class WorkflowExecutor {
         // 长片分段准备可能经历异步上传，期间取消的父任务不能启动新段。
         if (parentTaskId && readTaskState(this.tasks, parentTaskId)?.status === "cancelled") throw new Error("父任务已取消");
         checkStop();
-        const taskParams = { ...params, ...(executionRoute ? { executionRoute } : {}), ...(parentTaskId ? { parentTaskId } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) };
+        const gatewayContinuation = engineContinuation ? {
+            ...engineContinuation, loaded: latentLoaded, saved: latentSave && Boolean(latentSummary) && latentLocal,
+            mechanism: latentLoaded ? "latent" : resumePrev ? "video" : "source",
+            ...(latentSummary ? { latent: latentSummary } : {}), ...(continuationSummary ? { video: continuationSummary } : {}),
+        } : undefined;
+        const taskParams = { ...params, ...(gatewayContinuation ? { engineContinuation: gatewayContinuation } : {}), ...(executionRoute ? { executionRoute } : {}), ...(parentTaskId ? { parentTaskId } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) };
         const taskInput = { workflow: "custom", fields: persistedFieldValues, prompt: promptText, resolutionSnapshot: workflowResolution(config.fields || [], prepared, requestedResolution) };
         const task = existingTask
             ?? (clientTaskId
@@ -1523,6 +1566,7 @@ export class WorkflowExecutor {
             ...(routeInfo ? { omni: routeInfo.omni } : {}),
             ...(task.params.executionRoute ? { executionRoute: readExecutionRoute(task.params.executionRoute) } : {}),
             ...(dynamicLora ? { dynamicLora } : {}),
+            ...(task.params.engineContinuation ? { engineContinuation: task.params.engineContinuation } : {}),
         };
         let logId: string | undefined;
         let oomRetried = false;
@@ -1577,6 +1621,14 @@ export class WorkflowExecutor {
                     console.warn(`[workflows:run] latent slot normalize failed: ${message}`);
                     this.tasks.addEvent(task.id, "latent_slot_normalize_failed", { folder: latentV15SlotFolder, error: message });
                 }
+            }
+            const continuation = task.params.engineContinuation as { workflow: string; saved: boolean } | undefined;
+            if (continuation?.saved) {
+                const folder = h3ContinuationFolder({ workflow: continuation.workflow, group: "media2api-video", run: task.id });
+                const saved = !this.tasks.events(task.id).some(event => event.type === "latent_slot_normalize_failed")
+                    && Boolean(await findH3ContinuationLatent(this.bridge.localH3DirectConfig().rootDir, folder));
+                this.tasks.update(task.id, { params: { engineContinuation: { ...continuation, saved } } });
+                baseParams.engineContinuation = { ...continuation, saved };
             }
             if (controller.signal.reason !== MANUAL_STOP_REASON) await this.releaseAfterRun(url);
             released = true;
@@ -1841,6 +1893,7 @@ export class WorkflowExecutor {
             // not the editor's top-level nodes/links container.
             const graph = Array.isArray(workflowJson.nodes) ? convertComfyWorkflowToApi(workflowJson) : workflowJson;
             const longVideo = await this.planLongVideoRun(graph, config, fieldValues);
+            if (longVideo && fieldValues.__engineContinuation) throw new Error("自动长片分段与显式续接暂不能混用");
             // 本地提交的引擎启动阶段事件先落一条任务行：「触发自动启动」成为任务日志第一条；
             // 未走到启动阶段的纯资源拒绝不产生任务行，保持原有无任务语义。
             const provision = typeof target === "function"
