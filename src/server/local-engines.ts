@@ -8,6 +8,8 @@ import { appendFileSync, constants, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import net from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
+import { isExplicitRemoteEngine } from "../runtime/manual-stop-fence.js";
+import { BatchHolds } from "./local-engine-batch-holds.js";
 import { EngineTurns } from "./local-engine-turns.js";
 import path from "node:path";
 
@@ -29,7 +31,7 @@ type State = { port?: number; base?: string; instanceId?: string; child?: ChildP
     startedAt?: number; error?: string; uses: number; waiting: number; evicted?: boolean; stopping?: boolean; stopLock?: "manual" | "coordination" | "handoff" | "cancel"; stopRequestedBy?: "manual" | "coordination" | "handoff" | "cancel"; privateInstance?: string; exitUnproven?: boolean; seenOnline?: boolean; cancelled?: boolean; stoppingSince?: number; updating?: boolean; updatePort?: number; manualStopActive?: boolean; stopEpoch?: AbortController };
 const handoffs = new WeakMap<Engine, ReturnType<typeof createCustomCalls>>();
 const pendingReturnKey = "local-engines.tela-pending-return";
-type Slots = Record<Driver, State> & { admissions: number; unclassified: number; lane: EngineTurns; onDrained: Set<() => void> };
+type Slots = Record<Driver, State> & { admissions: number; unclassified: number; lane: EngineTurns; onDrained: Set<() => void>; batchHolds: BatchHolds };
 const engineSlots = new WeakMap<Engine, Slots>();
 // This documented server address is a read-only discovery hint, never a launch or dispatch target.
 const defaultTelaBase = "http://127.0.0.1:8765";
@@ -267,7 +269,7 @@ export function failTasksBoundToEngineCrash(
 
 export function localEngineApi(engine: Engine, env = process.env, updateDependencies?: Partial<UpdateDependencies>) {
     let shared = engineSlots.get(engine);
-    if (!shared) { shared = { comfyui: { uses: 0, waiting: 0 }, tela: { uses: 0, waiting: 0 }, admissions: 0, unclassified: 0, lane: new EngineTurns(), onDrained: new Set() }; engineSlots.set(engine, shared); }
+    if (!shared) { shared = { comfyui: { uses: 0, waiting: 0 }, tela: { uses: 0, waiting: 0 }, admissions: 0, unclassified: 0, lane: new EngineTurns(), onDrained: new Set(), batchHolds: new BatchHolds() }; engineSlots.set(engine, shared); }
     const slots = shared;
     const manual = { tela: manualStopControl(), comfyui: manualStopControl() };
     const stopInterrupt = () => new LaunchError(409, "本机引擎已手动关闭，本次等待已结束，未重新提交。", "local_engine_manually_stopped");
@@ -305,12 +307,33 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             return { destination, reason: error.message };
         }
     }
+    // Existing receipts and new scope markers are authoritative for remote work;
+    // missing/ambiguous provenance must never be used as proof of local idleness.
+    const resourceRouting = engine.db.prepare(`
+        SELECT type, json_extract(payload_json,'$.driver') AS driver,
+            json_extract(payload_json,'$.provider') AS provider,
+            json_extract(payload_json,'$.origin') AS origin,
+            json_extract(payload_json,'$.comfyUrl') AS comfyUrl
+        FROM task_events WHERE task_id = ? AND type IN ('local_engine.bound', 'engine_resource.remote', 'submitted', 'h3_queued')
+        AND json_valid(payload_json) ORDER BY id DESC`);
+    function provedRemote(id: string, driver: Driver) {
+        for (const row of resourceRouting.all(id)) {
+            if (row.type === "local_engine.bound" || row.type === "engine_resource.remote") {
+                if (row.driver === driver) return row.type === "engine_resource.remote";
+                continue;
+            }
+            if (typeof row.provider === "string" && row.provider !== (driver === "tela" ? "tela" : "local")) continue;
+            const address = driver === "tela" ? row.origin : row.comfyUrl;
+            if (typeof address === "string") return isExplicitRemoteEngine(address);
+        }
+        return false;
+    }
     function hasWork(driver: Driver, exceptId?:string) {
         for (const status of ["queued", "running"] as const) {
             for (let offset = 0;; offset += 100) {
                 const rows = engine.tasks.listSummaries({ status, offset, limit: 100 });
                 const match = rows.some(row => row.id!==exceptId && (driver === "tela" ? row.executor === "tela" || row.kind === "tela:video"
-                    : row.executor === "comfyui" || row.kind === "workflow" || row.kind.startsWith("comfyui:")));
+                    : row.executor === "comfyui" || row.kind === "workflow" && row.executor !== "runninghub" || row.kind.startsWith("comfyui:")) && !provedRemote(row.id, driver));
                 if (match) return true;
                 if (rows.length < 100) break;
             }
@@ -330,7 +353,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             for (const status of ["queued", "running"] as const) {
                 for (let offset = 0;; offset += 100) {
                     const page = engine.tasks.listSummaries({ status, offset, limit: 100 });
-                    rows.push(...page.filter(row => row.executor === "comfyui" || row.kind === "workflow" || row.kind.startsWith("comfyui:")));
+                    rows.push(...page.filter(row => (row.executor === "comfyui" || row.kind === "workflow" && row.executor !== "runninghub" || row.kind.startsWith("comfyui:")) && !provedRemote(row.id, driver)));
                     if (page.length < 100) break;
                 }
             }
@@ -424,11 +447,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     // 状态化归还：只停「自本次启动以来确实跑完过任务且此后无新任务进入」的那个进程实例，
     // 取代原先按启动时长一刀切禁停的 60s 时间补丁。批次持有标志由外层批量调度器显式登记/释放。
     const settledInstances: Partial<Record<Driver, string>> = {};
-    const batchHolds = new Map<string, number>();
-    function pruneBatchHolds() {
-        const now = Date.now();
-        for (const [id, expiresAt] of batchHolds) if (expiresAt <= now) batchHolds.delete(id);
-    }
+    const batchHolds = slots.batchHolds;
 
     // stop() 对刚启动的进程留一段闸（local_engine_starting，默认 60 s），防止把刚载完权重的
     // 新进程误杀成 exit 15。结算撞上这道闸时，之前只记一行日志就结束：after 再没事件来重试，一直挂着
@@ -474,7 +493,6 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     // A Tela terminal arms the return. Later gateway admissions, task terminals and
     // actual child exits re-check it. No timeout is evidence that memory was released.
     const settlingBlocked = () => {
-        pruneBatchHolds();
         return batchHolds.size > 0 || slots.tela.exitUnproven || slots.tela.stopLock==="cancel" || slots.tela.waiting || slots.comfyui.waiting || slots.tela.pending || slots.comfyui.pending || stopProblem("tela") || stopProblem("comfyui");
     };
     function checkSettlement() {
@@ -503,7 +521,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     let failedLaunch = false;
     function restoreFailedLaunch() {
         if (disposed || !failedLaunch || slots.tela.pending || slots.comfyui.pending) return;
-        if (slots.tela.child || stopProblem("tela") || stopProblem("comfyui")) return;
+        if (batchHolds.size || slots.tela.child || stopProblem("tela") || stopProblem("comfyui")) return;
         failedLaunch = false;
         if (callsOf().enabled) void calls.fireAfter();
     }
@@ -525,6 +543,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         }, { classified });
     }
     slots.onDrained.add(recheckAfterAdmissions);
+    const unsubscribeBatchHolds = batchHolds.subscribe(recheckAfterAdmissions);
     const unsubscribeCalls = engine.bus.subscribe((event) => {
         if (event.type !== "task.updated" && event.type !== "task.completed" && event.type !== "task.failed") return;
         // Workflow executor publishes task.completed/failed with only a result/error
@@ -541,8 +560,9 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         if (!task || !["succeeded", "failed", "cancelled"].includes(String(task.status))) return;
         if (failedLaunch) return restoreFailedLaunch();
         if ((task.kind === TELA_TASK_KIND || task.executor === "tela" || task.executor === "comfyui") && calls.state === "active") {
-            settlementRequested = true;
             const driver: Driver = task.executor === "comfyui" && task.kind !== TELA_TASK_KIND ? "comfyui" : "tela";
+            if (entityId && provedRemote(entityId, driver)) return;
+            settlementRequested = true;
             settledInstances[driver] = slots[driver].instanceId;
             lastLocalCallTaskId = entityId || lastLocalCallTaskId;
         }
@@ -860,6 +880,8 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         };
         const rejectBusy = () => {
             if (force) return;
+            if (requestedBy === "coordination" && batchHolds.size)
+                throw new LaunchError(409, "批次持有仍有效，暂不自动归还资源。", "local_engine_batch_held");
             const problem = stopProblem(driver, requestedBy === "handoff");
             if (problem) throw new LaunchError(409, unavailableStop(problem), "local_engine_stop_" + problem);
         };
@@ -1089,10 +1111,10 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     async function acquire(driver: Driver, url: string, canControl: boolean, opts: {
         signal?: AbortSignal; manual?: boolean; onDemand?: boolean;
     } = {}, notify?: ProvisionNotify): Promise<() => void> {
+        const dest = targetOf(url, driver);
+        if (!dest) { opts.signal?.throwIfAborted(); return () => {}; }
         if (calls.state === "after-unknown" && callsOf().enabled)
             throw new LaunchError(409, new UnknownHandoffError().message, "local_engine_handoff_unknown");
-        const dest = targetOf(url, driver);
-        if (!dest) return () => {};
         if(slots.tela.exitUnproven) {
             const old=target("tela");
             if(slots.tela.child || slots.tela.stopLock || !old || old.base!==slots.tela.base || await launchPortOccupied(old))
@@ -1177,7 +1199,9 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     }
 
     async function prepareGeneration(driver: Driver, url: string, canControl: boolean, onDemand: boolean, signal: AbortSignal, notify?: ProvisionNotify) {
-        if (targetOf(url,driver)) signal=AbortSignal.any([signal,stopEpoch(driver)]);
+        signal.throwIfAborted();
+        if (!targetOf(url, driver)) return () => {};
+        signal=AbortSignal.any([signal,stopEpoch(driver)]);
 
         const release = await acquire(driver, url, canControl, { onDemand, signal }, notify);
         try {
@@ -1238,18 +1262,13 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     || (input.ttlMs !== undefined && (typeof input.ttlMs !== "number" || !Number.isSafeInteger(input.ttlMs) || input.ttlMs < 10_000 || input.ttlMs > 600_000)))
                     return errorResult(400, "批次持有参数无效：需 1-128 字符的 id，可选 10000-600000 毫秒的 ttlMs");
                 const ttlMs = typeof input.ttlMs === "number" ? input.ttlMs : 120_000;
-                pruneBatchHolds();
-                batchHolds.set(input.id.trim(), Date.now() + ttlMs);
-                return { status: 200, body: { ok: true, holds: batchHolds.size } };
+                return { status: 200, body: { ok: true, holds: batchHolds.renew(input.id.trim(), ttlMs) } };
             }
             if (pathname === "/api/local-engines/calls/batch-hold/release" && method === "POST") {
                 const input = await body();
                 if (Object.keys(input).length !== 1 || typeof input.id !== "string" || !input.id.trim())
                     return errorResult(400, "释放批次持有必须携带 id");
-                batchHolds.delete(input.id.trim());
-                pruneBatchHolds();
-                checkSettlement();
-                return { status: 200, body: { ok: true, holds: batchHolds.size } };
+                return { status: 200, body: { ok: true, holds: batchHolds.release(input.id.trim()) } };
             }
             if ((pathname === "/api/local-engines/calls/confirm-return" || pathname === "/api/local-engines/tela/confirm-return") && method === "POST") {
                 const input = await body();
@@ -1349,5 +1368,5 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     }
     return Object.assign(handle, { ensureReady, beginUse, acquire, prepareGeneration, beginMediaSubmission, preparingMedia: () => slots.admissions > 0, stopEpoch, fireCustomBefore,
         attachCustomCallRecords: (target: string | ProvisionNotify) => typeof target === "string" ? attachCallRecords(target) : attachCallRecords(undefined, target),
-        disposeCustomCalls: () => { disposed = true; batchHolds.clear(); for (const timer of Object.values(settleRetryTimers)) if (timer) clearTimeout(timer); slots.onDrained.delete(recheckAfterAdmissions); unsubscribeCalls(); } });
+        disposeCustomCalls: () => { disposed = true; unsubscribeBatchHolds(); for (const timer of Object.values(settleRetryTimers)) if (timer) clearTimeout(timer); slots.onDrained.delete(recheckAfterAdmissions); unsubscribeCalls(); } });
 }

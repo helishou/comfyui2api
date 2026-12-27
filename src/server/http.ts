@@ -1233,9 +1233,6 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     try {
                         signal.throwIfAborted();
                         releases.push(await localEngines.prepareGeneration("tela", target, canStart, onDemand, signal, notify));
-                        // 外部已启动的 Tela 没有经过引擎的启动调用点，提交任务前补一次（幂等）。
-                        await localEngines.fireCustomBefore();
-                        localEngines.attachCustomCallRecords(notify);
                         signal.throwIfAborted();
                         invokingExecutor = true;
                         task = provision.submit();

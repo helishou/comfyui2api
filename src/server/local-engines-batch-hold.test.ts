@@ -113,6 +113,7 @@ http.createServer((req, res) => {
         ...process.env,
         COMFYUI2API_LAUNCH_TELA_EXE: telaExe,
         COMFYUI2API_LAUNCH_TIMEOUT_MS: "15000",
+        COMFYUI2API_FRESH_ENGINE_GUARD_MS: "0",
     };
     const engine = createEngine({ dirs: { dataDir: root }, comfyUrl, tela: { url: `${telaUrl}/v1` } });
     const api = localEngineApi(engine, testEnv);
@@ -150,4 +151,68 @@ http.createServer((req, res) => {
     assert.equal(pids.length, 2, "旧协调退出实例结束后应重启新实例承载下一段");
     const status = (await call("GET", "/api/local-engines")).body as { data: Array<{ driver: string; phase: string }> };
     assert.equal(status.data.find(row => row.driver === "tela")?.phase, "online");
+});
+
+test("shared hold renewal and abandoned expiry wake ordinary settlement without another task event", async () => {
+    const hits: string[] = [];
+    const peer = http.createServer((req, res) => { hits.push(String(req.url)); res.end("{}"); });
+    const peerUrl = await listen(peer);
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-hold-expiry-"));
+    const engine = createEngine({ dirs: { dataDir: root } });
+    const a = localEngineApi(engine, {}), b = localEngineApi(engine, {});
+    const hold = (id: string) => a("POST", "/api/local-engines/calls/batch-hold", async () => ({ id, ttlMs: 10_000 }));
+    try {
+        await a("PUT", "/api/local-engines/calls", async () => ({
+            enabled: true, before: { method: "POST", url: peerUrl + "/before" }, after: { method: "POST", url: peerUrl + "/after" },
+        }));
+        await a.fireCustomBefore();
+        await hold("abandoned"); await hold("renewed");
+        engine.bus.publish({ type: "task.completed", entityId: "terminal", payload: { kind: "tela:video", executor: "tela", status: "succeeded" } });
+        assert.deepEqual(hits, ["/before"]);
+        await delay(3000);
+        assert.deepEqual((await hold("renewed")).body, { ok: true, holds: 2 });
+        a.disposeCustomCalls(); // disposing one gateway must not clear another's lease barrier
+        await delay(7500);
+        assert.deepEqual(hits, ["/before"]);
+        await until(() => hits.includes("/after"));
+        assert.deepEqual(hits, ["/before", "/after"]);
+    } finally {
+        a.disposeCustomCalls(); b.disposeCustomCalls(); engine.close();
+        await close(peer); await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test("explicit remote preparations and terminal receipts never use the local resource lane", async () => {
+    const hits: string[] = [];
+    const peer = http.createServer((req, res) => { hits.push(String(req.url)); res.end("{}"); });
+    const peerUrl = await listen(peer);
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-remote-scope-"));
+    const engine = createEngine({ dirs: { dataDir: root } });
+    const a = localEngineApi(engine, {});
+    try {
+        await a("PUT", "/api/local-engines/calls", async () => ({
+            enabled: true, before: { method: "POST", url: peerUrl + "/before" }, after: { method: "POST", url: peerUrl + "/after" },
+        }));
+        for (const driver of ["comfyui", "tela"] as const) {
+            const release = await a.prepareGeneration(driver, "http://remote.example.invalid", true, true, new AbortController().signal);
+            release();
+        }
+        assert.deepEqual(hits, []);
+        await a.fireCustomBefore();
+        const remote = engine.tasks.create("remote", "workflow", {}, {});
+        engine.tasks.update(remote.id, { status: "running", executor: "comfyui" });
+        engine.tasks.addEvent(remote.id, "engine_resource.remote", { driver: "comfyui" });
+        const done = engine.tasks.create("remote-done", "tela:video", {}, {});
+        engine.tasks.update(done.id, { status: "succeeded", executor: "tela" });
+        engine.tasks.addEvent(done.id, "submitted", { provider: "tela", origin: "http://remote.example.invalid/v1/videos" });
+        engine.bus.publish({ type: "task.completed", entityId: done.id, payload: {} });
+        await delay(50);
+        assert.deepEqual(hits, ["/before"]);
+        engine.bus.publish({ type: "task.completed", entityId: "local-done", payload: { kind: "tela:video", executor: "tela", status: "succeeded" } });
+        await until(() => hits.includes("/after"));
+        assert.deepEqual(hits, ["/before", "/after"], "a proved remote running task cannot prevent a local batch return");
+    } finally {
+        a.disposeCustomCalls(); engine.close();
+        await close(peer); await fs.rm(root, { recursive: true, force: true });
+    }
 });

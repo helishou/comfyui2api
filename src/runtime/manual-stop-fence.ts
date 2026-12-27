@@ -52,7 +52,16 @@ export function holdManualStopFence(tasks: TaskStore, driver: LocalDriver, base:
     };
 }
 
+export function isExplicitRemoteEngine(raw: unknown) {
+    if (typeof raw !== "string") return false;
+    try {
+        const url = new URL(raw);
+        return ["http:", "https:"].includes(url.protocol) && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    } catch { return false; }
+}
+
 export function pinLocalTask(tasks: TaskStore, id: string, driver: LocalDriver, raw: string, instanceId?: string) {
     const base = localStopEndpoint(raw, driver);
     if (base) tasks.addEvent(id, "local_engine.bound", { driver, base, ...(instanceId ? { instanceId } : {}) });
+    else if (isExplicitRemoteEngine(raw)) tasks.addEvent(id, "engine_resource.remote", { driver });
 }
