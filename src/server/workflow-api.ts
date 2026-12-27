@@ -19,7 +19,7 @@ import { clearCompileCache } from "./llm.js";
 import { listModelEntries, pruneWorkflowReferences, workflowCapability, type ModelCapability } from "../models/registry.js";
 import type { WorkflowSourceLink } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
-import { editTelaPreset, isH3VideoWorkflow, isTelaPresetId, listTelaPresets, matchTelaCheckpoint, previewTelaPreset, removeTelaPreset, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
+import { duplicateTelaPreset, editTelaPreset, isH3VideoWorkflow, isTelaPresetId, listTelaPresets, matchTelaCheckpoint, previewTelaPreset, removeTelaPreset, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
 import { TELA_SAMPLERS } from "../runtime/tela-options.js";
 
 /**
@@ -99,6 +99,20 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             return { status: 200, body: { data, loras, samplers: TELA_SAMPLERS, enabled: true } };
         } catch {
             return { status: 200, body: { data: [], loras: [], samplers: TELA_SAMPLERS, enabled: true, error: "无法读取 Tela 模型目录，请检查服务与鉴权" } };
+        }
+    }
+    const telaCopy = /^\/api\/tela-workflows\/([^/]+)\/duplicate$/.exec(path);
+    if (telaCopy && method === "POST") {
+        const id = decode(telaCopy[1]);
+        if (!isTelaPresetId(id)) return error(404, "Tela 工作流不存在");
+        const payload = await body();
+        try {
+            const reserved = new Set(listModelEntries(engine).flatMap(model => [model.name, model.alias].filter((value): value is string => typeof value === "string")));
+            const preset = duplicateTelaPreset(engine.settings, id, payload.title, reserved);
+            if (!preset) return error(404, "Tela 工作流不存在");
+            return { status: 201, body: { preset, enabled: Boolean(engine.tela) } };
+        } catch (cause) {
+            return error(400, cause instanceof Error ? cause.message : String(cause));
         }
     }
     if (method === "PUT" && path.startsWith("/api/tela-workflows/")) {

@@ -88,7 +88,7 @@ export function LibraryPage() {
     const [runCounts, setRunCounts] = useState<Map<string, number>>(new Map());
     const [importOpen, setImportOpen] = useState(false);
     const [uploadName, setUploadName] = useState("");
-    const [copySource, setCopySource] = useState<WorkflowSummary>();
+    const [copySource, setCopySource] = useState<WorkflowSummary | TelaPreset>();
     const [copyName, setCopyName] = useState("");
     const [copyTitle, setCopyTitle] = useState("");
     const [copying, setCopying] = useState(false);
@@ -261,8 +261,8 @@ export function LibraryPage() {
     const stemOf = (name: string) => name.replace(/\.json$/i, "").split("/").pop() || "workflow";
 
     /** 复制原工作流（图 + 字段配置 + 布局）为 custom/ 下的新副本，方便基于原流改参数。 */
-    const openCopy = (source: WorkflowSummary) => {
-        const stem = stemOf(source.name);
+    const openCopy = (source: WorkflowSummary | TelaPreset) => {
+        const stem = "id" in source ? source.title : stemOf(source.name);
         setCopySource(source);
         setCopyName(`${stem} 副本`);
         setCopyTitle(`${source.title || stem} 副本`);
@@ -271,8 +271,13 @@ export function LibraryPage() {
         if (!copySource || copying) return;
         setCopying(true);
         try {
-            const created = await api.duplicateWorkflow(copySource.name, { name: copyName.trim(), title: copyTitle.trim() });
-            message.success(`已复制为「${created.title}」（${created.name}）`);
+            if ("id" in copySource) {
+                const { preset } = await api.duplicateTelaWorkflow(copySource.id, copyTitle.trim());
+                message.success(`已复制为「${preset.title}」`);
+            } else {
+                const created = await api.duplicateWorkflow(copySource.name, { name: copyName.trim(), title: copyTitle.trim() });
+                message.success(`已复制为「${created.title}」（${created.name}）`);
+            }
             setCopySource(undefined);
             load();
         } catch (error) {
@@ -402,11 +407,12 @@ export function LibraryPage() {
                         : <Button className="workflow-library__status" size="small" type="text" onClick={() => setPresetDetailId(row.preset.id)}>{blocked}</Button>}
                     <Dropdown trigger={["click"]} menu={{
                         items: [
+                            { key: "copy", label: "复制工作流", icon: <CopyOutlined /> },
                             { key: "detail", label: "预设详情 / 复制 ID" },
                             { type: "divider" },
                             { key: "delete", danger: true, label: "删除 Tela 预设", icon: <DeleteOutlined /> },
                         ],
-                        onClick: ({ key }) => key === "delete" ? deletePreset(row.preset) : setPresetDetailId(row.preset.id),
+                        onClick: ({ key }) => key === "copy" ? openCopy(row.preset) : key === "delete" ? deletePreset(row.preset) : setPresetDetailId(row.preset.id),
                     }}>
                         <Button aria-label={`${row.preset.title}的更多操作`} size="small" type="text" icon={<MoreOutlined />} />
                     </Dropdown>
@@ -616,22 +622,24 @@ export function LibraryPage() {
                 }}
             />
 
-            <Modal open={showingWorkflows && !!copySource} title={`复制工作流「${copySource?.title || copySource?.name || ""}」`}
+            <Modal open={showingWorkflows && !!copySource} title={`复制工作流「${copySource?.title || (copySource && "name" in copySource ? copySource.name : "")}」`}
                 onCancel={() => { if (!copying) setCopySource(undefined); }} onOk={confirmCopy}
                 okText="复制" cancelText="取消" confirmLoading={copying} cancelButtonProps={{ disabled: copying }}>
                 <Space direction="vertical" size={10} style={{ width: "100%" }}>
-                    <div>
+                    {copySource && "name" in copySource && <div>
                         <Typography.Text type="secondary">新文件名（存到 custom/ 下，同名已占用时自动顺延）</Typography.Text>
                         <Input addonAfter=".json" value={copyName} onChange={event => setCopyName(event.target.value)}
                             aria-label="新文件名" placeholder="留空用「原名 副本」" disabled={copying} />
-                    </div>
+                    </div>}
                     <div>
                         <Typography.Text type="secondary">标题</Typography.Text>
                         <Input value={copyTitle} onChange={event => setCopyTitle(event.target.value)}
                             aria-label="新标题" placeholder="留空用「原标题 副本」" disabled={copying} />
                     </div>
                     <Typography.Text type="secondary">
-                        会带上字段配置与节点布局；ComfyUI 来源链接和 RunningHub 云端绑定不跟随副本，模型与全能触发词也不自动改绑。
+                        {copySource && "id" in copySource
+                            ? "保留 Tela 已保存的 checkpoint、LoRA、尺寸、采样和首尾帧配置，新副本拥有独立模型 ID；不改动原预设或全能触发词。"
+                            : "会带上字段配置与节点布局；ComfyUI 来源链接和 RunningHub 云端绑定不跟随副本，模型与全能触发词也不自动改绑。"}
                     </Typography.Text>
                 </Space>
             </Modal>

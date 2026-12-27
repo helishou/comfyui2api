@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { SettingStore, WorkflowField } from "../contracts.js";
 import { inspectTelaGraph } from "./tela-graph.js";
 import { telaFrameSlots, telaSampling } from "./tela-sampling.js";
@@ -12,11 +12,12 @@ const SETTINGS_KEY = "tela.presets.v1";
 const PREFIX = "tela-h3-preset-";
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 export const telaPresetId = (workflow: string) => PREFIX + hash(workflow).slice(0, 24);
+const telaCopyId = (source: string, copyKey: string) => PREFIX + hash(JSON.stringify([source, copyKey])).slice(0, 24);
 export const isTelaPresetId = (id: string) => /^tela-h3-preset-[a-f0-9]{24}$/.test(id);
 
 type Param = "size" | "seconds" | "frames" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots";
 export type TelaPresetDefaults = Partial<Record<Param, string | number>>;
-type Snapshot = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults; frameSlots?: TelaFrame[]; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; checkpoint?: string; loras?: TelaLora[] };
+type Snapshot = { id: string; title: string; sourceWorkflow: string; copyKey?: string; defaults: TelaPresetDefaults; frameSlots?: TelaFrame[]; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; checkpoint?: string; loras?: TelaLora[] };
 export type TelaPreset = Snapshot & { createdAt: string; updatedAt: string };
 type GraphNode = { class_type?: string; inputs?: Record<string, unknown> };
 type Graph = Record<string, GraphNode>;
@@ -209,7 +210,8 @@ export function listTelaPresets(settings: SettingStore): TelaPreset[] {
     if (!Array.isArray(value)) return [];
     const keys: Param[] = ["size", "seconds", "frames", "seed", "steps", "cfg", "audio", "sampler", "knots"];
     return value.flatMap((row): TelaPreset[] => {
-        if (!row || typeof row.id !== "string" || typeof row.sourceWorkflow !== "string" || row.id !== telaPresetId(row.sourceWorkflow)
+        if (!row || typeof row.id !== "string" || typeof row.sourceWorkflow !== "string" || row.id !== (typeof row.copyKey === "string" && /^[a-f0-9-]{36}$/.test(row.copyKey)
+                ? telaCopyId(row.sourceWorkflow, row.copyKey) : telaPresetId(row.sourceWorkflow))
             || typeof row.title !== "string" || typeof row.createdAt !== "string" || typeof row.updatedAt !== "string"
             || !row.defaults || typeof row.defaults !== "object" || Array.isArray(row.defaults)) return [];
         const defaults: TelaPresetDefaults = {};
@@ -221,7 +223,7 @@ export function listTelaPresets(settings: SettingStore): TelaPreset[] {
         const frameSlots: TelaFrame[] | undefined = Array.isArray(row.frameSlots) && row.frameSlots.every((k:unknown) => k === "first_frame" || k === "last_frame")
             ? (["first_frame","last_frame"] as const).filter(k => row.frameSlots.includes(k)) : undefined;
         const loras = readTelaLoraStack(row.loras);
-        return [{ id: row.id, title: row.title, sourceWorkflow: row.sourceWorkflow, defaults, ...(frameSlots ? {frameSlots} : {}), ...(loras === undefined ? {} : { loras }),
+        return [{ id: row.id, title: row.title, sourceWorkflow: row.sourceWorkflow, ...(row.copyKey ? { copyKey: row.copyKey } : {}), defaults, ...(frameSlots ? {frameSlots} : {}), ...(loras === undefined ? {} : { loras }),
             ...(Array.isArray(row.sourceCheckpoints) ? { sourceCheckpoints: [...new Set<string>(row.sourceCheckpoints.map(weightName).filter(Boolean))] } : {}),
             ...(typeof row.sourceCheckpointKey === "string" && /^[a-f0-9]{64}$/.test(row.sourceCheckpointKey) ? {sourceCheckpointKey: row.sourceCheckpointKey} : {}),
             ...(typeof row.sourceLoraKey === "string" && /^[a-f0-9]{64}$/.test(row.sourceLoraKey) ? {sourceLoraKey: row.sourceLoraKey} : {}),
@@ -237,6 +239,26 @@ export function saveTelaPreset(settings: SettingStore, snapshot: Snapshot, rows:
     const saved = { ...snapshot, createdAt: existing?.createdAt ?? now, updatedAt: now };
     settings.set(SETTINGS_KEY, [...rows.filter(row => row.id !== snapshot.id), saved]);
     return saved;
+}
+
+/** Clone a saved native Tela preset, preserving its actual ComfyUI provenance.
+ * A fresh independent model ID must not overwrite the source conversion or its routes. */
+export function duplicateTelaPreset(settings: SettingStore, id: string, title: unknown, reservedIds: ReadonlySet<string> = new Set()): TelaPreset | undefined {
+    const rows = listTelaPresets(settings);
+    const source = rows.find(row => row.id === id);
+    if (!source) return;
+    if (title !== undefined && (typeof title !== "string" || title.trim().length > 200)) throw new Error("预设名称必须是 1–200 个字符");
+    const base = (typeof title === "string" && title.trim()) || source.title.slice(0, 197) + " 副本";
+    let uniqueTitle = base;
+    for (let i = 2; rows.some(row => row.title === uniqueTitle); i++) {
+        const suffix = ` (${i})`;
+        uniqueTitle = base.slice(0, 200 - suffix.length) + suffix;
+    }
+    let copyKey: string, copyId: string;
+    do { copyKey = randomUUID(); copyId = telaCopyId(source.sourceWorkflow, copyKey); }
+    while (reservedIds.has(copyId) || rows.some(row => row.id === copyId));
+    const { createdAt: _created, updatedAt: _updated, ...snapshot } = source;
+    return saveTelaPreset(settings, { ...structuredClone(snapshot), id: copyId, copyKey, title: uniqueTitle }, rows);
 }
 
 export function removeTelaPreset(settings: SettingStore, id: string) {
@@ -310,6 +332,7 @@ export function editTelaPreset(settings: SettingStore, id: string, patch: TelaPr
     }
     if (JSON.stringify([current.title, current.checkpoint, current.defaults, current.loras])
         === JSON.stringify([next.title, next.checkpoint, next.defaults, next.loras])) return current;
+    next.updatedAt = new Date().toISOString();
     settings.set(SETTINGS_KEY, rows.map(row => row.id === id ? next : row));
     return next;
 }
