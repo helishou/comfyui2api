@@ -124,6 +124,13 @@ test("video submission chooses one actual Omni route, persists it before executi
             }});
         const channel = await api("/api/text-channels",{name:"Route mock",baseUrl:llmUrl,apiKey:"fake",models:["fixture-llm"]});
         assert.ok(channel.ok,await channel.text());
+        const discovery = await json("/v1/models/"+encodeURIComponent("全能模型V")+"?omni_reference_budget=1");
+        assert.equal(discovery.omni_reference_budget.status,"unverified");
+        assert.equal(discovery.omni_reference_budget.candidates.length,2);
+        assert.equal(llmRequests,0);
+        assert.equal(telaPosts.length,0);
+        assert.equal(comfyPosts.length,0);
+        assert.equal(engine.tasks.list().length,0);
         llmChoice=presetId;
         const a = await submit("武戏");
         assert.equal(a.execution_route.workflowId,presetId);

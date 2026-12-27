@@ -1,4 +1,5 @@
 import { collectMedia, bindComfy, routeMediaCheck, type RouteMediaCheck } from "./route-inputs.js";
+import { omniReferenceBudget } from "./omni-reference-budget.js";
 import { emptyMedia, sceneCount, type InputMedia } from "../runtime/input-media.js";
 import { mapVideoWorkflow, nativeVideoSize } from "./h3-video-size.js";
 import { requestedResolution } from "../workflows/recorded-resolution.js";
@@ -917,11 +918,19 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         if (modelMatch && method === "GET") {
             const id = decodeURIComponent(modelMatch[1]);
             const bareId = id.includes("::") ? id.split("::").slice(1).join("::") : id;
-            const dynamicEntry = readRegistry(engine.settings).find(item => (item.name === bareId || item.alias === bareId) && item.omni?.enabled);
+            const registeredEntry = readRegistry(engine.settings).find(item => item.name === bareId || item.alias === bareId);
+            const dynamicEntry = registeredEntry?.omni?.enabled ? registeredEntry : undefined;
             const preset = isTelaPresetId(id) ? listTelaPresets(engine.settings).find(row => row.id === id) : undefined;
             if (preset || id === TELA_H3_MODEL && engine.tela) {
                 if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
                 return send(res, 200, telaModelDetail(preset));
+            }
+            if (url.searchParams.get("omni_reference_budget") === "1") {
+                res.setHeader("cache-control", "no-store");
+                if (!dynamicEntry) throw new HttpError(404, "没有动态候选容量证据", { code: "omni_reference_budget_unavailable" });
+                return send(res, 200, { id: bareId, object: "model", capability: dynamicEntry.capability,
+                    routing_mode: "llm", workflow_capability_provisional: true, requested_model: bareId, fields: [],
+                    omni_reference_budget: await omniReferenceBudget(engine, dynamicEntry) });
             }
             if (url.searchParams.get("video_workflow_plan") === "1") {
                 res.setHeader("cache-control", "no-store");
