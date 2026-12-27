@@ -28,6 +28,7 @@ export const runName = (run: Pick<RunSummary, "model" | "workflow" | "kind">) =>
 export const shortName = (name: string) => name.replace(/^custom\//, "").replace(/\.json$/i, "");
 
 export type TelaPresetName = { title: string; sourceWorkflow: string };
+const TELA_PRESET_ID_RE = /^tela-h3-preset-/;
 const telaTitleOf = (title: string) => title.replace(/\s*·\s*Tela\s*$/, "");
 /** Tela preset IDs are opaque hashes (`tela-h3-preset-<hash>`); resolve them to the preset's
  * readable title so task rows and the detail drawer show a name. The raw ID stays reachable
@@ -35,15 +36,24 @@ const telaTitleOf = (title: string) => title.replace(/\s*·\s*Tela\s*$/, "");
 export function runTitle(run: Pick<RunSummary, "model" | "workflow" | "kind" | "executionRoute">, presets?: Map<string, TelaPresetName>) {
     const route = run.executionRoute;
     if (route) {
-        const name = route.requestedModel;
+        const isPreset = TELA_PRESET_ID_RE.test(route.requestedModel);
+        const presetTitle = isPreset ? presets?.get(route.requestedModel)?.title : undefined;
+        const readable = telaTitleOf(route.workflowTitle || presetTitle || "");
+        const name = isPreset && readable ? readable : route.requestedModel;
         const workflow = route.workflowTitle || route.workflowId;
-        return { name, source: name === route.workflowId && route.match === "direct" ? undefined : workflow, raw: route.workflowId };
+        return {
+            name,
+            source: workflow && workflow !== name && !(name === route.workflowId && route.match === "direct") ? workflow : undefined,
+            raw: route.workflowId,
+            model: route.nativeModel || route.observedModel,
+        };
     }
-    const preset = presets && typeof run.model === "string" && run.model.startsWith("tela-h3-preset-") ? presets.get(run.model) : undefined;
+    const preset = presets && typeof run.model === "string" && TELA_PRESET_ID_RE.test(run.model) ? presets.get(run.model) : undefined;
     return {
         name: preset ? telaTitleOf(preset.title) : runName(run),
         source: preset ? shortName(preset.sourceWorkflow) : run.workflow && run.workflow !== run.model ? shortName(run.workflow) : undefined,
         raw: run.model ?? undefined,
+        model: undefined,
     };
 }
 export const telaPresetLabel = (presets: Map<string, TelaPresetName> | undefined, id: string) => {

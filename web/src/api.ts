@@ -103,7 +103,7 @@ export type LocalEngineStatus = {
     profile: LocalEngineProfile;
     resourceHandoff?: { waiting: number; peer: LocalEngineName };
 };
-export type LocalEngineCallsHandoff = { state: "idle" | "active" | "calling-after" | "after-unknown"; pendingReturnId?: string };
+export type LocalEngineCallsHandoff = { state: "idle" | "active" | "calling-after" | "after-unknown"; pendingReturnId?: string; autoVerifying?: boolean };
 
 export type ExposedModel = { id: string; title?: string; capability?: string; driver?: string; channel?: string; routing?: { text?: string | null; single?: string | null; multi?: string | null } };
 
@@ -287,7 +287,7 @@ export type WorkflowDetail = {
     source?: WorkflowSourceLink;
 };
 export type TelaPresetDefaults = Partial<Record<"size" | "seconds" | "frames" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots", string | number>>;
-export type TelaPreset = { id: string; title: string; sourceWorkflow: string; defaults: TelaPresetDefaults; frameSlots?: Array<"first_frame" | "last_frame">; sourceCheckpoints?: string[]; loras?: Array<{ file: string; strength: number }>; checkpoint?: string; createdAt: string; updatedAt: string };
+export type TelaPreset = { id: string; title: string; sourceWorkflow: string; copyKey?: string; defaults: TelaPresetDefaults; frameSlots?: Array<"first_frame" | "last_frame">; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; loras?: Array<{ file: string; strength: number }>; checkpoint?: string; createdAt: string; updatedAt: string };
 export type TelaConversion = { preset: Omit<TelaPreset, "createdAt" | "updatedAt">; current?: TelaPreset; enabled: boolean; warnings: string[]; revision: string; checkpoints: string[]; catalogError?: string };
 export type FlatNode = { id: string; classType: string; title?: string; outputLike: boolean; inputs: Array<{ name: string; type: "text" | "number" | "boolean" | "link"; value?: string | number | boolean }> };
 /** 节点图上可直接改的标量 widget 输入（与后端 listGraphNodeValues 同形）。 */
@@ -551,7 +551,10 @@ export const api = {
     ),
     workflow: (name: string) => call<WorkflowDetail>(`/api/workflows/${encodeURIComponent(name)}`),
     telaWorkflows: () => call<{ data: TelaPreset[]; enabled: boolean }>("/api/tela-workflows"),
-    telaCheckpoints: (signal?: AbortSignal) => call<{ data: string[]; loras: string[]; samplers: string[]; enabled: boolean; error?: string; stale?: boolean; observedAt?: string }>("/api/tela-workflows/checkpoints", { signal }),
+    telaCheckpoints: (signal?: AbortSignal) => call<{
+        data: string[]; loras: string[]; samplers: string[]; enabled: boolean; error?: string; stale?: boolean; observedAt?: string;
+        sources?: { tela: { data: string[]; loras: string[] }; comfyui: { models: Array<{ name: string; path: string }>; loras: Array<{ name: string; path: string }>; root?: string; error?: string } };
+    }>("/api/tela-workflows/checkpoints", { signal }),
     duplicateTelaWorkflow: (id: string, title?: string) => call<{ preset: TelaPreset; enabled: boolean }>(`/api/tela-workflows/${encodeURIComponent(id)}/duplicate`, { method: "POST", body: JSON.stringify({ title }) }),
     updateTelaWorkflow: (id: string, patch: { title?: string; checkpoint?: string; defaults?: TelaPresetDefaults; loras?: Array<{ file: string; strength: number }> }) =>
         call<{ preset: TelaPreset; enabled: boolean }>(`/api/tela-workflows/${encodeURIComponent(id)}`, {

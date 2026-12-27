@@ -30,6 +30,18 @@ import { OmniPage } from "./OmniPage";
 /** 全能模型在「全能模型」标签页单独配置，不再混在普通模型列表里重复列出。 */
 const isOmniModel = (row: EngineModel) => row.origin === "omni" || Boolean(row.omni);
 
+/** 下拉里按执行后端分组，方便直接选 ComfyUI 版或 Tela 版。 */
+const routeOptionGroups = (options: Array<{ value: string; label: string; disabled?: boolean }>) => {
+    const unsupported = options.filter(item => item.value === UNSUPPORTED_ROUTE);
+    const comfy = options.filter(item => item.value !== UNSUPPORTED_ROUTE && !item.value.startsWith("tela-h3-preset-"));
+    const tela = options.filter(item => item.value !== UNSUPPORTED_ROUTE && item.value.startsWith("tela-h3-preset-"));
+    return [
+        ...unsupported,
+        ...(comfy.length ? [{ label: "ComfyUI 工作流", options: comfy }] : []),
+        ...(tela.length ? [{ label: "Tela 版", options: tela }] : []),
+    ];
+};
+
 const CAPS: Array<{ value: "all" | ModelCapability; label: string }> = [
     { value: "all", label: "全部" },
     { value: "image", label: "图像" },
@@ -59,6 +71,11 @@ const SCENARIO_META: Record<InputScenario, { short: string; label: string }> = {
     single: { short: "单", label: "单图" },
     multi: { short: "多", label: "多图" },
 };
+
+/** 绑定了 Tela 预设的模型按 Tela H3 的媒体能力展示，不套 ComfyUI 的固定槽位数量。 */
+const isTelaBoundRow = (row: EngineModel) =>
+    (row.workflows ?? []).some(name => name.startsWith("tela-h3-preset-")) ||
+    Object.values(row.routing_resolved ?? {}).some(name => typeof name === "string" && name.startsWith("tela-h3-preset-"));
 
 /** 排序取值：能力按列里显示的中文文案（含 driver 推断的兜底），暴露按布尔转数字。 */
 function modelSortValue(row: EngineModel, key: string): unknown {
@@ -114,12 +131,7 @@ export function ModelsPage() {
 
     useEffect(load, [load]);
 
-    const workflowOptions = useMemo(
-        () => workflows.map(item => ({ value: item.name, label: workflowLabel(item) })),
-        [workflows],
-    );
-
-    /** 场景路由候选：ComfyUI 工作流 + 同工作流转换出来的 Tela 版预设。 */
+    /** 绑定与场景路由共用同一份候选：ComfyUI 工作流 + 同工作流转换出来的 Tela 版预设。 */
     const routeCandidates = useMemo<WorkflowSummary[]>(() => [
         ...workflows,
         ...telaPresets.map(preset => ({
@@ -132,22 +144,15 @@ export function ModelsPage() {
         })),
     ], [workflows, telaPresets]);
 
+    const bindingOptions = useMemo(
+        () => routeOptionGroups(routeCandidates.map(item => ({ value: item.name, label: workflowLabel(item) }))),
+        [routeCandidates],
+    );
+
     /** 列表里展示路由目标名：Tela 预设显示可读标题而不是哈希 ID。 */
     const shortRouteName = (name: string) => {
         const preset = telaPresets.find(item => item.id === name);
         return preset ? preset.title : shortName(name);
-    };
-
-    /** 下拉里按执行后端分组，方便直接选 ComfyUI 版或 Tela 版。 */
-    const routeOptionGroups = (options: Array<{ value: string; label: string; disabled?: boolean }>) => {
-        const unsupported = options.filter(item => item.value === UNSUPPORTED_ROUTE);
-        const comfy = options.filter(item => item.value !== UNSUPPORTED_ROUTE && !item.value.startsWith("tela-h3-preset-"));
-        const tela = options.filter(item => item.value !== UNSUPPORTED_ROUTE && item.value.startsWith("tela-h3-preset-"));
-        return [
-            ...unsupported,
-            ...(comfy.length ? [{ label: "ComfyUI 工作流", options: comfy }] : []),
-            ...(tela.length ? [{ label: "Tela 版", options: tela }] : []),
-        ];
     };
 
     const patch = (id: string, change: Parameters<typeof api.saveModel>[1]) =>
@@ -167,15 +172,19 @@ export function ModelsPage() {
 
     const create = () => {
         form.validateFields()
-            .then((values: { name: string; workflows: string[]; description?: string; exposed?: boolean }) =>
-                api.createModel({
+            .then((values: { name: string; workflows: string[]; description?: string; exposed?: boolean }) => {
+                const selected = values.workflows.flatMap(name => routeCandidates.find(item => item.name === name) ?? []);
+                const comfySelected = selected.filter(item => !item.name.startsWith("tela-h3-preset-"));
+                // 混选时默认场景优先落到 ComfyUI 工作流；只绑 Tela 预设时才把它设为默认路由。
+                const routing = initialSceneRoutes(comfySelected.length ? comfySelected : selected);
+                return api.createModel({
                     name: values.name,
                     workflows: values.workflows,
-                    routing: initialSceneRoutes(values.workflows.flatMap(name => workflows.find(item => item.name === name) ?? [])),
+                    routing,
                     exposed: values.exposed !== false,
                     description: values.description,
-                }),
-            )
+                });
+            })
             .then(() => {
                 message.success("已创建");
                 setCreating(false);
@@ -464,7 +473,7 @@ export function ModelsPage() {
                                 const unified = values[0] && values.every((value) => value === values[0]);
                                 if (unified) {
                                     return (
-                                        <Tooltip title={`纯文本 / 单图 / 多图 都走 ${values[0]}`} mouseEnterDelay={0.3}>
+                                        <Tooltip title={`纯文本 / 单图 / 多图 都走 ${shortRouteName(values[0]!)}`} mouseEnterDelay={0.3}>
                                             <span className="route-unified">统一</span>
                                         </Tooltip>
                                     );
@@ -496,6 +505,13 @@ export function ModelsPage() {
                                 if (row.driver === "openai") {
                                     const cap = row.capability_resolved ?? row.capability ?? "text";
                                     return <span className="io-text">{cap === "image" ? "提示词 / 参考图" : cap === "audio" ? "文本 → 音频" : "提示词 → 文本"}</span>;
+                                }
+                                if (isTelaBoundRow(row)) {
+                                    return (
+                                        <Tooltip title="Tela H3：支持图片 / 视频 / 音频参考，张数不限" mouseEnterDelay={0.3}>
+                                            <span className="io-text">图 · 视 · 音</span>
+                                        </Tooltip>
+                                    );
                                 }
                                 const inputs = row.inputs;
                                 const parts = [
@@ -563,7 +579,7 @@ export function ModelsPage() {
                         <Input placeholder="例如 t2i-fast" />
                     </Form.Item>
                     <Form.Item name="workflows" label="绑定工作流（可多选）" rules={[{ required: true, message: "至少选一个工作流" }]}>
-                        <Select mode="multiple" options={workflowOptions} showSearch optionFilterProp="label" placeholder="选工作流" />
+                        <Select mode="multiple" options={bindingOptions} showSearch optionFilterProp="label" placeholder="选 ComfyUI 工作流或 Tela 预设" />
                     </Form.Item>
                     <Form.Item name="description" label="描述">
                         <Input.TextArea rows={2} placeholder="给调用方看的说明，可留空" />
@@ -612,6 +628,26 @@ export function ModelsPage() {
                                     placeholder="可选，调用时也能用"
                                     onBlur={(event) => patch(opened.id, { alias: event.target.value.trim() })}
                                 />
+                            </div>
+                            <div className="kv">
+                                <span className="kv-label">绑定工作流</span>
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                    <Select
+                                        mode="multiple"
+                                        aria-label="绑定工作流"
+                                        style={{ width: "100%" }}
+                                        value={opened.workflows ?? []}
+                                        onChange={(workflows: string[]) => patch(opened.id, { workflows }).then(() => load())}
+                                        options={[
+                                            ...bindingOptions,
+                                            ...(opened.workflows ?? []).filter(value => !bindingOptions.some(group => "options" in group && group.options.some(option => option.value === value)))
+                                                .map(value => ({ label: "库中已无", options: [{ value, label: value }] })),
+                                        ]}
+                                        showSearch
+                                        optionFilterProp="label"
+                                        placeholder="选 ComfyUI 工作流或 Tela 预设"
+                                    />
+                                </div>
                             </div>
                             <div className="kv">
                                 <span className="kv-label">能力</span>

@@ -14,6 +14,7 @@ import {
 import { readLibraryView, withLibraryReturn } from "../lib/workflow-library-location";
 import { WorkflowSyncPanel } from "./SyncPage";
 import { LocalWorkflowPicker } from "./library-sections/LocalWorkflowPicker";
+import { TelaPresetDetailModal } from "./library-sections/TelaPresetDetail";
 import { TelaPresetEditorModal } from "./library-sections/TelaPresetEditor";
 import { localWorkflowKey, type LocalWorkflowFile } from "../lib/local-workflow-files";
 import "./library-sections/local-workflow-picker.css";
@@ -580,36 +581,24 @@ export function LibraryPage() {
                 ) : null}
             </Modal>
 
-            <Modal open={showingWorkflows && !!presetDetail} title="Tela 工作流详情" onCancel={() => setPresetDetailId(undefined)}
-                footer={presetDetail ? (
-                    <Space wrap>
-                        <Button onClick={() => setPresetDetailId(undefined)}>关闭</Button>
-                        <Button onClick={() => setPresetEditorOpen(true)}>编辑参数</Button>
-                        {!availability(presetDetail) ? <Button type="primary" onClick={() => navigate(libraryLink(telaTryUrl(presetDetail.id)))}>试用</Button> : null}
-                    </Space>
-                ) : null}>
-                {presetDetail ? (
-                    <Space direction="vertical" className="workflow-library__detail">
-                        {availability(presetDetail) ? (
-                            <Alert type="warning" showIcon message={availability(presetDetail)} description={
-                                presetState === "error" ? "刷新工作流库后再试。"
-                                    : !tela.enabled ? "配置 Tela 服务后可在这里试用。"
-                                        : sourceByName.has(presetDetail.sourceWorkflow) ? "打开原工作流，重新转换并选择 Tela 视频模型。"
-                                            : sourceState === "ready" ? "重新导入同名原工作流后，再转换并选择 Tela 视频模型。"
-                                                : "确认原工作流状态后，再转换并选择 Tela 视频模型。"
-                            } />
-                        ) : null}
-                        <Descriptions size="small" column={1} items={[
-                            { key: "title", label: "预设名称", children: presetDetail.title },
-                            { key: "source", label: "来源", children: sourceLink(presetDetail) },
-                            { key: "file", label: "源文件名", children: <Typography.Text copyable>{presetDetail.sourceWorkflow}</Typography.Text> },
-                            { key: "id", label: "模型 ID", children: <Typography.Text copyable>{presetDetail.id}</Typography.Text> },
-                            { key: "checkpoint", label: "已绑定模型", children: presetDetail.checkpoint || "—" },
-                        ]} />
-                        <Button danger type="text" onClick={() => deletePreset(presetDetail)}>删除 Tela 预设</Button>
-                    </Space>
-                ) : null}
-            </Modal>
+            <TelaPresetDetailModal
+                open={showingWorkflows && !!presetDetail}
+                preset={presetDetail ?? null}
+                sourceLink={presetDetail ? sourceLink(presetDetail) : null}
+                availability={presetDetail ? availability(presetDetail) : undefined}
+                availabilityHint={presetDetail ? (
+                    presetState === "error" ? "刷新工作流库后再试。"
+                        : !tela.enabled ? "配置 Tela 服务后可在这里试用。"
+                            : sourceByName.has(presetDetail.sourceWorkflow) ? "打开原工作流，重新转换并选择 Tela 视频模型。"
+                                : sourceState === "ready" ? "重新导入同名原工作流后，再转换并选择 Tela 视频模型。"
+                                    : "确认原工作流状态后，再转换并选择 Tela 视频模型。"
+                ) : undefined}
+                runCount={presetDetail ? runCounts.get(presetDetail.id) ?? 0 : 0}
+                onClose={() => setPresetDetailId(undefined)}
+                onEdit={() => setPresetEditorOpen(true)}
+                onTry={() => { if (presetDetail) navigate(libraryLink(telaTryUrl(presetDetail.id))); }}
+                onDelete={() => { if (presetDetail) deletePreset(presetDetail); }}
+            />
 
             <TelaPresetEditorModal
                 preset={presetDetail ?? null}

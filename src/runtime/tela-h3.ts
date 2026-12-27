@@ -20,6 +20,14 @@ import {advance, LateQueue, nativeCancelled, observationPolicy, type ReceiptWatc
 
 export const TELA_H3_MODEL = "tela-h3";
 export const TELA_TASK_KIND = "tela:video";
+/** Tela rejects any `model` containing path separators or traversal with HTTP 400;
+ * ComfyUI workflows may still store prefixed names such as `H3\\xxx.safetensors`.
+ * Strip directories at the single boundary that builds Tela wire requests. */
+export function bareTelaCheckpoint(value: unknown): string | undefined {
+    if (typeof value !== "string") return undefined;
+    const bare = value.trim().split(/[\\/]/).pop();
+    return bare && bare !== "." && bare !== ".." ? bare : undefined;
+}
 /** Match the public Tela serve preview grammar, excluding paths/URLs. No option
  * means inherit the server's configuration (off by default); never enable it
  * on behalf of an ordinary generation request. */
@@ -244,7 +252,7 @@ export class TelaH3 {
         return (await this.videoCatalog()).loras;
     }
 
-    effectiveCheckpoint(override?: string) { return override ?? this.options.model; }
+    effectiveCheckpoint(override?: string) { return bareTelaCheckpoint(override ?? this.options.model); }
 
     /** Lazy provision row: the first engine-preparation event creates the task row so
      * the run is visible while waiting, while pure resource refusals create none.

@@ -184,7 +184,7 @@ export function TasksPage() {
             <div className="run-status-filters"><Segmented aria-label="按任务状态筛选" value={filters.status ?? ""} options={RUN_STATUS_OPTIONS}
                 onChange={(value) => applyFilter({ status: value || undefined })} /></div>
             <div className="tasks-page-filter-fields">
-                <Input.Search aria-label="搜索任务" allowClear value={keyword} className="tasks-page-search" placeholder="任务 ID / 提示词 / 错误" onChange={(e) => setKeyword(e.target.value)}
+                <Input.Search aria-label="搜索任务" allowClear value={keyword} className="tasks-page-search" placeholder="任务 ID / 模型 / 提示词 / 错误" onChange={(e) => setKeyword(e.target.value)}
                     onSearch={(q) => { setKeyword(q.trim()); applyFilter({ q: q.trim() || undefined }); }} />
                 <Button icon={<FilterOutlined />} aria-expanded={filtersOpen} aria-controls="task-advanced-filters" onClick={() => setFiltersOpen(open => !open)}>
                     筛选{advancedFilterCount ? ` · ${advancedFilterCount}` : ""}
@@ -219,11 +219,12 @@ export function TasksPage() {
             onChange={(_p, _f, sorter, extra) => { if (extra.action === "sort") updateView({ ...view, sort: sortStateFrom(sorter, DEFAULT_TASK_SORT) ?? DEFAULT_TASK_SORT, page: 1 }); }}
             columns={([
                 { title: "任务 / 工作流", width: compact ? 145 : 224, ...sortableColumn("model", sort), render: (_, row) => {
-                    const { name, source, raw } = runTitle(row, telaPresets); const id = row.taskId || row.runtimeTaskId || row.logId || row.id;
-                    return <div className="run-name"><a href={`?${taskRowParams(view, row.id, params).toString()}`} title={[name, source, raw].filter(Boolean).join("\n")} onClick={(event) => {
+                    const { name, source, raw, model } = runTitle(row, telaPresets); const id = row.taskId || row.runtimeTaskId || row.logId || row.id;
+                    return <div className="run-name"><a href={`?${taskRowParams(view, row.id, params).toString()}`} title={[name, source, model && `模型：${model}`, raw].filter(Boolean).join("\n")} onClick={(event) => {
                         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                         event.preventDefault(); open(row.id);
                     }}>{shortName(name)}</a>
+                        {model && model !== name && <Typography.Text type="secondary" ellipsis={{ tooltip: `模型：${model}` }}>模型：{shortName(model)}</Typography.Text>}
                         {source && <Typography.Text type="secondary" ellipsis={{ tooltip: [source, raw].filter(Boolean).join("\n") }}>子流：{shortName(source)}</Typography.Text>}
                         {!source && row.kind === "tela:video" && !row.executionRoute && !row.workflow && <Typography.Text type="secondary">子流未记录</Typography.Text>}
                         <Typography.Text type="secondary" copyable={{ text: id }} title={id}>{id.slice(0, 12)}</Typography.Text>

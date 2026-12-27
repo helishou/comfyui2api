@@ -195,7 +195,7 @@ function CustomCallsCard({ calls, handoff, refresh }: { calls: CustomCallsProfil
         finally { setBusy(false); }
     }
     return <Card size="small" title={<Space>通用引擎调用{handoff.state !== "idle" && <Tag color={handoff.state === "calling-after" ? "processing" : "warning"}>
-        {handoff.state === "active" ? "等待本轮任务结束" : handoff.state === "after-unknown" ? "after 结果待核实" : "after 执行中"}</Tag>}</Space>}>
+        {handoff.state === "active" ? "等待本轮任务结束" : handoff.state === "after-unknown" ? (handoff.autoVerifying ? "自动核验对端中" : "after 结果待核实") : "after 执行中"}</Tag>}</Space>}>
         <Space direction="vertical" style={{ width: "100%" }} size={8}>
             <Typography.Text type="secondary">适用于 ComfyUI 和 Tela：before 在本机引擎启动或提交任务前触发；本轮任务全部结束后，after 在受管引擎退出后触发。</Typography.Text>
             <Space wrap size={12}>
@@ -223,8 +223,11 @@ function CustomCallsCard({ calls, handoff, refresh }: { calls: CustomCallsProfil
                 </Space>
                 <Button onClick={() => void save()} loading={busy} disabled={!draft || busy}>保存</Button>
             </Space>
-            {handoff.state === "after-unknown" && <Alert showIcon type="warning" message="上次 after 没有确认完成"
-                description="先核实对端操作已结束，再解除暂停；下一次任务提交时会触发 before。"
+            {handoff.state === "after-unknown" && <Alert showIcon type="warning"
+                message={handoff.autoVerifying ? "上次 after 结果未确认，正在自动核验对端状态" : "上次 after 没有确认完成"}
+                description={handoff.autoVerifying
+                    ? "只读核对对端状态，取得完成证据后自动解除暂停；若无法证明完成则继续暂停，可手动核实后解除。"
+                    : "先核实对端操作已结束，再解除暂停；下一次任务提交时会触发 before。"}
                 action={<Popconfirm title="已核实对端操作结束？" okText="解除暂停" cancelText="返回" onConfirm={() => void confirmReturn()}>
                     <Button size="small" disabled={busy}>解除暂停</Button>
                 </Popconfirm>} />}

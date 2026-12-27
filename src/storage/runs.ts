@@ -87,7 +87,9 @@ function where(filter: RunFilter) {
         const key = `%${filter.q.replace(/[\\%_]/g, "\\$&")}%`;
         // Only explicit searches examine full prompts and older snapshots. No cross-run text matching.
         const like = (s: string) => `${s} LIKE ? ESCAPE '\\'`;
-        const current = ["r.id","r.model","r.workflow","r.workflowTitle","r.error","r.prompt"].map(like);
+        const current = ["r.id","r.model","r.workflow","r.workflowTitle","r.error","r.prompt",
+            "CASE WHEN json_valid(r.executionRouteJson) THEN json_extract(r.executionRouteJson,'$.nativeModel') END",
+            "CASE WHEN json_valid(r.executionRouteJson) THEN json_extract(r.executionRouteJson,'$.observedModel') END"].map(like);
         const history = ["l.id","l.prompt","l.workflow","l.model","l.error"].map(like);
         add(`(${current.join(" OR ")} OR EXISTS(SELECT 1 FROM run_sources x JOIN generation_logs l ON l.id=x.owner
             WHERE x.run_id=r.id AND x.source='log' AND (${history.join(" OR ")}))

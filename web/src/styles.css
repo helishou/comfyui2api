@@ -2239,3 +2239,44 @@ body {
     .output-gallery-name { margin-inline: 8px; }
     .output-gallery-meta { margin-inline: 8px; }
 }
+
+/* 侧边栏「任务」运行数量角标 */
+.engine-sider .nav-run-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 17px;
+    padding: 0 5px;
+    margin-left: 8px;
+    border-radius: 9px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-tertiary);
+    background: rgba(255, 255, 255, 0.08);
+    vertical-align: 1px;
+}
+.engine-sider .nav-run-count--active {
+    color: #fff;
+    background: linear-gradient(135deg, #8b7cff, #5aa9ff);
+    box-shadow: 0 0 8px rgba(139, 124, 255, 0.45);
+}
+.engine-sider .nav-icon-count { position: relative; display: inline-flex; }
+.engine-sider .nav-icon-count__badge {
+    position: absolute;
+    top: -6px;
+    right: -9px;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 3px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #8b7cff, #5aa9ff);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 15px;
+    text-align: center;
+    box-shadow: 0 0 0 2px var(--panel);
+}

@@ -3,7 +3,15 @@ import { isWorkflowMediaOutput } from "../workflows/media-output.js";
 import type { SettingStore } from "../contracts.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
+import { listTelaPresets } from "../workflows/tela-preset.js";
 import type { Engine } from "../server/engine.js";
+
+/** 模型可绑定的工作流集合：ComfyUI 工作流 + Tela 预设 ID（两者都能作为执行路由目标）。 */
+async function availableBindingNames(engine: Engine): Promise<{ comfy: Set<string>; tela: Set<string>; all: Set<string> }> {
+    const comfy = new Set((await engine.workflows.list()).map((item) => item.name));
+    const tela = new Set(listTelaPresets(engine.settings).map((item) => item.id));
+    return { comfy, tela, all: new Set([...comfy, ...tela]) };
+}
 
 /**
  * 模型能力层。
@@ -438,7 +446,7 @@ export type ModelView = EngineModelEntry & {
 export async function buildModelViews(engine: Engine): Promise<ModelView[]> {
     await ensureRegistry(engine);
     const models = readRegistry(engine.settings);
-    const workflowNames = new Set((await engine.workflows.list()).map((item) => item.name));
+    const { comfy: comfyNames, tela: telaIds, all: workflowNames } = await availableBindingNames(engine);
     const views: ModelView[] = [];
 
     for (const model of models) {
@@ -450,7 +458,7 @@ export async function buildModelViews(engine: Engine): Promise<ModelView[]> {
         let duration: ModelView["duration"] = null;
         let outputNodes: ModelView["output_nodes"] = [];
         let fieldCount = 0;
-        if (primary && workflowNames.has(primary)) {
+        if (primary && comfyNames.has(primary)) {
             const detail = await engine.workflows.get(primary);
             outputNodes = outputNodesOf(detail.workflow, detail.config.outputNodes);
             const media = workflowMediaInputs(flatten(detail.workflow), detail.config.fields ?? [], detail.config.outputNodes);
@@ -460,6 +468,8 @@ export async function buildModelViews(engine: Engine): Promise<ModelView[]> {
                 ? { node_id: detail.config.durationTarget.nodeId, input: detail.config.durationTarget.input, unit: detail.config.durationTarget.unit }
                 : null;
             fieldCount = detail.config.fields?.length ?? 0;
+        } else if (primary && telaIds.has(primary) && !model.capability) {
+            capability = "video";
         }
         const missingFiles = model.workflows.filter((name) => !workflowNames.has(name));
         views.push({
@@ -546,7 +556,7 @@ export async function syncModels(
     const channel = input.channel ?? "local-comfyui";
     const existing = readRegistry(engine.settings);
     const byName = new Map(existing.map((model) => [model.name, model]));
-    const workflowNames = new Set((await engine.workflows.list()).map((item) => item.name));
+    const workflowNames = (await availableBindingNames(engine)).all;
     const result: SyncResult = { created: [], updated: [], removed: [], unchanged: [], missingWorkflows: [] };
     const missing = new Set<string>();
     const now = new Date().toISOString();

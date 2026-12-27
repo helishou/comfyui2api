@@ -141,6 +141,10 @@ test("video submission chooses one actual Omni route, persists it before executi
         assert.equal(row.workflow,presetId);
         assert.equal((await json("/api/runs?model="+encodeURIComponent(presetId))).total,1);
         assert.equal((await json("/api/runs?q="+encodeURIComponent("武戏"))).total,1);
+        for (const checkpoint of ["model.safetensors","observed-fixture.safetensors"]) {
+            const matches = (await json("/api/runs?q="+encodeURIComponent(checkpoint))).data as Array<{id:string}>;
+            assert.ok(matches.some((row)=>row.id==="task:"+a.id),`按 checkpoint 搜索应命中：${checkpoint}`);
+        }
         assert.equal((await json("/v1/videos/"+a.id)).execution_route.workflowId,presetId);
 
         // A default Tela scene must not swallow a literal Comfy route.

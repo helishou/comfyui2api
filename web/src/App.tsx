@@ -65,6 +65,84 @@ const PALETTE_ROUTES = [
 ];
 
 const NAV_GROUPS = [...new Set(NAV.map((item) => item.group))];
+const ACTIVE_RUNS_POLL_MS = 4000;
+
+/** 侧边栏菜单独立订阅进行中任务数：数字变化只重渲染菜单，不带动主内容区。 */
+function EngineNavMenu({
+    active, collapsed, revision, onCloseMobile, onNavigate,
+}: {
+    active: string;
+    collapsed: boolean;
+    revision: number;
+    onCloseMobile: () => void;
+    onNavigate: (path: string) => void;
+}) {
+    const [activeRuns, setActiveRuns] = useState<number | null>(null);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout>;
+        let disposed = false;
+        const load = () => {
+            if (disposed || document.hidden) return;
+            api.runs({ status: "active", limit: 1 }, controller.signal)
+                .then((result) => { if (!disposed) setActiveRuns(result.total); })
+                .catch(() => { if (!disposed) setActiveRuns(null); });
+        };
+        const schedule = () => { timer = setTimeout(() => { load(); schedule(); }, ACTIVE_RUNS_POLL_MS); };
+        const onVisible = () => { if (!document.hidden) load(); };
+        load();
+        schedule();
+        document.addEventListener("visibilitychange", onVisible);
+        return () => {
+            disposed = true;
+            controller.abort();
+            clearTimeout(timer);
+            document.removeEventListener("visibilitychange", onVisible);
+        };
+    }, [revision]);
+
+    return (
+        <Menu
+            mode="inline"
+            selectedKeys={[active]}
+            items={NAV_GROUPS.map((group) => ({
+                type: "group" as const,
+                label: group,
+                children: NAV.filter((item) => item.group === group).map((item) => ({
+                    key: item.key,
+                    icon: item.key === "tasks" && collapsed && activeRuns !== null && activeRuns > 0 ? (
+                        <span className="nav-icon-count">
+                            {item.icon}
+                            <span className="nav-icon-count__badge">{activeRuns}</span>
+                        </span>
+                    ) : item.icon,
+                    label: (
+                        <Link to={item.path} aria-current={active === item.key ? "page" : undefined} onClick={onCloseMobile}>
+                            {item.label}
+                            {item.key === "tasks" ? (
+                                <span
+                                    className={`nav-run-count${activeRuns ? " nav-run-count--active" : ""}`}
+                                    title="进行中任务数（运行中 / 排队中）"
+                                    aria-label={`进行中任务 ${activeRuns ?? 0} 个`}
+                                >
+                                    {activeRuns ?? "–"}
+                                </span>
+                            ) : null}
+                        </Link>
+                    ),
+                })),
+            }))}
+            onClick={({ key, domEvent }) => {
+                // The actual Link handles pointer, modifier and keyboard activation itself.
+                // Only navigate when the menu item (padding or keyboard focus) was the target.
+                if (domEvent.defaultPrevented || (domEvent.target instanceof Element && domEvent.target.closest("a"))) return;
+                const path = NAV.find((item) => item.key === key)?.path;
+                if (path) onNavigate(path);
+            }}
+        />
+    );
+}
 
 export function App() {
     const { message } = AntApp.useApp();
@@ -216,25 +294,12 @@ export function App() {
             <Layout>
                 {mobileNavOpen && <button type="button" className="engine-nav-scrim" onClick={() => setMobileNavOpen(false)} aria-label="关闭菜单" tabIndex={-1} />}
                 <Layout.Sider id="engine-navigation" className="engine-sider" data-mobile-open={mobileNavOpen} width={196} collapsedWidth={56} collapsed={collapsed && !mobileNavOpen} theme="dark">
-                    <Menu
-                        mode="inline"
-                        selectedKeys={[active]}
-                        items={NAV_GROUPS.map((group) => ({
-                            type: "group" as const,
-                            label: group,
-                            children: NAV.filter((item) => item.group === group).map((item) => ({
-                                key: item.key,
-                                icon: item.icon,
-                                label: <Link to={item.path} aria-current={active === item.key ? "page" : undefined} onClick={() => setMobileNavOpen(false)}>{item.label}</Link>,
-                            })),
-                        }))}
-                        onClick={({ key, domEvent }) => {
-                            // The actual Link handles pointer, modifier and keyboard activation itself.
-                            // Only navigate when the menu item (padding or keyboard focus) was the target.
-                            if (domEvent.defaultPrevented || (domEvent.target instanceof Element && domEvent.target.closest("a"))) return;
-                            const path = NAV.find((item) => item.key === key)?.path;
-                            if (path) navigate(path);
-                        }}
+                    <EngineNavMenu
+                        active={active}
+                        collapsed={collapsed && !mobileNavOpen}
+                        revision={nonce}
+                        onCloseMobile={() => setMobileNavOpen(false)}
+                        onNavigate={navigate}
                     />
                 </Layout.Sider>
                 <Layout.Content className="engine-content">

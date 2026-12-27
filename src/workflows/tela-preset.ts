@@ -3,7 +3,7 @@ import type { SettingStore, WorkflowField } from "../contracts.js";
 import { inspectTelaGraph } from "./tela-graph.js";
 import { telaFrameSlots, telaSampling } from "./tela-sampling.js";
 import type { TelaFrame } from "../runtime/tela-options.js";
-import { telaH3Input } from "../runtime/tela-h3.js";
+import { bareTelaCheckpoint, telaH3Input } from "../runtime/tela-h3.js";
 import { estimateH3Dimensions } from "../vendor/h3/runtime-params.js";
 import { extractTelaLoras, readTelaLoraStack, type TelaLora } from "./tela-loras.js";
 import type { WorkflowDetail } from "./store.js";
@@ -223,11 +223,12 @@ export function listTelaPresets(settings: SettingStore): TelaPreset[] {
         const frameSlots: TelaFrame[] | undefined = Array.isArray(row.frameSlots) && row.frameSlots.every((k:unknown) => k === "first_frame" || k === "last_frame")
             ? (["first_frame","last_frame"] as const).filter(k => row.frameSlots.includes(k)) : undefined;
         const loras = readTelaLoraStack(row.loras);
+        const checkpoint = bareTelaCheckpoint(row.checkpoint);
         return [{ id: row.id, title: row.title, sourceWorkflow: row.sourceWorkflow, ...(row.copyKey ? { copyKey: row.copyKey } : {}), defaults, ...(frameSlots ? {frameSlots} : {}), ...(loras === undefined ? {} : { loras }),
             ...(Array.isArray(row.sourceCheckpoints) ? { sourceCheckpoints: [...new Set<string>(row.sourceCheckpoints.map(weightName).filter(Boolean))] } : {}),
             ...(typeof row.sourceCheckpointKey === "string" && /^[a-f0-9]{64}$/.test(row.sourceCheckpointKey) ? {sourceCheckpointKey: row.sourceCheckpointKey} : {}),
             ...(typeof row.sourceLoraKey === "string" && /^[a-f0-9]{64}$/.test(row.sourceLoraKey) ? {sourceLoraKey: row.sourceLoraKey} : {}),
-            ...(typeof row.checkpoint === "string" && row.checkpoint ? { checkpoint: row.checkpoint } : {}),
+            ...(checkpoint ? { checkpoint } : {}),
             createdAt: row.createdAt, updatedAt: row.updatedAt }];
     });
 }
@@ -317,11 +318,14 @@ export function editTelaPreset(settings: SettingStore, id: string, patch: TelaPr
     }
     if (patch.checkpoint !== undefined) {
         if (typeof patch.checkpoint !== "string") throw new Error("绑定模型必须是字符串");
-        const value = patch.checkpoint.trim();
-        if (!value) delete next.checkpoint;
+        if (!patch.checkpoint.trim()) delete next.checkpoint;
         else {
-            if (value !== current.checkpoint && checkpoints && !checkpoints.includes(value)) throw new Error("所选模型不在 Tela 可用视频模型目录中");
-            next.checkpoint = value;
+            // Tela 只接受裸文件名（带路径会返回 HTTP 400），旧工作流的 "H3\\xxx.safetensors"
+            // 目录前缀在此剥离并落库为裸名；basename 仍必须真实存在于 Tela 的 H3 目录。
+            const bare = bareTelaCheckpoint(patch.checkpoint);
+            if (!bare || /[\x00-\x1f]/.test(bare)) throw new Error("绑定模型必须是裸文件名");
+            if (bare !== current.checkpoint && checkpoints && !checkpoints.includes(bare)) throw new Error("所选模型不在 Tela 的 H3 模型目录中（ComfyUI 本地模型不能被 Tela 直接加载）");
+            next.checkpoint = bare;
         }
     }
     if (patch.defaults !== undefined) next.defaults = normalizeTelaPresetDefaults(patch.defaults);

@@ -1,6 +1,7 @@
 import type { WorkflowConfig, ProvisionNotify } from "../contracts.js";
 import { WorkflowRequestConflict, workflowRequestSignature } from "../workflows/executor.js";
 import fs from "node:fs/promises";
+import nodeFs from "node:fs";
 import { applyGraphLinkEdit, applyGraphNodeValueEdit, listGraphLinks, listGraphNodeValues, type GraphLinkEdit } from "../workflows/graph-links.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { detectRoles, roleCoverage } from "../workflows/standard-fields.js";
@@ -14,6 +15,7 @@ import nodePath from "node:path";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
 import { findLoraChain, listLoras, setLoraChain, type LoraSlot } from "../workflows/lora-chain.js";
 import { listLocalLoras } from "../comfyui/local-lora-catalog.js";
+import { listLocalH3Catalog, type LocalH3Catalog } from "../comfyui/h3-local-catalog.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import { clearCompileCache } from "./llm.js";
 import { listModelEntries, pruneWorkflowReferences, workflowCapability, type ModelCapability } from "../models/registry.js";
@@ -21,6 +23,7 @@ import type { WorkflowSourceLink } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
 import { duplicateTelaPreset, editTelaPreset, isH3VideoWorkflow, isTelaPresetId, listTelaPresets, matchTelaCheckpoint, previewTelaPreset, removeTelaPreset, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
 import { TELA_SAMPLERS } from "../runtime/tela-options.js";
+import { bareTelaCheckpoint } from "../runtime/tela-h3.js";
 
 /**
  * 引擎自己的工作流管理面（`/api/*`）。
@@ -51,6 +54,46 @@ async function fetchTelaCatalog(engine: Engine) {
     const snapshot = { endpoint: engine.tela.serviceUrl(), data, loras, observedAt: new Date().toISOString() };
     engine.settings.set(telaCatalogKey, snapshot);
     return snapshot;
+}
+function comfyH3Catalog(engine: Engine): Promise<LocalH3Catalog> {
+    return listLocalH3Catalog(String(engine.settings.get("comfyui.localRootDir") || ""));
+}
+function unionNames(...groups: string[][]): string[] {
+    return [...new Set(groups.flat().filter(Boolean))].sort((a, b) => a.localeCompare(b));
+}
+/** 从受信任的部署参数读取 Tela 主模型根，不暴露给网页。 */
+function telaModelsRoot(env: NodeJS.ProcessEnv = process.env): string | undefined {
+    let args: unknown;
+    try { args = JSON.parse(env.COMFYUI2API_LAUNCH_TELA_ARGS || "[]"); } catch { return undefined; }
+    if (Array.isArray(args) && args.every(value => typeof value === "string")) {
+        const list = args as string[];
+        for (let i = list.length - 1; i >= 0; i--) {
+            if (list[i] === "--models" && list[i + 1]) return list[i + 1];
+            if (list[i].startsWith("--models=")) return list[i].slice("--models=".length);
+        }
+    }
+    return env.TELA_MODELS?.trim() || undefined;
+}
+
+/** Tela 与 ComfyUI 共用同一份模型目录时（直接指向或 junction/reparse point）返回共享根。 */
+function sharedModelsRoot(engine: Engine, comfy: LocalH3Catalog): string | undefined {
+    const telaRoot = telaModelsRoot();
+    if (!telaRoot || !comfy.root) return undefined;
+    try {
+        const tela = nodeFs.realpathSync(telaRoot).toLowerCase();
+        const comfyModels = nodeFs.realpathSync(nodePath.join(comfy.root, "models")).toLowerCase();
+        return tela === comfyModels ? comfy.root : undefined;
+    } catch { return undefined; }
+}
+
+async function allowedTelaCheckpoints(engine: Engine, comfy: LocalH3Catalog): Promise<string[] | undefined> {
+    let tela: string[] | undefined;
+    try { tela = (await fetchTelaCatalog(engine)).data; }
+    catch { tela = cachedTelaCatalog(engine)?.data; }
+    // 未共用时 Tela 只认自己的 diffusion_models 顶层，不能并入仅存在于 ComfyUI 的模型。
+    if (!sharedModelsRoot(engine, comfy)) return tela;
+    // 共用一份目录后，ComfyUI 顶层 H3 文件就是 Tela 可直接按裸名加载的 checkpoint。
+    return unionNames(tela ?? [], comfy.models.map(row => row.name));
 }
 
 
@@ -115,13 +158,35 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         return { status: 200, body: { data: listTelaPresets(engine.settings), enabled: Boolean(engine.tela) } };
     }
     if (path === "/api/tela-workflows/checkpoints" && method === "GET") {
-        if (!engine.tela) return { status: 200, body: { data: [], loras: [], samplers: TELA_SAMPLERS, enabled: false, error: "尚未配置 Tela 服务" } };
+        const comfy = await comfyH3Catalog(engine);
+        const comfyData = comfy.models.map(row => row.name);
+        const comfyLoras = comfy.loras.map(row => row.name);
+        const sharedRoot = sharedModelsRoot(engine, comfy);
+        const shared = Boolean(sharedRoot);
+        const sources = { tela: { data: shared ? comfyData : [] as string[], loras: shared ? comfyLoras : [] as string[] }, comfyui: comfy };
+        if (!engine.tela) return { status: 200, body: {
+            data: unionNames(comfyData), loras: unionNames(comfyLoras), samplers: TELA_SAMPLERS,
+            shared, sharedRoot,
+            enabled: false, sources, error: "尚未配置 Tela 服务；当前仅显示 ComfyUI 本地 H3 目录",
+        } };
         try {
             const { data, loras, observedAt } = await fetchTelaCatalog(engine);
-            return { status: 200, body: { data, loras, observedAt, stale: false, samplers: TELA_SAMPLERS, enabled: true } };
+            sources.tela = { data: shared ? unionNames(data, comfyData) : data, loras: shared ? unionNames(loras, comfyLoras) : loras };
+            return { status: 200, body: {
+                data: unionNames(data, comfyData), loras: unionNames(loras, comfyLoras),
+                observedAt, stale: false, samplers: TELA_SAMPLERS, enabled: true, shared, sharedRoot, sources,
+            } };
         } catch (cause) {
             const cached = cachedTelaCatalog(engine);
-            return { status: 200, body: { data: cached?.data ?? [], loras: cached?.loras ?? [], observedAt: cached?.observedAt, stale: true, samplers: TELA_SAMPLERS, enabled: true, error: telaCatalogError(cause) + (cached ? "；显示上次读取的目录（尚未实时核验）" : "") } };
+            sources.tela = {
+                data: shared ? unionNames(cached?.data ?? [], comfyData) : cached?.data ?? [],
+                loras: shared ? unionNames(cached?.loras ?? [], comfyLoras) : cached?.loras ?? [],
+            };
+            return { status: 200, body: {
+                data: unionNames(sources.tela.data, comfyData), loras: unionNames(sources.tela.loras, comfyLoras),
+                observedAt: cached?.observedAt, stale: true, samplers: TELA_SAMPLERS, enabled: true, shared, sharedRoot, sources,
+                error: telaCatalogError(cause) + (cached ? "；显示上次读取的目录（尚未实时核验）" : "") + "；ComfyUI 本地 H3 目录仍可选",
+            } };
         }
     }
     const telaCopy = /^\/api\/tela-workflows\/([^/]+)\/duplicate$/.exec(path);
@@ -145,9 +210,8 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         let checkpoints: string[] | undefined;
         if (engine.tela && typeof payload.checkpoint === "string" && payload.checkpoint.trim()) {
             // Preserve an unchanged binding offline. New selections require
-            // live or previously observed membership at this exact endpoint.
-            try { checkpoints = (await fetchTelaCatalog(engine)).data; }
-            catch { checkpoints = cachedTelaCatalog(engine)?.data ?? []; }
+            // live or previously observed Tela membership, or a local ComfyUI H3 model.
+            checkpoints = await allowedTelaCheckpoints(engine, await comfyH3Catalog(engine));
         }
         try {
             const preset = editTelaPreset(engine.settings, id, payload, checkpoints);
@@ -407,6 +471,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
                     if (!detail) return error(404, "原工作流不存在");
                 }
             }
+            checkpoints = unionNames(checkpoints, (await comfyH3Catalog(engine)).models.map(row => row.name));
             // Read, check the submitted revision, and write synchronously from here;
             // never replace the library with an array captured before a network wait.
             const rows = listTelaPresets(engine.settings);
@@ -427,13 +492,14 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             if (listModelEntries(engine).some(model => model.name === id || model.alias === id)) {
                 return error(409, "该 Tela 模型 ID 已被占用，请先调整原模型的名称或别名");
             }
-            const selected = !engine.tela && payload.checkpoint === undefined ? (unchangedSource ? current?.checkpoint : undefined) : payload.checkpoint === undefined ? checkpoint : payload.checkpoint;
-            if (selected !== undefined && (typeof selected !== "string" || ((!!engine.tela || payload.checkpoint !== undefined) && !checkpoints.includes(selected)
-                && !(catalogError && unchangedSource && selected === current?.checkpoint)))) {
-                return error(409, "所选模型不在 Tela 可用视频模型目录中，请重新预览和选择");
+            const rawSelected = !engine.tela && payload.checkpoint === undefined ? (unchangedSource ? current?.checkpoint : undefined) : payload.checkpoint === undefined ? checkpoint : payload.checkpoint;
+            const selected = bareTelaCheckpoint(rawSelected);
+            if (rawSelected !== undefined && (selected === undefined || ((!!engine.tela || payload.checkpoint !== undefined) && !checkpoints.includes(selected)
+                && !(catalogError && unchangedSource && selected === bareTelaCheckpoint(current?.checkpoint))))) {
+                return error(409, "所选模型不在 Tela 或 ComfyUI 的 H3 模型目录中，请重新预览和选择");
             }
             if (!selected && engine.tela) return error(409, catalogError ?? "未找到对应视频模型，请选择一个已安装的 Tela 模型");
-            const preset = { ...preview.preset, ...(typeof selected === "string" ? { checkpoint: selected } : {}) };
+            const preset = { ...preview.preset, ...(selected ? { checkpoint: selected } : {}) };
             return { status: current ? 200 : 201, body: { preset: saveTelaPreset(engine.settings, preset, rows), enabled: Boolean(engine.tela) } };
         }
         if (!suffix && method === "GET") {

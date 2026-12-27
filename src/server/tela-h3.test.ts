@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { TelaH3, TELA_TASK_KIND } from "../runtime/tela-h3.js";
+import { bareTelaCheckpoint, TelaH3, TELA_TASK_KIND } from "../runtime/tela-h3.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
 import { playgroundBody, playgroundRequest } from "../../web/src/lib/playground-request.js";
@@ -55,6 +55,9 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
     });
     const url = await listen(upstream);
     const dirs = { dataDir: dir, mediaDir: path.join(dir, "media") };
+    assert.equal(bareTelaCheckpoint("H3\\南风H3.safetensors"), "南风H3.safetensors");
+    assert.equal(bareTelaCheckpoint("D:/ComfyUI/models/H3/a.safetensors"), "a.safetensors");
+    assert.equal(bareTelaCheckpoint("../"), undefined);
     const opts = {dirs, tela: {url: url + "/v1", model: "checkpoint.safetensors", key: "from-config"}};
     let engine = createEngine(opts);
     let server = createEngineServer(engine, {token: "client"});

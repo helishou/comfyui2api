@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { createEngine } from "../server/engine.js";
 import { createEngineServer } from "../server/http.js";
+import { listTelaPresets, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
 import { buildModelViews, capabilityOf, createModel, listModelEntries, syncModels, workflowCapability } from "./registry.js";
 
 test("能力从输出节点派生，不认工作流名", () => {
@@ -186,4 +187,37 @@ test("workflowCapability：从工作流输出节点判出图片/视频/音频", 
     assert.equal(workflowCapability({ ...imageGraph, detached: { class_type: "VHS_LoadVideo", inputs: {} } }), "image");
     assert.equal(workflowCapability(videoGraph), "video");
     assert.equal(workflowCapability(audioGraph), "audio");
+});
+
+test("绑定 Tela 预设的模型不报缺失、默认暴露且能力为 video；同步也能保留", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "engine-tela-model-"));
+    const engine = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: "http://127.0.0.1:8199" });
+    try {
+        const sourceWorkflow = "custom/H3全功能Fusion4步.json";
+        const preset = saveTelaPreset(engine.settings, {
+            id: telaPresetId(sourceWorkflow), title: "海螺H3 全功能·Fusion 4步加速 · Ns",
+            sourceWorkflow, defaults: { seconds: 15 }, checkpoint: "南风H3.safetensors",
+        }, listTelaPresets(engine.settings));
+        createModel(engine, { name: "NS视频专用", capability: "video", workflows: [preset.id] });
+        createModel(engine, { name: "Tela默认能力", workflows: [preset.id] });
+
+        const views = await buildModelViews(engine);
+        for (const name of ["NS视频专用", "Tela默认能力"]) {
+            const view = views.find((model) => model.name === name);
+            assert.ok(view);
+            assert.deepEqual(view.missing, [], `${name} 绑定的 Tela 预设真实存在，不应报缺失`);
+            assert.equal(view.exposed, true, `${name} 不应被误判成无可用工作流而强制隐藏`);
+            assert.equal(view.capability_resolved, "video");
+        }
+
+        const sync = await syncModels(engine, { models: [{ name: "画布Tela模型", workflows: [preset.id], capability: "video" }] });
+        assert.deepEqual(sync.missingWorkflows, []);
+        assert.deepEqual(sync.created, ["画布Tela模型"]);
+        const synced = (await buildModelViews(engine)).find((model) => model.name === "画布Tela模型");
+        assert.deepEqual(synced?.workflows, [preset.id]);
+        assert.deepEqual(synced?.missing, []);
+    } finally {
+        engine.close();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
 });

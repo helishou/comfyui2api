@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Input, InputNumber, Modal, Select, Space, Typography } from "antd";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Alert, Button, Input, InputNumber, Modal, Select, Space, Tag, Tooltip, Typography } from "antd";
 import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
 import { api, type TelaPreset, type TelaPresetDefaults } from "../../api";
 
@@ -20,7 +20,70 @@ type Draft = {
     sampler?: string;
     loras: LoraRow[];
 };
-type Catalog = { data: string[]; loras: string[]; samplers: string[]; enabled: boolean; error?: string; stale?: boolean; observedAt?: string };
+type ComfyFile = { name: string; path: string };
+type Catalog = {
+    data: string[];
+    loras: string[];
+    samplers: string[];
+    enabled: boolean;
+    error?: string;
+    stale?: boolean;
+    observedAt?: string;
+    shared?: boolean;
+    sharedRoot?: string;
+    sources?: {
+        tela: { data: string[]; loras: string[] };
+        comfyui: { models: ComfyFile[]; loras: ComfyFile[]; root?: string; error?: string };
+    };
+};
+type Choice = { value: string; label: ReactNode; keyword: string; disabled?: boolean };
+
+const bareName = (value: string) => value.split(/[\\/]/).pop() ?? value;
+const matchChoice = (input: string, option?: Choice) =>
+    !!option && (option.value.toLowerCase().includes(input.toLowerCase()) || option.keyword.toLowerCase().includes(input.toLowerCase()));
+
+function buildChoices(
+    values: string[], tela: string[], comfy: ComfyFile[], extra: string[] = [],
+    { shared = true }: { shared?: boolean } = {},
+): Choice[] {
+    const telaSet = new Set(tela.map(bareName));
+    const comfyByName = new Map(comfy.map(row => [row.name, row.path]));
+    const seen = new Set<string>();
+    const result: Choice[] = [];
+    const add = (value: string, label: ReactNode, keyword: string, disabled = false) => {
+        const key = value.normalize("NFC").toLowerCase();
+        if (!value || seen.has(key)) return;
+        seen.add(key);
+        result.push({ value, label, keyword, disabled });
+    };
+    for (const id of tela) {
+        add(id, <Space size={4}><span>{id}</span><Tag color="purple" style={{ marginInlineEnd: 0 }}>Tela</Tag></Space>, id);
+    }
+    for (const id of values) {
+        if (telaSet.has(bareName(id))) continue;
+        const path = comfyByName.get(bareName(id));
+        if (!shared) {
+            add(id, <Tooltip title={`Tela 只加载自身 diffusion_models 目录里的模型，${path ? `此文件仅存在于 ComfyUI（${path}），` : ""}选它提交会报 404 model not found。`}>
+                <Space size={4}><span>{id}</span><Tag color="red" style={{ marginInlineEnd: 0 }}>仅 ComfyUI · Tela 不可用</Tag></Space>
+            </Tooltip>, `${id} ${path ?? ""}`, true);
+        } else {
+            add(id, path
+                ? <Tooltip title={`Tela 与 ComfyUI 共用模型目录 · ${path}`}><Space size={4}><span>{id}</span><Tag color="blue" style={{ marginInlineEnd: 0 }}>共用</Tag></Space></Tooltip>
+                : <Space size={4}><span>{id}</span><Tag style={{ marginInlineEnd: 0 }}>已绑定</Tag></Space>,
+            path ? `${id} ${path}` : id);
+        }
+    }
+    for (const id of extra) {
+        if (seen.has(id.normalize("NFC").toLowerCase())) continue;
+        if (!shared && !telaSet.has(bareName(id))) {
+            add(id, <Space size={4}><span>{id}（原绑定）</span><Tag color="red" style={{ marginInlineEnd: 0 }}>仅 ComfyUI · Tela 不可用</Tag></Space>, id, true);
+        } else {
+            const verified = shared && telaSet.has(bareName(id));
+            add(id, <span>{id}（原绑定{verified ? " · 共用目录已核验" : "，未核验"}）</span>, id);
+        }
+    }
+    return result;
+}
 
 function fromPreset(preset: TelaPreset): Draft {
     const d = preset.defaults;
@@ -137,10 +200,31 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
     };
 
     const grid: React.CSSProperties = { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "12px 16px" };
-    const field = (title: string, control: React.ReactNode) => <div key={title}>
+    const field = (title: string, control: ReactNode) => <div key={title}>
         <div style={{ marginBottom: 4 }}>{label(title)}</div>
         {control}
     </div>;
+    const telaModels = catalog?.sources?.tela.data ?? catalog?.data ?? [];
+    const telaLoras = catalog?.sources?.tela.loras ?? catalog?.loras ?? [];
+    const comfyModels = catalog?.sources?.comfyui.models ?? [];
+    const comfyLoras = catalog?.sources?.comfyui.loras ?? [];
+    // 共用目录时两侧 checkpoint 完全一致；未共用时仍禁用仅 ComfyUI 的模型避免 404。
+    const shared = catalog?.shared === true;
+    const modelChoices = buildChoices(
+        catalog?.data ?? [], telaModels, comfyModels,
+        draft?.checkpoint ? [draft.checkpoint] : [],
+        { shared },
+    );
+    const loraChoices = buildChoices(
+        [...(catalog?.loras ?? []), ...(draft?.loras ?? []).map(row => row.file).filter(Boolean)],
+        telaLoras, comfyLoras,
+    );
+    const checkpointMissingInTela = Boolean(draft?.checkpoint && catalog?.sources?.tela)
+        && !(catalog?.sources?.tela?.data ?? []).includes(bareName(draft?.checkpoint ?? ""));
+    const catalogMessage = [
+        catalog?.error,
+        catalog?.sources?.comfyui.error ? `ComfyUI 本地目录：${catalog.sources.comfyui.error}` : "",
+    ].filter(Boolean).join("；");
 
     return <Modal
         open={open && !!preset}
@@ -157,24 +241,32 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
         {draft ? <Space direction="vertical" size={12} style={{ width: "100%" }}>
             <Typography.Text type="secondary">
                 这里改的是该 Tela 预设的默认值和绑定模型，生成请求未指定对应参数时生效；不会改动原 ComfyUI 工作流。
+                {shared
+                    ? `Tela 与 ComfyUI 共用同一份模型目录${catalog?.sharedRoot ? `（${catalog.sharedRoot}）` : ""}，checkpoint 与 LoRA 两侧一致，零双份占用。`
+                    : "视频模型只能选 Tela 自身目录中的文件；LoRA 可用 Tela 或 ComfyUI 本地目录（Tela 按路径加载）。"}
             </Typography.Text>
-            {catalog?.error ? <Alert type="warning" showIcon message={catalog.error}
+            {checkpointMissingInTela ? <Alert type="error" showIcon
+                message={`当前绑定模型 ${draft.checkpoint} 不在 Tela 模型目录中`}
+                description={catalog?.stale
+                    ? "Tela 目录暂未能实时核验；若它只存在于 ComfyUI 目录，提交会报 HTTP 404 model not found，请改选带「Tela」标签的模型。"
+                    : "Tela 提交会报 HTTP 404 model not found。请改选带「Tela」标签的模型，或先把该文件放入 Tela 的 diffusion_models 目录。"}
+                action={<Button size="small" onClick={() => void refreshCatalog()}>刷新目录</Button>} /> : null}
+            {catalogMessage ? <Alert type="warning" showIcon message={catalogMessage}
                 action={<Space wrap><Button size="small" loading={catalogLoading} onClick={() => void refreshCatalog()}>刷新目录</Button>
-                    {catalog.enabled && /未启动或正在加载/.test(catalog.error) ? <Button size="small" loading={startingTela}
+                    {catalog?.enabled && catalog.error && /未启动或正在加载/.test(catalog.error) ? <Button size="small" loading={startingTela}
                         disabled={saving} onClick={() => void startTela()}>启动 Tela</Button> : null}</Space>} /> : null}
             {error ? <Alert type="error" showIcon message={error} /> : null}
             <div style={grid}>
                 {field("预设名称", <Input value={draft.title} onChange={e => patch({ title: e.target.value })} placeholder="预设名称" />)}
-                {field("绑定 Tela 视频模型", <Select
+                {field("绑定 Tela 视频模型", <Select<string, Choice>
                     allowClear showSearch loading={catalogLoading}
                     style={{ width: "100%" }}
-                    placeholder={catalogLoading ? "读取 Tela 模型目录中" : "选择已安装的 Tela 视频模型"}
+                    placeholder={catalogLoading ? "读取模型目录中" : "选择 Tela 或 ComfyUI 的 H3 模型"}
                     value={draft.checkpoint || undefined}
                     onChange={value => patch({ checkpoint: value })}
-                    options={[...new Set([...(catalog?.data ?? []), ...(draft.checkpoint ? [draft.checkpoint] : [])])].map(id => ({
-                        label: id === draft.checkpoint && !catalog?.data.includes(id) ? id + "（原绑定，未核验）" : id, value: id,
-                    }))}
-                    notFoundContent={catalogLoading ? "正在读取目录" : catalog?.error ? "目录暂不可用，请刷新或启动 Tela" : "无可用视频模型"}
+                    options={modelChoices}
+                    filterOption={matchChoice}
+                    notFoundContent={catalogLoading ? "正在读取目录" : "无可用 H3 模型"}
                 />)}
             </div>
             <Typography.Text strong>默认生成参数</Typography.Text>
@@ -214,12 +306,13 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
                     <Button size="small" icon={<PlusOutlined />} onClick={() => patch({ loras: [...draft.loras, { file: "", strength: 1 }] })}>添加</Button>
                 </Space>
                 {draft.loras.length ? draft.loras.map((lora, index) => <Space key={index} size={8} wrap>
-                    <Select style={{ width: 320 }} allowClear showSearch
-                        placeholder="选择 LoRA 文件（裸文件名）"
+                    <Select<string, Choice> style={{ width: 320 }} allowClear showSearch
+                        placeholder="选择 Tela 或 ComfyUI 的 H3 LoRA（裸文件名）"
                         value={lora.file || undefined}
                         onChange={value => setLora(index, { file: value ?? "" })}
-                        options={[...new Set([...(catalog?.loras ?? []), ...draft.loras.map(row => row.file).filter(Boolean)])].map(id => ({ label: id, value: id }))}
-                        notFoundContent={catalog?.error ? "Tela 未返回 LoRA 列表，可先启动 Tela" : "无可用 LoRA"} />
+                        options={loraChoices}
+                        filterOption={matchChoice}
+                        notFoundContent="无可用 H3 LoRA" />
                     <InputNumber style={{ width: 120 }} value={lora.strength} min={-10} max={10} step={0.05}
                         onChange={v => setLora(index, { strength: typeof v === "number" ? v : 0 })} />
                     <Button type="text" danger icon={<DeleteOutlined />} aria-label={`删除第 ${index + 1} 个 LoRA`}

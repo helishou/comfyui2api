@@ -20,6 +20,7 @@ import { localEngineUpdate, updateResult, type UpdateDependencies, type UpdatePa
 import type { ApiResult } from "./workflow-api.js";
 import type { ProvisionNotify } from "../contracts.js";
 import { createCustomCalls, defaultCustomCalls, UnknownHandoffError, type CallSpec, type CustomCallRecord, type CustomCalls } from "./custom-calls.js";
+import { createStrataReturnVerifier } from "./strata-return-verifier.js";
 import { TELA_TASK_KIND } from "../runtime/tela-h3.js";
 type JsonResult = Extract<ApiResult, { body: unknown }>; 
 
@@ -31,6 +32,7 @@ type State = { port?: number; base?: string; instanceId?: string; child?: ChildP
     startedAt?: number; error?: string; uses: number; waiting: number; evicted?: boolean; stopping?: boolean; stopLock?: "manual" | "coordination" | "handoff" | "cancel"; stopRequestedBy?: "manual" | "coordination" | "handoff" | "cancel"; privateInstance?: string; exitUnproven?: boolean; seenOnline?: boolean; cancelled?: boolean; stoppingSince?: number; updating?: boolean; updatePort?: number; manualStopActive?: boolean; stopEpoch?: AbortController };
 const handoffs = new WeakMap<Engine, ReturnType<typeof createCustomCalls>>();
 const pendingReturnKey = "local-engines.tela-pending-return";
+const pendingReturnStartedAtKey = "local-engines.tela-pending-return-at";
 type Slots = Record<Driver, State> & { admissions: number; unclassified: number; lane: EngineTurns; onDrained: Set<() => void>; batchHolds: BatchHolds };
 const engineSlots = new WeakMap<Engine, Slots>();
 // This documented server address is a read-only discovery hint, never a launch or dispatch target.
@@ -427,6 +429,14 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             },
             write: id => id ? engine.settings.set(pendingReturnKey, id) : engine.settings.delete(pendingReturnKey),
         },
+        pendingReturnStartedAt: {
+            read: () => {
+                const at = engine.settings.get(pendingReturnStartedAtKey);
+                return typeof at === "number" && Number.isSafeInteger(at) && at > 0 ? at : undefined;
+            },
+            write: at => at ? engine.settings.set(pendingReturnStartedAtKey, at) : engine.settings.delete(pendingReturnStartedAtKey),
+        },
+        verifyReturn: createStrataReturnVerifier(),
         log: (line) => console.log(line),
         onCall: record => callRecords.push(record),
     });
@@ -1346,7 +1356,8 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 const rows = await Promise.all((["comfyui", "tela"] as const).map(driver => status(driver, capabilities?.onDemand)));
                 return { status: 200, body: { data: rows.map(row => ({ ...row, generationEnabled: capabilities?.generationEnabled })),
                     calls: callsOf(), callsHandoff: { state: calls.state,
-                        ...(calls.pendingReturnId ? { pendingReturnId: calls.pendingReturnId } : {}) } } };
+                        ...(calls.pendingReturnId ? { pendingReturnId: calls.pendingReturnId } : {}),
+                        ...(calls.autoVerifying ? { autoVerifying: true } : {}) } } };
             }
             if (pathname === "/api/local-engines/calls" && method === "PUT") {
                 const configured = parseCalls(await body());
@@ -1467,5 +1478,5 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     }
     return Object.assign(handle, { ensureReady, beginUse, acquire, prepareGeneration, beginMediaSubmission, preparingMedia: () => slots.admissions > 0, stopEpoch, fireCustomBefore,
         attachCustomCallRecords: (target: string | ProvisionNotify) => typeof target === "string" ? attachCallRecords(target) : attachCallRecords(undefined, target),
-        disposeCustomCalls: () => { disposed = true; unsubscribeBatchHolds(); for (const timer of Object.values(settleRetryTimers)) if (timer) clearTimeout(timer); slots.onDrained.delete(recheckAfterAdmissions); unsubscribeCalls(); } });
+        disposeCustomCalls: () => { disposed = true; calls.close(); unsubscribeBatchHolds(); for (const timer of Object.values(settleRetryTimers)) if (timer) clearTimeout(timer); slots.onDrained.delete(recheckAfterAdmissions); unsubscribeCalls(); } });
 }

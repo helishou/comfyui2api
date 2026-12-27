@@ -22,6 +22,15 @@ export type CustomCallRecord = {
     detail?: string;
 };
 export type CallsState = "idle" | "active" | "calling-after" | "after-unknown";
+export type ReturnVerificationContext = {
+    returnId: string;
+    /** after 调用发起时刻（epoch ms）；进程重启恢复时为持久化的时刻，缺失时为 0。 */
+    startedAt: number;
+    after?: CallSpec;
+    signal: AbortSignal;
+};
+/** 只读对端核验：只有可证明本轮 after 已完成才返回 true；证据不足一律返回 false。 */
+export type ReturnVerifier = (context: ReturnVerificationContext) => Promise<boolean>;
 
 export const defaultCustomCalls: CustomCalls = { enabled: false };
 
@@ -40,6 +49,12 @@ type Options = {
     settings: () => CustomCalls | undefined;
     /** Written before dispatch; after restart, never assume the peer has finished. */
     pendingReturn?: { read(): string | undefined; write(id: string | undefined): void };
+    /** 与 pendingReturn 同事务落盘的 after 发起时刻，用于重启后核验对端时间证据。 */
+    pendingReturnStartedAt?: { read(): number | undefined; write(at: number | undefined): void };
+    /** 对端只读核验器；未配置时保持原有人工确认边界。 */
+    verifyReturn?: ReturnVerifier;
+    autoVerifyIntervalMs?: number;
+    autoVerifyMaxMs?: number;
     /** 注入点：测试替换 fetch / 时钟。 */
     fetchImpl?: typeof fetch;
     now?: () => number;
@@ -60,13 +75,18 @@ export function createCustomCalls(options: Options) {
     const note = options.log ? (line: string) => options.log!(`[custom-calls] ${line}`) : () => {};
 
     let returnId = options.pendingReturn?.read();
+    let afterStartedAt = returnId ? options.pendingReturnStartedAt?.read() ?? 0 : 0;
     let state: CallsState = returnId ? "after-unknown" : "idle";
     let failedUntil = 0;
     let beforeFlight: Promise<void> | undefined;
     let afterFlight: Promise<void> | undefined;
-    function setReturnId(id: string | undefined) {
+    let verifyAbort: AbortController | undefined;
+    let verifyTimer: ReturnType<typeof setTimeout> | undefined;
+    function setReturnId(id: string | undefined, startedAt = 0) {
         options.pendingReturn?.write(id);
+        options.pendingReturnStartedAt?.write(id ? startedAt || undefined : undefined);
         returnId = id;
+        afterStartedAt = startedAt;
     }
 
     async function fire(spec: CallSpec, which: "before" | "after", fallbackTimeout: number): Promise<{ ok: boolean; detail: string; status?: number; transport?: boolean }> {
@@ -138,12 +158,67 @@ export function createCustomCalls(options: Options) {
         return beforeFlight;
     }
 
+    function stopAutoVerify() {
+        if (verifyTimer) { clearTimeout(verifyTimer); verifyTimer = undefined; }
+        if (verifyAbort) { verifyAbort.abort(); verifyAbort = undefined; }
+    }
+
+    function confirmReturn(id: string) {
+        if (state !== "after-unknown" || !id || id !== returnId) return false;
+        stopAutoVerify();
+        setReturnId(undefined);
+        state = "idle";
+        note("已确认本次 after 对端操作结束，解除暂停；下次提交才会触发 before");
+        return true;
+    }
+
+    /**
+     * after-unknown 时的只读自动核对：只有对端给出可证明的完成证据才解除暂停。
+     * 不重发 after、不猜测状态；证据不足或无核验器时仍保留人工确认兜底。
+     */
+    function startAutoVerify() {
+        const verify = options.verifyReturn;
+        if (!verify || state !== "after-unknown" || !returnId || verifyAbort) return;
+        const cfg = options.settings();
+        if (!cfg?.after) return;
+        const id = returnId;
+        const spec = cfg.after;
+        const controller = new AbortController();
+        verifyAbort = controller;
+        const intervalMs = options.autoVerifyIntervalMs ?? 2_000;
+        const maxMs = options.autoVerifyMaxMs ?? 10 * 60_000;
+        const endsAt = now() + maxMs;
+        note(`开始自动核对对端状态（每 ${Math.round(intervalMs / 1000)}s，最多 ${Math.round(maxMs / 1000)}s）`);
+        const tick = async () => {
+            if (controller.signal.aborted) return;
+            try {
+                const done = await verify({ returnId: id, startedAt: afterStartedAt, after: spec, signal: controller.signal });
+                if (controller.signal.aborted) return;
+                if (done && state === "after-unknown" && returnId === id) {
+                    stopAutoVerify();
+                    if (confirmReturn(id)) note("已自动核对对端状态，解除暂停");
+                    return;
+                }
+            } catch (error) {
+                if (!controller.signal.aborted) note(`自动核对失败：${error instanceof Error ? error.message : String(error)}`);
+            }
+            if (controller.signal.aborted) return;
+            if (now() >= endsAt) {
+                stopAutoVerify();
+                note("自动核对超时，仍保留暂停等待人工核实");
+                return;
+            }
+            verifyTimer = setTimeout(() => { void tick(); }, intervalMs);
+        };
+        void tick();
+    }
+
     function fireAfter(): Promise<void> {
         if (afterFlight) return afterFlight;
         const cfg = options.settings();
         if (state !== "active" || !cfg?.enabled || !cfg.after) return Promise.resolve();
         const spec = cfg.after;
-        try { setReturnId(randomUUID()); }
+        try { setReturnId(randomUUID(), now()); }
         catch (error) {
             note(`无法保存交接记录，未发送 after（${String(error)}）`);
             return Promise.resolve();
@@ -163,13 +238,15 @@ export function createCustomCalls(options: Options) {
             if (result.transport || [202, 408, 429].includes(result.status ?? 0)
                 || ((result.status ?? 0) >= 500 && !definiteLoadRefusal(result.status, result.detail))) {
                 state = "after-unknown";
-                note(`after 结果未确认（${result.detail}）；已暂停自动交接，请确认对端操作结束后解除暂停`);
+                note(`after 结果未确认（${result.detail}）；已暂停自动交接，等待对端状态核验`);
+                startAutoVerify();
                 return;
             }
             try { setReturnId(undefined); }
             catch (error) {
                 state = "after-unknown";
                 note(`无法保存 after 终态（${String(error)}）；已暂停自动交接`);
+                startAutoVerify();
                 return;
             }
             state = "idle";
@@ -179,17 +256,15 @@ export function createCustomCalls(options: Options) {
         return afterFlight;
     }
 
+    if (state === "after-unknown") startAutoVerify();
+
     return {
         fireBefore, fireAfter,
         get state() { return state; },
         get pendingReturnId() { return state === "after-unknown" ? returnId : undefined; },
-        confirmReturn(id: string) {
-            if (state !== "after-unknown" || !id || id !== returnId) return false;
-            setReturnId(undefined);
-            state = "idle";
-            note("已确认本次 after 对端操作结束，解除暂停；下次提交才会触发 before");
-            return true;
-        },
+        get autoVerifying() { return !!verifyAbort; },
+        confirmReturn,
+        close: stopAutoVerify,
     };
 }
 
