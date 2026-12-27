@@ -15,6 +15,7 @@ import { Link } from "react-router-dom";
 
 import { api, mediaUrl, type RunSummary } from "../api";
 import { runDetailPath, OUTPUT_GALLERY_PATH } from "../lib/task-views";
+import { runTitle, shortName } from "../lib/run-history";
 import { formatLocalTime } from "../lib/local-time";
 
 type Health = { comfyui: string; data_dir: string; started_at?: string; stale?: boolean; comfy_offline_grace_ms?: number };
@@ -198,14 +199,15 @@ export function DashboardPage() {
                         <div>
                             {recentTasks.map((item) => {
                                 const meta = statusOf(item.status);
-                                const name = (item.model || item.workflow || item.kind || "任务").replace(/^custom\//, "");
+                                const title = runTitle(item);
+                                const name = shortName(title.name);
                                 const time = formatLocalTime(item.createdAt);
                                 return (
                                     <div className="task-row" key={item.id}>
                                         <span className="task-row__dot" style={{ background: meta.dot }} />
-                                        <span className="task-row__title" title={item.model || item.workflow || item.kind || undefined}>{name}</span>
+                                        <span className="task-row__title" title={[name, title.model && `模型：${title.model}`, title.raw].filter(Boolean).join("\n")}>{name}</span>
                                         <span className="task-row__meta">
-                                            {meta.label}{time && time !== "—" ? ` · ${time}` : ""}
+                                            {title.model && title.model !== name ? `${shortName(title.model)} · ` : ""}{meta.label}{time && time !== "—" ? ` · ${time}` : ""}
                                         </span>
                                     </div>
                                 );
@@ -224,19 +226,21 @@ export function DashboardPage() {
                                     : (output.mimeType?.startsWith("video/") && output.storageKey
                                         ? `/media/${encodeURIComponent(output.storageKey)}/poster`
                                         : "");
+                                const title = runTitle(log);
+                                const caption = shortName(title.name);
                                 return (
-                                <Tooltip key={`${log.id}-${output.storageKey ?? output.url}`} title={log.model || log.workflow || "产物"}>
+                                <Tooltip key={`${log.id}-${output.storageKey ?? output.url}`} title={[caption, title.model && `模型：${title.model}`].filter(Boolean).join("\n")}>
                                   <Link to={runDetailPath(log.id)}>
                                     <div className="dash-output">
                                         {poster ? (
-                                            <img src={mediaUrl(poster)} alt={log.model || "产物"} />
+                                            <img src={mediaUrl(poster)} alt={caption} />
                                         ) : (
                                             <div className="dash-output__placeholder">
                                                 {output.mimeType?.startsWith("video/") ? <VideoCameraOutlined style={{ fontSize: 22 }} /> : <FileImageOutlined style={{ fontSize: 22 }} />}
                                             </div>
                                         )}
                                         <div className="dash-output__caption">
-                                            {log.model || log.workflow || "产物"}
+                                            {caption}
                                         </div>
                                     </div>
                                   </Link>
