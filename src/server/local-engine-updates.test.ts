@@ -146,6 +146,24 @@ test("portable stable comparisons are numeric; unknown builds do not infer curre
     const offline = await localEngineUpdate("comfyui", ctx); assert.equal(offline.status, "unknown"); assert.equal(offline.currentVersion, "v0.1.0");
     assert.doesNotMatch(offline.message, /private/);
 });
+test("detached official stable tag updates to latest stable tag without switching branches", async t => {
+    const f = await fixture(t);
+    await git(f.root, "tag", "v0.48.0", f.old);
+    await git(f.root, "checkout", "--detach", "v0.48.0");
+    const tagged = async (url: string) => url.includes("/git/ref/tags/") ? { ref: url.endsWith("v0.48.0") ? "refs/tags/v0.48.0" : "refs/tags/v0.49.3", object: { type: "commit", sha: url.endsWith("v0.48.0") ? f.old : f.next } }
+        : url.includes("/releases?") ? [{ tag_name: "v0.49.3", draft: false, prerelease: false }] : { tag_name: "v0.49.3" };
+    const ctx = { ...f.ctx, dependencies: { ...f.ctx.dependencies!, json: tagged } };
+    const check = await localEngineUpdate("comfyui", ctx);
+    assert.equal(check.status, "available", check.message);
+    assert.equal(check.canUpdate, true);
+    assert.equal(check.currentVersion, "v0.48.0");
+    assert.equal(check.latestVersion, "v0.49.3");
+    const applied = await localEngineUpdate("comfyui", { ...ctx, expected: { currentVersion: "v0.48.0", latestVersion: "v0.49.3" } });
+    assert.equal(applied.status, "updated", applied.message);
+    assert.equal(await git(f.root, "rev-parse", "HEAD"), f.next);
+    assert.equal(await git(f.root, "symbolic-ref", "--quiet", "--short", "HEAD").catch(() => ""), "");
+});
+
 test("fixed or detached ComfyUI checkout reports its stable release version without suggesting a branch switch", async t => {
     const f = await fixture(t);
     await git(f.root, "checkout", "--detach", f.old);

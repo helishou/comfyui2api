@@ -416,6 +416,6 @@ POST /v1/images/generations
 
 ### 检查与更新本机引擎
 
-- `GET /api/local-engines/{comfyui|tela}/update` 检查版本，返回 `status`、`canUpdate`、消息和可核实的 `currentVersion` / `latestVersion`、官方 `releaseUrl`。检查不安装软件。
-- 当 ComfyUI 为可快进的官方 master 源码安装且已停止、工作区干净、目标提交可核实时，可用 `POST /api/local-engines/comfyui/update` 携带刚查到的 `{"currentVersion":"…","latestVersion":"…"}` 执行精确快进。版本改变或运行状态变化则重新检查。不会回退、清除本地修改、切换分支或安装 Python 依赖。
-- Tela 只核实已装版本与官方稳定发行版本；由于二进制、依赖库和 CUDA 组合必须匹配，不提供单文件覆盖式更新。使用官方发行包及其升级说明。
+- \GET /api/local-engines/{comfyui|tela}/update\ 检查版本，返回 \status\、\canUpdate\、消息和可核实的 \currentVersion\ / \latestVersion\、官方 eleaseUrl\。检查不安装软件；应用更新时必须携带刚查到的版本对。
+- ComfyUI：支持两种官方源码安装。跟踪官方 \origin/master\ 的 master 分支可执行精确快进；处于官方稳定发布标签（detached HEAD）的安装可在不切换分支的情况下更新到官方最新稳定标签。更新前要求官方来源可核实、Git 配置安全、受跟踪工作区干净；未跟踪文件仅在不会与目标版本冲突时允许保留。不会回退、清除本地修改、切换分支或安装 Python 依赖。
+- Tela：核对官方稳定发行版与本机安装（优先读取运行中 /health 版本，否则在空闲时读取本机 \	ela.exe --version\）。当本机为 Windows x86_64 且能识别 CUDA 变体（cu128/cu134）时，可从官方发布页下载匹配的完整 zip 包，校验 \SHA256SUMS.txt\ 后执行更新。若 Tela 由本服务受管且空闲，会先自动停止、再替换程序目录（\in/lib/include/assets\ 与包内根级许可文件），最后自动重启并做健康验证；非本服务管理的运行实例不会被强制停止。更新保留 \models/\、\cache/\、\output/\、un/\、\logs/\ 和现有启动器；\presets/\ 仅补缺，不覆盖已有本地预设。失败时自动回滚程序目录。

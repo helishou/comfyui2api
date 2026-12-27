@@ -214,3 +214,59 @@ test("工作流角色：旧客户端省略时继承，控制台清除后不会�
         fs.rmSync(root, { recursive: true, force: true });
     }
 });
+
+test("复制工作流：带图、字段配置和布局；同名自动顺延，云端绑定与来源不跟随副本", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "engine-copy-"));
+    const engine = createEngine({ dirs: { dataDir: root, mediaDir: path.join(root, "media") }, comfyUrl: "http://127.0.0.1:1" });
+    const server = createEngineServer(engine, { token: "secret" });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const headers = { "content-type": "application/json", authorization: "Bearer secret" };
+    const post = (pathname: string, body: unknown) => fetch(`${base}${pathname}`, { method: "POST", headers, body: JSON.stringify(body) });
+    try {
+        const saved = await engine.workflows.upload("海螺 展开流.json", pipeWorkflow());
+        await engine.workflows.saveConfig(saved.name, {
+            title: "海螺 · 展开流", backend: "comfyui", operation: "t2v", description: "d",
+            fields: [{ id: "prompt", node: "1", input: "text", name: "提示词", type: "text", isPrompt: true }],
+            outputNodes: ["1"], mediaInputs: { cover: "x" }, runTarget: "cloud", runningHubProfileId: "cloud-profile-1",
+        });
+        await engine.workflows.saveLayout(saved.name, { "1": { x: 10, y: 20, w: 200, h: 100 } });
+
+        const first = await post(`/api/workflows/${encodeURIComponent(saved.name)}/duplicate`, {});
+        assert.equal(first.status, 201);
+        const copy = await first.json() as { name: string; title: string };
+        assert.equal(copy.name, "custom/海螺 展开流 副本.json");
+        assert.equal(copy.title, "海螺 · 展开流 副本");
+        const detail = await engine.workflows.get(copy.name);
+        assert.deepEqual(detail.workflow, pipeWorkflow(), "图要原样复制");
+        assert.deepEqual(detail.config.fields.map(f => f.id), ["prompt"]);
+        assert.deepEqual(detail.config.outputNodes, ["1"]);
+        assert.deepEqual(detail.config.mediaInputs, { cover: "x" });
+        assert.equal(detail.config.runTarget ?? "local", "local", "云端绑定不跟随副本");
+        assert.equal(detail.config.runningHubProfileId, undefined);
+        assert.deepEqual(await engine.workflows.getLayout(copy.name), { "1": { x: 10, y: 20, w: 200, h: 100 } });
+
+        // 同一个名字再复制一次：顺延 (2)，不覆盖已有副本
+        const again = await post(`/api/workflows/${encodeURIComponent(saved.name)}/duplicate`, {});
+        assert.equal(again.status, 201);
+        assert.equal((await again.json() as { name: string }).name, "custom/海螺 展开流 副本 (2).json");
+
+        // 指定文件名与标题；非法文件名 400；不存在的源 404
+        const named = await post(`/api/workflows/${encodeURIComponent(saved.name)}/duplicate`, { name: "自定义名.json", title: "新标题" });
+        assert.equal(named.status, 201);
+        assert.deepEqual(await named.json(), { name: "custom/自定义名.json", title: "新标题" });
+        const bad = await post(`/api/workflows/${encodeURIComponent(saved.name)}/duplicate`, { name: "a/b" });
+        assert.equal(bad.status, 400);
+        const missing = await post(`/api/workflows/${encodeURIComponent("custom/不存在.json")}/duplicate`, {});
+        assert.equal(missing.status, 404);
+
+        // 原工作流删掉后副本还在
+        await engine.workflows.delete(saved.name);
+        const list = await engine.workflows.list();
+        assert.ok(list.some(item => item.name === copy.name));
+    } finally {
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        engine.close();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});

@@ -695,11 +695,11 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         throw handoffError(driver);
     }
 
-    function start(driver: Driver, destination: Destination | null, signal?: AbortSignal, notify?: ProvisionNotify): Promise<void> {
+    function start(driver: Driver, destination: Destination | null, signal?: AbortSignal, notify?: ProvisionNotify, options?: { allowUpdating?: boolean }): Promise<void> {
         if (!destination) throw new LaunchError(409, "只能启动已配置的同机回环 HTTP 引擎");
         checkTarget(driver, destination);
         const slot = slots[driver];
-        if (slot.updating) throw new LaunchError(409, "引擎正在更新，请稍后重试。", "local_engine_updating");
+        if (slot.updating && !options?.allowUpdating) throw new LaunchError(409, "引擎正在更新，请稍后重试。", "local_engine_updating");
         if (slot.manualStopActive || slot.stopping || slot.stopLock) throw new LaunchError(409, unavailableStop(slot.stopping ? "stopping" : "checking"), "local_engine_stopping");
         if (slot.pending || slot.child) {
             if (slot.base !== destination.base) throw new LaunchError(409, "原地址的引擎仍在启动或运行，未启动其他端口");
@@ -848,11 +848,11 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         return launching;
     }
 
-    function beginUse(driver: Driver, url: string): () => void {
+    function beginUse(driver: Driver, url: string, allowUpdating = false): () => void {
         const destination = targetOf(url, driver);
         if (!destination) return () => {};
         const slot = slots[driver], other = slots[driver === "tela" ? "comfyui" : "tela"];
-        if (slot.updating || other.updatePort === destination.port) throw new LaunchError(409, "引擎正在更新，请稍后重试。", "local_engine_updating");
+        if ((slot.updating && !allowUpdating) || other.updatePort === destination.port) throw new LaunchError(409, "引擎正在更新，请稍后重试。", "local_engine_updating");
         // An automatic stop still checking the queue can yield to new work.
         // Its last synchronous rejectBusy() will observe this lease before TERM.
         if (slot.manualStopActive || slot.stopping || slot.stopLock === "manual" || slot.stopLock === "handoff" || slot.stopLock === "cancel" || slot.exitUnproven) throw new LaunchError(409, unavailableStop(slot.stopping ? "stopping" : "checking"), "local_engine_stopping");
@@ -1109,7 +1109,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     // Never adopt a listener, infer memory release from health, or issue /free to
     // a process whose host memory/exit cannot be verified.
     async function acquire(driver: Driver, url: string, canControl: boolean, opts: {
-        signal?: AbortSignal; manual?: boolean; onDemand?: boolean;
+        signal?: AbortSignal; manual?: boolean; onDemand?: boolean; allowUpdating?: boolean;
     } = {}, notify?: ProvisionNotify): Promise<() => void> {
         const dest = targetOf(url, driver);
         if (!dest) { opts.signal?.throwIfAborted(); return () => {}; }
@@ -1125,7 +1125,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         const slot = slots[driver], other = slots[peer];
         const peerDest = target(peer);
         checkTarget(driver, dest);
-        if (!peerDest && !other.child && !other.pending) { await guardOldChild(peer, expectedExecutableFor(peer)); return beginUse(driver, url); }
+        if (!peerDest && !other.child && !other.pending) { await guardOldChild(peer, expectedExecutableFor(peer)); return beginUse(driver, url, opts.allowUpdating); }
         if (!peerDest || (other.child || other.pending) && other.base !== peerDest.base)
             throw new LaunchError(409, "另一个受管引擎的地址已变更，请先在原启动器停止旧进程。", "local_engine_handoff_identity");
         const peerName = peer === "tela" ? "Tela" : "ComfyUI";
@@ -1171,7 +1171,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     }
                     check();
                     if (other.child || other.pending || other.uses || hasWork(peer)) continue;
-                    return beginUse(driver, url);
+                    return beginUse(driver, url, opts.allowUpdating);
                 }
                 if (!canControl) throw new LaunchError(403, `切换前需要关闭受管的 ${peerName}；请从本机控制台或使用网关 Bearer 授权提交。`, "local_engine_handoff_unauthorized");
                 // Do not evict a usable engine for a target that cannot be used.
@@ -1221,19 +1221,90 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         if (slot.updating) return updateResult(driver, "blocked", "此引擎正在更新，请稍后重新检查。");
         // Reserve before the first await, shared by all controllers for this engine.
         if (expected) { slot.updating = true; slot.updatePort = destination?.port; }
-        async function blocked() {
+        const beforeWrite = async (allowManagedRunning = false) => {
             if (!destination || target(driver)?.base !== destination.base) return "需要稳定的同机回环目标；请先核对服务端引擎地址。";
-            if ((!expected && slot.updating) || slot.child || slot.pending || slot.stopLock || slot.stopping
-                || other.updatePort === destination.port || ((other.child || other.pending) && other.port === destination.port))
+            if (slot.updating && !expected) return "此引擎正在更新，请稍后重新检查。";
+            if (slot.pending || slot.stopLock || slot.stopping) return "引擎或端口正在使用，请等待启动/退出完成并停止引擎后重新检查。";
+            if (slot.child && !(allowManagedRunning && driver === "tela" && slot.base === destination.base && !!slot.instanceId && target(driver)?.base === destination.base))
+                return "引擎或端口正在使用，请等待启动/退出完成并停止引擎后重新检查。";
+            if (other.updatePort === destination.port || ((other.child || other.pending) && other.port === destination.port))
                 return "引擎或端口正在使用，请等待启动/退出完成并停止引擎后重新检查。";
             if (stopProblem(driver)) return "任务正在准备、排队、执行，或无法确认队列为空；请稍后重新检查。";
-            if (await launchPortOccupied(destination)) return "端口上仍有进程。请先用原启动器停止引擎，再重新检查。";
+            if (await launchPortOccupied(destination) && !(allowManagedRunning && slot.child && slot.base === destination.base))
+                return "端口上仍有进程。请先用原启动器停止引擎，再重新检查。";
             if (target(driver)?.base !== destination.base || stopProblem(driver)) return "引擎地址或任务状态已改变，请重新检查。";
             return undefined;
+        };
+        const updateCtx = (pair?: UpdatePair) => ({ env, expected: pair, localBase: destination?.base ?? (driver === "tela" && !engine.tela ? defaultTelaBase : undefined),
+            beforeWrite: () => beforeWrite(!!pair ? false : driver === "tela"), dependencies: updateDependencies });
+        async function applyTelaUpdate(expectedPair: UpdatePair) {
+            if (!destination) return updateResult("tela", "blocked", "需要稳定的同机回环目标；请先核对服务端引擎地址。");
+            const pre = await localEngineUpdate("tela", updateCtx());
+            if (pre.status !== "available" || !pre.canUpdate) return pre;
+            if (pre.currentVersion !== expectedPair.currentVersion || pre.latestVersion !== expectedPair.latestVersion)
+                return updateResult("tela", "blocked", "版本在检查后发生了变化，请重新检查并确认。", false, { currentVersion: pre.currentVersion, latestVersion: pre.latestVersion });
+            if (slot.pending || slot.stopLock || slot.stopping || slot.manualStopActive)
+                return updateResult("tela", "blocked", "引擎或端口正在使用，请等待启动/退出完成并停止引擎后重新检查。", false, { currentVersion: pre.currentVersion, latestVersion: pre.latestVersion });
+            const problem = stopProblem("tela");
+            if (problem) return updateResult("tela", "available", unavailableStop(problem), false, { currentVersion: pre.currentVersion, latestVersion: pre.latestVersion });
+            let stoppedManaged = false;
+            if (slot.child) {
+                if (!slot.instanceId || slot.base !== destination.base || target("tela")?.base !== destination.base)
+                    return updateResult("tela", "blocked", "本服务未管理这个确切进程；请刷新后确认，或使用原启动器。", false, { currentVersion: pre.currentVersion, latestVersion: pre.latestVersion });
+                const idle = await idleTarget(destination, "tela");
+                if (idle !== true) return updateResult("tela", "available", unavailableStop(idle === false ? "busy" : "unknown"), false, { currentVersion: pre.currentVersion, latestVersion: pre.latestVersion });
+                const instanceId = slot.instanceId;
+                try { await stop("tela", instanceId, "manual"); }
+                catch (err) {
+                    const message = err instanceof Error ? err.message : String(err);
+                    return updateResult("tela", "blocked", message, false, { currentVersion: pre.currentVersion, latestVersion: pre.latestVersion });
+                }
+                const deadline = Date.now() + 30_000;
+                while (slot.child || slot.stopping || slot.pending || await launchPortOccupied(destination)) {
+                    if (target("tela")?.base !== destination.base)
+                        return updateResult("tela", "blocked", "引擎地址已变更，更新已停止。", false, { currentVersion: pre.currentVersion, latestVersion: pre.latestVersion });
+                    if (Date.now() >= deadline)
+                        return updateResult("tela", "unknown", "等待 Tela 进程退出超时，未执行更新；请查看引擎日志。", false, { currentVersion: pre.currentVersion, latestVersion: pre.latestVersion });
+                    await delay(100);
+                }
+                stoppedManaged = true;
+            } else {
+                const health = await observeTarget(destination.base, "tela");
+                if (health) return updateResult("tela", "blocked", "检测到非本服务管理的 Tela 正在运行；请先在原启动器安全停止后再更新。", false, { currentVersion: pre.currentVersion, latestVersion: pre.latestVersion });
+                if (await launchPortOccupied(destination)) return updateResult("tela", "blocked", "端口上仍有非本服务管理的进程；请先安全停止后再更新。", false, { currentVersion: pre.currentVersion, latestVersion: pre.latestVersion });
+            }
+            const result = await localEngineUpdate("tela", { env, expected: expectedPair, localBase: destination.base, beforeWrite: () => beforeWrite(false), dependencies: updateDependencies });
+            if (result.status !== "updated") {
+                if (stoppedManaged) {
+                    try {
+                        const release = await acquire("tela", destination.base, true, { manual: true, allowUpdating: true });
+                        let launched;
+                        try { launched = start("tela", destination, undefined, undefined, { allowUpdating: true }); } finally { release(); }
+                        await launched;
+                        await ensureReady("tela", destination.base, true);
+                        result.message += " 已尝试重新启动更新前的 Tela。";
+                    } catch {
+                        result.message += " 更新失败后自动重启也未成功；请在本机引擎面板检查。";
+                    }
+                }
+                return result;
+            }
+            try {
+                const release = await acquire("tela", destination.base, true, { manual: true, allowUpdating: true });
+                let launched;
+                try { launched = start("tela", destination, undefined, undefined, { allowUpdating: true }); } finally { release(); }
+                await launched;
+                await ensureReady("tela", destination.base, true);
+                result.message = "Tela 已更新并重启验证通过。";
+                return result;
+            } catch (err) {
+                return updateResult("tela", "unknown", `Tela 程序已更新，但重启验证失败：${err instanceof Error ? err.message : String(err)}。请检查引擎日志。`, false,
+                    { currentVersion: result.currentVersion, latestVersion: result.latestVersion });
+            }
         }
         try {
-            return await localEngineUpdate(driver, { env, expected, localBase: destination?.base ?? (driver === "tela" && !engine.tela ? defaultTelaBase : undefined),
-                beforeWrite: blocked, dependencies: updateDependencies });
+            if (driver === "tela" && expected) return await applyTelaUpdate(expected);
+            return await localEngineUpdate(driver, updateCtx(expected));
         } finally { if (expected) { slot.updating = false; slot.updatePort = undefined; } }
     }
 

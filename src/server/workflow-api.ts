@@ -331,10 +331,26 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             return error(405, "只支持 GET / POST …/standard-fields/detect / PUT");
         }
 
-        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|loras|layout|graph-links|node-value|node-values|open-in-comfyui|sync-comfyui|source|tela-conversion)$/.exec(rest);
+        const suffix = /\/(config|export|run|workflow|title|combo-options|nodes|loras|layout|graph-links|node-value|node-values|open-in-comfyui|sync-comfyui|source|tela-conversion|duplicate)$/.exec(rest);
         const rawName = suffix ? rest.slice(0, -suffix[0].length) : rest;
         const name = decode(rawName);
         if (!name) return error(400, "缺少工作流名");
+
+        if (suffix?.[1] === "duplicate" && method === "POST") {
+            const payload = await body();
+            try {
+                return {
+                    status: 201,
+                    body: await engine.workflows.duplicate(name, {
+                        ...(typeof payload.name === "string" && payload.name.trim() ? { name: payload.name.trim() } : {}),
+                        ...(typeof payload.title === "string" && payload.title.trim() ? { title: payload.title.trim() } : {}),
+                    }),
+                };
+            } catch (cause) {
+                const message = cause instanceof Error ? cause.message : String(cause);
+                return /Workflow not found/.test(message) ? error(404, "工作流不存在") : error(400, message);
+            }
+        }
 
         if (suffix?.[1] === "tela-conversion" && (method === "GET" || method === "POST")) {
             const payload = method === "POST" ? await body() : {};

@@ -579,6 +579,8 @@ export const api = {
     saveConfig: (name: string, config: WorkflowConfig) => call<{ name: string }>(`/api/workflows/${encodeURIComponent(name)}/config`, { method: "PUT", body: JSON.stringify(config) }),
     rename: (name: string, title: string) => call<{ name: string; title: string }>(`/api/workflows/${encodeURIComponent(name)}/title`, { method: "PUT", body: JSON.stringify({ title }) }),
     remove: (name: string) => call<{ ok: boolean }>(`/api/workflows/${encodeURIComponent(name)}`, { method: "DELETE" }),
+    /** 复制工作流（图 + 字段配置 + 布局）到 custom/ 下；同名已占用时自动顺延 (2)(3)… */
+    duplicateWorkflow: (name: string, options?: { name?: string; title?: string }) => call<{ name: string; title: string }>(`/api/workflows/${encodeURIComponent(name)}/duplicate`, { method: "POST", body: JSON.stringify(options ?? {}) }),
     /** ComfyUI 可直接 File→Load 的 UI 格式工作流。 */
     exportWorkflowUi: (name: string) => call<{ name: string; format: string; workflow: Record<string, unknown> }>(`/api/workflows/${encodeURIComponent(name)}/export?format=ui`),
     exportPackage: (name: string) => call<Record<string, unknown>>(`/api/workflows/${encodeURIComponent(name)}/export?format=package`),

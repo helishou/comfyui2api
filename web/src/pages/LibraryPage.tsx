@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { OperationProgress, type OperationEvent } from "../components/OperationProgress";
 import { PrefTable } from "../components/PrefTable";
 import { Alert, App as AntApp, Button, Checkbox, Descriptions, Dropdown, Empty, Grid, Input, Modal, Pagination, Popconfirm, Segmented, Select, Space, Spin, Tabs, Tag, Tooltip, Typography, Upload } from "antd";
-import { CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, MoreOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
+import { CheckOutlined, CloseOutlined, CopyOutlined, DeleteOutlined, DownloadOutlined, ImportOutlined, MoreOutlined, ReloadOutlined, UploadOutlined } from "@ant-design/icons";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import { api, type WorkflowSummary, type EngineModel, type TelaPreset } from "../api";
@@ -88,6 +88,10 @@ export function LibraryPage() {
     const [runCounts, setRunCounts] = useState<Map<string, number>>(new Map());
     const [importOpen, setImportOpen] = useState(false);
     const [uploadName, setUploadName] = useState("");
+    const [copySource, setCopySource] = useState<WorkflowSummary>();
+    const [copyName, setCopyName] = useState("");
+    const [copyTitle, setCopyTitle] = useState("");
+    const [copying, setCopying] = useState(false);
 
     const [localFiles, setLocalFiles] = useState<LocalWorkflowFile[]>([]);
     const [localLoading, setLocalLoading] = useState(false);
@@ -256,6 +260,28 @@ export function LibraryPage() {
 
     const stemOf = (name: string) => name.replace(/\.json$/i, "").split("/").pop() || "workflow";
 
+    /** 复制原工作流（图 + 字段配置 + 布局）为 custom/ 下的新副本，方便基于原流改参数。 */
+    const openCopy = (source: WorkflowSummary) => {
+        const stem = stemOf(source.name);
+        setCopySource(source);
+        setCopyName(`${stem} 副本`);
+        setCopyTitle(`${source.title || stem} 副本`);
+    };
+    const confirmCopy = async () => {
+        if (!copySource || copying) return;
+        setCopying(true);
+        try {
+            const created = await api.duplicateWorkflow(copySource.name, { name: copyName.trim(), title: copyTitle.trim() });
+            message.success(`已复制为「${created.title}」（${created.name}）`);
+            setCopySource(undefined);
+            load();
+        } catch (error) {
+            message.error(`复制失败：${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            setCopying(false);
+        }
+    };
+
     /** 默认导出 ComfyUI 能直接 File→Load 的 UI 格式工作流。 */
     const exportOne = (name: string) =>
         api.exportWorkflowUi(name)
@@ -394,6 +420,7 @@ export function LibraryPage() {
                 <Button size="small" type="link" onClick={() => navigate(libraryLink(workflowUrl(source.name) + "?tab=run"))}>运行</Button>
                 <Dropdown trigger={["click"]} menu={{
                     items: [
+                        { key: "copy", label: "复制工作流", icon: <CopyOutlined /> },
                         { key: "info", label: "工作流信息" },
                         { key: "ui", label: "导出工作流 .json", icon: <DownloadOutlined /> },
                         { key: "package", label: "导出数据包（含字段配置）", icon: <DownloadOutlined /> },
@@ -401,6 +428,7 @@ export function LibraryPage() {
                         { key: "delete", danger: true, label: "删除原工作流", icon: <DeleteOutlined /> },
                     ],
                     onClick: ({ key }) => {
+                        if (key === "copy") return openCopy(source);
                         if (key === "info") return setOriginalDetailName(source.name);
                         if (key === "ui") return void exportOne(source.name);
                         if (key === "package") return void exportPackageOne(source.name);
@@ -587,6 +615,26 @@ export function LibraryPage() {
                     message.success("Tela 工作流参数已保存");
                 }}
             />
+
+            <Modal open={showingWorkflows && !!copySource} title={`复制工作流「${copySource?.title || copySource?.name || ""}」`}
+                onCancel={() => { if (!copying) setCopySource(undefined); }} onOk={confirmCopy}
+                okText="复制" cancelText="取消" confirmLoading={copying} cancelButtonProps={{ disabled: copying }}>
+                <Space direction="vertical" size={10} style={{ width: "100%" }}>
+                    <div>
+                        <Typography.Text type="secondary">新文件名（存到 custom/ 下，同名已占用时自动顺延）</Typography.Text>
+                        <Input addonAfter=".json" value={copyName} onChange={event => setCopyName(event.target.value)}
+                            aria-label="新文件名" placeholder="留空用「原名 副本」" disabled={copying} />
+                    </div>
+                    <div>
+                        <Typography.Text type="secondary">标题</Typography.Text>
+                        <Input value={copyTitle} onChange={event => setCopyTitle(event.target.value)}
+                            aria-label="新标题" placeholder="留空用「原标题 副本」" disabled={copying} />
+                    </div>
+                    <Typography.Text type="secondary">
+                        会带上字段配置与节点布局；ComfyUI 来源链接和 RunningHub 云端绑定不跟随副本，模型与全能触发词也不自动改绑。
+                    </Typography.Text>
+                </Space>
+            </Modal>
 
             <Modal open={showingWorkflows && importOpen} onCancel={() => setImportOpen(false)} footer={null} width={760} title="导入工作流">
                 <Tabs

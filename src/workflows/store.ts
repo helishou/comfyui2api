@@ -283,6 +283,39 @@ export class WorkflowStore {
         return { name: storedName };
     }
 
+    /** 复制一份工作流到 custom/：图、字段配置、节点布局一起带走，标题改为副本名；
+     *  ComfyUI 来源链接与 RunningHub 云端档案绑定属于原文件，不跟随副本。 */
+    async duplicate(name: string, options: { name?: string; title?: string } = {}): Promise<{ name: string; title: string }> {
+        const detail = await this.get(name);
+        validateImportWorkflow(detail.workflow);
+        const requested = String(options.name ?? "").trim().replace(/\.json$/i, "");
+        const stem = (requested || `${path.basename(name).replace(/\.json$/i, "")} 副本`).trim();
+        if (!stem || !NAME_RE.test(`${stem}.json`)) {
+            throw new Error('工作流名称不合法：不能含路径符 / \\ : * ? " < > | 或控制字符');
+        }
+        // 根目录与 custom/ 一起查重（同名 custom 会被内置项遮住，列表里看不见）；占用则顺延 (2)(3)…
+        const occupied = new Set((await this.list()).map(item => path.posix.basename(item.name).toLowerCase()));
+        let saved: { name: string } | undefined;
+        for (let slot = 1; ; slot++) {
+            const candidate = `${stem}${slot === 1 ? "" : ` (${slot})`}.json`;
+            if (occupied.has(candidate.toLowerCase())) continue;
+            try {
+                saved = await this.upload(candidate, detail.workflow, true);
+                break;
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+                throw error;
+            }
+        }
+        const title = String(options.title ?? "").trim() || `${detail.config.title || stem} 副本`;
+        const { runningHubProfileId: _cloudProfile, ...rest } = detail.config;
+        const config: WorkflowConfig = { ...rest, title, ...(rest.runTarget === "cloud" ? { runTarget: "local" } : {}) };
+        await this.saveConfig(saved.name, config);
+        const layout = await this.getLayout(name);
+        if (Object.keys(layout).length) await this.saveLayout(saved.name, layout);
+        return { name: saved.name, title };
+    }
+
     async importLocalSource(workflow: Record<string, unknown>, source: WorkflowSourceLink): Promise<{ name: string }> {
         // Batch imports can arrive concurrently. Allocate the name and persist the link together
         // so the next import can find the same source before it chooses a new name.
