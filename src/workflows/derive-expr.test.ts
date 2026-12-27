@@ -49,8 +49,17 @@ test("derive: 非法/危险表达式不执行、不抛异常", () => {
 
 test("derive: 除零、超长、空表达式", () => {
     assert.equal(evaluateDeriveExpr("", VARS).ok, false);
-    assert.equal(evaluateDeriveExpr("1".repeat(301), VARS).ok, false);
+    assert.equal(evaluateDeriveExpr("1".repeat(601), VARS).ok, false);
     assert.equal(evaluateDeriveExpr("round(duration/0)", VARS).ok, false);
+});
+
+test("derive: 300~600 字符的长分段公式可用", () => {
+    // 展开写分段吸附公式时会超过旧 300 上限，600 是设计上限。
+    const expr = `duration${"+1".repeat(147)}`;
+    assert.equal(expr.length, 302);
+    const r = evaluateDeriveExpr(expr, VARS);
+    assert.equal(r.ok, true);
+    assert.equal((r as { value: number }).value, 152.5);
 });
 
 test("derive: 未声明变量被拒绝（from 白名单语义）", () => {

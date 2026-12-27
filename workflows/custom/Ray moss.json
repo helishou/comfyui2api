@@ -4657,7 +4657,7 @@
         1,
         "er_sde",
         "beta",
-        7,
+        6,
         10000,
         "disable"
       ],
@@ -4669,7 +4669,7 @@
         "cfg": 1,
         "sampler_name": "er_sde",
         "scheduler": "beta",
-        "start_at_step": 7,
+        "start_at_step": 6,
         "end_at_step": 10000,
         "return_with_leftover_noise": "disable"
       }

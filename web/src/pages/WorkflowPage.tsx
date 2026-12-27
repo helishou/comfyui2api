@@ -108,14 +108,20 @@ function MediaPicker({ name, kind, value, onLoading, onChange }: {
     );
 }
 
-function RunFieldControl({ field, value, onChange }: { field: WorkflowFieldCfg; value?: RunInput; onChange: (value?: RunInput) => void }) {
+function RunFieldControl({ field, value, workflowValue, onChange }: {
+    field: WorkflowFieldCfg; value?: RunInput; workflowValue?: string | number | boolean;
+    onChange: (value?: RunInput) => void;
+}) {
     const name = field.name || field.id;
     const base = { "aria-label": name, "aria-required": field.required || undefined, size: "small" as const };
     const hasDefault = field.default !== undefined && field.default !== null && field.default !== "";
-    const fallback = hasDefault ? `默认：${String(field.default)}` : undefined;
+    // 字段没设默认值时，运行时真正生效的是工作流节点里写死的值；运行面板也要读到它。
+    const effective = hasDefault ? field.default : workflowValue;
+    const hasEffective = effective !== undefined && effective !== null && effective !== "";
+    const fallback = hasEffective ? `使用默认：${String(effective)}` : undefined;
     if (field.type === "boolean") {
         return <Select {...base} className="workflow-run__choice" allowClear
-            placeholder={hasDefault ? `使用默认：${Boolean(field.default) ? "开" : "关"}` : "选择开或关"}
+            placeholder={hasEffective ? `使用默认：${Boolean(effective) ? "开" : "关"}` : "选择开或关"}
             options={[{ value: "true", label: "开" }, { value: "false", label: "关" }]}
             value={typeof value === "boolean" ? String(value) : undefined}
             onChange={next => onChange(next === undefined ? undefined : next === "true")} />;
@@ -128,7 +134,7 @@ function RunFieldControl({ field, value, onChange }: { field: WorkflowFieldCfg; 
     if (field.type === "dropdown") {
         const choices = workflowRunChoices(field.options);
         if (choices.length) {
-            const defaultChoice = hasDefault ? choices.find(choice => String(choice.value) === String(field.default)) ?? choices[0] : undefined;
+            const defaultChoice = hasEffective ? choices.find(choice => String(choice.value) === String(effective)) ?? choices[0] : undefined;
             return <Select {...base} className="workflow-run__choice" allowClear
                 placeholder={defaultChoice ? `使用默认：${defaultChoice.label}` : "选择一项"}
                 options={choices} value={choices.find(choice => choice.value === value)?.value} onChange={onChange} />;
@@ -137,7 +143,7 @@ function RunFieldControl({ field, value, onChange }: { field: WorkflowFieldCfg; 
     const textValue = typeof value === "string" ? value : "";
     if (field.type === "text") {
         return <Input.TextArea {...base} autoSize={{ minRows: 2, maxRows: 6 }}
-            placeholder={hasDefault ? String(field.default) : undefined} value={textValue} onChange={event => onChange(event.target.value || undefined)} />;
+            placeholder={hasEffective ? String(effective) : undefined} value={textValue} onChange={event => onChange(event.target.value || undefined)} />;
     }
     // Old imported dropdown definitions may not include an option list.
     return <Input {...base} placeholder={fallback} value={textValue} onChange={event => onChange(event.target.value || undefined)} />;
@@ -371,6 +377,10 @@ function WorkflowEditor({ name }: { name: string }) {
         update({ fields: config.fields.map((field, at) => (at === index ? { ...field, ...change } : field)) });
     };
 
+    /** 字段绑定的节点输入在工作流里写死的值：默认留空时真正生效的值。 */
+    const workflowValueOf = (field: WorkflowFieldCfg): string | number | boolean | undefined =>
+        nodes.find((node) => node.id === field.node)?.inputs.find((input) => input.name === field.input)?.value;
+
     /**
      * 字段默认值控件。
      *
@@ -380,6 +390,11 @@ function WorkflowEditor({ name }: { name: string }) {
      * 只在值合法时把数字写回配置。
      */
     const defaultValueInput = (field: WorkflowFieldCfg, index: number, placeholder = "留空则用工作流里的值") => {
+        const graphValue = workflowValueOf(field);
+        const hasExplicit = field.default !== undefined && field.default !== null && field.default !== "";
+        const effectivePlaceholder = hasExplicit || graphValue === undefined
+            ? placeholder
+            : `${placeholder ? `${placeholder}：` : ""}工作流值 ${String(graphValue)}`;
         if (field.type === "boolean") {
             return <Switch size="small" checked={field.default === true} onChange={(checked) => updateField(index, { default: checked })} />;
         }
@@ -393,7 +408,7 @@ function WorkflowEditor({ name }: { name: string }) {
                     size="small"
                     style={{ width: "100%" }}
                     allowClear
-                    placeholder="默认选项"
+                    placeholder={effectivePlaceholder || "默认选项"}
                     value={field.default === undefined || field.default === null ? undefined : String(field.default)}
                     onChange={(value) => updateField(index, { default: value })}
                     options={choices.map((value) => ({ value: String(value), label: String(value) }))}
@@ -411,7 +426,7 @@ function WorkflowEditor({ name }: { name: string }) {
                 <InputNumber
                     size="small"
                     style={{ width: "100%" }}
-                    placeholder={placeholder}
+                    placeholder={effectivePlaceholder}
                     value={Number.isFinite(numeric as number) ? numeric as number : undefined}
                     step={field.step ?? 0.01}
                     min={field.min}
@@ -423,7 +438,7 @@ function WorkflowEditor({ name }: { name: string }) {
         return (
             <Input
                 size="small"
-                placeholder={placeholder}
+                placeholder={effectivePlaceholder}
                 value={field.default === undefined || field.default === null ? "" : String(field.default)}
                 onChange={(event) => updateField(index, { default: event.target.value })}
             />
@@ -613,6 +628,20 @@ function WorkflowEditor({ name }: { name: string }) {
                                             <Typography.Text code>{input.name}</Typography.Text>
                                             <Tag color="blue">字段</Tag>
                                             {field.isPrompt ? <Tag color="gold">提示词</Tag> : null}
+                                            {(() => {
+                                                const graphValue = workflowValueOf(field);
+                                                const blank = field.default === undefined || field.default === null || field.default === "";
+                                                return graphValue !== undefined && blank ? (
+                                                    <Tag
+                                                        color="cyan"
+                                                        style={{ cursor: "pointer" }}
+                                                        title="点击把工作流里的值写入默认值"
+                                                        onClick={() => updateField(index, { default: graphValue })}
+                                                    >
+                                                        工作流值：{String(graphValue)}
+                                                    </Tag>
+                                                ) : null;
+                                            })()}
                                         </Space>
                                         <Button size="small" type="text" danger onClick={() => removeFieldOf(field.id)}>
                                             移除
@@ -980,7 +1009,7 @@ function WorkflowEditor({ name }: { name: string }) {
                                     <Typography.Text type="secondary">
                                         {field.name || field.id}{field.required ? <span className="req" aria-hidden="true">*</span> : null}
                                     </Typography.Text>
-                                    <RunFieldControl field={field} value={values[field.id]} onChange={value => setRunValue(field.id, value)} />
+                                    <RunFieldControl field={field} value={values[field.id]} workflowValue={workflowValueOf(field)} onChange={value => setRunValue(field.id, value)} />
                                 </div>
                             ),
                         )}

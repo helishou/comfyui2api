@@ -1,5 +1,5 @@
 import type { WorkflowField } from "../contracts.js";
-import { reachableMediaNodes, workflowImageInputs } from "./image-input-capability.js";
+import { workflowImageInputs } from "./image-input-capability.js";
 
 /**
  * 工作流的媒体输入槽（图/视频/音频），按声明顺序给字段 id 列表。
@@ -33,13 +33,14 @@ export function workflowMediaInputs(
     const imageCapability = workflowImageInputs(workflow, fields, outputNodes);
     const images = imageCapability.fields.map((field) => field.id);
     const graph=Array.isArray(workflow.nodes)?convertComfyWorkflowToApi(workflow):workflow;
-    const {outputs,reachable}=reachableMediaNodes(graph,outputNodes);
-    const claimed=new Set<string>();
     function activeSlots(type:"video"|"audio") {
+        // 同一目标槽在同类别内只认一次；视频与音频类别独立，互不去重。
+        const claimed=new Set<string>();
         return fields.filter(field=>{
             const ids=field.node.split(",").map(s=>s.trim());
             const targets=ids.map(id=>id+"."+field.input);
-            if(outputs.length&&!ids.some(id=>reachable.has(id)))return false;
+            // 视频/音频加载器是独立输入源，不挂在图片输出的上游链上，
+            // 因此不能沿用图片槽的 outputNodes 可达性过滤（见头部契约）。
             const kind=type==="video"?/(?:^|_)LoadVideo/:/(?:^|_)LoadAudio/;
             if(field.type!==type&&!targetedClassNames(field,graph).some(name=>kind.test(name)))return false;
             if(!ids.every(id=>{

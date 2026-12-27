@@ -1,5 +1,8 @@
-// Explicit operator stop only. This module must never be used to adopt a process
-// for scheduling, cancellation, restart, handoff, or memory reclamation.
+// Identity-verified stop of an external same-engine instance. Never adopt a listener
+// for scheduling, cancellation, restart or task routing, and never infer host memory
+// release from health or /free receipts. Automatic handoff may call identify/stop only
+// after full exe + engine-entry + port match, idle-queue proof, and pid/born/signature
+// re-verification at stop time; never signal by bare PID, port or process name.
 import { execFile } from "node:child_process";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";

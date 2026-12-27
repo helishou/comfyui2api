@@ -850,7 +850,13 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         const localAccess = !options.token && options.allowLocalEngineControl === true && directLocalRequest(req, server);
         const consoleRequest = req.headers["x-comfyui2api-local-engine"] === "1";
         const nativeRequest = req.headers.origin === undefined && req.headers["sec-fetch-site"] === undefined;
-        const canStart = bearer || (localAccess && (consoleRequest || nativeRequest));
+        // 本机无令牌直连的生成请求同样具备引擎切换控制权；管理面 /api/local-engines
+        // 仍由下面的控制台头/令牌校验单独把关。
+        // 本机无令牌直连的生成请求同样具备引擎切换控制权；管理面 /api/local-engines
+        // 仍由下面的控制台头/令牌校验单独把关。
+        // 本机无令牌直连的生成请求同样具备引擎切换控制权；管理面 /api/local-engines
+        // 仍由下面的控制台头/令牌校验单独把关。
+        const canStart = bearer || localAccess;
         if (path === "/api/local-engines" || path.startsWith("/api/local-engines/")) {
             if (options.token && !bearer) throw new HttpError(401, "启动入口需要控制台令牌");
             if (!options.token && !localAccess) throw new HttpError(403, "请从本机回环地址直连控制台，或由部署者配置控制台令牌", { code: "local_engine_server_token_missing" });

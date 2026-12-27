@@ -104,6 +104,48 @@ test("after 被拒（strata 侧判定暂不载入）：原因入日志、本轮�
     assert.equal(stub.calls.filter((call) => call === "POST after").length, 1, "本轮已结束，重复终态事件不重发");
 });
 
+test("after 503 内存闸门明确拒绝：先有界重试（内存回收滞后），仍拒绝则按拒绝结束本轮不锁死", async () => {
+    const detail = "free RAM 26.4 GiB < 30 GiB needed to load; click chat mode in the tray once the engine has released memory";
+    let afterHits = 0;
+    const fetchImpl = (async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes("/before")) return new Response("{}", { status: 200 });
+        afterHits++;
+        return new Response(JSON.stringify({ detail }), { status: afterHits <= 1 ? 503 : 200 });
+    }) as typeof fetch;
+    const records: Array<{ phase: string; outcome: string; status?: number; detail?: string }> = [];
+    const logs: string[] = [];
+    const handoff = createCustomCalls({
+        settings: () => settings(), fetchImpl, gateRetryDelayMs: 1,
+        log: (line) => logs.push(line), onCall: (record) => records.push(record),
+    });
+    await handoff.fireBefore();
+    await handoff.fireAfter();
+    assert.equal(handoff.state, "idle", "载入未开始，不是交接未知，不得暂停后续提交");
+    assert.equal(handoff.pendingReturnId, undefined);
+    assert.equal(afterHits, 2, "闸门明确拒绝时自动重试一次即恢复");
+    assert.equal(records[1]?.outcome, "rejected");
+    assert.equal(records[1]?.status, 503);
+    assert.equal(records[2]?.outcome, "accepted");
+    assert.ok(logs.some((line) => line.includes("内存闸门拒绝")), "拒绝与重试入日志");
+    await handoff.fireBefore();
+    assert.equal(afterHits, 2, "本轮恢复后不重复发 after");
+});
+
+test("after 持续内存闸门拒绝：有界重试后结束本轮，不进入 after-unknown", async () => {
+    const stub = mockCalls({ afterStatus: 503, afterDetail: "free RAM 26.4 GiB < 30 GiB needed to load" });
+    const handoff = createCustomCalls({
+        settings: () => settings(), fetchImpl: stub.fetchImpl, gateRetryDelayMs: 1,
+        log: (line) => stub.logs.push(line),
+    });
+    await handoff.fireBefore();
+    await handoff.fireAfter();
+    assert.equal(handoff.state, "idle");
+    assert.equal(stub.calls.filter(call => call === "POST after").length, 4, "初次 + 最多 3 次有界重试");
+    await handoff.fireBefore();
+    assert.equal(stub.calls.length, 6, "下一轮提交不被 UnknownHandoffError 拦截");
+});
+
 test("关闭或未配置时从不触发", async () => {
     const stub = mockCalls();
     const disabled = createCustomCalls({ settings: () => settings({ enabled: false }), fetchImpl: stub.fetchImpl });

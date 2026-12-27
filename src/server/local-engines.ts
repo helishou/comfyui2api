@@ -1,7 +1,7 @@
 import { engineConsoleTail, nativeConsoleSpec, openNativeConsole } from "./local-engine-console.js";
 import { randomUUID } from "node:crypto";
 import { manualStopControl, ManualStopError } from "./manual-engine-stop.js";
-import { identifyLocalEngine } from "./external-engine-stop.js";
+import { identifyLocalEngine, stopLocalEngine } from "./external-engine-stop.js";
 import { beginManualJobStop } from "./manual-engine-stop-jobs.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, constants, readFileSync } from "node:fs";
@@ -216,8 +216,11 @@ function configuredCommand(driver: Driver, profile: Profile, port: number, env: 
     // PYTHONPATH/PYTHONHOME/VIRTUAL_ENV from an IDE, Hermes kernel or venv parent would
     // hijack the portable ComfyUI interpreter (e.g. PIL _imaging ImportError from a
     // foreign Python 3.14 venv), so only interpreter-agnostic Python flags survive.
+    // ProgramFiles must survive too: nvidia-smi (the engine's NVML probe) fails NVML
+    // init without it, and Tela 0.6.1 turns that probe into "cannot upgrade shared
+    // ledger gate" on every job (2026-12-27 incident).
     const childEnv: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
-        /^(?:PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|LANG|LC_.*|LD_LIBRARY_PATH|CUDA_.*|NVIDIA_.*|HF_HOME|HF_HUB_CACHE|XDG_CACHE_HOME|COMFYUI_MODELS)$/i.test(key)
+        /^(?:PATH|PATHEXT|SYSTEMROOT|WINDIR|PROGRAMFILES|PROGRAMFILES\(X86\)|COMMONPROGRAMFILES|COMSPEC|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|LANG|LC_.*|LD_LIBRARY_PATH|CUDA_.*|NVIDIA_.*|HF_HOME|HF_HUB_CACHE|XDG_CACHE_HOME|COMFYUI_MODELS)$/i.test(key)
         || (driver === "tela" && /^TELA_/i.test(key))));
     const safePythonKeys = new Set(["PYTHONIOENCODING", "PYTHONUTF8", "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE"]);
     for (const [key, value] of Object.entries(env)) if (safePythonKeys.has(key.toUpperCase()) && value !== undefined) childEnv[key] = value;
@@ -1105,6 +1108,30 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         if (slots[driver].base === destination.base && slots[driver].child) slots[driver].seenOnline = true;
     }
 
+    /** 外部同款空闲实例的严格核验自动交接：
+     *  仅当监听进程与配置启动器完全一致（exe 绝对路径 + main.py/serve 入口 + 端口）、
+     *  队列空闲且本网关无在途任务时，经 pid/born/signature 二次核验安全停止并等端口释放。
+     *  任何一项不确定都返回 false，交回原来的 local_engine_handoff_external 拒绝路径。 */
+    async function autoReleaseExternalPeer(peer: Driver, peerDest: Destination, signal?: AbortSignal): Promise<boolean> {
+        const lookup = manualContext(peer).lookup();
+        // acquire 已排除本网关在途工作；这里再核一次对端占用与队列，不套用人工停止的全局 admission 口径。
+        if (!lookup || slots[peer].uses || hasWork(peer)) return false;
+        if (await idleTarget(peerDest, peer) !== true) return false;
+        const target = await identifyLocalEngine(lookup);
+        if (!target) return false;
+        signal?.throwIfAborted();
+        await stopLocalEngine(lookup, target);
+        for (let attempt = 0; attempt < 100; attempt++) {
+            signal?.throwIfAborted();
+            if (!await launchPortOccupied(peerDest)) {
+                console.log(`[local-engines] 已自动交接外部空闲 ${peer} 实例 pid=${target.pid}`);
+                return true;
+            }
+            await delay(100, undefined, { signal });
+        }
+        return false;
+    }
+
     // Only engines configured on this gateway's loopback share this resource lane.
     // Never adopt a listener, infer memory release from health, or issue /free to
     // a process whose host memory/exit cannot be verified.
@@ -1167,6 +1194,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     await guardOldChild(peer, expectedExecutableFor(peer, peerDest.port));
                     if (await launchPortOccupied(peerDest)) {
                         check();
+                        if (await autoReleaseExternalPeer(peer, peerDest, signal)) continue;
                         throw new LaunchError(409, `${peerName} 的本机端口由本服务以外的进程占用，无法核实显存和内存已释放。请在原启动器安全结束该进程，并在「本机引擎」配置两端启动器以便自动交接。`, "local_engine_handoff_external");
                     }
                     check();

@@ -32,6 +32,9 @@ const afterTimeoutMs = 300_000;
 // 退避只给端点不可用类失败（传输错误/超时/5xx）：避免每次启动/任务都去锤一个死端点。
 // 4xx 明确拒绝不进退避（条件会变，见 fireBefore）。
 const failureBackoffMs = 60_000;
+// 受管引擎退出后内存回收可能滞后于进程退出，几秒内触发内存闸门；仅对明确「载入未开始」的 503 有界重试。
+const gateRefusalRetryMs = 2_000;
+const gateRefusalMaxRetries = 3;
 
 type Options = {
     settings: () => CustomCalls | undefined;
@@ -40,9 +43,16 @@ type Options = {
     /** 注入点：测试替换 fetch / 时钟。 */
     fetchImpl?: typeof fetch;
     now?: () => number;
+    gateRetryDelayMs?: number;
     log?: (line: string) => void;
     onCall?: (record: CustomCallRecord) => void;
 };
+
+// 503 一般是「网关可能已开始载入」的过载信号，必须保守锁住；
+// 但 strata 内存闸门会在载入开始前直接回 503 + "free RAM ... < ... needed to load"，
+// 与 409「没有已载入的模型」同属明确拒绝，不是完成状态未知。
+const definiteLoadRefusal = (status: number | undefined, detail: string): boolean =>
+    status === 503 && /free RAM|needed to load/i.test(detail);
 
 export function createCustomCalls(options: Options) {
     const fetchImpl = options.fetchImpl ?? fetch;
@@ -64,10 +74,11 @@ export function createCustomCalls(options: Options) {
         const record = (result: { ok: boolean; detail: string; status?: number; transport?: boolean; responseBody?: string }) => {
             let url = "local HTTP endpoint";
             try { const parsed = new URL(spec.url); url = parsed.origin + parsed.pathname; } catch { /* validated settings */ }
-            const outcome = result.transport || [202, 408, 429].includes(result.status ?? 0) || (result.status ?? 0) >= 500
-                ? "unknown" as const : result.ok ? "accepted" as const : "rejected" as const;
             const detail = result.transport ? result.detail
                 : result.detail !== `HTTP ${result.status}` ? result.detail : result.responseBody || result.detail;
+            const outcome = result.transport || [202, 408, 429].includes(result.status ?? 0)
+                || ((result.status ?? 0) >= 500 && !definiteLoadRefusal(result.status, detail))
+                ? "unknown" as const : result.ok ? "accepted" as const : "rejected" as const;
             try { options.onCall?.({ phase: which, method: spec.method, url, outcome, ...(result.status === undefined ? {} : { status: result.status }), durationMs: Math.max(0, now() - startedAt), ...(detail ? { detail } : {}) }); }
             catch { /* diagnostics must not affect the call lifecycle */ }
         };
@@ -138,10 +149,19 @@ export function createCustomCalls(options: Options) {
             return Promise.resolve();
         }
         state = "calling-after";
-        afterFlight = fire(spec, "after", afterTimeoutMs).then(result => {
+        afterFlight = (async () => {
+            let result = await fire(spec, "after", afterTimeoutMs);
+            const delayMs = options.gateRetryDelayMs ?? gateRefusalRetryMs;
+            for (let attempt = 1; attempt <= gateRefusalMaxRetries && definiteLoadRefusal(result.status, result.detail); attempt++) {
+                note(`after 被内存闸门拒绝（${result.detail}）；${Math.round(delayMs / 1000)} s 后重试 ${attempt}/${gateRefusalMaxRetries}`);
+                await new Promise(resolve => setTimeout(resolve, delayMs));
+                result = await fire(spec, "after", afterTimeoutMs);
+            }
             // Gateways can report timeout/overload after the peer has started loading.
-            // 202 also reports acceptance, not completion. No timed automatic retry.
-            if (result.transport || [202, 408, 429].includes(result.status ?? 0) || (result.status ?? 0) >= 500) {
+            // 202 also reports acceptance, not completion. No timed automatic retry for those.
+            // Only an explicit pre-load refusal (free RAM below the gate) ends the cycle like 409.
+            if (result.transport || [202, 408, 429].includes(result.status ?? 0)
+                || ((result.status ?? 0) >= 500 && !definiteLoadRefusal(result.status, result.detail))) {
                 state = "after-unknown";
                 note(`after 结果未确认（${result.detail}）；已暂停自动交接，请确认对端操作结束后解除暂停`);
                 return;
@@ -155,7 +175,7 @@ export function createCustomCalls(options: Options) {
             state = "idle";
             if (result.ok) note(`after 已触发（${spec.url}），本轮协调结束`);
             else note(`after 未成功（${result.detail}）——对端拒绝时请按需手动恢复`);
-        }).finally(() => { afterFlight = undefined; });
+        })().finally(() => { afterFlight = undefined; });
         return afterFlight;
     }
 

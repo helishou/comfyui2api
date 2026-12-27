@@ -21,6 +21,7 @@ import type { EngineEventBus } from "../events.js";
 import { redactInlineMedia } from "../runtime/redact-inline-media.js";
 import { workflowGenerationSettingsSnapshot } from "../canvas/generation-settings.js";
 import { convertComfyWorkflowToApi, removeUiNotes } from "./comfyui-workflow-conversion.js";
+import { workflowInputValue } from "./field-value.js";
 import { applyWorkflowDuration } from "./duration.js";
 import { applyDynamicLoras, parseDynamicLoras, type DynamicLora } from "./dynamic-lora.js";
 import { isLoraStrengthField, normalizeLoraStrength } from "./lora-fields.js";
@@ -976,10 +977,18 @@ async function processMediaFields(
 export function applyWorkflowFieldDefaults(
     fields: WorkflowField[],
     values: FieldValues,
+    workflow?: Record<string, unknown>,
 ): FieldValues {
     const merged: FieldValues = {};
     for (const field of fields || []) {
-        if (field.default !== undefined) merged[field.id] = field.default;
+        // 留空默认值（undefined/null/空串）时读取工作流节点里写死的值；
+        // 媒体字段例外：图里的裸文件名不是用户显式传入的媒体，不能进默认铺开。
+        if (field.default !== undefined && field.default !== null && field.default !== "") {
+            merged[field.id] = field.default;
+        } else if (workflow && !isMediaField(field, workflow)) {
+            const graphValue = workflowInputValue(workflow, field);
+            if (graphValue !== undefined) merged[field.id] = graphValue;
+        }
     }
     // Explicit values, including false/0/null, are intentional overrides.
     Object.assign(merged, values || {});
@@ -1163,7 +1172,7 @@ export class WorkflowExecutor {
         // 顺序不能反：applyWorkflowFieldDefaults 会用 default 占位每个字段，
         // 之后再迁就会因为「目标 ID 已有值」而被跳过。
         const resolvedFieldValues = migrateStaleFieldValues(config.fields || [], incomingValues as FieldValues);
-        const effectiveFieldValues = applyWorkflowFieldDefaults(config.fields || [], resolvedFieldValues);
+        const effectiveFieldValues = applyWorkflowFieldDefaults(config.fields || [], resolvedFieldValues, workflowJson);
         // 时长输入节点（与 isPrompt 同构）：声明过就以请求里的秒数为准，换算后直接写图，
         // 并把手填的时长字段从本次运行的配置副本里摘掉——否则 buildParams 的 Math.round
         // 会把 6.5s 抹成 7s。独立服务没有画布可以先算好再传图，所以注入必须发生在这里。
