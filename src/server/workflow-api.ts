@@ -32,6 +32,28 @@ export type ApiResult = { status: number; body: unknown } | { status: number; ra
 
 const NAME_PREFIX = "/api/workflows/";
 
+const telaCatalogKey = "tela.catalog.snapshot.v1";
+type TelaCatalogSnapshot = { endpoint: string; data: string[]; loras: string[]; observedAt: string };
+function cachedTelaCatalog(engine: Engine): TelaCatalogSnapshot | undefined {
+    const row = engine.settings.get(telaCatalogKey) as TelaCatalogSnapshot | undefined;
+    if (row && row.endpoint === engine.tela?.serviceUrl() && Array.isArray(row.data) && Array.isArray(row.loras) && typeof row.observedAt === "string") return row;
+}
+function telaCatalogError(cause: unknown) {
+    const message = cause instanceof Error ? cause.message : "";
+    if (/HTTP (401|403)/.test(message)) return "Tela 已拒绝目录请求，请检查服务鉴权";
+    if (/HTTP 404/.test(message)) return "Tela 模型目录接口不存在（HTTP 404），请检查服务地址和版本";
+    if (/格式无效/.test(message)) return "Tela 模型目录响应格式无效，请检查服务版本";
+    return "Tela 目录暂不可达，可能未启动或正在加载";
+}
+async function fetchTelaCatalog(engine: Engine) {
+    if (!engine.tela) throw new Error("尚未配置 Tela 服务");
+    const { data, loras } = await engine.tela.videoCatalog();
+    const snapshot = { endpoint: engine.tela.serviceUrl(), data, loras, observedAt: new Date().toISOString() };
+    engine.settings.set(telaCatalogKey, snapshot);
+    return snapshot;
+}
+
+
 /**
  * 与画布 `/api/workflows/:name` 同一规则：媒体字段的 default 不下发。
  * 两边共用一套配置，返回体也必须逐字一致，否则前端 diff 出假差异。
@@ -95,10 +117,11 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
     if (path === "/api/tela-workflows/checkpoints" && method === "GET") {
         if (!engine.tela) return { status: 200, body: { data: [], loras: [], samplers: TELA_SAMPLERS, enabled: false, error: "尚未配置 Tela 服务" } };
         try {
-            const [data, loras] = await Promise.all([engine.tela.videoCheckpoints(), engine.tela.videoLoras()]);
-            return { status: 200, body: { data, loras, samplers: TELA_SAMPLERS, enabled: true } };
-        } catch {
-            return { status: 200, body: { data: [], loras: [], samplers: TELA_SAMPLERS, enabled: true, error: "无法读取 Tela 模型目录，请检查服务与鉴权" } };
+            const { data, loras, observedAt } = await fetchTelaCatalog(engine);
+            return { status: 200, body: { data, loras, observedAt, stale: false, samplers: TELA_SAMPLERS, enabled: true } };
+        } catch (cause) {
+            const cached = cachedTelaCatalog(engine);
+            return { status: 200, body: { data: cached?.data ?? [], loras: cached?.loras ?? [], observedAt: cached?.observedAt, stale: true, samplers: TELA_SAMPLERS, enabled: true, error: telaCatalogError(cause) + (cached ? "；显示上次读取的目录（尚未实时核验）" : "") } };
         }
     }
     const telaCopy = /^\/api\/tela-workflows\/([^/]+)\/duplicate$/.exec(path);
@@ -121,9 +144,10 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         const payload = await body();
         let checkpoints: string[] | undefined;
         if (engine.tela && typeof payload.checkpoint === "string" && payload.checkpoint.trim()) {
-            // 校验仅在目录可读时做：Tela 没启动也不该挡住整次保存，目录读不到就保留原值。
-            try { checkpoints = await engine.tela.videoCheckpoints(); }
-            catch { /* 目录不可达：跳过成员校验 */ }
+            // Preserve an unchanged binding offline. New selections require
+            // live or previously observed membership at this exact endpoint.
+            try { checkpoints = (await fetchTelaCatalog(engine)).data; }
+            catch { checkpoints = cachedTelaCatalog(engine)?.data ?? []; }
         }
         try {
             const preset = editTelaPreset(engine.settings, id, payload, checkpoints);
@@ -375,7 +399,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             let catalogError: string | undefined;
             if (engine.tela) {
                 try { checkpoints = await engine.tela.videoCheckpoints(); }
-                catch { catalogError = "无法读取 Tela 模型目录，请检查服务与鉴权后重新预览。"; }
+                catch (cause) { catalogError = telaCatalogError(cause); }
                 // The catalog is asynchronous. The source or stored conversions may
                 // have changed (or been deleted) while this request was waiting.
                 if (method === "POST") {
@@ -396,7 +420,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             }
             const autoCheckpoint = matchTelaCheckpoint(preview.preset.sourceCheckpoints ?? [], checkpoints);
             const unchangedSource = !!preview.preset.sourceCheckpointKey && current?.sourceCheckpointKey === preview.preset.sourceCheckpointKey;
-            const checkpoint = unchangedSource && current?.checkpoint && checkpoints.includes(current.checkpoint) ? current.checkpoint : autoCheckpoint;
+            const checkpoint = unchangedSource && current?.checkpoint && (catalogError || !engine.tela || checkpoints.includes(current.checkpoint)) ? current.checkpoint : autoCheckpoint;
             if (method === "GET") return { status: 200, body: { ...preview,
                 preset: { ...preview.preset, checkpoint }, checkpoints, catalogError, enabled: Boolean(engine.tela) } };
             if (payload.revision !== preview.revision) return error(409, "工作流或现有 Tela 预设已变化，请重新预览后再保存");
@@ -404,7 +428,8 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
                 return error(409, "该 Tela 模型 ID 已被占用，请先调整原模型的名称或别名");
             }
             const selected = !engine.tela && payload.checkpoint === undefined ? (unchangedSource ? current?.checkpoint : undefined) : payload.checkpoint === undefined ? checkpoint : payload.checkpoint;
-            if (selected !== undefined && (typeof selected !== "string" || ((!!engine.tela || payload.checkpoint !== undefined) && !checkpoints.includes(selected)))) {
+            if (selected !== undefined && (typeof selected !== "string" || ((!!engine.tela || payload.checkpoint !== undefined) && !checkpoints.includes(selected)
+                && !(catalogError && unchangedSource && selected === current?.checkpoint)))) {
                 return error(409, "所选模型不在 Tela 可用视频模型目录中，请重新预览和选择");
             }
             if (!selected && engine.tela) return error(409, catalogError ?? "未找到对应视频模型，请选择一个已安装的 Tela 模型");

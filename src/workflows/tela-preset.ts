@@ -320,7 +320,7 @@ export function editTelaPreset(settings: SettingStore, id: string, patch: TelaPr
         const value = patch.checkpoint.trim();
         if (!value) delete next.checkpoint;
         else {
-            if (checkpoints && !checkpoints.includes(value)) throw new Error("所选模型不在 Tela 可用视频模型目录中");
+            if (value !== current.checkpoint && checkpoints && !checkpoints.includes(value)) throw new Error("所选模型不在 Tela 可用视频模型目录中");
             next.checkpoint = value;
         }
     }

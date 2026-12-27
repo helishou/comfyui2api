@@ -551,7 +551,7 @@ export const api = {
     ),
     workflow: (name: string) => call<WorkflowDetail>(`/api/workflows/${encodeURIComponent(name)}`),
     telaWorkflows: () => call<{ data: TelaPreset[]; enabled: boolean }>("/api/tela-workflows"),
-    telaCheckpoints: () => call<{ data: string[]; loras: string[]; samplers: string[]; enabled: boolean; error?: string }>("/api/tela-workflows/checkpoints"),
+    telaCheckpoints: (signal?: AbortSignal) => call<{ data: string[]; loras: string[]; samplers: string[]; enabled: boolean; error?: string; stale?: boolean; observedAt?: string }>("/api/tela-workflows/checkpoints", { signal }),
     duplicateTelaWorkflow: (id: string, title?: string) => call<{ preset: TelaPreset; enabled: boolean }>(`/api/tela-workflows/${encodeURIComponent(id)}/duplicate`, { method: "POST", body: JSON.stringify({ title }) }),
     updateTelaWorkflow: (id: string, patch: { title?: string; checkpoint?: string; defaults?: TelaPresetDefaults; loras?: Array<{ file: string; strength: number }> }) =>
         call<{ preset: TelaPreset; enabled: boolean }>(`/api/tela-workflows/${encodeURIComponent(id)}`, {

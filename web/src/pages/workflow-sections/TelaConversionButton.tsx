@@ -88,7 +88,7 @@ export function TelaConversionButton({ name, dirty }: { name: string; dirty: boo
                     style={{ width: "100%" }}
                     value={checkpoint}
                     onChange={setCheckpoint}
-                    options={preview.checkpoints.map(id => ({ label: id, value: id }))}
+                    options={[...new Set([...preview.checkpoints, ...(checkpoint ? [checkpoint] : [])])].map(id => ({ label: preview.checkpoints.includes(id) ? id : id + "（原绑定，未核验）", value: id }))}
                     notFoundContent="没有可用视频模型"
                 /> : null}
                 <Descriptions size="small" column={1} items={[

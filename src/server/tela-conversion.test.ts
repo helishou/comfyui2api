@@ -540,3 +540,48 @@ test("original-soundtrack variant warns about muxed audio; conditioning on the s
     assert.doesNotMatch(generated.warnings.join(" "),/原音轨/);
     assert.equal(original.preset.defaults.audio,undefined,"do not misrepresent reference audio or audio conditioning as a mux");
 });
+
+test("one authenticated catalog snapshot survives an offline Tela without clearing existing bindings", async () => {
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),"tela-catalog-cache-"));
+    let requests=0, offline=false, denied=false, empty=false;
+    const stub=http.createServer((req,res)=>{
+        assert.equal(req.url,"/v1/models");
+        assert.equal(req.headers.authorization,"Bearer fixture");
+        requests++;
+        if(offline || denied){res.writeHead(denied?401:503);return res.end("{}");}
+        res.setHeader("content-type","application/json");
+        res.end(JSON.stringify({data:empty?[]:[null,{id:sourceCheckpoint,capabilities:{video:true}},
+            {id:"lora.safetensors",capabilities:{lora:true}},{id:"upscaler.safetensors",capabilities:{video:true},upscaler:true}]}));
+    });
+    const config={dirs:{dataDir:dir,workflowsDir:path.join(dir,"flows"),mediaDir:path.join(dir,"media")},tela:{url:await open(stub),key:"fixture"}};
+    let engine=createEngine(config), server=createEngineServer(engine), base=await open(server);
+    const catalog=async()=>await (await fetch(base+"/api/tela-workflows/checkpoints")).json();
+    const patch=async(id:string,value:unknown)=>fetch(base+"/api/tela-workflows/"+id,{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(value)});
+    try {
+        const first=await catalog();
+        assert.deepEqual(first.data,[sourceCheckpoint]);assert.deepEqual(first.loras,["lora.safetensors"]);assert.equal(first.stale,false);
+        assert.equal(requests,1,"one upstream catalog read per request");
+        const flow=await engine.workflows.upload("catalog-test.json",graph);
+        const route="/api/workflows/"+encodeURIComponent(flow.name)+"/tela-conversion";
+        const preview=await (await fetch(base+route)).json();
+        const saved=await (await fetch(base+route,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({revision:preview.revision})})).json();
+        const id=saved.preset.id;
+        offline=true;
+        await close(server);
+        engine.close();
+        engine=createEngine(config);
+        server=createEngineServer(engine);
+        base=await open(server);
+        const stale=await catalog();assert.equal(stale.stale,true);assert.deepEqual(stale.data,first.data);
+        assert.deepEqual(stale.loras,first.loras);assert.equal(stale.observedAt,first.observedAt);
+        const preserved=await patch(id,{checkpoint:sourceCheckpoint,defaults:{steps:4}});
+        assert.equal(preserved.status,200);assert.equal((await preserved.json()).preset.checkpoint,sourceCheckpoint);
+        assert.equal((await patch(id,{checkpoint:"unknown.safetensors"})).status,400);
+        const offlinePreview=await (await fetch(base+route)).json();assert.equal(offlinePreview.preset.checkpoint,sourceCheckpoint);
+        denied=true;
+        const unauthorized=await catalog();assert.match(unauthorized.error,/鉴权/);
+        offline=denied=false;empty=true;
+        const fresh=await catalog();assert.equal(fresh.stale,false);assert.deepEqual(fresh.data,[]);
+        assert.equal((await patch(id,{checkpoint:sourceCheckpoint,defaults:{steps:5}})).status,200);
+    } finally {engine.close();await Promise.all([close(server),close(stub)]);fs.rmSync(dir,{recursive:true,force:true});}
+});

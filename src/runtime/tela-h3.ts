@@ -213,28 +213,35 @@ export class TelaH3 {
 
     /** /v1/models 原始行；失败抛错，调用方按需决定是否降级。 */
     private async modelRows(): Promise<Array<Record<string, any>>> {
-        const response = await this.request(this.base.replace(/\/videos$/, "/models"), { signal: AbortSignal.timeout(4000) });
+        const response = await this.request(this.base.replace(/\/videos$/, "/models"), { signal: AbortSignal.timeout(10000) });
         if (!response.ok) throw new Error(`Tela 模型目录返回 HTTP ${response.status}`);
         const body = await response.json() as { data?: unknown };
         if (!Array.isArray(body.data)) throw new Error("Tela 模型目录格式无效");
         return body.data as Array<Record<string, any>>;
     }
 
-    async videoCheckpoints(): Promise<string[]> {
-        const rows = await this.modelRows();
-        return [...new Set<string>(rows.flatMap(row => row?.capabilities?.video === true && row.upscaler !== true
+    async videoCatalog(): Promise<{ data: string[]; loras: string[] }> {
+        // One authenticated snapshot, rather than two requests which can race
+        // an on-demand engine handoff or discard a successful checkpoint list.
+        const rows = (await this.modelRows()).filter(row => row && typeof row === "object");
+        const data = [...new Set<string>(rows.flatMap(row => row?.capabilities?.video === true && row.upscaler !== true
             && typeof row.id === "string" && row.id.trim() ? [row.id] : []))].sort();
-    }
-
-    /** 可选 LoRA 文件名：优先 capabilities.lora，其次非视频、非超分器的 .safetensors 行。 */
-    async videoLoras(): Promise<string[]> {
-        const rows = await this.modelRows();
+        // 优先 capabilities.lora，其次非视频、非超分器的 .safetensors 行。
         const loraRows = rows.filter(row => row?.capabilities?.lora === true);
         const picked = loraRows.length
             ? loraRows
             : rows.filter(row => typeof row.id === "string" && /\.safetensors$/i.test(row.id)
                 && row.capabilities?.video !== true && row.upscaler !== true);
-        return [...new Set<string>(picked.flatMap(row => typeof row.id === "string" && row.id.trim() ? [row.id] : []))].sort();
+        const loras = [...new Set<string>(picked.flatMap(row => typeof row.id === "string" && row.id.trim() ? [row.id] : []))].sort();
+        return { data, loras };
+    }
+
+    async videoCheckpoints(): Promise<string[]> {
+        return (await this.videoCatalog()).data;
+    }
+
+    async videoLoras(): Promise<string[]> {
+        return (await this.videoCatalog()).loras;
     }
 
     effectiveCheckpoint(override?: string) { return override ?? this.options.model; }

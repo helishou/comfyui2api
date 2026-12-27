@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, InputNumber, Modal, Select, Space, Typography } from "antd";
 import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
 import { api, type TelaPreset, type TelaPresetDefaults } from "../../api";
@@ -20,7 +20,7 @@ type Draft = {
     sampler?: string;
     loras: LoraRow[];
 };
-type Catalog = { data: string[]; loras: string[]; samplers: string[]; enabled: boolean; error?: string };
+type Catalog = { data: string[]; loras: string[]; samplers: string[]; enabled: boolean; error?: string; stale?: boolean; observedAt?: string };
 
 function fromPreset(preset: TelaPreset): Draft {
     const d = preset.defaults;
@@ -73,6 +73,10 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
     const [draft, setDraft] = useState<Draft | null>(null);
     const [catalog, setCatalog] = useState<Catalog | null>(null);
     const [saving, setSaving] = useState(false);
+    const [catalogLoading, setCatalogLoading] = useState(false);
+    const [startingTela, setStartingTela] = useState(false);
+    const catalogRequest = useRef<AbortController | null>(null);
+    const owner = useRef<string | null>(null);
     const [error, setError] = useState("");
 
     useEffect(() => {
@@ -80,12 +84,38 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
         setDraft(fromPreset(preset));
         setError("");
         setCatalog(null);
-        api.telaCheckpoints()
-            .then(setCatalog)
-            .catch(() => setCatalog({ data: [], loras: [], samplers: [], enabled: false, error: "读取 Tela 可选模型与采样器失败" }));
+        owner.current = preset.id;
+        void refreshCatalog();
+        return () => { owner.current = null; catalogRequest.current?.abort(); catalogRequest.current = null; };
         // 仅在打开或切换预设时重置草稿，避免父组件刷新打断编辑
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open, preset?.id]);
+
+    async function refreshCatalog() {
+        catalogRequest.current?.abort();
+        const controller = new AbortController();
+        catalogRequest.current = controller;
+        setCatalogLoading(true);
+        try {
+            const next = await api.telaCheckpoints(controller.signal);
+            if (catalogRequest.current === controller && !controller.signal.aborted) setCatalog(next);
+        } catch {
+            if (catalogRequest.current === controller && !controller.signal.aborted)
+                setCatalog(previous => ({ data: previous?.data ?? [], loras: previous?.loras ?? [], samplers: previous?.samplers ?? [], enabled: previous?.enabled ?? false, stale: true, error: "读取 Tela 可选模型与采样器失败，请重试" }));
+        } finally {
+            if (catalogRequest.current === controller) setCatalogLoading(false);
+        }
+    }
+    async function startTela() {
+        const presetOwner = owner.current;
+        setStartingTela(true);
+        try {
+            await api.startLocalEngine("tela");
+            if (owner.current === presetOwner) await refreshCatalog();
+        } catch (cause) {
+            if (owner.current === presetOwner) setError((cause as Error).message);
+        } finally { setStartingTela(false); }
+    }
 
     const patch = (next: Partial<Draft>) => setDraft(current => current ? { ...current, ...next } : current);
     const setLora = (index: number, next: Partial<LoraRow>) => setDraft(current => current ? {
@@ -128,17 +158,23 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
             <Typography.Text type="secondary">
                 这里改的是该 Tela 预设的默认值和绑定模型，生成请求未指定对应参数时生效；不会改动原 ComfyUI 工作流。
             </Typography.Text>
-            {catalog?.error ? <Alert type="warning" showIcon message={catalog.error} /> : null}
+            {catalog?.error ? <Alert type="warning" showIcon message={catalog.error}
+                action={<Space wrap><Button size="small" loading={catalogLoading} onClick={() => void refreshCatalog()}>刷新目录</Button>
+                    {catalog.enabled && /未启动或正在加载/.test(catalog.error) ? <Button size="small" loading={startingTela}
+                        disabled={saving} onClick={() => void startTela()}>启动 Tela</Button> : null}</Space>} /> : null}
             {error ? <Alert type="error" showIcon message={error} /> : null}
             <div style={grid}>
                 {field("预设名称", <Input value={draft.title} onChange={e => patch({ title: e.target.value })} placeholder="预设名称" />)}
                 {field("绑定 Tela 视频模型", <Select
-                    allowClear showSearch
-                    placeholder="选择已安装的 Tela 视频模型"
+                    allowClear showSearch loading={catalogLoading}
+                    style={{ width: "100%" }}
+                    placeholder={catalogLoading ? "读取 Tela 模型目录中" : "选择已安装的 Tela 视频模型"}
                     value={draft.checkpoint || undefined}
                     onChange={value => patch({ checkpoint: value })}
-                    options={(catalog?.data ?? (draft.checkpoint ? [draft.checkpoint] : [])).map(id => ({ label: id, value: id }))}
-                    notFoundContent="无可用模型"
+                    options={[...new Set([...(catalog?.data ?? []), ...(draft.checkpoint ? [draft.checkpoint] : [])])].map(id => ({
+                        label: id === draft.checkpoint && !catalog?.data.includes(id) ? id + "（原绑定，未核验）" : id, value: id,
+                    }))}
+                    notFoundContent={catalogLoading ? "正在读取目录" : catalog?.error ? "目录暂不可用，请刷新或启动 Tela" : "无可用视频模型"}
                 />)}
             </div>
             <Typography.Text strong>默认生成参数</Typography.Text>
