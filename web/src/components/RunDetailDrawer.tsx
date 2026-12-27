@@ -1,10 +1,11 @@
 import { confidenceLabels, matchLabels, routeInputs, scenarioLabels } from "../lib/route-evidence";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { resolutionRows } from "../lib/run-resolution";
+import { executionRouteDestinations } from "../lib/execution-route-location";
 import { outputsForLog } from "../lib/run-history";
 import { Alert, App as AntApp, Button, Drawer, Empty, Progress, Select, Spin, Tabs, Tag, Typography } from "antd";
 import { CopyOutlined, LinkOutlined, ReloadOutlined } from "@ant-design/icons";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, type RunDetail } from "../api";
 import { formatDuration, formatElapsed } from "../lib/format-duration";
 import { formatLocalTime } from "../lib/local-time";
@@ -156,6 +157,7 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
     const advice = detail.telaObservation ? null : runAdvice(detail.status, detail.error);
     const title = runTitle(detail, telaPresets);
     const route = detail.executionRoute;
+    const destinations = route ? executionRouteDestinations(route) : undefined;
     const workflowDisplay = title.source || detail.workflow;
     const routeInputText = route ? routeInputs(route, detail) : "";
     const changeLog = (value: string) => {
@@ -197,8 +199,8 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
         {route && <section aria-label="实际执行路线" className="run-execution-route">
             <Typography.Text strong>执行路线</Typography.Text>
             <dl className="run-facts">
-                <dt>请求模型</dt><dd>{route.requestedModel}</dd>
-                <dt>实际工作流</dt><dd title={route.workflowId}>{route.workflowTitle || route.workflowId}</dd>
+                <dt>请求模型</dt><dd>{destinations?.model ? <Link to={destinations.model} className="run-route-link" title="查看请求模型详情">{route.requestedModel}</Link> : <span title="没有记录可定位的请求模型身份">{route.requestedModel}</span>}</dd>
+                <dt>实际工作流</dt><dd title={route.workflowId}>{destinations?.workflow ? <Link to={destinations.workflow} className="run-route-link" title={`查看实际工作流详情：${route.workflowId}`}>{route.workflowTitle || route.workflowId}</Link> : route.workflowTitle || route.workflowId}</dd>
                 <dt>工作流 ID</dt><dd><Typography.Text copyable>{route.workflowId}</Typography.Text></dd>
                 <dt>引擎</dt><dd>{route.engine === "tela" ? "Tela" : route.engine === "runninghub" ? "RunningHub" : "ComfyUI"}</dd>
                 {route.nativeModel && <><dt>提交模型 / 档案</dt><dd>{route.nativeModel}</dd></>}

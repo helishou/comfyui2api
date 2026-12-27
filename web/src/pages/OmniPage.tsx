@@ -59,7 +59,9 @@ function draftFromModel(model: EngineModel, workflows: WorkflowSummary[]): Draft
     };
 }
 
-export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
+export function OmniPage({ embedded = false, linkedModelId, onPickModel }: {
+    embedded?: boolean; linkedModelId?: string; onPickModel?: (id?: string) => void;
+} = {}) {
     const { message } = AntApp.useApp();
     const [models, setModels] = useState<EngineModel[]>([]);
     const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
@@ -174,6 +176,7 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
     };
 
     const pick = (model: EngineModel | null) => {
+        onPickModel?.(model?.id);
         setCaseResults({});
         if (!model) {
             setDraft({
@@ -188,6 +191,17 @@ export function OmniPage({ embedded = false }: { embedded?: boolean } = {}) {
         setRouteResult(null);
         setCandidateQuery("");
     };
+
+    useEffect(() => {
+        if (!linkedModelId || draft.id === linkedModelId) return;
+        const model = models.find(item => item.id === linkedModelId);
+        if (!model) return;
+        setDraft(draftFromModel(model, workflows));
+        setCaseResults({});
+        setAnalysis(null);
+        setRouteResult(null);
+        setCandidateQuery("");
+    }, [linkedModelId, models, workflows]);
 
     const patch = (value: Partial<Draft>) => {
         if ("model" in value || "reasoningEffort" in value || "candidates" in value || "capability" in value) setCaseResults({});

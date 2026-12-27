@@ -171,6 +171,7 @@ export function WorkflowPage() {
 function WorkflowEditor({ name }: { name: string }) {
     const { message } = AntApp.useApp();
     const [detail, setDetail] = useState<WorkflowDetail | null>(null);
+    const [loadError, setLoadError] = useState<string>();
     const [nodes, setNodes] = useState<FlatNode[]>([]);
     const [config, setConfig] = useState<WorkflowDetail["config"] | null>(null);
     const [llmModels, setLlmModels] = useState<Array<{ id: string; qualifiedId: string; channel: string }>>([]);
@@ -224,6 +225,7 @@ function WorkflowEditor({ name }: { name: string }) {
     // Refresh the graph regardless, but only replace a clean configuration.
     const load = useCallback(async () => {
         const request = ++loadSequence.current;
+        setLoadError(undefined);
         try {
             const [loadedDetail, loadedNodes] = await Promise.all([api.workflow(name), api.nodes(name)]);
             const raw = loadedDetail.workflow as { nodes?: unknown };
@@ -243,7 +245,10 @@ function WorkflowEditor({ name }: { name: string }) {
             }
             refreshCoverage(name);
         } catch (error) {
-            if (request === loadSequence.current) message.error((error as Error).message);
+            if (request === loadSequence.current) {
+                setLoadError((error as Error).message);
+                message.error((error as Error).message);
+            }
         }
     }, [name, message, refreshCoverage]);
 
@@ -570,7 +575,11 @@ function WorkflowEditor({ name }: { name: string }) {
             });
     };
 
-    if (!detail || !config) return <Alert type="info" message="读取中…" />;
+    if (!detail || !config) return loadError ? <Alert showIcon type="warning"
+        message="无法读取指定工作流" description={<Space direction="vertical"><Typography.Text>{name}</Typography.Text>
+            <Typography.Text>{loadError}</Typography.Text></Space>}
+        action={<Space><Button onClick={load}>重试</Button><Link to={libraryReturnPath(search)}>返回工作流库</Link></Space>} />
+        : <Alert type="info" message="读取中…" />;
 
     const activeNode = nodes.find((node) => node.id === selectedNode) ?? null;
 

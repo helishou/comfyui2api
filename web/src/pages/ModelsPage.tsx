@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { PrefTable } from "../components/PrefTable";
 import {
+    Alert,
     App as AntApp,
     Button,
     Drawer,
@@ -26,6 +27,8 @@ import { initialSceneRoutes, scenarioChoices, shortWorkflowName as shortName, UN
 import { findModelCover } from "../lib/model-cover";
 import { sortRows, sortStateFrom, sortableColumn, type SortState } from "../lib/table-sort";
 import { OmniPage } from "./OmniPage";
+import { TELA_NATIVE_MODEL } from "../lib/execution-route-location";
+import { NativeTelaModelDetail } from "../components/NativeTelaModelDetail";
 
 /** 全能模型在「全能模型」标签页单独配置，不再混在普通模型列表里重复列出。 */
 const isOmniModel = (row: EngineModel) => row.origin === "omni" || Boolean(row.omni);
@@ -96,16 +99,25 @@ function modelSortValue(row: EngineModel, key: string): unknown {
 export function ModelsPage() {
     const { message } = AntApp.useApp();
     const [searchParams, setSearchParams] = useSearchParams();
-    const tab = searchParams.get("tab") === "omni" ? "omni" : "models";
-    const setTab = (value: "models" | "omni") => setSearchParams(value === "omni" ? { tab: "omni" } : {}, { replace: true });
     const [rows, setRows] = useState<EngineModel[]>([]);
     const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
     const [telaPresets, setTelaPresets] = useState<TelaPreset[]>([]);
-    const [loading, setLoading] = useState(false);
+    const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState<string>();
     const [cap, setCap] = useState<"all" | ModelCapability>("all");
     const [keyword, setKeyword] = useState("");
     const [sort, setSort] = useState<SortState>(null);
-    const [opened, setOpened] = useState<EngineModel | null>(null);
+    const linkedId = searchParams.get("model");
+    const linkedModel = linkedId ? rows.find(row => row.id === linkedId) : undefined;
+    const tab = linkedModel ? (isOmniModel(linkedModel) ? "omni" : "models") : searchParams.get("tab") === "omni" ? "omni" : "models";
+    const opened = linkedModel && !isOmniModel(linkedModel) && !linkedModel.readonly ? linkedModel : null;
+    const nativeTela = searchParams.get("native") === TELA_NATIVE_MODEL;
+    const setTab = (value: "models" | "omni") => setSearchParams(value === "omni" ? { tab: "omni" } : {}, { replace: true });
+    const setOpened = (row: EngineModel | null) => row
+        ? setSearchParams({ model: row.id })
+        : setSearchParams({}, { replace: true });
+    const pickOmni = (id?: string) => setSearchParams(id
+        ? new URLSearchParams({ tab: "omni", model: id }) : { tab: "omni" }, { replace: true });
     const [creating, setCreating] = useState(false);
     const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
     const [logs, setLogs] = useState<RunSummary[]>([]);
@@ -113,6 +125,7 @@ export function ModelsPage() {
 
     const load = useCallback(() => {
         setLoading(true);
+        setLoadError(undefined);
         Promise.all([
             api.models(),
             api.workflows({ imageInputCounts: true }),
@@ -125,7 +138,7 @@ export function ModelsPage() {
                 setTelaPresets(tela.data);
                 setLogs(history.data);
             })
-            .catch((error: Error) => message.error(error.message))
+            .catch((error: Error) => { setLoadError(error.message); message.error(error.message); })
             .finally(() => setLoading(false));
     }, [message]);
 
@@ -160,7 +173,6 @@ export function ModelsPage() {
             .then((model) => {
                 message.success("已保存");
                 setRows((current) => current.map((row) => (row.id === id ? { ...row, ...model } : row)));
-                setOpened((current) => (current && current.id === id ? { ...current, ...model } : current));
             })
             .catch((error: Error) => message.error(error.message));
 
@@ -295,6 +307,14 @@ export function ModelsPage() {
                 ]}
             />
 
+            {linkedId && !linkedModel && <Alert showIcon type={loading ? "info" : "warning"}
+                message={loading ? "正在读取请求模型…" : loadError ? "无法读取请求模型目录" : "该模型已不存在或已删除"}
+                description={`原任务记录的模型 ID：${linkedId}。不会跳转到其他模型。`}
+                action={<Space>{!loading && loadError && <Button size="small" onClick={load}>重试</Button>}
+                    <Button size="small" onClick={() => setTab(tab)}>关闭</Button></Space>} />}
+            {linkedModel?.readonly && <Alert showIcon type="info" message={linkedModel.name}
+                description="此模型是只读目录项，没有独立工作流配置。"
+                action={<Button size="small" onClick={() => setTab(tab)}>关闭</Button>} />}
             {tab === "models" ? (
             <div className="card">
                 <div className="card-toolbar">
@@ -571,7 +591,7 @@ export function ModelsPage() {
                     ]}
                 />
             </div>
-            ) : <OmniPage embedded />}
+            ) : <OmniPage embedded linkedModelId={linkedModel?.id} onPickModel={pickOmni} />}
 
             <Modal open={creating} title="新建模型" onCancel={() => setCreating(false)} onOk={create} okText="创建" destroyOnHidden width={520}>
                 <Form form={form} layout="vertical" initialValues={{ exposed: true }}>
@@ -592,6 +612,7 @@ export function ModelsPage() {
 
             <Drawer
                 width="min(620px, 100vw)"
+                destroyOnHidden
                 open={Boolean(opened)}
                 onClose={() => setOpened(null)}
                 title={
@@ -608,7 +629,7 @@ export function ModelsPage() {
                 }
             >
                 {opened ? (
-                    <div className="drawer-sections">
+                    <div className="drawer-sections" key={opened.id}>
                         <section className="panel">
                             <div className="panel-title">基本</div>
                             <div className="kv">
@@ -770,6 +791,7 @@ export function ModelsPage() {
                     </div>
                 ) : null}
             </Drawer>
+            <NativeTelaModelDetail open={nativeTela} onClose={() => setTab(tab)} />
         </div>
     );
 }

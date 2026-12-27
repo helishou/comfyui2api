@@ -137,3 +137,6 @@
 .run-outputs-section { display: grid; gap: 2px; min-width: 0 }
 .run-outputs-section .run-section-head { margin-bottom: 0 }
 .run-outputs-section h3 { display: flex; align-items: baseline; gap: 6px }
+
+.run-route-link { color: var(--accent, #5aa9ff); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.run-route-link:focus-visible { outline: 2px solid var(--accent, #5aa9ff); outline-offset: 2px; }

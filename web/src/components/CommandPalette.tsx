@@ -95,6 +95,7 @@ export function CommandPalette({
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
                     onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                         if (event.key === "Enter" && filtered[0]) go(filtered[0]);
                         if (event.key === "Escape") onClose();
                     }}

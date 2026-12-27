@@ -12,6 +12,8 @@ import {
     workflowLibraryTotals, type LibraryCapability, type LibraryEngine, type LibraryEntry, type SourceListState,
 } from "../lib/workflow-library";
 import { readLibraryView, withLibraryReturn } from "../lib/workflow-library-location";
+import { workflowDetailPath } from "../lib/execution-route-location";
+import { useImeSearch } from "../hooks/use-ime-search";
 import { WorkflowSyncPanel } from "./SyncPage";
 import { LocalWorkflowPicker } from "./library-sections/LocalWorkflowPicker";
 import { TelaPresetDetailModal } from "./library-sections/TelaPresetDetail";
@@ -41,7 +43,7 @@ const ENGINES: Array<{ value: LibraryEngine; label: string }> = [
     { value: "tela", label: "Tela" },
 ];
 const PAGE_SIZE = 20;
-const workflowUrl = (name: string) => `/w/${encodeURIComponent(name)}`;
+const workflowUrl = workflowDetailPath;
 const telaTryUrl = (id: string) => `/try?model=${encodeURIComponent(id)}`;
 
 export function LibraryPage() {
@@ -58,7 +60,7 @@ export function LibraryPage() {
     const selectTab = (key: string) => {
         setSearchParams((current) => {
             const next = new URLSearchParams(current);
-            if (key === "sync") next.set("tab", "sync");
+            if (key === "sync") { next.set("tab", "sync"); next.delete("preset"); }
             else next.delete("tab");
             return next;
         });
@@ -70,8 +72,18 @@ export function LibraryPage() {
     const [loading, setLoading] = useState(false);
     const [sourceState, setSourceState] = useState<SourceListState>("pending");
     const [presetState, setPresetState] = useState<SourceListState>("pending");
-    const [presetDetailId, setPresetDetailId] = useState<string>();
     const [presetEditorOpen, setPresetEditorOpen] = useState(false);
+    const presetDetailId = searchParams.get("preset") ?? undefined;
+    const setPresetDetailId = (id?: string) => {
+        setPresetEditorOpen(false);
+        setSearchParams(current => {
+            const next = new URLSearchParams(current);
+            if (id) next.set("preset", id);
+            else next.delete("preset");
+            return next;
+        }, { replace: !id });
+    };
+    useEffect(() => setPresetEditorOpen(false), [presetDetailId]);
     const [originalDetailName, setOriginalDetailName] = useState<string>();
     const latestLoad = useRef(0);
     const { keyword, sort, capability: cap, engine, page } = readLibraryView(searchParams);
@@ -84,6 +96,7 @@ export function LibraryPage() {
             return next;
         }, { replace: true });
     };
+    const searchInput = useImeSearch(keyword, value => setQueryFilter("q", value));
     const setPage = (value: number) => setQueryFilter("page", value === 1 ? "" : String(value));
     const [selected, setSelected] = useState<string[]>([]);
     const [runCounts, setRunCounts] = useState<Map<string, number>>(new Map());
@@ -336,7 +349,12 @@ export function LibraryPage() {
             onOk: async () => {
                 try {
                     await api.removeTelaWorkflow(preset.id);
-                    setPresetDetailId(current => current === preset.id ? undefined : current);
+                    setSearchParams(current => {
+                        if (current.get("preset") !== preset.id) return current;
+                        const next = new URLSearchParams(current);
+                        next.delete("preset");
+                        return next;
+                    }, { replace: true });
                     message.success("Tela 预设已删除");
                     load();
                 } catch (error) {
@@ -481,7 +499,7 @@ export function LibraryPage() {
                     options={ENGINES} value={engine} onChange={value => setQueryFilter("engine", value === "all" ? "" : value)} />
                 <span className="grow" />
                 <Input.Search aria-label="搜索工作流" allowClear placeholder="搜索标题、文件名或模型 ID"
-                    value={keyword} onChange={event => setQueryFilter("q", event.target.value)} />
+                    {...searchInput} />
                 <span className="list-toolbar__count" aria-live="polite">
                     {sourceState === "ready" || totals.originals ? `${totals.originals} 个原工作流` : "原工作流待核验"}
                     {" · "}
@@ -581,6 +599,13 @@ export function LibraryPage() {
                 ) : null}
             </Modal>
 
+            {showingWorkflows && presetDetailId && !presetDetail && <Modal open title="Tela 工作流详情" onCancel={() => setPresetDetailId()}
+                footer={<Button onClick={() => setPresetDetailId()}>关闭</Button>}>
+                {presetState === "pending" ? <Spin aria-label="读取 Tela 工作流" /> : <Alert showIcon type="warning"
+                    message={presetState === "error" ? "无法读取 Tela 工作流目录" : "该 Tela 工作流已不存在或已删除"}
+                    description={`原任务记录的预设 ID：${presetDetailId}。不会跳转到其他预设。`}
+                    action={presetState === "error" ? <Button onClick={load}>重试</Button> : undefined} />}
+            </Modal>}
             <TelaPresetDetailModal
                 open={showingWorkflows && !!presetDetail}
                 preset={presetDetail ?? null}
