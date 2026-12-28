@@ -39,3 +39,11 @@ test("LoRA preserves reset, order, duplicates, weight spelling, filename and unk
     assert.deepEqual(taskParameterView({ loras: [] }).groups[0].rows[0].value, []);
     assert.equal(parameterText("audio_mode", "future"), "future");
 });
+
+test("preview records preserve explicit false and mode without inferring inheritance", () => {
+    assert.equal(taskParameterView({ preview: false }).groups[0].rows[0].label, "生成中预览");
+    assert.equal(parameterText("preview", false), "关闭");
+    assert.equal(parameterText("preview", true), "开启");
+    assert.equal(parameterText("preview", "vae:fps=3"), "vae:fps=3");
+    assert.equal(taskParameterView({}).groups.length, 0);
+});

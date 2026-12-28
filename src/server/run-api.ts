@@ -6,7 +6,7 @@ import { historicalInputRefs } from "../workflows/input-references.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import type { Engine } from "./engine.js";
 import type { WorkflowField } from "../contracts.js";
-import { deleteRunLogs, listRuns, readRun, summarizeRuns, type RunFilter } from "../storage/runs.js";
+import { deleteRunLogs, listRuns, readRun, summarizeRuns, runtimeRunCounts, type RunFilter } from "../storage/runs.js";
 import { standardParamsOfLog } from "./log-stats.js";
 import { taskSummary, type ApiResult } from "./workflow-api.js";
 
@@ -21,6 +21,7 @@ function pageNumber(raw: string | null, fallback: number, min: number, max: numb
 export async function handleRunApi(engine: Engine, method: string, path: string, url: URL,
     readBody: () => Promise<Record<string, unknown>>, fieldsFor: (engine: Engine, workflow: string) => WorkflowField[]): Promise<ApiResult | null> {
     if (path !== "/api/runs" && !path.startsWith("/api/runs/")) return null;
+    if (method === "GET" && path === "/api/runs/counts") return {status:200,body:runtimeRunCounts(engine.db)};
     if (method === "GET" && (path === "/api/runs" || path === "/api/runs/summary")) {
         const filter: RunFilter = {};
         for (const k of ["q","model","platform","status","from","to","sort","order"] as const) {

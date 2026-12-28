@@ -15,7 +15,7 @@ export const telaPresetId = (workflow: string) => PREFIX + hash(workflow).slice(
 const telaCopyId = (source: string, copyKey: string) => PREFIX + hash(JSON.stringify([source, copyKey])).slice(0, 24);
 export const isTelaPresetId = (id: string) => /^tela-h3-preset-[a-f0-9]{24}$/.test(id);
 
-type Param = "size" | "seconds" | "frames" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots";
+type Param = "size" | "seconds" | "frames" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots" | "preview";
 export type TelaPresetDefaults = Partial<Record<Param, string | number>>;
 type Snapshot = { id: string; title: string; sourceWorkflow: string; copyKey?: string; defaults: TelaPresetDefaults; frameSlots?: TelaFrame[]; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; checkpoint?: string; loras?: TelaLora[] };
 export type TelaPreset = Snapshot & { createdAt: string; updatedAt: string };
@@ -63,6 +63,7 @@ function validDefault(key: Param, value: unknown): string | number | undefined {
         // One source of truth: presets go through the same validation as a video request.
         const validated = telaH3Input({ prompt: "(validation)", [key]: value }, [])[key];
         if (key === "audio" && validated === "forced") return; // A forced audio reference must be provided again on use.
+        if (key === "preview" && typeof validated === "boolean") return validated ? "on" : "off";
         if (typeof validated === "number" || typeof validated === "string") return validated;
     } catch { /* Unsupported local settings never become a saved Tela default. */ }
 }
@@ -135,6 +136,8 @@ export function previewTelaPreset(detail: WorkflowDetail, workflow: Record<strin
     const frames = duration?.unit === "frames" && targetValue !== undefined ? targetValue : role("frames") ?? fromH3("length", "frames", "num_frames");
     const nativeSeedMode = fromH3("固定随机种子");
     const defaults: TelaPresetDefaults = {};
+    // Preview is a Tela-only choice, not a parameter derived from the ComfyUI graph.
+    if (current?.defaults.preview !== undefined) defaults.preview = current.defaults.preview;
     const warnings: string[] = [];
     function add(key: Param, input: unknown, label: string) {
         const value = validDefault(key, input);
@@ -203,13 +206,17 @@ export function withTelaPresetDefaults(body: Record<string, unknown>, defaults: 
         delete merged.seconds;
         delete merged.frames;
     }
-    return { ...merged, ...body };
+    const result = { ...merged, ...body };
+    // Empty model-field selection is the absence of a request override. Explicit
+    // false remains meaningful; null explicitly inherits the service setting.
+    if (body.preview === "") { if (defaults.preview === undefined) delete result.preview; else result.preview = defaults.preview; }
+    return result;
 }
 
 export function listTelaPresets(settings: SettingStore): TelaPreset[] {
     const value = settings.get(SETTINGS_KEY);
     if (!Array.isArray(value)) return [];
-    const keys: Param[] = ["size", "seconds", "frames", "seed", "steps", "cfg", "audio", "sampler", "knots"];
+    const keys = ALL_PARAMS;
     return value.flatMap((row): TelaPreset[] => {
         if (!row || typeof row.id !== "string" || typeof row.sourceWorkflow !== "string" || row.id !== (typeof row.copyKey === "string" && /^[a-f0-9-]{36}$/.test(row.copyKey)
                 ? telaCopyId(row.sourceWorkflow, row.copyKey) : telaPresetId(row.sourceWorkflow))
@@ -273,9 +280,9 @@ export function removeTelaPreset(settings: SettingStore, id: string) {
 
 const PARAM_LABELS: Record<Param, string> = {
     size: "尺寸", seconds: "时长（秒）", frames: "帧数", seed: "种子", steps: "采样步数",
-    cfg: "提示词引导强度（CFG）", audio: "音频模式", sampler: "采样器", knots: "Sigma 序列",
+    cfg: "提示词引导强度（CFG）", audio: "音频模式", sampler: "采样器", knots: "Sigma 序列", preview: "生成中预览",
 };
-const ALL_PARAMS: Param[] = ["size", "seconds", "frames", "seed", "steps", "cfg", "audio", "sampler", "knots"];
+const ALL_PARAMS: Param[] = ["size", "seconds", "frames", "seed", "steps", "cfg", "audio", "sampler", "knots", "preview"];
 
 /** 手动编辑默认参数时同样走请求级校验，避免保存后生成才发现无效值。 */
 export function normalizeTelaPresetDefaults(raw: unknown): TelaPresetDefaults {
@@ -332,7 +339,7 @@ export function editTelaPreset(settings: SettingStore, id: string, patch: TelaPr
     if (patch.defaults !== undefined) next.defaults = normalizeTelaPresetDefaults(patch.defaults);
     if (patch.loras !== undefined) {
         const loras = readTelaLoraStack(patch.loras);
-        if (!loras) throw new Error("LoRA 栈格式无效：仅支持裸 .safetensors 文件名、非零且不重复的强度");
+        if (!loras) throw new Error("LoRA 栈格式无效：仅支持不重复的裸 .safetensors 文件名和有效数值强度");
         next.loras = loras;
     }
     if (JSON.stringify([current.title, current.checkpoint, current.defaults, current.loras])

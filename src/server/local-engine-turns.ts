@@ -2,6 +2,7 @@
 // lease through submission and persisted jobs keep it busy after HTTP has returned.
 export class EngineTurns {
     private held = false;
+    get busy() { return this.held; }
     private queue: Array<() => void> = [];
     async take(signal: AbortSignal): Promise<() => void> {
         signal.throwIfAborted();

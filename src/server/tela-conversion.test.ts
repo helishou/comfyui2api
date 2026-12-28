@@ -78,6 +78,7 @@ test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela 
     let oldTela = false;
     const stub = http.createServer(async (req, res) => {
         res.setHeader("content-type", "application/json");
+        if (req.url === "/health") return res.end(JSON.stringify({ok:true,ready:true,jobs_queued:0,jobs_in_progress:0}));
         if (req.url === "/v1/models") return res.end(JSON.stringify({ data: [
             { id: sourceCheckpoint, capabilities: { video: true } },
             { id: otherCheckpoint, capabilities: { video: true } },
@@ -176,9 +177,35 @@ test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela 
         assert.equal(submitted.length, 0);
         assert.equal((await request("/v1/videos/pinned", "POST", { model: preset.id, prompt: "test" })).status, 409);
 
-        const task = await (await request("/v1/videos", "POST", { model: preset.id, prompt: "test via local stub", options: ["lora=wrong.safetensors:2"], loras: [{file:"wrong.safetensors", strength: 2}] })).json();
+        const presetPath = "/api/tela-workflows/" + preset.id;
+        const savePreview = (value: unknown) => request(presetPath, "PUT", { defaults: { ...preview.preset.defaults, preview: value } });
+        assert.equal((await savePreview("vae:fps=25")).status, 400);
+        assert.equal((await savePreview("vae:fps=3")).status, 200);
+        const previewField = (await (await request(`/v1/models/${preset.id}?video_workflow_plan=1`)).json()).fields.find((f: any) => f.id === "preview");
+        assert.equal(previewField.default, "");
+        assert.ok(previewField.options.includes("vae:fps=3"));
+        for (const [value, expected] of [[undefined, "vae:fps=3"], ["", "vae:fps=3"], [false, false], [null, undefined], ["linear", "linear"]]) {
+            const result = await request("/v1/videos", "POST", { model: preset.id, prompt: "Preview config", preview: value, dry_run: true });
+            assert.equal(result.status, 200);
+            assert.equal((await result.json()).values.preview, expected);
+        }
+        const duplicate = await (await request(presetPath + "/duplicate", "POST", { title: "Preview copy" })).json();
+        assert.equal(duplicate.preset.defaults.preview, "vae:fps=3");
+        assert.equal((await (await request(endpoint)).json()).preset.defaults.preview, "vae:fps=3");
+        assert.equal(submitted.length, 0);
+        const zero = {file:"disabled.safetensors",strength:0};
+        const savedStack = [...preview.preset.loras, zero];
+        const updatedStack = await request(presetPath,"PUT",{loras:savedStack});
+        assert.equal(updatedStack.status,200);
+        assert.deepEqual((await updatedStack.json()).preset.loras,savedStack);
+        assert.deepEqual((await (await request(presetPath.replace(/\/[^/]+$/, ""))).json()).data.find((p:any)=>p.id===preset.id).loras,savedStack);
+        const effective = await (await request("/v1/videos","POST",{model:preset.id,prompt:"validate zero",dry_run:true})).json();
+        assert.deepEqual(effective.values.loras,preview.preset.loras);
+        const response = await request("/v1/videos", "POST", { model: preset.id, prompt: "test via local stub", options: ["lora=wrong.safetensors:2"], loras: [{file:"wrong.safetensors", strength: 2}] });
+        const task = await response.json();
+        assert.equal(response.status, 200, JSON.stringify(task));
         for (let tries = 0; !submitted.length && tries < 150; tries++) await sleep(20);
-        assert.deepEqual(submitted, [{ prompt: "test via local stub", size: "1280x704", seconds: 8, seed: 27, steps: 23, cfg: 2.25, model: sourceCheckpoint, options: ["lora=none", "lora=character.safetensors:0.6:branch", "lora=turbo.safetensors:0.85:branch"] }]);
+        assert.deepEqual(submitted, [{ prompt: "test via local stub", size: "1280x704", seconds: 8, seed: 27, steps: 23, cfg: 2.25, model: sourceCheckpoint, preview: "vae:fps=3", options: ["lora=none", "lora=character.safetensors:0.6:branch", "lora=turbo.safetensors:0.85:branch"] }]);
         assert.equal(task.model, preset.id);
         assert.equal(engine.tasks.get(task.id)?.model, preset.id);
 
@@ -190,6 +217,9 @@ test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela 
         const updated = await (await request(endpoint, "POST", { revision: changed.revision })).json();
         assert.equal(updated.preset.id, preset.id);
         assert.equal(updated.preset.defaults.steps, 24);
+        assert.equal(updated.preset.defaults.preview, "vae:fps=3");
+        assert.equal((await request(presetPath, "PUT", { defaults: { ...updated.preset.defaults, preview: null } })).status, 200);
+        assert.equal((await (await request(presetPath.replace(/\/[^/]+$/, ""))).json()).data.find((p: any) => p.id === preset.id).defaults.preview, undefined);
         await engine.workflows.saveWorkflow(file.name, { ...graph, "13": { class_type: "UNETLoader", inputs: { unet_name: "unknown.safetensors" } } });
         const unmatched = await (await request(endpoint)).json();
         assert.equal(unmatched.preset.checkpoint, undefined);

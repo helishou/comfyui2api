@@ -42,7 +42,7 @@ async function client(t: TestContext, upstream:string, timing = policy, dir?: st
 }
 
 const sample = Buffer.from("000000186674797069736f6d0000020069736f6d69736f32","hex");
-type Mode = "steady" | "preview" | "done" | "failed" | "cancelled" | "native-cancel" | "outage" | "missing" | "late" | "wrong-id";
+type Mode = "steady" | "preview" | "done" | "failed" | "cancelled" | "native-cancel" | "outage" | "missing" | "late" | "wrong-id" | "done-bad-content" | "failed-content";
 async function fixture(t:TestContext, timing = policy) {
     const wire: Array<{method:string;route:string;mode:Mode;at:number}> = [];
     const remote = "original-opaque-uid";
@@ -55,13 +55,14 @@ async function fixture(t:TestContext, timing = policy) {
         if(route==="/v1/videos"&&method==="POST")return json(202,{id:remote,status:"queued"});
         if(route==="/v1/videos")return json(200,{object:"list",data:[{id:remote,status:"in_progress"}],has_more:false});
         if(route==="/v1/videos/"+remote+"/content"){
-            if(mode==="done"||mode==="late")return res.writeHead(200,{"content-type":"video/mp4"}).end(sample);
+            if(mode==="done-bad-content")return json(403,{error:"fixture archive denied"});
+            if(mode==="done"||mode==="late"||mode==="failed-content")return res.writeHead(200,{"content-type":"video/mp4"}).end(sample);
             return json(mode==="outage"?503:404,{});
         }
         if(route!=="/v1/videos/"+remote)return json(404,{});
         if(mode==="outage")return json(503,{});
         if(mode==="missing"||mode==="late")return json(404,{});
-        const status=mode==="done"||mode==="wrong-id"?"completed":mode==="native-cancel"?"failed":mode==="failed"||mode==="cancelled"?mode:"in_progress";
+        const status=mode==="done"||mode==="wrong-id"||mode==="done-bad-content"?"completed":mode==="failed-content"?"failed":mode==="native-cancel"?"failed":mode==="failed"||mode==="cancelled"?mode:"in_progress";
         return json(200,{id:mode==="wrong-id"?"not-ours":remote,status,progress:42,elapsed_s:++elapsed,preview_seq:mode==="preview"?++sequence:sequence,
             ...(mode==="failed"?{error:{message:"fixture checkpoint unavailable"}}:mode==="native-cancel"?{error:{code:"server_error",message:"cancelled"}}:{})});
     });
@@ -214,4 +215,93 @@ test("gateway restart resumes a bounded archived-receipt check without any clien
     await wait(async()=>x.dbTask(id)?.status==="succeeded","automatic recovery after reopen");
     assert.equal((await x.video(id)).status,"completed");
     assert.equal(x.dbTask(id)?.result?.remoteTaskId,x.remote);x.onePost();
+});
+
+
+test("confirmed completion with inaccessible content survives gateway restart and stale failure without another generation",async t=>{
+    const x=await fixture(t,{...policy,lateDelaysMs:[500,800]});
+    const id=await x.submit("completed but archive denied");
+    await wait(async()=>x.checks("steady").length>0,"original status");
+    x.set("done-bad-content");
+    await wait(async()=>x.dbTask(id)?.result?.telaOutputReady===true,"durable completed archive failure");
+    assert.equal(x.dbTask(id)?.status,"failed");
+    assert.equal(x.events(id,"tela.output_ready").length,1);
+    const video=await x.video(id);
+    assert.equal(video.error.code,"tela_observation_archived");
+    assert.match(video.error.message,/已确认生成成功/);
+    await x.reopen(); x.set("failed-content");
+    await wait(async()=>x.dbTask(id)?.status==="succeeded","original MP4 recovered despite stale failed status");
+    assert.equal(x.checks("failed-content").length,0,"known completion probes content only");
+    assert.equal(x.dbTask(id)?.result?.remoteTaskId,x.remote);
+    assert.equal(x.dbTask(id)?.result?.telaObservationArchived,undefined);
+    assert.equal((await x.video(id)).status,"completed");x.onePost();
+});
+
+test("legacy normal failed row with recorded provider completion is recovered on startup without new inference",async t=>{
+    const x=await fixture(t,{...policy,lateDelaysMs:[300,800]});
+    const id=await x.submit("legacy archive failure");
+    await wait(async()=>x.checks("steady").length>0,"original status");
+    x.set("done-bad-content");
+    await wait(async()=>x.dbTask(id)?.result?.telaOutputReady===true,"confirmed completion");
+    // An older build persisted a generic generation failure, no recovery flags.
+    x.engine.tasks.update(id,{status:"failed",error:"legacy archive failure",result:null});
+    x.set("done");
+    await x.reopen();
+    await wait(async()=>x.dbTask(id)?.status==="succeeded","legacy archive recovered on startup");
+    assert.equal(x.events(id,"tela.output_ready").length,1);
+    assert.equal(x.dbTask(id)?.result?.remoteTaskId,x.remote);x.onePost();
+});
+
+test("local archive write failure only retries downloading the original completed movie",async t=>{
+    const x=await fixture(t,{...policy,lateDelaysMs:[250,500]});
+    const original=x.engine.media.storeStream.bind(x.engine.media);
+    let localWrites=0;
+    x.engine.media.storeStream=async (...args)=>{
+        localWrites++;
+        if(localWrites===1) {
+            args[0].destroy();
+            throw new Error("fixture disk full");
+        }
+        return original(...args);
+    };
+    const id=await x.submit("disk was briefly full");
+    await wait(async()=>x.checks("steady").length>0,"original progress");
+    x.set("done");
+    await wait(async()=>x.dbTask(id)?.result?.telaOutputReady===true,"local archive failure stored");
+    assert.match(x.dbTask(id)?.error??"",/已确认生成成功/);
+    await wait(async()=>x.dbTask(id)?.status==="succeeded","local archive recovered");
+    assert.ok(localWrites>=2);
+    assert.equal(x.dbTask(id)?.result?.remoteTaskId,x.remote);
+    x.onePost();
+});
+
+test("manual reclaim after exhausted archive horizon uses exact completed receipt only",async t=>{
+    const x=await fixture(t,{...policy,lateDelaysMs:[75]});
+    const id=await x.submit("archive remains temporarily unavailable");
+    await wait(async()=>x.checks("steady").length>0,"initial progress");
+    x.set("done-bad-content");
+    await wait(async()=>{const r=x.dbTask(id)?.result?.telaRecovery as any;return r?.attempts===1&&r?.nextAt===null;},"bounded archive recovery exhausted");
+    // Wait until the single pending GET completes, then explicitly recheck.
+    await wait(async()=>x.wire.filter(r=>r.mode==="done-bad-content"&&r.route.endsWith("/content")).length>=2,"automatic content recheck");
+    await sleep(100);
+    const exhausted=x.dbTask(id)?.result?.telaRecovery;
+    x.set("failed-content");
+    const reclaim=await x.api("/api/tasks/"+id+"/reclaim",{});
+    assert.deepEqual(reclaim.reclaim,{status:"running",remoteTaskId:x.remote});
+    await wait(async()=>x.dbTask(id)?.status==="succeeded","manually reclaimed completed output");
+    assert.ok(exhausted && (exhausted as any).attempts===1);
+    assert.equal(x.checks("failed-content").length,0);
+    assert.equal((await x.api("/api/tasks/"+id+"/reclaim",{})).reclaim.status,"noop");
+    x.onePost();
+});
+
+test("manual Tela reclaim cannot retrieve cancelled or provider-failed work without completion evidence",async t=>{
+    const x=await fixture(t);
+    const id=await x.submit("provider failed");
+    await wait(async()=>x.checks("steady").length>0,"initial status");x.set("failed");
+    await wait(async()=>x.dbTask(id)?.status==="failed","provider failure");
+    assert.equal((await x.api("/api/tasks/"+id+"/reclaim",{})).reclaim.status,"noop");
+    x.engine.tasks.cancel(id);
+    assert.equal((await x.api("/api/tasks/"+id+"/reclaim",{})).reclaim.status,"noop");
+    assert.ok(x.wire.every(r=>!r.route.endsWith("/content")));x.onePost();
 });

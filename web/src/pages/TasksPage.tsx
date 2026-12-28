@@ -52,6 +52,8 @@ export function TasksPage() {
     const fetchPage = useCallback((signal: AbortSignal) => api.runs({ ...query, offset: (page - 1) * size, limit: size }, signal), [query, page, size]);
     const list = useRunResource(fetchPage, { auto, revision });
     const summary = useRunResource(api.runsSummary, { enabled: filtersOpen || summaryOpen, auto: auto && summaryOpen, revision });
+    const counts=useRunResource(api.runtimeRunCounts,{auto,revision,intervalMs:10000});
+    const engines=useRunResource(api.localEngines,{auto,revision,intervalMs:15000});
     const rows = list.data?.data ?? [];
     const total = list.data?.total ?? 0;
     // 只有列表里存在进行中的任务时才走时钟，静止的列表不产生每秒渲染。
@@ -106,7 +108,7 @@ export function TasksPage() {
                 message.info(result.remoteCancellation?.message || `任务当前状态：${runStatusLabel(result.status)}`);
             } else {
                 const result = await api.reclaimTask(row.taskId);
-                message.info(result.reclaim.status === "running" ? "已接回原任务，正在核对执行结果" : `无需接回，当前状态：${runStatusLabel(result.status)}`);
+                message.info(result.reclaim.status === "running" ? (row.lifecyclePhase === "archive_failed" ? "正在取回原成片，不重新生成" : "已接回原任务，正在核对执行结果") : `无需接回，当前状态：${runStatusLabel(result.status)}`);
             }
         } catch (error) { message.error((error as Error).message); }
         finally { actionLock.current = false; setPendingAction(null); refresh(); }
@@ -178,6 +180,19 @@ export function TasksPage() {
                 </Dropdown>
             </Space>
         </div>
+        {counts.data && <div className="tasks-page-runtime-summary" aria-label="全局执行任务汇总">
+            <Tag color="processing">运行中 {counts.data.running}</Tag><Tag color="blue">排队中 {counts.data.queued}</Tag>
+            <Tag color="warning">待核对 {counts.data.reconciling}</Tag><Tag color="warning">归档待恢复 {counts.data.archiveFailed}</Tag>
+            <Tag color="red">失败 {counts.data.failed}</Tag>
+            {counts.error && <Typography.Text type="secondary">统计刷新失败</Typography.Text>}
+        </div>}
+        {engines.data && <div className="tasks-page-runtime-summary" aria-label="本地引擎状态">
+            {engines.data.data.map(engine=><Tag key={engine.driver} color={engine.phase==="online"?"green":engine.phase==="starting"?"processing":"default"}>
+                {engine.driver==="tela"?"Tela":"ComfyUI"} · {({online:"在线",starting:"启动中",stopping:"退出中",offline:"离线",disabled:"未配置",unreachable:"连接异常",failed:"失败"} as const)[engine.phase]}
+                {engine.resourceHandoff?.waiting ? ` · 等待交接 ${engine.resourceHandoff.waiting}` : ""}
+            </Tag>)}
+            {engines.error && <Typography.Text type="secondary">引擎状态刷新失败</Typography.Text>}
+        </div>}
         {manualLink === shareUrl && <label className="tasks-page-share-link">请手动复制列表链接
             <Input readOnly value={shareUrl} onFocus={e => e.target.select()} /></label>}
         <div className="toolbar-card run-filters">
@@ -242,8 +257,8 @@ export function TasksPage() {
                 </div> },
                 { title: "提交时间", width: 165, ...sortableColumn("createdAt", sort), render: (_, row) => formatLocalTime(row.createdAt) },
                 { title: "平台", width: 98, dataIndex: "platform", ...sortableColumn("platform", sort), render: (value: string | null) => value || "—" },
-                { key: "text", title: "提示词 / 错误", width: 202, ellipsis: true, render: (_, row) =>
-                    <Typography.Text ellipsis={{ tooltip: row.error || row.prompt }} type={row.error ? "danger" : undefined}>{row.error || row.prompt || "—"}</Typography.Text> },
+                { key: "text", title: "错误 / 执行阶段", width: 202, ellipsis: true, render: (_, row) =>
+                    <Typography.Text ellipsis={{ tooltip: row.error || observedRunStatus(row).label }} type={row.error ? "danger" : undefined}>{row.error || observedRunStatus(row).label}</Typography.Text> },
                 { key: "outputs", title: "产物", width: 146, render: (_, row) => <Space size={4} wrap>
                     {row.previewOutputs.map((output, index) => <OutputPreview key={output.url} output={output} index={index} />)}
                     {row.outputCount > row.previewOutputs.length && <Button type="link" size="small" onClick={() => open(row.id, "content")}>+{row.outputCount - row.previewOutputs.length}</Button>}
@@ -256,8 +271,8 @@ export function TasksPage() {
                     <Button size="small" type="link" onClick={() => open(row.id)}>详情</Button>
                     {row.canCancel && row.taskId && <Popconfirm title="取消这次执行？" description={shortName(runTitle(row, telaPresets).name)} onConfirm={() => action(row, "cancel")} okText="取消执行" cancelText="保留">
                         <Button size="small" disabled={Boolean(pendingAction)} loading={pendingAction === row.id}>取消</Button></Popconfirm>}
-                    {row.canReclaim && row.taskId && <Tooltip title="在 ComfyUI 中找回原执行，不重新提交">
-                        <Button size="small" disabled={Boolean(pendingAction)} loading={pendingAction === row.id} onClick={() => void action(row, "reclaim")}>接回原任务</Button></Tooltip>}
+                    {row.canReclaim && row.taskId && <Tooltip title={row.lifecyclePhase === "archive_failed" ? "只从原任务取回已生成的成片" : "找回原执行，不重新提交"}>
+                        <Button size="small" disabled={Boolean(pendingAction)} loading={pendingAction === row.id} onClick={() => void action(row, "reclaim")}>{row.lifecyclePhase === "archive_failed" ? "取回成片" : "接回原任务"}</Button></Tooltip>}
                 </Space> },
             ] satisfies NonNullable<import("antd").TableProps<RunSummary>["columns"]>).filter(({ key }) => compact
                 ? key === "model" || key === "status" || key === "actions"

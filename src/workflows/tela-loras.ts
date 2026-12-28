@@ -18,13 +18,13 @@ export function isTelaLoraFile(file: unknown): file is string {
     return typeof file === "string" && file.length <= 250 && file.trim() === file && !file.includes("..") && bare.test(file);
 }
 export function isTelaLoraStrength(strength: unknown): strength is number {
-    return typeof strength === "number" && Number.isFinite(Math.fround(strength)) && Math.fround(strength) !== 0;
+    return typeof strength === "number" && Number.isFinite(Math.fround(strength)) && (strength === 0 || Math.fround(strength) !== 0);
 }
 
 export function telaLoraOptions(loras: TelaLora[]) {
     // The first option clears server startup and default-preset LoRAs; omit nothing,
     // even for an explicitly empty stack. These are generated values, not user options.
-    return ["lora=none", ...loras.map(({ file, strength }) => "lora=" + file + ":" + strength + ":branch")];
+    return ["lora=none", ...loras.filter(({ strength }) => strength !== 0).map(({ file, strength }) => "lora=" + file + ":" + strength + ":branch")];
 }
 
 export function readTelaLoraStack(raw: unknown): TelaLora[] | undefined {

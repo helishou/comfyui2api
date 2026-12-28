@@ -1,3 +1,4 @@
+import { registerProvision, cancelProvision } from "./provision-admission.js";
 import { readResolution, type RecordedResolution } from "../workflows/recorded-resolution.js";
 import { captureManualStopFence, pinLocalTask } from "./manual-stop-fence.js";
 import { Readable } from "node:stream";
@@ -186,6 +187,7 @@ export class TelaH3 {
     private managed?: ManagedTela;
     private readonly policy:TelaObservationPolicy;
     private readonly late=new LateQueue(id=>this.checkLate(id));
+    private readonly archiveChecks=new Set<string>();
     private privateKey?: string;
     private readonly forceGrants = new Set<string>();
     private readonly nextForce = new Map<string,number>();
@@ -287,11 +289,14 @@ export class TelaH3 {
             resolutionSnapshot: readResolution({ ...requested, submittedSize: size }),
         };
         let row: RuntimeTask | undefined, pinned = false;
+        const controller = new AbortController();
+        let finish = () => {};
         const ensure = () => {
             if (row) { row = this.tasks.get(row.id) ?? row; return row; }
             captureManualStopFence(this.tasks, "tela", this.serviceUrl());
             row = clientTaskId ? this.tasks.create(clientTaskId, TELA_TASK_KIND, taskInput, params)
                 : this.tasks.create(TELA_TASK_KIND, taskInput, params);
+            finish = registerProvision(this.tasks, row.id, controller);
             return row;
         };
         const annotate = (current: RuntimeTask) => {
@@ -305,14 +310,16 @@ export class TelaH3 {
         const currentRow = () => (row ? this.tasks.get(row.id) ?? row : undefined);
         return {
             get task() { return currentRow(); },
-            notify: (event: string, detail?: Record<string, unknown>) => {
+            notify: Object.assign((event: string, detail?: Record<string, unknown>) => {
                 try {
+                    if (controller.signal.aborted) return;
                     const current = ensure();
                     this.tasks.addEvent(current.id, event, detail ?? {});
                     annotate(current);
                 } catch { /* 日志失败不阻断启动 */ }
-            },
+            }, { signal: controller.signal }),
             fail: (error: unknown) => {
+                finish();
                 if (!row) return;
                 const message = error instanceof Error ? error.message : String(error);
                 if (this.tasks.getState?.(row.id)?.status === "queued") {
@@ -321,8 +328,10 @@ export class TelaH3 {
                 }
             },
             submit: () => {
+                controller.signal.throwIfAborted();
                 const current = ensure();
-                annotate(current);
+                if (current.status !== "queued") { finish(); throw new Error("任务已终止，未提交生成"); }
+                try { annotate(current); } finally { finish(); }
                 this.submit(current.id, submitted);
                 return currentRow() ?? current;
             },
@@ -423,9 +432,16 @@ export class TelaH3 {
             for(const task of page) {
                 const prior=task.result?.telaRecovery as LateWatch|undefined;
                 if(prior){if(typeof prior.nextAt==="number")this.late.add(task.id,prior.nextAt);continue;}
-                if(task.result?.telaObservationArchived!==true && !/^Tela 等待超时；原任务 /.test(task.error??""))continue;
-                try {const receipt=this.receipt(task.id);if(receipt)this.retire(task.id,receipt.taskId,"旧版等待已结束",true);}
-                catch {/* changed origin: never send the old ID to another endpoint */}
+                try {
+                    const receipt=this.receipt(task.id);
+                    // Former versions classified an archive/download failure as a
+                    // generation failure even after recording exact completion.
+                    if(receipt?.outputReady) {
+                        this.retire(task.id,receipt.taskId,"原成片尚未完成归档",true,false,true);
+                    } else if(receipt && (task.result?.telaObservationArchived===true || /^Tela 等待超时；原任务 /.test(task.error??""))) {
+                        this.retire(task.id,receipt.taskId,"旧版等待已结束",true);
+                    }
+                } catch {/* changed origin: never send the old ID to another endpoint */}
             }
             if(page.length<100)break;
         }
@@ -455,6 +471,12 @@ export class TelaH3 {
 
     cancel(task: RuntimeTask, allowManagedExit = false): Promise<RuntimeTask> {
         if (!["queued", "running"].includes(task.status) || this.shutdown.signal.aborted) return Promise.resolve(task);
+        if (cancelProvision(this.tasks, task.id)) {
+            this.tasks.addEvent(task.id, "cancelled_before_submission", { driver: "tela" });
+            const cancelled = this.tasks.cancel(task.id);
+            this.publish(cancelled);
+            return Promise.resolve(cancelled);
+        }
         if (allowManagedExit) this.forceGrants.add(task.id);
         const underway = this.cancelling.get(task.id);
         if (underway) return underway;
@@ -605,6 +627,12 @@ export class TelaH3 {
                 const intent = this.cancellation(id);
                 if (intent && ["awaiting_receipt", "awaiting_state", "sending", "running_not_interruptible"].includes(intent.state))
                     this.cancelState(id, "unconfirmed", "未能核实原 Tela 任务的最终取消状态，未再次提交生成。", intent.taskId);
+                let receipt: ReturnType<TelaH3["receipt"]>;
+                try { receipt=this.receipt(id); } catch { /* old endpoint no longer configured */ }
+                if(receipt?.outputReady) {
+                    this.retire(id,receipt.taskId,"原成片下载或归档失败",false,false,true);
+                    return;
+                }
                 this.update(id, { status: "failed", error: error instanceof Error ? error.message : String(error) });
             }
         }).finally(() => { this.active.delete(id); this.cancelCache.delete(id); this.forceGrants.delete(id); this.nextForce.delete(id); this.previewSteps.delete(id); });
@@ -648,6 +676,7 @@ export class TelaH3 {
         if (signal.aborted) return;
         const bound=this.receipt(id)!;
         const endpoint=this.endpoint(remote);
+        if(bound.outputReady) return this.archiveOutput(id,remote,signal,undefined,bound.instanceId);
         const old=this.tasks.get(id)!;
         const stored=old.result?.telaReceiptWatch as ReceiptWatch|undefined;
         let watch:ReceiptWatch=stored??{at:bound.acceptedAt,stage:"",percent:prior?Math.floor(old.progress*100):-1,preview:-1};
@@ -668,7 +697,6 @@ export class TelaH3 {
                     }
                     throw new Error("原监听器身份暂不可核实");
                 }
-                if(prior?.outputReady)return this.archiveOutput(id,remote,signal,undefined,bound.instanceId);
                 const response=await this.request(endpoint,{signal:this.bounded(signal)});
                 if((response.status===404||response.status===410) && this.cancelling.has(id)){
                     await response.body?.cancel();await this.cancelling.get(id);continue;
@@ -801,17 +829,18 @@ export class TelaH3 {
         }
     }
 
-    private retire(id:string,remote:string,reason:string,legacy=false,noFurtherReads=false) {
+    private retire(id:string,remote:string,reason:string,legacy=false,noFurtherReads=false,outputReady=false) {
         const task=this.tasks.get(id);
         if(!task || this.shutdown.signal.aborted)return;
         const first=this.policy.lateDelaysMs[0];
         const late:LateWatch={attempts:0,nextAt:!noFurtherReads && first!==undefined?Date.now()+(legacy?0:first):null,reason};
         this.tasks.addEvent(id,"tela.observation_archived",{taskId:remote,origin:this.base,reason});
-        this.update(id,{status:"failed",error:this.archiveMessage(remote,late),
-            result:{...task.result,remoteTaskId:remote,telaObservationArchived:true,telaRecovery:late}});
+        this.update(id,{status:"failed",error:this.archiveMessage(remote,late,outputReady),
+            result:{...task.result,remoteTaskId:remote,telaObservationArchived:true,telaRecovery:late,...(outputReady?{telaOutputReady:true}:{})}});
         if(late.nextAt!==null)this.late.add(id,late.nextAt);
     }
-    private archiveMessage(remote:string,w:LateWatch) {
+    private archiveMessage(remote:string,w:LateWatch,outputReady=false) {
+        if(outputReady) return `Tela 原任务 ${remote} 已确认生成成功，${w.reason}；${w.nextAt!==null?"正在后台仅取回原成片":"归档复查已结束，原回执保留"}，请勿重新生成。`;
         return `Tela 原任务 ${remote}：${w.reason}；本地等待已结束，远端结果未知。${w.nextAt!==null?"正在后台按原回执复查":"复查已结束，原回执保留"}。`;
     }
     // A replacement on the same port may reuse a numeric job counter. A recovered
@@ -840,22 +869,71 @@ export class TelaH3 {
         if(instance && this.managed?.identity?.(instance)==="gone"){await res.body?.cancel();return false;}
         await this.archiveOutput(id,remote,signal,res,instance);return true;
     }
+    /** Explicit recheck after the automatic recovery budget is exhausted.
+     * Only a durably confirmed completed receipt may use this path. It never
+     * creates a task, changes the retry budget, or starts an engine. */
+    recoverArchive(id:string):{status:"running"|"noop";remoteTaskId?:string} {
+        const task=this.tasks.get(id);
+        if(!task || task.status!=="failed" || task.kind!==TELA_TASK_KIND || this.shutdown.signal.aborted) return {status:"noop"};
+        const receipt=this.receipt(id);
+        if(!receipt?.outputReady)return {status:"noop"};
+        if(this.tasks.events(id).some(event=>event.type==="local_engine.manual_stop"))return {status:"noop"};
+        const remote=receipt.taskId;
+        if(this.archiveChecks.has(id)||this.active.has(id))return {status:"running",remoteTaskId:remote};
+        this.archiveChecks.add(id);
+        const signal=this.shutdown.signal;
+        const prior=task.result?.telaRecovery as LateWatch|undefined;
+        const watch=prior??{attempts:0,nextAt:null,reason:"原成片尚未完成归档"};
+        this.tasks.addEvent(id,"tela.archive_recheck_started",{taskId:remote,origin:this.base});
+        this.update(id,{error:`Tela 原任务 ${remote} 已确认生成成功，正在按原回执取回成片，请勿重新生成。`,result:{...task.result,remoteTaskId:remote,telaObservationArchived:true,telaOutputReady:true,telaRecovery:watch}});
+        void this.exactContent(id,remote,signal,receipt.instanceId).catch(()=>false).then(recovered=>{
+            if(!recovered && !signal.aborted && this.tasks.get(id)?.status==="failed") {
+                this.tasks.addEvent(id,"tela.archive_recheck_failed",{taskId:remote,origin:this.base});
+                this.update(id,{error:this.archiveMessage(remote,watch,true)});
+            }
+        }).finally(()=>{
+            this.archiveChecks.delete(id);
+            if(signal.aborted)return;
+            const current=this.tasks.get(id);
+            const saved=current?.result?.telaRecovery as LateWatch|undefined;
+            if(current?.status==="failed"&&typeof saved?.nextAt==="number")this.late.add(id,saved.nextAt);
+        }).catch(()=>{});
+        return {status:"running",remoteTaskId:remote};
+    }
     private async checkLate(id:string) {
+        if(this.archiveChecks.has(id))return;
+        this.archiveChecks.add(id);
+        try{await this.checkLateOnce(id);}
+        finally{this.archiveChecks.delete(id);}
+    }
+    private async checkLateOnce(id:string) {
         const signal=this.shutdown.signal,task=this.tasks.get(id),w=task?.result?.telaRecovery as LateWatch|undefined;
         if(!task || task.status!=="failed" || task.result?.telaObservationArchived!==true || !w || w.nextAt===null || signal.aborted)return;
         const remote=task.result.remoteTaskId;
         if(typeof remote!=="string")return;
         const count=w.attempts+1, delay=this.policy.lateDelaysMs[count];
         const next:LateWatch={...w,attempts:count,nextAt:delay===undefined?null:Date.now()+delay};
-        this.update(id,{error:this.archiveMessage(remote,next),result:{...task.result,telaRecovery:next}});
+        this.update(id,{error:this.archiveMessage(remote,next,task.result.telaOutputReady===true),result:{...task.result,telaRecovery:next}});
         const pending=()=>!signal.aborted && this.tasks.get(id)?.status==="failed" && this.tasks.get(id)?.result?.telaObservationArchived===true;
         try{
             const r=this.receipt(id),url=this.endpoint(remote);
             if(r?.taskId!==remote || !await this.original(r.instanceId,url,signal))return;
+            // Completion is monotonic. Never let a later stale status response
+            // downgrade an already completed remote receipt, or repeat inference.
+            if(r.outputReady) {
+                if(pending()) await this.exactContent(id,remote,signal,r.instanceId);
+                return;
+            }
             const response=await this.request(url,{signal:this.bounded(signal)});
             if(response.status===404||response.status===410){await response.body?.cancel();if(pending())await this.exactContent(id,remote,signal,r.instanceId);return;}
             const job=await this.state(response,"回查");if(job.id!==remote || (r.created!==undefined && r.created!==job.created_at) || !pending() || (r.instanceId && this.managed?.identity?.(r.instanceId)==="gone"))return;
-            if(job.status==="completed"){await this.exactContent(id,remote,signal,r.instanceId);return;}
+            if(job.status==="completed"){
+                this.tasks.addEvent(id,"tela.output_ready",{taskId:remote,origin:this.base});
+                const current=this.tasks.get(id);
+                if(current && pending()) this.update(id,{error:this.archiveMessage(remote,next,true),result:{...current.result,telaOutputReady:true}});
+                if(pending()) await this.exactContent(id,remote,signal,r.instanceId);
+                return;
+            }
             if(nativeCancelled(job)||job.status==="failed"){
                 const cancelled=nativeCancelled(job),message=typeof job.error==="string"?job.error:job.error?.message;
                 this.tasks.addEvent(id,"tela.original_resolved",{taskId:remote,status:cancelled?"cancelled":"failed"});

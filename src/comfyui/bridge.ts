@@ -429,16 +429,16 @@ export class ComfyUiBackend {
     }
 
     /**
-     * 失败/取消后按 clientId 把仍在 ComfyUI 里的同一次执行接回来。
+     * 失败后按 clientId 把仍在 ComfyUI 里的同一次执行接回来。
      * 用于"引擎判失败，但 ComfyUI 其实还在跑或已跑完"的补救：不重新提交、不重新加载模型。
      */
     async reclaim(id: string): Promise<{ status: "running" | "noop"; promptId?: string }> {
         const task = this.deps.tasks.get(id);
         if (!task) throw Object.assign(new Error(`任务不存在：${id}`), { code: "TASK_NOT_FOUND" });
-        if (task.status !== "failed" && task.status !== "cancelled") return { status: "noop" };
+        if (task.status !== "failed") return { status: "noop" };
         if (isLongVideoParent(task)) throw Object.assign(new Error("长片父任务没有独立的 ComfyUI 提交，请核对分段回执。"), { code: "NOT_RECLAIMABLE" });
         const events = this.deps.tasks.events(id);
-        if (events.some(e => e.type === "local_engine.manual_stop")) return { status: "noop" };
+        if (events.some(e => e.type === "local_engine.manual_stop") || readSubmission(task,events)?.record.outcome === "not_submitted") return { status: "noop" };
         const target = recoveryTarget(events, this.comfyExecutions.get(id)?.url || this.url);
         const { url: comfyUrl } = target;
         let found: ComfyPromptMatch | undefined;
@@ -784,7 +784,7 @@ export class ComfyUiBackend {
             const actualSubmission = preset === "minimax-h3" ? summarizeH3Workflow(workflow, "") : undefined;
             let sampling = false;
             const result = await observePrompt({
-                taskId: task.id, execution, ...this.deps,
+                taskId: task.id, execution, ...this.deps, recordProgressEvents:false,
                 nodes: describeWorkflowNodes(workflow),
                 timeoutMs: resolveComfyTimeoutMs(params.maxExecutionMs),
                 stallMs: params.stallTimeoutMs === undefined

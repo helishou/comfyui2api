@@ -25,6 +25,7 @@ export function runAdvice(status: RunStatus, error: string | null) {
     if (/Tela 服务地址已变更/.test(error ?? "")) return "恢复提交时使用的 Tela 地址，再查询原任务。";
     if (status === "awaiting_confirmation") return "查看执行事件，核对任务正在等待哪一步确认。";
     if (status !== "failed" || !error) return null;
+    if (/成片.*(?:下载|读取|归档)|已生成.*失败/.test(error)) return "优先恢复原任务的下载或归档，不要重新生成。";
     if (/prompt outputs failed validation|value not in list|缺少 ComfyUI 节点|missing_node_type/i.test(error))
         return "在工作流里核对报错的节点和输入值，再检查对应节点或模型是否已安装。";
     if (/out of memory|显存不足|CUDA OOM/i.test(error))
@@ -42,7 +43,7 @@ const eventNames: Record<string, string> = {
     mock_dry_run: "工作流干跑校验",
     custom_http_call: "自定义 HTTP 调用",
     engine_handoff_wait: "等待引擎交接", engine_autostart: "自动启动本机引擎",
-    engine_spawned: "已启动引擎进程", engine_ready: "本机引擎就绪",
+    engine_spawned: "已启动引擎进程", engine_ready: "本机引擎就绪", cancelled_before_submission:"提交前已取消", "tela.output_ready":"上游已完成，等待归档",
     ws_execution_error: "上游执行报错", intermediate: "收到中间产物",
     execution_node_started: "节点开始", execution_cached: "命中缓存",
     "tela.model": "加载模型", "tela.progress": "Tela 进度", "tela.preview_step": "采样进度", "tela.schedule": "采样步数",

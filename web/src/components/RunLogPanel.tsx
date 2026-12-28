@@ -17,7 +17,7 @@ import { RunOutputs } from "./RunOutputs";
 const STANDARD_LABEL: Record<string, string> = {
     requested_resolution: "请求分辨率", submitted_resolution: "提交分辨率", recorded_resolution: "记录分辨率", output_resolution: "实际输出", aspect_ratio: "画面比例", first_pass_resolution: "一采估算", megapixels:"像素预算",
     size: "尺寸参数", seed: "随机种子", steps: "步数", cfg: "CFG", guidance: "引导强度",
-    model: "视频模型", sampler: "采样器", audio: "声音模式", knots: "Sigma 序列", fps: "帧率", frames: "帧数", seconds: "时长", speed: "语速", quality: "质量",
+    model: "视频模型", sampler: "采样器", audio: "声音模式", preview: "生成中预览", knots: "Sigma 序列", fps: "帧率", frames: "帧数", seconds: "时长", speed: "语速", quality: "质量",
     style: "风格", language: "语言", voice: "音色",
 };
 

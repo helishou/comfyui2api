@@ -1,3 +1,4 @@
+import { registerProvision, cancelProvision } from "../runtime/provision-admission.js";
 import { workflowResolution } from "./recorded-resolution.js";
 import { readExecutionRoute } from "../runtime/execution-route.js";
 import { captureManualStopFence, pinLocalTask, MANUAL_STOP_REASON } from "../runtime/manual-stop-fence.js";
@@ -1074,6 +1075,8 @@ export class WorkflowExecutor {
     private provisionSink(clientTaskId: string | undefined, name: string | undefined,
         fieldValues: FieldValues, plan: Record<string, unknown> | undefined, requestSignature?: string) {
         let row: RuntimeTask | undefined;
+        const controller = new AbortController();
+        let finish = () => {};
         const executionRoute = readExecutionRoute(fieldValues.__executionRoute);
         const input = plan
             ? { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: plan }
@@ -1086,17 +1089,20 @@ export class WorkflowExecutor {
         };
         return {
             get task() { return row; },
-            notify: (event: string, detail?: Record<string, unknown>) => {
+            notify: Object.assign((event: string, detail?: Record<string, unknown>) => {
                 try {
+                    if (controller.signal.aborted) return;
                     if (!row) {
                         row = this.tasks.create(clientTaskId ?? crypto.randomUUID(), "workflow", input, params);
+                        finish = registerProvision(this.tasks, row.id, controller);
                         // 预置行也标好模型与执行器：即使后续校验失败，任务页也能归属到模型。
                         if (name) this.tasks.update(row.id, { model: name, executor: "comfyui" });
                     }
                     this.tasks.addEvent(row.id, event, detail ?? {});
                 } catch { /* 日志失败不阻断启动 */ }
-            },
-            fail: (error: unknown) => { if (row) this.failProvisionTask(row.id, error); },
+            }, { signal: controller.signal }),
+            finish: () => finish(),
+            fail: (error: unknown) => { finish(); if (row) this.failProvisionTask(row.id, error); },
         };
     }
 
@@ -1464,6 +1470,7 @@ export class WorkflowExecutor {
         } : undefined;
         const taskParams = { ...params, ...(gatewayContinuation ? { engineContinuation: gatewayContinuation } : {}), ...(executionRoute ? { executionRoute } : {}), ...(parentTaskId ? { parentTaskId } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) };
         const taskInput = { workflow: "custom", fields: persistedFieldValues, prompt: promptText, resolutionSnapshot: workflowResolution(config.fields || [], prepared, requestedResolution) };
+        if (existingTask && !["queued","running"].includes(readTaskState(this.tasks, existingTask.id)?.status ?? "")) throw new Error("任务已经终止，未提交生成");
         const task = existingTask
             ?? (clientTaskId
                 ? this.tasks.create(clientTaskId, "workflow", taskInput, taskParams)
@@ -1908,30 +1915,30 @@ export class WorkflowExecutor {
                 provision?.fail(error);
                 throw error;
             }
-            const checkStop = captureManualStopFence(this.tasks, "comfyui", comfyUrl);
-            checkStop();
-
-            if (longVideo) {
-                const parent = provision?.task ?? this.tasks.create(clientTaskId || crypto.randomUUID(), "workflow",
-                    { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: longVideo.plan },
-                    { model: name ?? "", longVideo: longVideo.plan, ...(readExecutionRoute(fieldValues.__executionRoute) ? { executionRoute: readExecutionRoute(fieldValues.__executionRoute) } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) },
-                );
-                pinLocalTask(this.tasks, parent.id, "comfyui", comfyUrl);
-
-                this.tasks.update(parent.id, { model: name ?? undefined, executor: "comfyui" });
-                void this.runLongVideo({ parent, workflowJson: graph, config, fieldValues, clientId, comfyUrl, name, plan: longVideo.plan });
-                return { taskId: parent.id };
-            }
-            let ctx;
             try {
-                ctx = await this.prepareRun(graph, config, fieldValues, clientId, comfyUrl, name, clientTaskId, projectId, nodeId, parentTaskId, requestSignature, provision?.task);
-            } catch (error) {
-                provision?.fail(error);
-                throw error;
-            }
-            // executeAndFinalize owns terminal state and logs; a detached caller must not rerun it.
-            void this.executeAndFinalize(ctx).catch(() => {});
-            return { taskId: ctx.task.id };
+                provision?.notify.signal.throwIfAborted();
+                const checkStop = captureManualStopFence(this.tasks, "comfyui", comfyUrl);
+                checkStop();
+
+                if (longVideo) {
+                    const parent = provision?.task ?? this.tasks.create(clientTaskId || crypto.randomUUID(), "workflow",
+                        { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: longVideo.plan },
+                        { model: name ?? "", longVideo: longVideo.plan, ...(readExecutionRoute(fieldValues.__executionRoute) ? { executionRoute: readExecutionRoute(fieldValues.__executionRoute) } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) },
+                    );
+                    pinLocalTask(this.tasks, parent.id, "comfyui", comfyUrl);
+
+                    this.tasks.update(parent.id, { model: name ?? undefined, executor: "comfyui" });
+                    provision?.finish();
+                    void this.runLongVideo({ parent, workflowJson: graph, config, fieldValues, clientId, comfyUrl, name, plan: longVideo.plan });
+                    return { taskId: parent.id };
+                }
+                const ctx = await this.prepareRun(graph, config, fieldValues, clientId, comfyUrl, name, clientTaskId, projectId, nodeId, parentTaskId, requestSignature, provision?.task);
+                // executeAndFinalize owns terminal state and logs; a detached caller must not rerun it.
+                provision?.finish();
+                void this.executeAndFinalize(ctx).catch(() => {});
+                return { taskId: ctx.task.id };
+            } catch (error) { provision?.fail(error); throw error; }
+            finally { provision?.finish(); }
         });
         if (clientTaskId) this.backgroundSubmissions.set(clientTaskId, { kind, profile, requestSignature, submission });
         try { return await submission; }
@@ -2070,6 +2077,7 @@ export class WorkflowExecutor {
     cancel(id: string) {
         const task = this.tasks.get(id);
         if (!task || !["queued", "running"].includes(task.status)) throw new Error(`任务状态 ${task?.status || "unknown"} 不可取消`);
+        cancelProvision(this.tasks, id);
         const updated = this.tasks.cancel(id);
         void this.comfyExecutions.get(id)?.cancel();
         this.events?.publish({ type: "task.updated", entityId: id, payload: updated });

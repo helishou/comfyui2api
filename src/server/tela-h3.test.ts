@@ -255,6 +255,7 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
     const posts: unknown[] = [], previews: string[] = [];
     const upstream = http.createServer(async (req, res) => {
         const json = (body: unknown) => res.writeHead(200, {"content-type": "application/json"}).end(JSON.stringify(body));
+        if (req.url === "/health") return json({ok:true,ready:true,jobs_queued:0,jobs_in_progress:0});
         if (req.method === "POST") {
             const chunks = [];
             for await (const chunk of req) chunks.push(chunk);
@@ -304,7 +305,7 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
         }
         const model = await (await get("/v1/models/tela-h3")).json() as any;
         assert.deepEqual(model.fields.find((field: any) => field.id === "preview"), {
-            id: "preview", name: "生成中预览", type: "dropdown", input: "preview", options: ["off", "on", "auto", "linear", "vae"], default: "off",
+            id: "preview", name: "生成中预览", type: "dropdown", input: "preview", options: ["", "off", "on", "auto", "linear", "vae"], default: "",
         });
         const initialCount = engine.db.prepare("SELECT COUNT(*) AS count FROM tasks").get()?.count;
         for (const force of [false, true]) {
@@ -338,6 +339,9 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
         assert.equal((await run(id)).telaPreviewAvailable, true);
         assert.equal((await run(other)).telaPreviewAvailable, undefined);
         assert.equal((await run(other)).telaPreviewMode, "disabled");
+        assert.equal((await run(other)).taskParameters.preview, false);
+        assert.equal((await run(mode)).taskParameters.preview, "vae:fps=3");
+        assert.equal((await run(inherited)).taskParameters.preview, undefined);
         assert.equal((await run(inherited)).telaPreviewMode, "inherited");
         assert.equal((await run(mode)).telaPreviewMode, "enabled");
         assert.equal((await run(mode)).telaPreviewAvailable, true);

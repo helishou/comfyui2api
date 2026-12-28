@@ -35,6 +35,8 @@ type Observation = Omit<PromptContext, "signal" | "comfyUrl"> & PromptCallbacks 
     nodes?: Record<string, PromptNodeInfo>;
     /** A normal workflow may detach into a bounded, GET-only receipt check. */
     recoverableWorkflow?: boolean;
+    /** Preset bridge persists progress on task and records sampling start itself. */
+    recordProgressEvents?: boolean;
     onQueuePhase?: (phase: "pending" | "quiet" | "executing", promptId: string) => void;
 
 } & (
@@ -95,7 +97,7 @@ export async function observePrompt(options: Observation) {
             options.onNodesCached?.(nodes, promptId);
         },
         onProgress: (progress, value, total, promptId, node) => {
-            options.tasks.addEvent(taskId, "progress", { promptId, value, total, progress, ...(node ? { nodeId: node } : {}) });
+            if (options.recordProgressEvents !== false) options.tasks.addEvent(taskId, "progress", { promptId, value, total, progress, ...(node ? { nodeId: node } : {}) });
             options.onProgress?.(progress, value, total, promptId, node);
         },
     });

@@ -310,7 +310,7 @@ POST /v1/images/generations
 - 转换后的 FL2VA / I2VA 预设会公布 `required_frame_inputs`：指定首尾帧或仅首帧。推荐直接按 `first_frame`、`last_frame` 上传；也接受不混用具名帧、张数恰好匹配的有序 `images`（先首后尾）。缺帧返回 400，未提交生成。素材文件不进入预设。旧版预设请从原工作流重新转换。
 - 只有已识别活动输出链上的同名采样器和单阶段完整手动 Sigma 序列会迁移。请求可用 `sampler`、`knots` 覆盖；`knots` 与 `steps` 二选一。ComfyUI 调度器名称、自定义或多阶段采样器不会冒充等价配置，转换预览会说明差异。来源：[Tela H3 选项](https://github.com/sfumato-ai/tela/blob/fccaaa5341ef57205527d1e80ca2568691437f28/native/src/models/h3/options.cpp)、[公共采样器与 HTTP 策略](https://github.com/sfumato-ai/tela/blob/fccaaa5341ef57205527d1e80ca2568691437f28/native/src/engine/options.cpp)。
 - 用 `dry_run=true` 本地检查请求，不联网也不入队。直接调用 Tela 不使用 ComfyUI 工作流，不支持 `/v1/videos/pinned`。
-- 原生多镜头 `shots` 尚未适配，指定该字段会在提交前返回错误。可设置 `preview`（布尔值或 `auto` / `on` / `off` / `linear` / `vae`，其中 `auto`、`on`、`vae` 支持 `:fps=<N>`，0 < N ≤ 24，或 `:fps=full` / `:fps=auto`）。不传时继承 Tela 服务默认设置（官方默认关闭），不会为预览额外启动 GPU 计算。若已启用或原任务已有预览帧，视频状态含 `preview_url` 与 `preview.source=tela`；同一任务的 `GET /v1/videos/{id}/preview` 使用相同鉴权取最新 PNG，附带 `X-Tela-Preview-Step`、`X-Tela-Preview-Steps`、`X-Tela-Preview-Seq`（上游提供时）。等待首帧、任务结束或没有预览时回 404，不影响生成状态。实时帧不落库成成片；
+- 原生多镜头 `shots` 尚未适配，指定该字段会在提交前返回错误。可设置 `preview`（布尔值或 `auto` / `on` / `off` / `linear` / `vae`，其中 `auto`、`on`、`vae` 支持 `:fps=<N>`，0 < N ≤ 24，或 `:fps=full` / `:fps=auto`）。工作流库 → Tela 预设详情 → 编辑参数可设置默认预览模式和帧率（默认不指定）。每次请求显式指定的 preview 优先于预设；省略或空字符串使用工作流默认值，再回退到 Tela 服务默认设置（官方默认关闭）；JSON null 显式继承服务。修改预设不会影响已提交任务。若已启用或原任务已有预览帧，视频状态含 `preview_url` 与 `preview.source=tela`；同一任务的 `GET /v1/videos/{id}/preview` 使用相同鉴权取最新 PNG，附带 `X-Tela-Preview-Step`、`X-Tela-Preview-Steps`、`X-Tela-Preview-Seq`（上游提供时）。等待首帧、任务结束或没有预览时回 404，不影响生成状态。实时帧不落库成成片；
 - 从 `GET /v1/videos/{id}` 查询进度或错误，从 `GET /v1/videos/{id}/content` 下载本地归档的 MP4。重启时根据原 Tela 回执继续查询，不自动重发生成请求。网关按原回执取消排队或运行中的任务。原任务端点须明确回执 `deleted: true`；含 `id` 或 `object` 时必须对应原任务与 `video.deleted`。排队任务兼容只回 `{ "deleted": true }` 的旧适配器；运行中任务要求完整原 ID 和删除对象；空 2xx、`deleted: false` 或身份不符均不算取消，仍查询原任务。
 
 
@@ -322,7 +322,7 @@ POST /v1/images/generations
 - 保存：`POST /api/workflows/{encoded_name}/tela-conversion`，请求体 `{"revision":"<预览返回的 revision>"}`。预览过期时返回 409，请重新预览。保存只查询 Tela 模型目录，不会生成视频。
 - 管理：`GET /api/tela-workflows`；`POST /api/tela-workflows/{preset_id}/duplicate`（可选 `{"title":"副本"}`）独立复制已保存预设及全部参数、checkpoint、LoRA、首尾帧槽位，保留原 ComfyUI 来源，不改绑原模型；`PUT /api/tela-workflows/{preset_id}` 编辑已保存参数；`DELETE /api/tela-workflows/{preset_id}` 只删除预设。`GET /api/tela-workflows/checkpoints` 返回模型/LoRA/采样器候选。未配置 Tela 时仍可保存和管理。
 - 配置 Tela 后，预设以 `driver: "tela"` 出现在 `GET /v1/models`；模型详情包含 `source_workflow` 和 `defaults`。执行用普通 `POST /v1/videos`，`model` 填预设 ID，和直接调用 `tela-h3` 使用同一套接口。`prompt` 按次提供，`dry_run: true` 可验证生效参数而不调用上游。
-- 仅迁移 Tela 可验证的尺寸、时长或帧数、种子、步数和安全的音频模式。运行时显式的 `size` 或 `width`＋`height`，以及 `seconds` 或 `frames`，会覆盖预设相应默认值。Tela 固定 24 fps；提示词、参考素材、LoRA 权重文件、文本编码器/VAE 路径和 ComfyUI 专用节点设置不会复制。可等价表示的 LoRA 栈配置按下文迁移。此功能不将 ComfyUI 节点图转换成可逐节点运行的图。
+- 仅迁移 Tela 可验证的尺寸、时长或帧数、种子、步数和安全的音频模式。运行时显式的 `size` 或 `width`＋`height`，以及 `seconds` 或 `frames`，会覆盖预设相应默认值。Tela 固定 24 fps；提示词、参考素材、LoRA 权重文件、文本编码器/VAE 路径和 ComfyUI 专用节点设置不会复制。可等价表示的 LoRA 栈配置按下文迁移。 预设中强度 0 表示禁用：保留编辑记录，实际提交时跳过该项；显式清空启动默认栈仍生效。此功能不将 ComfyUI 节点图转换成可逐节点运行的图。
 
 转换预览从 H3 模型加载器读取原模型名，并查询 Tela 的视频模型目录。唯一同名模型会自动选中；其余情况需显式选择。POST 可传 `checkpoint`（预览中的 Tela 模型 ID）。离线转换可保存原模型名，但未绑定的预设不会提交任务；配置服务后重新预览并绑定。保存的模型 ID 优先于实例默认配置，真实异步提交及 dry_run 使用同一选择。
 
@@ -414,6 +414,10 @@ POST /v1/images/generations
 - 默认 90 秒没有新进展，任务显示「核对中」，并额外核对同源 /health。明确空队列连续至少三次、持续 30 秒与原回执矛盾，或状态持续不可核实至少三次和 30 秒，结束本地等待。
 - 队列非空但 25 分钟仍无可核实进展，只把本地等待归档，不把远端任务当成已失败，也不释放仍被原引擎实际占用的 GPU。任务列表显示「后台复查」，最后显示「结果未核实」。后台只按原回执 GET，按各轮之间 30 秒、2 分钟、5 分钟和 15 分钟最多 4 轮；重启不重置预算。晚到的成片挂回原任务，不生成新任务。确认原受管实例已更换时不会向新监听器读取同号结果。
 - 对应本地归档的 OpenAI 兼容状态为 failed，error.code 为 tela_observation_archived；它不是上游执行失败的证明。可通过 COMFYUI2API_TELA_STALL_WARN_MS、COMFYUI2API_TELA_STALL_LIMIT_MS、COMFYUI2API_TELA_UNAVAILABLE_MS 和 COMFYUI2API_TELA_STATUS_TIMEOUT_MS 配置阈值（毫秒，正整数）。
+
+- 同一任务等待资源或启动时取消，立即撤销该任务申请；其他共同等待者不受影响。引擎启动保护期内继续等待并重新核对原队列。任务中心从原事件派生阶段；已取消任务不能被接回。
+- Tela 原回执确认生成完成但媒体下载或归档失败时，只恢复原成片；自动复查结束后可通过原任务的「取回成片」进行 GET 恢复，不再次提交推理。
+- GET /api/runs/counts 返回全局实际任务数 running、queued、reconciling、archiveFailed、failed，而非当前列表页计数。
 
 ### 检查与更新本机引擎
 

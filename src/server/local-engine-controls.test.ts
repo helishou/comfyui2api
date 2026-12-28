@@ -56,14 +56,13 @@ const roots: string[] = [];
 // 统一在全部用例结束后清理：各用例可能另外创建引擎，必须在它们的 t.after 关闭之后
 // 才能删除目录；Windows 上删除仍被 SQLite 打开的文件只会 EBUSY 重试。
 after(async () => { for (const root of roots) await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
-async function setup(t: import("node:test").TestContext, onDemand = false, passwordless = false, guardMs?: number) {
+async function setup(t: import("node:test").TestContext, onDemand = false, passwordless = false, freshGuardMs = 0) {
     const root=await fs.mkdtemp(path.join(os.tmpdir(),"local-engine-controls-")); roots.push(root);
     const comfy=await freeAddress(), tela=await freeAddress();
     const exe=path.join(root,process.platform==="win32"?"tela.exe":"tela");
     if(process.platform==="win32") await fs.copyFile(process.execPath,exe); else await fs.symlink(process.execPath,exe);
     for(const file of ["main.py","serve"]) await fs.writeFile(path.join(root,file),processCode);
-    const env={COMFYUI2API_LAUNCH_ON_DEMAND:onDemand?"1":"0",COMFYUI2API_LAUNCH_TIMEOUT_MS:"6000",
-        ...(guardMs === undefined ? {} : { COMFYUI2API_FRESH_ENGINE_GUARD_MS: String(guardMs) }),
+    const env={COMFYUI2API_LAUNCH_ON_DEMAND:onDemand?"1":"0",COMFYUI2API_LAUNCH_TIMEOUT_MS:"6000",COMFYUI2API_FRESH_ENGINE_GUARD_MS:String(freshGuardMs),
         COMFYUI2API_LAUNCH_TELA_EXE:exe,COMFYUI2API_LAUNCH_COMFYUI_ROOT:root,COMFYUI2API_LAUNCH_COMFYUI_EXE:process.execPath};
     const prev=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]])); Object.assign(process.env,env);
     const engine=createEngine({dirs:{dataDir:root},comfyUrl:comfy,tela:{url:tela}});
@@ -115,7 +114,7 @@ test("only exact managed child may stop; browser token and request shape unchang
     assert.equal((await local("comfyui","stop",{instanceId:fresh.instanceId})).status,200);
 });
 
-test("managed boot may be cancelled only when queue is known idle; real pending generation refuses it",async t=>{
+test("a warming managed engine is not idle proof; real pending generation refuses ordinary stop",async t=>{
     const {engine,call,local,status,flag,clear,read}=await setup(t,true);
     await flag("tela.unknown");
     assert.equal((await local("tela","start")).status,200);
@@ -124,11 +123,16 @@ test("managed boot may be cancelled only when queue is known idle; real pending 
     const unknown=await local("tela","stop",{instanceId:row.instanceId});assert.equal(unknown.status,409);
     assert.equal((await unknown.json()).error.code,"local_engine_stop_unknown");
     await clear("tela.unknown");
+    // /health during loading is not sufficient proof of drained engine resources,
+    // even when queue counts are present. Only a ready engine is eligible.
+    assert.equal((await status("tela")).canStop,false);
+    await flag("tela.ready");
     await waitFor(async()=>(await status("tela")).canStop);
     await flag("tela.busy");
     const busy=await local("tela","stop",{instanceId:row.instanceId});assert.equal(busy.status,409);
     assert.equal((await busy.json()).error.code,"local_engine_stop_busy");
     await clear("tela.busy");
+    await clear("tela.ready");
     const request=call("/v1/videos",{model:"tela-h3",prompt:"fixture"});
     await waitFor(async()=>(await status("tela")).stopReason?.includes("准备"));
     assert.equal((await local("tela","stop",{instanceId:row.instanceId})).status,409);
@@ -143,7 +147,10 @@ test("managed boot may be cancelled only when queue is known idle; real pending 
     await waitFor(async()=>(await status("tela")).phase==="offline");
     await clear("tela.ready");
     await local("tela","start");
-    const again=await waitFor(async()=>{const x=await status("tela");return x.managed&&x.phase==="starting"&&x.canStop&&x});
+    const again=await waitFor(async()=>{const x=await status("tela");return x.managed&&x.phase==="starting"&&x});
+    assert.equal(again.canStop,false);
+    await flag("tela.ready");
+    await waitFor(async()=>(await status("tela")).canStop);
     assert.equal((await local("tela","stop",{instanceId:again.instanceId})).status,200);
     await waitFor(async()=>(await status("tela")).phase==="offline");
 });
@@ -526,45 +533,72 @@ test("confirmed busy external ComfyUI closes only its actual local listener thro
     assert.equal((await status("comfyui")).phase,"offline");
 });
 
-test("ComfyUI 刚就绪时 Tela 等待保护期结束，重新核对队列后只提交一次", async t => {
-    const {engine,local,status,flag,read,call}=await setup(t,true,false,2000);
-    await flag("comfyui.ready"); await flag("tela.ready");
-    assert.equal((await local("comfyui","start")).status,200);
-    await waitFor(async()=> (await status("comfyui")).phase==="online");
-    const response=await call("/v1/videos",{model:"tela-h3",prompt:"handoff after warmup"});
-    assert.equal(response.status,200,await response.clone().text());
-    const task=await response.json();
-    const waits=engine.tasks.events(task.id).filter(e=>e.type==="engine_handoff_wait");
-    assert.ok(JSON.stringify(waits).includes("peer_startup_guard"));
-    await waitFor(async()=>Boolean(await read("tela.submit")));
-    assert.equal((await read("tela.submit")).trim(),"1");
-    assert.equal((await status("tela")).resourceHandoff.waiting,0);
+test("startup protection waits rather than falsely failing the next engine request", async t => {
+    const {engine,call,local,flag,status,read}=await setup(t,true,false,1800);
+    await flag("tela.ready"); await flag("comfyui.ready");
+    assert.equal((await local("tela","start")).status,200);
+    await waitFor(async()=>(await status("tela")).phase==="online");
+    const pending=call("/v1/videos",{model:"pipe.json",prompt:"guarded"});
+    const row=await waitFor(async()=>engine.tasks.list().find(row=>engine.tasks.events(row.id).some(ev=>ev.type==="engine_handoff_wait"&&ev.payload.reason==="startup_protection")));
+    assert.equal(row.status,"queued");
+    assert.equal(await read("comfyui.starts"),"");
+    const result=await pending; assert.equal(result.status,202);
+    await waitFor(async()=>Boolean(await read("comfyui.submit")));
+    assert.equal(await read("comfyui.overlap"),"");
+    assert.equal(await read("comfyui.starts"),"1\n");
 });
 
-test("取消等资源中的任务会中止准入等待、释放 waiting 并保留 cancelled 状态", async t => {
-    const {engine,call,read,status,flag,clear}=await setup(t,true);
-    await flag("comfyui.ready"); await flag("tela.ready");
-    const first=await call("/v1/videos",{model:"tela-h3",prompt:"first"});
-    assert.equal(first.status,200);
-    const firstId=(await first.json()).id as string;
-    await waitFor(async()=>Boolean(await read("tela.submit")));
-    await flag("tela.busy");
-    const waiting=call("/v1/videos",{model:"pipe.json",prompt:"cancel-while-waiting"});
-    await waitFor(async()=>(await status("comfyui")).resourceHandoff.waiting===1);
-    const row=await waitFor(async()=>engine.tasks.list({status:"queued",limit:50})
-        .find(item=>engine.tasks.events(item.id).some(event=>event.type==="engine_handoff_wait")));
-    const cancel=await call("/api/tasks/"+encodeURIComponent(row.id)+"/cancel",{});
-    assert.equal(cancel.status,200);
-    assert.equal((await cancel.json()).status,"cancelled");
-    await waitFor(async()=>(await status("comfyui")).resourceHandoff.waiting===0);
-    const denied=await waiting;
-    assert.equal(denied.status,499,await denied.clone().text());
-    assert.equal(engine.tasks.get(row.id)?.status,"cancelled");
-    assert.equal(await read("comfyui.submit"),"");
-    assert.equal(await read("comfyui.pid"),"");
-    await clear("tela.busy");
-    engine.tasks.update(firstId,{status:"succeeded"});
-    await sleep(260);
-    assert.equal((await status("comfyui")).resourceHandoff.waiting,0);
-    assert.equal((await (await call("/api/local-engines")).json()).callsHandoff.state,"idle");
+test("cancelling a persisted wait never launches or submits it",async t=>{
+    for (const peer of ["tela","comfyui"] as const) await t.test("cancel waiting opposite to "+peer,async t=>{
+        const {engine,call,local,flag,status,read}=await setup(t,true);
+        const driver = peer==="tela"?"comfyui":"tela";
+        const model = driver==="tela"?"tela-h3":"pipe.json";
+        await flag(peer+".ready"); await flag(driver+".ready"); await flag(peer+".busy");
+        assert.equal((await local(peer,"start")).status,200);
+        const instance=await waitFor(async()=>{const s=await status(peer);return s.phase==="online"&&s;});
+        const pending=call("/v1/videos",{model,prompt:"cancel-me"});
+        const row=await waitFor(async()=>engine.tasks.list().find(row=>engine.tasks.events(row.id).some(ev=>ev.type==="engine_handoff_wait")));
+        const canceled=await call("/v1/tasks/"+row.id+"/cancel",{});
+        assert.equal(canceled.status,200); assert.equal((await canceled.json()).status,"cancelled");
+        assert.equal((await pending).status,499);
+        await waitFor(async()=>(await status(driver)).resourceHandoff.waiting===0);
+        assert.equal(engine.tasks.get(row.id)?.status,"cancelled");
+        assert.equal(await read(driver+".starts"),""); assert.equal(await read(driver+".submit"),"");
+        assert.equal((await status(peer)).instanceId,instance.instanceId);
+    });
+});
+
+test("cancel during startup preflight prevents spawn, but never removes a different waiter",async t=>{
+    for(const shared of [false,true]) await t.test(shared?"shared admission":"last waiter",async t=>{
+        const {engine,call,status,read,flag}=await setup(t,true);
+        await flag("comfyui.ready");
+        const original=fs.mkdir;
+        let hit=false;
+        let unblock!:()=>void;
+        const hold=new Promise<void>(done=>{unblock=done});
+        fs.mkdir=(async (...args:Parameters<typeof fs.mkdir>)=>{
+            if(String(args[0]).endsWith("engine-logs")) { hit=true; await hold; }
+            return original(...args);
+        }) as typeof fs.mkdir;
+        const first=call("/v1/videos",{model:"pipe.json",prompt:"first"});
+        let second:Promise<Response>|undefined;
+        try {
+            await waitFor(async()=>hit);
+            const row=await waitFor(async()=>engine.tasks.list().find(row=>engine.tasks.events(row.id).some(ev=>ev.type==="engine_autostart")));
+            if(shared) {
+                second=call("/v1/videos",{model:"pipe.json",prompt:"second"});
+                await waitFor(async()=>engine.tasks.list().some(row=>engine.tasks.events(row.id).some(ev=>ev.type==="engine_handoff_wait"&&ev.payload.reason==="peer_starting")));
+            }
+            assert.equal((await (await call("/v1/tasks/"+row.id+"/cancel",{})).json()).status,"cancelled");
+            assert.equal((await first).status,499);
+            assert.equal(await read("comfyui.pid"),"");
+        } finally { fs.mkdir=original; unblock(); }
+        if(second) {
+            assert.equal((await second).status,202); await waitFor(async()=>Boolean(await read("comfyui.submit")));
+            assert.equal(await read("comfyui.submit"),"1\n"); assert.equal(await read("comfyui.starts"),"1\n");
+        } else {
+            await waitFor(async()=>(await status("comfyui")).phase==="offline");
+            assert.equal(await read("comfyui.pid"),""); assert.equal(await read("comfyui.submit"),"");
+        }
+    });
 });

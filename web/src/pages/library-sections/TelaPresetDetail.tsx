@@ -75,6 +75,7 @@ export function TelaPresetDetailModal({ open, preset, sourceLink, availability, 
     add("cfg", "CFG", d.cfg);
     add("audio", "音频", d.audio === "generate" ? "生成音频" : d.audio === "none" ? "无音频" : undefined);
     add("sampler", "采样器", d.sampler);
+    add("preview", "生成中预览", d.preview === "off" ? "关闭" : d.preview === "on" ? "开启" : d.preview ?? "沿用 Tela 服务配置");
 
     const overview: DescriptionsProps["items"] = [
         { key: "title", label: "预设名称", span: 2, children: <Typography.Text strong>{preset.title}</Typography.Text> },
@@ -138,7 +139,7 @@ export function TelaPresetDetailModal({ open, preset, sourceLink, availability, 
                                 <Tag style={{ marginInlineEnd: 0 }}>#{index + 1}</Tag>
                                 {copyText(lora.file)}
                                 {fileOrigin(lora.file, catalog, "lora")}
-                                <Typography.Text type="secondary">强度 {lora.strength}</Typography.Text>
+                                <Typography.Text type="secondary">强度 {lora.strength}{lora.strength === 0 ? " · 已禁用" : ""}</Typography.Text>
                             </div>
                         ))}
                     </Space>

@@ -287,7 +287,7 @@ export type WorkflowDetail = {
     telaConvertible?: boolean;
     source?: WorkflowSourceLink;
 };
-export type TelaPresetDefaults = Partial<Record<"size" | "seconds" | "frames" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots", string | number>>;
+export type TelaPresetDefaults = Partial<Record<"size" | "seconds" | "frames" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots" | "preview", string | number>>;
 export type TelaPreset = { id: string; title: string; sourceWorkflow: string; copyKey?: string; defaults: TelaPresetDefaults; frameSlots?: Array<"first_frame" | "last_frame">; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; loras?: Array<{ file: string; strength: number }>; checkpoint?: string; createdAt: string; updatedAt: string };
 export type TelaConversion = { preset: Omit<TelaPreset, "createdAt" | "updatedAt">; current?: TelaPreset; enabled: boolean; warnings: string[]; revision: string; checkpoints: string[]; catalogError?: string };
 export type FlatNode = { id: string; classType: string; title?: string; outputLike: boolean; inputs: Array<{ name: string; type: "text" | "number" | "boolean" | "link"; value?: string | number | boolean }> };
@@ -492,6 +492,7 @@ export type RunSummary = {
     executionRoute?: ExecutionRoute;
     historicalOmni?: boolean;
     workflowPhase?: string;
+    lifecyclePhase?: string;
     telaObservation?: "checking"|"archived";
     id: string; taskId: string | null; runtimeTaskId: string | null; logId: string | null;
     kind: string | null; status: RunStatus; progress: number | null; model: string | null;
@@ -656,6 +657,7 @@ export const api = {
         return { image: await response.blob(), step: response.headers.get("x-tela-preview-step"),
             total: response.headers.get("x-tela-preview-steps"), seq: response.headers.get("x-tela-preview-seq") };
     },
+    runtimeRunCounts: (signal?: AbortSignal) => call<{running:number;queued:number;reconciling:number;archiveFailed:number;failed:number}>("/api/runs/counts", {signal}),
     runsSummary: (signal?: AbortSignal) => call<{ data: LogSummary[]; platforms: string[] }>("/api/runs/summary", { signal }),
     removeRunLogs: (ids: string[]) => call<{ removed: number }>("/api/runs/logs", { method: "DELETE", body: JSON.stringify({ ids }) }),
     reclaimTask: (id: string) => call<TaskSummary & { reclaim: { status: "running" | "noop" } }>(`/api/tasks/${encodeURIComponent(id)}/reclaim`, { method: "POST" }),
@@ -663,7 +665,7 @@ export const api = {
     localEngineLog: (name: LocalEngineName, revision: string, signal: AbortSignal) =>
         call<LocalEngineLogTail>(`/api/local-engines/${name}/logs?revision=${encodeURIComponent(revision)}`, { cache: "no-store", signal }),
     openEngineTerminal: (name: LocalEngineName) => call<{ opened: boolean }>(`/api/local-engines/${name}/terminal`, { method: "POST", body: "{}" }),
-    localEngines: () => call<{ data: LocalEngineStatus[]; calls: CustomCallsProfile; callsHandoff: LocalEngineCallsHandoff }>("/api/local-engines"),
+    localEngines: (signal?: AbortSignal) => call<{ data: LocalEngineStatus[]; calls: CustomCallsProfile; callsHandoff: LocalEngineCallsHandoff }>("/api/local-engines", {signal}),
     checkLocalEngineUpdate: (name: LocalEngineName) => requestLocalEngineUpdate(name),
     applyLocalEngineUpdate: (name: LocalEngineName, checked: CheckedVersions) => requestLocalEngineUpdate(name, checked),
     saveLocalEngineSettings: (name: LocalEngineName, profile: LocalEngineProfile) =>

@@ -1,3 +1,4 @@
+import { cancelProvision } from "../runtime/provision-admission.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { RuntimeTask } from "../contracts.js";
@@ -104,6 +105,12 @@ export function createEngine(options: EngineBuildOptions = {}) {
     }
 
     function cancelOne(id: string) {
+        if (cancelProvision(tasks, id)) {
+            tasks.addEvent(id, "cancelled_before_submission", { driver: "comfyui" });
+            const cancelled = tasks.cancel(id);
+            bus.publish({ type: "task.updated", entityId: id, payload: cancelled });
+            return cancelled;
+        }
         if (executor.owns(id)) return executor.cancel(id);
         if (runningHub.owns(id)) return runningHub.cancel(id);
         if (bridge.owns(id)) return bridge.cancel(id);

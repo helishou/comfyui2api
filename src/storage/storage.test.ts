@@ -41,6 +41,9 @@ test("任务台账：创建/更新/取消/事件/终态过滤", () => {
         const pending = tasks.create("client-task", "workflow", {}, {});
         assert.equal(pending.id, "client-task");
         assert.equal(tasks.cancel("client-task").status, "cancelled");
+        assert.equal(tasks.update("client-task", {status:"succeeded",result:{media:["late.mp4"]}}).status,"cancelled");
+        assert.equal(tasks.get("client-task")?.result,null);
+        assert.equal(tasks.transitionH3("client-task","cancelled",0,{status:"running",result:{}},{type:"late",payload:{}}),null);
         assert.equal(tasks.list({ status: "succeeded" }).length, 1);
         assert.equal(tasks.list({ status: "queued" }).length, 0);
     } finally {
