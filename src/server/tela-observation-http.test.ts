@@ -227,7 +227,7 @@ test("confirmed completion with inaccessible content survives gateway restart an
     assert.equal(x.dbTask(id)?.status,"failed");
     assert.equal(x.events(id,"tela.output_ready").length,1);
     const video=await x.video(id);
-    assert.equal(video.error.code,"tela_observation_archived");
+    assert.equal(video.error.code,"generation_archive_pending");
     assert.match(video.error.message,/已确认生成成功/);
     await x.reopen(); x.set("failed-content");
     await wait(async()=>x.dbTask(id)?.status==="succeeded","original MP4 recovered despite stale failed status");

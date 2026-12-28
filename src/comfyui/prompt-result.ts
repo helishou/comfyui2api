@@ -1,6 +1,7 @@
 /** /history 与 WS 的终态在这里汇合。先判定，再归档；只有观察者能提交结果。 */
 import type { MediaStore, TaskStore } from "../contracts.js";
-import { collectOutputMedia, extractComfyErrorMessage } from "./prompt-client.js";
+import { persistableComfyEndpoint } from "../workflows/long-video-recovery.js";
+import { collectOutputMedia, extractComfyErrorMessage, outputFiles } from "./prompt-client.js";
 
 export type Outputs = Record<string, unknown>;
 export type PromptEvidence = {
@@ -62,7 +63,7 @@ export type PromptContext = {
     signal: AbortSignal;
     outputNodes?: string[];
     media: MediaStore;
-    tasks: Pick<TaskStore, "addEvent">;
+    tasks: Pick<TaskStore, "addEvent"> & Partial<Pick<TaskStore, "events">>;
 };
 
 export async function collectPromptResult(
@@ -76,6 +77,13 @@ export async function collectPromptResult(
     const plan = planPromptResult(evidence, outputNodes);
     if (!plan) return;
     const { outputs, warning, failure } = plan;
+    const files = outputFiles(outputs);
+    // Persist only the selected output file descriptors, never arbitrary history,
+    // workflow input or data URIs. This receipt survives output download failures.
+    if (!failure && files.length && (evidence.status?.status_str === "success" || evidence.status?.completed === true)
+        && persistableComfyEndpoint(comfyUrl) && context.tasks.events && !context.tasks.events(taskId).some(e => e.type === "comfy.output_ready" && e.payload.promptId === promptId)) {
+        context.tasks.addEvent(taskId,"comfy.output_ready",{promptId,comfyUrl,files,...(warning?{warning}:{})});
+    }
     const media = await collectOutputMedia(outputs, comfyUrl, context.media, signal);
     signal.throwIfAborted();
     if (!media.length) {

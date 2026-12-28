@@ -124,7 +124,10 @@ test("an HTTP disconnect or expired handoff leaves an exact not-submitted video 
     assert.equal(res.status,504);assert.equal((await res.json()).error.code,"local_engine_handoff_timeout");
     assert.equal(await outcome(timeoutId),"not_submitted");
     e.tasks.update(peer.id,{status:"succeeded"});await delay(250);
-    assert.deepEqual(generation,[]);assert.equal(e.tasks.list().length,1);
+    assert.deepEqual(generation,[]);
+    const waitingRows=e.tasks.list().filter(task=>task.id!==peer.id);
+    assert.equal(waitingRows.length,2,"preparation rows remain visible for diagnostics");
+    assert.ok(waitingRows.every(task=>task.status==="failed" && task.params.provisionPhase==="waiting" && e.tasks.events(task.id).every(event=>event.type!=="submitted")));
 });
 
 test("a scenario route pointing to a Tela preset selects the Tela backend while keeping the public model name", async t => {

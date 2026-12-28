@@ -248,7 +248,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             try {
                 const reclaim = task.kind === "tela:video"
                     ? (engine.tela?.recoverArchive(id) ?? {status: "noop"})
-                    : await engine.bridge.reclaim(id);
+                    : task.kind.startsWith("runninghub:") ? engine.runningHub.recoverArchive(id) : await engine.bridge.reclaim(id);
                 return { status: 200, body: { ...taskSummary(engine.tasks.getSummary(id) ?? task), reclaim } };
             } catch (failure) {
                 const code = (failure as { code?: string }).code ?? "RECLAIM_FAILED";

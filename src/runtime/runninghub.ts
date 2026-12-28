@@ -86,6 +86,7 @@ export class RunningHubBackend {
     private readonly runs = new Map<string, RunConfig>();
     private readonly cancellations = new Map<string, Promise<void>>();
     private readonly wsDownloads = new Map<string, Set<Promise<void>>>();
+    private readonly archiveLife=new AbortController();
     readonly queue: H3ExecutionQueue;
 
     constructor(private readonly tasks: TaskStore, private readonly settings: SettingStore, private readonly events?: EngineEventBus, private readonly media?: MediaStore, queue?: H3ExecutionQueue) {
@@ -404,11 +405,20 @@ export class RunningHubBackend {
         const known: string[] = [];
         const other: string[] = [];
         const limit = 100;
-        for (const status of ["running", "queued"] as const) {
+        for (const status of ["running", "queued", "failed"] as const) {
             for (let offset = 0; ; offset += limit) {
                 const page = this.tasks.listSummaries({ status, limit, offset });
                 for (const task of page) {
                     if (!task.kind.startsWith("runninghub:")) continue;
+                    if(task.status==="failed"){
+                        // Summaries intentionally omit profile parameters. Only hydrate
+                        // exact completed receipt candidates before account verification.
+                        if(this.tasks.events(task.id).some(event=>event.type==="runninghub.output_ready")) {
+                            const full=this.tasks.get(task.id);
+                            if(full && this.completedArchive(full))other.push(task.id);
+                        }
+                        continue;
+                    }
                     const ids = this.tasks.events(task.id).some((event) => event.type === "submitted" && event.payload.taskId) ? known : other;
                     ids.push(task.id);
                 }
@@ -416,8 +426,40 @@ export class RunningHubBackend {
             }
         }
         // Recovered receipts occupy their original provider slots before pending jobs can dispatch.
-        for (const id of [...known, ...other]) this.resume(id);
+        for (const id of [...known, ...other]) {if(this.tasks.get(id)?.status==="failed")void this.recoverArchive(id);else this.resume(id);}
     }
+    private completedArchive(task:RuntimeTask) {
+        if(!task.kind.startsWith("runninghub:")||task.status!=="failed"||
+            (task.result?.specification as any)?.status==="mismatch"||
+            (Array.isArray(task.result?.media)&&task.result.media.length))return;
+        const events=this.tasks.events(task.id);
+        const submitted=events.findLast(e=>e.type==="submitted"&&e.payload.backend==="runninghub"&&typeof e.payload.taskId==="string");
+        if(!submitted)return;
+        const ready=events.findLast(e=>e.type==="runninghub.output_ready"&&e.id>submitted.id&&e.payload.taskId===submitted.payload.taskId);
+        const config=record(submitted.payload.config),credential=submitted.payload.credentialFingerprint;
+        if(!ready||typeof config.baseUrl!=="string"||typeof credential!=="string"||!credential)return;
+        const current={...this.runConfig(task.params),...config,remoteId:String(submitted.payload.taskId)};
+        // Do not transmit a current credential to a former site or a different account.
+        if(this.runConfig(task.params).baseUrl!==config.baseUrl||!keyFor(current)||fingerprint(keyFor(current))!==credential)return;
+        return current;
+    }
+    recoverArchive(id:string):{status:"running"|"noop";remoteTaskId?:string} {
+        const task=this.tasks.get(id);
+        if(!task||this.archiveLife.signal.aborted||this.owns(id))return {status:"noop"};
+        const config=this.completedArchive(task);
+        if(!config)return {status:"noop"};
+        const controller = new AbortController();
+        this.controllers.set(id,controller);this.runs.set(id,config);
+        this.update(id,{status:"running",error:null});
+        void this.poll(task,config,AbortSignal.any([controller.signal,this.archiveLife.signal]),true).catch(error=>{
+            if(!controller.signal.aborted&&!this.archiveLife.signal.aborted)this.fail(id,error);
+        }).finally(()=>{
+            this.controllers.delete(id);this.runs.delete(id);
+        });
+        return {status:"running",remoteTaskId:config.remoteId};
+    }
+    closeArchiveRecovery(){this.archiveLife.abort();}
+
     resume(id: string) {
         const task = this.tasks.get(id);
         if (!task || !task.kind.startsWith("runninghub:") || !["queued", "running"].includes(task.status) || this.controllers.has(id)) return;
@@ -439,9 +481,13 @@ export class RunningHubBackend {
             return;
         }
         const config = { ...this.runConfig(task.params), ...record(submitted.payload.config), remoteId: String(submitted.payload.taskId) };
-        if (!keyFor(config) || submitted.payload.credentialFingerprint && fingerprint(keyFor(config)) !== submitted.payload.credentialFingerprint) {
+        if (!keyFor(config) || (typeof record(submitted.payload.config).baseUrl==="string" && this.runConfig(task.params).baseUrl!==config.baseUrl) || submitted.payload.credentialFingerprint && fingerprint(keyFor(config)) !== submitted.payload.credentialFingerprint) {
             this.fail(id, new Error("RunningHub API Key 已变更，无法恢复原账号任务；未重复提交"));
             return;
+        }
+        const completed=events.some(e=>e.type==="runninghub.output_ready"&&e.payload.taskId===config.remoteId);
+        if(completed && (typeof submitted.payload.credentialFingerprint!=="string" || typeof record(submitted.payload.config).baseUrl!=="string")){
+            this.fail(id,new Error("原成功任务缺少可核实的站点和账号回执，未发起新请求")); return;
         }
         this.observe(task, config, true);
     }
@@ -456,7 +502,12 @@ export class RunningHubBackend {
         if (TERMINAL.has(current.status)) return current;
         const submitted = [...this.tasks.events(id)].reverse().find((event) => event.type === "submitted");
         const config = this.runs.get(id) || { ...this.runConfig(current.params), ...record(submitted?.payload.config), remoteId: String(submitted?.payload.taskId || "") };
-        if (config.remoteId) this.cancellations.set(id, this.cancelRemote(id, config));
+        if (config.remoteId) {
+            const ready=this.tasks.events(id).some(e=>e.type==="runninghub.output_ready"&&e.payload.taskId===config.remoteId);
+            if(!ready && this.runConfig(current.params).baseUrl===config.baseUrl &&
+                (!submitted?.payload.credentialFingerprint||submitted.payload.credentialFingerprint===fingerprint(keyFor(config))))
+                this.cancellations.set(id, this.cancelRemote(id, config));
+        }
         this.controllers.get(id)?.abort();
         const task = this.tasks.cancel(id);
         this.queue.cancel(id);
@@ -522,7 +573,8 @@ export class RunningHubBackend {
                     if (netWssUrl) closeWs = this.listen(task.id, netWssUrl, controller.signal, { config, outputNodes: outputNodesOf(task.params) });
                     else this.tasks.addEvent(task.id, "progress_channel_unavailable", { reason: "netWssUrl_not_available", fallback: "poll" });
                 }
-                await this.poll(task, config, controller.signal);
+                const completed=this.tasks.events(task.id).some(e=>e.type==="runninghub.output_ready"&&e.payload.taskId===config.remoteId);
+                await this.poll(task, config, controller.signal, recovered&&completed);
             } catch (error) { this.fail(task.id, error); }
             finally {
                 closeWs();
@@ -673,14 +725,20 @@ export class RunningHubBackend {
         if (!result) throw new Error("RunningHub 上传成功但没有返回 fileName");
         return result;
     }
-    private async poll(task: RuntimeTask, config: RunConfig, signal: AbortSignal) {
+    private async poll(task: RuntimeTask, config: RunConfig, signal: AbortSignal, archiveOnly=false) {
         let lastStatus = "";
         for (;;) {
             if (signal.aborted || readTaskState(this.tasks, task.id)?.status === "cancelled") return;
             const response = await this.request(config, "/openapi/v2/query", { apiKey: keyFor(config), taskId: config.remoteId }, signal);
+            const identity = record(response.data || response).taskId;
+            if(identity!==undefined && String(identity)!==config.remoteId)throw new Error("RunningHub 返回不匹配的原任务编号");
             const data = normalizeRunningHubQuery(response);
+            if (archiveOnly && !["SUCCESS", "SUCCEEDED", "SUCCEED", "COMPLETED", "FINISHED"].includes(data.status))
+                throw new Error("原任务已确认完成，当前查询未返回可核实的成功结果；不重提生成");
             if (data.status !== lastStatus) { this.tasks.addEvent(task.id, "remote_status", { taskId: config.remoteId, status: data.status }); lastStatus = data.status; }
             if (["SUCCESS", "SUCCEEDED", "SUCCEED", "COMPLETED", "FINISHED"].includes(data.status)) {
+                if(!this.tasks.events(task.id).some(e=>e.type==="runninghub.output_ready"&&e.payload.taskId===config.remoteId))
+                    this.tasks.addEvent(task.id,"runninghub.output_ready",{taskId:config.remoteId});
                 // 用户可指定输出节点：只保留选中节点产出的媒体与文本，未指定时保持原样。
                 const selectedNodes = outputNodesOf(task.params);
                 const results = selectRunningHubResults(data.results, selectedNodes);
@@ -736,11 +794,11 @@ export class RunningHubBackend {
                     ...(outputEndpointError ? { outputEndpointError } : {}),
                     ...(outputNodeFallback ? { fallbackToAllOutputs: true } : {}),
                 });
-                if (task.kind === "runninghub:workflow" && !all.length && !texts.length) {
+                if (!all.length && !texts.length) {
                     const available = data.results.map((r) => String(r.nodeId ?? r.node ?? "")).filter(Boolean);
                     throw new Error(selectedNodes.length
                         ? `指定的输出节点没有产物：${selectedNodes.join("、")}${available.length ? `（平台返回的可选节点：${available.join("、")}）` : ""}`
-                        : "RunningHub 工作流完成但没有可归档的媒体或文本结果");
+                        : "RunningHub 原任务已完成但没有可归档的媒体或文本结果");
                 }
                 if (signal.aborted || readTaskState(this.tasks, task.id)?.status === "cancelled") return;
                 const result = { media: all, ...(texts.length ? { texts } : {}), taskId: config.remoteId, backend: "runninghub", mode: config.mode, ...(outputNodeFallback ? { warning: `指定的输出节点没有对应产物，已改用工作流全部输出节点（${selectedNodes.join("、")}）的结果` } : {}) };
@@ -1128,8 +1186,12 @@ export class RunningHubBackend {
                 return;
             }
         }
-        this.tasks.addEvent(id, "error", { error: message });
-        this.update(id, { status: "failed", error: message });
+        const ready=events.findLast(e=>e.type==="runninghub.output_ready");
+        const submitted=events.findLast(e=>e.type==="submitted");
+        const diagnostic=ready&&submitted&&ready.id>submitted.id&&ready.payload.taskId===submitted.payload.taskId
+            ? `RunningHub 原任务已确认生成完成，但归档失败：${message}；仅核对原任务，勿重新生成。`:message;
+        this.tasks.addEvent(id, "error", { error: diagnostic });
+        this.update(id, { status: "failed", error: diagnostic });
     }
     private describeFailure(id: string, message: string, config: RunConfig) {
         const genericFailure = /^(?:工作流运行失败|Workflow run failed|RunningHub workflow failed|RunningHub 任务(?:FAILED|FAIL|ERROR))$/i.test(message.trim());

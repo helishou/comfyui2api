@@ -602,3 +602,91 @@ test("cancel during startup preflight prevents spawn, but never removes a differ
         }
     });
 });
+
+test("a later half-read upload cannot delay an earlier opposite-engine handoff", async t => {
+    const {engine,call,local,flag,status,read,clear,url}=await setup(t,true);
+    await flag("tela.ready"); await flag("comfyui.ready");
+    assert.equal((await local("tela","start")).status,200);
+    await waitFor(async()=>(await status("tela")).phase==="online");
+    await flag("tela.busy");
+    const pending=call("/v1/videos",{model:"pipe.json",prompt:"earlier"});
+    await waitFor(async()=>engine.tasks.list().some(row=>engine.tasks.events(row.id).some(ev=>ev.type==="engine_handoff_wait")));
+    // A request has started uploading, but still hasn't selected or acquired either engine.
+    const upload=http.request(url+"/v1/videos",{method:"POST",headers:{authorization:"Bearer secret","content-type":"application/json","content-length":"4096"}});
+    upload.on("error",()=>{});
+    upload.write('{"model":"tela-h3",');
+    t.after(()=>upload.destroy());
+    await sleep(100);
+    await clear("tela.busy");
+    try {
+        await waitFor(async()=>Boolean(await read("comfyui.submit")));
+        const response=await pending;
+        assert.equal(response.status,202);
+        assert.equal(await read("comfyui.overlap"),"");
+        assert.equal(await read("tela.starts"),"1\n");
+    } finally {upload.destroy();}
+});
+
+test("verified external peer with busy queue waits, then hands off without overlap", {skip:process.platform!=="linux"}, async t => {
+    const {engine,call,flag,read,status,comfy,root,clear}=await setup(t,true);
+    const {spawn}=await import("node:child_process");
+    const python="/usr/bin/python3";
+    process.env.COMFYUI2API_LAUNCH_COMFYUI_EXE=python;
+    await fs.mkdir(path.join(root,"comfy"),{recursive:true});
+    await fs.writeFile(path.join(root,"folder_paths.py"),"# isolated fixture\n");
+    await fs.writeFile(path.join(root,"comfy","model_management.py"),"# isolated fixture\n");
+    await fs.writeFile(path.join(root,"main.py"),[
+        "import json,sys,os", "from http.server import HTTPServer,BaseHTTPRequestHandler",
+        "class H(BaseHTTPRequestHandler):",
+        " def do_GET(self):",
+        "  self.send_response(200); self.end_headers(); self.wfile.write(json.dumps({'system':{},'devices':[]} if self.path=='/system_stats' else {'queue_running':[[1]] if os.path.exists('external.busy') else [],'queue_pending':[]}).encode())",
+        "HTTPServer(('127.0.0.1',int(sys.argv[-1])),H).serve_forever()"].join("\n"));
+    await flag("external.busy"); await flag("tela.ready");
+    const child=spawn(python,[path.join(root,"main.py"),"--port",new URL(comfy).port],{cwd:root,stdio:"ignore"});
+    t.after(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill()});
+    await waitFor(async()=>(await status("comfyui")).phase==="online");
+    const pending=call("/v1/videos",{model:"tela-h3",prompt:"wait-external"});
+    await waitFor(async()=>engine.tasks.list().some(row=>engine.tasks.events(row.id).some(ev=>ev.type==="engine_handoff_wait"&&ev.payload.reason==="peer_work")));
+    assert.equal(await read("tela.starts"),"");
+    assert.equal(child.exitCode,null); assert.equal(child.signalCode,null);
+    await clear("external.busy");
+    assert.equal((await pending).status,200);
+    await waitFor(async()=>Boolean(await read("tela.submit")));
+    await waitFor(async()=>child.exitCode!==null||child.signalCode!==null);
+    assert.equal(await read("tela.starts"),"1\n");
+    assert.equal(await read("tela.submit"),"1\n");
+});
+
+test("same-engine readiness is shared between controllers and one cancellation cannot abort the other",async t=>{
+    const {engine,flag,read,status}=await setup(t,true);
+    const one=localEngineApi(engine), two=localEngineApi(engine);
+    t.after(()=>{one.disposeCustomCalls();two.disposeCustomCalls();});
+    await flag("comfyui.ready");
+    const controller=new AbortController();
+    const original=fs.mkdir;
+    let entered=false;
+    let unblock!:()=>void;
+    const hold=new Promise<void>(done=>{unblock=done});
+    fs.mkdir=(async (...args:Parameters<typeof fs.mkdir>)=>{
+        if(String(args[0]).endsWith("engine-logs")) {entered=true;await hold;}
+        return original(...args);
+    }) as typeof fs.mkdir;
+    const target=engine.bridge.getUrl();
+    const first=one.prepareGeneration("comfyui",target,true,true,controller.signal);
+    let second:Promise<()=>void>|undefined;
+    try {
+        await waitFor(async()=>entered);
+        let joined=false;
+        second=two.prepareGeneration("comfyui",target,true,true,new AbortController().signal,(event,detail)=>{
+            if(event==="engine_handoff_wait"&&detail?.reason==="peer_starting")joined=true;
+        });
+        await waitFor(async()=>joined);
+        controller.abort(new Error("first cancelled"));
+        await assert.rejects(first,/first cancelled/);
+        assert.equal(await read("comfyui.starts"),"");
+    } finally {fs.mkdir=original;unblock();}
+    const release=await second!;
+    release();
+    assert.equal((await status("comfyui")).phase,"online");
+    assert.equal(await read("comfyui.starts"),"1\n");
+});

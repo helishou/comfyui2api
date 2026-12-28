@@ -279,6 +279,7 @@ export class TelaH3 {
             first_frame: Boolean(input["first-frame"]), last_frame: Boolean(input["last-frame"]),
         });
         const { prompt: safePrompt, ...params } = settings;
+        params.provisionPhase="waiting";
         const executionRoute = readExecutionRoute(route);
         if (executionRoute) params.executionRoute = executionRoute;
         if (typeof input.preview === "boolean" || typeof input.preview === "string") params.preview = input.preview;
@@ -331,7 +332,7 @@ export class TelaH3 {
                 controller.signal.throwIfAborted();
                 const current = ensure();
                 if (current.status !== "queued") { finish(); throw new Error("任务已终止，未提交生成"); }
-                try { annotate(current); } finally { finish(); }
+                try { annotate(current); this.tasks.update(current.id,{params:{provisionPhase:"admitted"}}); } finally { finish(); }
                 this.submit(current.id, submitted);
                 return currentRow() ?? current;
             },

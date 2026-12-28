@@ -92,3 +92,28 @@ test("authenticated video gateway serializes POST by request ID and exposes its 
         request_id: rejectedId, model, workflow_revision: revision });
     assert.equal(entered, 1);
 });
+
+test("pre-admission task rows are visible but pending, recover without submit after restart, and never override admitted receipts",()=>{
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),"provision-receipt-"));
+    const dirs={dataDir:root,mediaDir:path.join(root,"media")};let engine=createEngine({dirs});
+    try{
+        const ledger=videoSubmissions(engine.db), waiting=crypto.randomUUID(),admitted=crypto.randomUUID();
+        for(const req of [waiting,admitted]){
+            const {row}=ledger.reserve(req,"fixture",null);
+            engine.tasks.create(row.task_id,"workflow",{},{provisionPhase:req===admitted?"admitted":"waiting"});
+            assert.equal(ledger.lookup(req)?.outcome,req===admitted?"accepted":"pending");
+        }
+        const waitingTask=ledger.reserve(waiting,"fixture",null).row.task_id;
+        engine.tasks.update(waitingTask,{status:"failed",error:"waiting interrupted"});
+        engine.close();engine=createEngine({dirs});
+        const current=videoSubmissions(engine.db);
+        assert.equal(current.lookup(waiting)?.outcome,"not_submitted");
+        assert.equal(current.lookup(admitted)?.outcome,"accepted");
+        const row=current.reserve(waiting,"fixture",null).row;
+        assert.equal(engine.tasks.get(row.task_id)?.status,"failed");
+        assert.equal(current.reserve(waiting,"fixture",null).fresh,false);
+        assert.equal(engine.tasks.events(row.task_id).some(e=>e.type==="submitted"),false);
+        current.rejectBeforeExecution(admitted);
+        assert.equal(current.lookup(admitted)?.outcome,"accepted");
+    } finally {engine.close();fs.rmSync(root,{recursive:true,force:true});}
+});

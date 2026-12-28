@@ -17,9 +17,16 @@ export class EngineTurns {
             signal.addEventListener("abort", aborted, { once: true });
         });
         this.held = true;
-        return () => {
+        let released = false;
+        const release = () => {
+            if (released) return;
+            released = true;
             const next = this.queue.shift();
             if (next) next(); else this.held = false;
         };
+        // A cancellation may happen after the previous owner grants this turn
+        // but before the awaiting caller resumes. Pass it to the next waiter.
+        if (signal.aborted) { release(); signal.throwIfAborted(); }
+        return release;
     }
 }

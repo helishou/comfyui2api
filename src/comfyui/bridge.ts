@@ -31,7 +31,8 @@ import { mediaToolPath } from "../runtime/media-tools.js";
 import { holdUnknownSubmission, isDefiniteRejection, readSubmission, submissionDecision, writeSubmission } from "../runtime/submission-outcome.js";
 
 import { comfyFailurePatch, MissingRequiredNodeError } from "./required-node.js";
-import { ComfyUnavailableError, findComfyPromptByClientId, lookupComfyPrompt, submitTrackedPrompt, type ComfyPromptMatch } from "./prompt-client.js";
+import { ComfyUnavailableError, collectOutputMedia, outputFiles, findComfyPromptByClientId, lookupComfyPrompt, submitTrackedPrompt, type ComfyPromptMatch } from "./prompt-client.js";
+import { planPromptResult } from "./prompt-result.js";
 import { ComfyExecution, observePrompt } from "./prompt-observer.js";
 import { describeWorkflowNodes } from "./prompt-events.js";
 import { decodeKjPreviewMessage } from "../workflows/live-preview.js";
@@ -167,6 +168,8 @@ function isActiveTask(task: RuntimeTask | null): task is RuntimeTask & { status:
 // 同一任务可能有多段提交或人工回捞。只用最后一条有效回执，审计参数也按该 promptId 取。
 function recoveryTarget(events: RuntimeTaskEvent[], fallbackUrl: string) {
     const queuedUrl = events.find((event) => event.type === "h3_queued")?.payload.comfyUrl;
+    const intent = events.findLast(e => e.type === "comfy.submit_intent");
+    const bound = events.findLast(e => e.type === "local_engine.bound" && e.payload.driver === "comfyui");
     const latest = events.findLast(({ type, payload }) => type === "submitted" && typeof payload.promptId === "string" && payload.promptId);
     const promptId = latest?.payload.promptId as string | undefined;
     const audit = promptId && events.findLast(({ type, payload }) =>
@@ -175,7 +178,7 @@ function recoveryTarget(events: RuntimeTaskEvent[], fallbackUrl: string) {
     const selection = promptId && events.findLast(({ type, payload }) =>
         type === "submitted" && payload.promptId === promptId && Array.isArray(payload.outputNodes));
     const outputNodes = selection ? (selection.payload.outputNodes as unknown[]).map(String) : undefined;
-    return { url: String(latest?.payload.comfyUrl || queuedUrl || fallbackUrl), promptId, actualSubmission, outputNodes };
+    return { url: String(latest?.payload.comfyUrl || intent?.payload.comfyUrl || queuedUrl || bound?.payload.base || fallbackUrl), promptId, actualSubmission, outputNodes };
 }
 
 type DeferredChildRecovery = {
@@ -190,6 +193,7 @@ export class ComfyUiBackend {
     private readonly livePreviews = new Map<string, H3LivePreview>();
     private readonly deferredRecovery = new Map<string, DeferredChildRecovery>();
     private readonly recoveryLifetime = new AbortController();
+    private readonly archiveTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private readonly workflowRecovery: ReturnType<typeof createWorkflowObservationRecovery>;
 
     constructor(deps: ComfyUiDeps, baseUrl?: string) {
@@ -432,13 +436,86 @@ export class ComfyUiBackend {
      * 失败后按 clientId 把仍在 ComfyUI 里的同一次执行接回来。
      * 用于"引擎判失败，但 ComfyUI 其实还在跑或已跑完"的补救：不重新提交、不重新加载模型。
      */
+    hasArchiveReceipt(id:string) { const task=this.deps.tasks.get(id);return !!task&&!!this.archiveReceipt(task); }
+
+    private archiveReceipt(task: RuntimeTask) {
+        // An older preset autoSplit task has several submissions under one ID.
+        // Recovering its latest segment as the full parent would lose earlier media.
+        if (isLongVideoParent(task) || task.params.autoSplit === true ||
+            (task.kind === "workflow" && !ordinaryWorkflow(task,this.deps.tasks)) ||
+            !(task.kind.startsWith("comfyui:") || task.kind === "workflow")) return;
+        const events=this.deps.tasks.events(task.id);
+        if(events.some(e=>e.type==="local_engine.manual_stop"))return;
+        const submitted=events.findLast(e=>e.type==="submitted"&&typeof e.payload.promptId==="string");
+        if(!submitted)return;
+        const ready=events.findLast(e=>e.type==="comfy.output_ready"&&e.id>submitted.id&&e.payload.promptId===submitted.payload.promptId);
+        const url=persistableComfyEndpoint(ready?.payload.comfyUrl);
+        const promptId=submitted.payload.promptId as string;
+        if(!ready||!url||!Array.isArray(ready.payload.files)||!ready.payload.files.length||
+            (submitted.payload.comfyUrl&&submitted.payload.comfyUrl!==url))return;
+        if (events.some(e=>e.id>ready.id&&e.type==="comfy.submit_intent"))return;
+        if (task.result?.specification && (task.result.specification as any).status==="mismatch")return;
+        if(Array.isArray(task.result?.media)&&task.result.media.length)return;
+        return {url,promptId,outputs:{archive:ready.payload.files},warning:ready.payload.warning,
+            actualSubmission:recoveryTarget(events,url).actualSubmission,outputNodes:recoveryTarget(events,url).outputNodes};
+    }
+
+    /** Failed archive is not a failed render; retry the original selected media
+     * only. Automatic retries have a fixed persisted budget, manual reclaims
+     * may recheck afterward. No generation or engine startup is possible here. */
+    scheduleArchiveRecovery(id:string) {
+        const task=this.deps.tasks.get(id);
+        if(!task||task.status!=="failed"||!this.archiveReceipt(task)||this.recoveryLifetime.signal.aborted||this.archiveTimers.has(id))return;
+        const attempts=Number((task.result?.comfyArchiveRecovery as any)?.attempts||0);
+        const delays=[30_000,120_000,300_000,900_000];
+        if(attempts>=delays.length)return;
+        const timer=setTimeout(()=>{
+            this.archiveTimers.delete(id);
+            void this.recoverArchive(id,true).catch(()=>{});
+        },delays[attempts]);timer.unref?.();this.archiveTimers.set(id,timer);
+    }
+
+    private async recoverArchive(id:string,automatic=false):Promise<{status:"running"|"noop";promptId?:string}> {
+        const task=this.deps.tasks.get(id);
+        if(!task||!(task.status==="failed"||isActiveTask(task))||this.owns(id)||this.deps.workflowOwned?.(id)||this.recoveryLifetime.signal.aborted)return {status:"noop"};
+        const r=this.archiveReceipt(task);
+        if(!r)return {status:"noop"};
+        const timer=this.archiveTimers.get(id);if(timer){clearTimeout(timer);this.archiveTimers.delete(id);}
+        const execution=this.track(id,r.url); // no promptId: local archive cancellation must never interrupt native work
+        const signal=AbortSignal.any([execution.controller.signal,this.recoveryLifetime.signal]);
+        const attempts=Number((task.result?.comfyArchiveRecovery as any)?.attempts||0)+(automatic?1:0);
+        this.updateTask(id,{status:"running",error:null,result:{...task.result,comfyArchiveRecovery:{attempts,promptId:r.promptId}}});
+        void (async()=>{
+            try{
+                const match = await lookupComfyPrompt(r.url,id,signal,{promptId:r.promptId,requireExactHistoryForMiss:true});
+                const item=match?.item;
+                const plan=item&&planPromptResult({source:"history",outputs:item.outputs,status:item.status},r.outputNodes);
+                if(!plan||plan.failure||!(item.status?.status_str==="success"||item.status?.completed===true)
+                    ||JSON.stringify(outputFiles(plan.outputs))!==JSON.stringify(r.outputs.archive))
+                    throw new Error("原回执与完成时的实际输出无法核实，未读取可能被覆盖的文件");
+                const media=await collectOutputMedia(plan.outputs,r.url,this.deps.media,signal);
+                if(!media.length)throw new Error("原成片不存在");
+                await this.complete(task,attachH3ActualSubmission({promptId:r.promptId,outputs:plan.outputs,media,status:{status_str:"success",completed:true},...(typeof r.warning==="string"?{warning:r.warning}:{})},r.actualSubmission,r.promptId),signal);
+            }catch(error){
+                if(!signal.aborted&&isActiveTask(this.deps.tasks.get(id))) {
+                    this.updateTask(id,{status:"failed",error:`ComfyUI 已确认原任务完成，但归档失败：${error instanceof Error?error.message:String(error)}；仅取回原产物，勿重新生成。`});
+                }
+            }finally{
+                await this.release(id);
+                this.scheduleArchiveRecovery(id);
+            }
+        })().catch(()=>{});
+        return {status:"running",promptId:r.promptId};
+    }
+
     async reclaim(id: string): Promise<{ status: "running" | "noop"; promptId?: string }> {
         const task = this.deps.tasks.get(id);
         if (!task) throw Object.assign(new Error(`任务不存在：${id}`), { code: "TASK_NOT_FOUND" });
         if (task.status !== "failed") return { status: "noop" };
-        if (isLongVideoParent(task)) throw Object.assign(new Error("长片父任务没有独立的 ComfyUI 提交，请核对分段回执。"), { code: "NOT_RECLAIMABLE" });
+        if (isLongVideoParent(task) || task.params.autoSplit===true) throw Object.assign(new Error("长片父任务没有独立的 ComfyUI 提交，请核对分段回执。"), { code: "NOT_RECLAIMABLE" });
         const events = this.deps.tasks.events(id);
         if (events.some(e => e.type === "local_engine.manual_stop") || readSubmission(task,events)?.record.outcome === "not_submitted") return { status: "noop" };
+        if(this.archiveReceipt(task))return this.recoverArchive(id);
         const target = recoveryTarget(events, this.comfyExecutions.get(id)?.url || this.url);
         const { url: comfyUrl } = target;
         let found: ComfyPromptMatch | undefined;
@@ -468,6 +545,7 @@ export class ComfyUiBackend {
     private resumeFromProbe(id: string, probe?: ComfyPromptMatch & { url: string }, observeWorkflow = false) {
         const task = this.deps.tasks.get(id);
         if (!isActiveTask(task) || this.owns(id)) return;
+        if(this.archiveReceipt(task)){void this.recoverArchive(id);return;}
         const taskEvents = this.deps.tasks.events(id);
         const { url, promptId, actualSubmission, outputNodes } = recoveryTarget(taskEvents, this.url);
         if (!promptId) {
@@ -557,10 +635,12 @@ export class ComfyUiBackend {
         this.recoveryLifetime.abort();
         for (const entry of this.deferredRecovery.values()) clearTimeout(entry.timer);
         this.deferredRecovery.clear();
+        for(const timer of this.archiveTimers.values())clearTimeout(timer);
+        this.archiveTimers.clear();
     }
 
     private finishMissingOrphan(id: string, promptId: string, longVideoChild = false) {
-        const message = `引擎进程重启后本任务仍停留在执行中，但 ComfyUI 的 /queue 与 /history 都没有 clientId=${id}、promptId=${promptId} 的对应记录；${longVideoChild ? "无法核对已提交分段的结果，请先确认原实例和产物。" : "本次没有产出任何媒体，可直接重跑。"}`;
+        const message = `引擎进程重启后本任务仍停留在执行中，但 ComfyUI 的 /queue 与 /history 都没有 clientId=${id}、promptId=${promptId} 的对应记录；无法核对已提交任务的结果，请先确认原实例和产物，不要重复生成。`;
         this.updateTask(id, { status: "failed", error: message });
         this.deps.tasks.addEvent(id, "error", { error: message, orphanReaped: true });
     }
@@ -573,7 +653,7 @@ export class ComfyUiBackend {
         // 只跨页保留 ID，不把所有工作流输入、参数和产物同时常驻内存。
         const candidates = new Set<string>();
         const limit = 100;
-        for (const status of ["running", "queued"] as const) {
+        for (const status of ["running", "queued", ...(onStartup ? ["failed" as const] : [])] as const) {
             for (let offset = 0; ; offset += limit) {
                 const page = tasks.listSummaries({ status, limit, offset });
                 const before = candidates.size;
@@ -585,7 +665,12 @@ export class ComfyUiBackend {
         for (const id of candidates) {
             const task = tasks.get(id);
             if (this.recoveryLifetime.signal.aborted) break;
-            if (this.owns(id) || this.deps.workflowOwned?.(id) || this.deferredRecovery.has(id) || !isActiveTask(task) || task.kind.startsWith("runninghub:") || task.kind === "tela:video") continue;
+            if (this.owns(id) || this.deps.workflowOwned?.(id) || this.deferredRecovery.has(id) || !task || task.kind.startsWith("runninghub:") || task.kind === "tela:video") continue;
+            if(this.archiveReceipt(task)){
+                if(task.status==="failed"){this.scheduleArchiveRecovery(id);continue;}
+                if(isActiveTask(task)){void this.recoverArchive(id);result.resumed++;continue;}
+            }
+            if(!isActiveTask(task))continue;
             // Composite parents have no provider prompt of their own. Older
             // segment receipts without an endpoint cannot be probed on a guessed server.
             if (isLongVideoParent(task)) continue;
@@ -634,16 +719,13 @@ export class ComfyUiBackend {
         return result;
     }
 
-    /** unknown 的收敛宽限：提交是毫秒级往返，超过这个窗口仍查不到就说明这次提交没落地。 */
-    private static readonly UNKNOWN_RECONCILE_GRACE_MS = 60_000;
 
     /**
      * unknown 的可证明收敛。
      *
      * 提交时已经把 taskId 当作 client_id 发给 /prompt，所以 ComfyUI 侧只要有这条任务，
      * /queue 或 /history 就一定带得到它。查到 → 按原 promptId 恢复观察（不重提）；
-     * 两边都查不到且已过宽限期 → 这次提交从未落地，退回 not_submitted 并判失败，
-     * 让「改完就能重跑」成立，而不是把任务和用户一起挂在 5% 上等人工核对。
+     * 两边查不到只能说明尚未找到回执；有限 history 不能证明未执行。
      */
     private async reconcileUnknownSubmission(id: string, comfyUrl: string) {
         const { controller } = this.track(id, comfyUrl);
@@ -652,17 +734,9 @@ export class ComfyUiBackend {
             const task = this.deps.tasks.get(id);
             if (controller.signal.aborted || !isActiveTask(task)) return;
             if (recoveredPromptId) {
-                this.deps.tasks.addEvent(id, "submitted", { promptId: recoveredPromptId });
+                this.deps.tasks.addEvent(id, "submitted", { promptId: recoveredPromptId, ...(persistableComfyEndpoint(comfyUrl)?{comfyUrl}: {}) });
                 writeSubmission(this.deps.tasks, id, { outcome: "accepted", retryClass: "recover_result", provider: "local", providerRequestId: recoveredPromptId });
             } else {
-                const intentAt = readSubmission(task, this.deps.tasks.events(id))?.record.intentAt || 0;
-                if (intentAt && Date.now() - intentAt >= ComfyUiBackend.UNKNOWN_RECONCILE_GRACE_MS) {
-                    writeSubmission(this.deps.tasks, id, { outcome: "not_submitted", retryClass: "correct_input", provider: "local", force: true });
-                    const message = "提交从未到达 ComfyUI：/queue 与 /history 里都没有本任务的 client_id。本次没有产生任何生成任务，可直接重跑。";
-                    this.updateTask(id, { status: "failed", error: message });
-                    this.deps.tasks.addEvent(id, "error", { error: message });
-                    return;
-                }
                 holdUnknownSubmission(this.deps.tasks, id, "ComfyUI 提交状态未确认，正在按 client_id 回查 /queue 与 /history");
                 return;
             }
@@ -812,12 +886,14 @@ export class ComfyUiBackend {
                         // 不能像「可能已入队」那样冻结成 unknown（那会让任务停在 5% 等不到人核对）。
                         beforeSend: () => {
                             connect();
+                            const endpoint=persistableComfyEndpoint(comfyUrl);
+                            if(endpoint)this.deps.tasks.addEvent(task.id,"comfy.submit_intent",{comfyUrl:endpoint});
                             writeSubmission(this.deps.tasks, task.id, { outcome: "unknown", retryClass: "reconcile_submission", provider: "local" });
                         },
                         onNotSent: () => { writeSubmission(this.deps.tasks, task.id, { outcome: "not_submitted", retryClass: "correct_input", provider: "local", force: true }); },
                     });
                     const promptId = body.prompt_id;
-                    this.deps.tasks.addEvent(task.id, "submitted", actualSubmission ? { promptId, actualSubmission: { ...actualSubmission, promptId } } : { promptId });
+                    this.deps.tasks.addEvent(task.id, "submitted", {promptId,...(persistableComfyEndpoint(comfyUrl)?{comfyUrl}:{}),...(actualSubmission?{actualSubmission:{...actualSubmission,promptId}}:{})});
                     if (!controller.signal.aborted) writeSubmission(this.deps.tasks, task.id, {
                         outcome: "accepted", retryClass: "recover_result", provider: "local", providerRequestId: promptId,
                     });
@@ -910,8 +986,11 @@ export class ComfyUiBackend {
                 return;
             }
         }
-        this.updateTask(id, { status: "failed", error: message, ...comfyFailurePatch(error, () => this.deps.tasks.get(id)?.result) });
+        const archive = this.archiveReceipt(current);
+        const diagnostic = archive ? `ComfyUI 已确认原任务完成，但归档失败：${message}；仅取回原产物，勿重新生成。` : message;
+        this.updateTask(id, { status: "failed", error: diagnostic, ...comfyFailurePatch(error, () => this.deps.tasks.get(id)?.result) });
         this.deps.tasks.addEvent(id, "error", { error: message });
+        this.scheduleArchiveRecovery(id);
     }
 
     private updateTask(id: string, patch: TaskPatch) {

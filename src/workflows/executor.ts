@@ -1082,7 +1082,7 @@ export class WorkflowExecutor {
             ? { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: plan }
             : { workflow: "custom", prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null };
         const params = {
-            model: name ?? "",
+            model: name ?? "", provisionPhase: "waiting",
             ...(executionRoute ? { executionRoute } : {}),
             ...(plan ? { longVideo: plan } : {}),
             ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}),
@@ -1605,7 +1605,7 @@ export class WorkflowExecutor {
                 finalResult = await runOnce();
             } catch (firstError) {
                 // OOM：先 POST /free 彻底释放模型与执行缓存，再原样重跑一次。只重试一次，避免死循环。
-                if (firstError instanceof MissingRequiredNodeError || !isComfyOomError(firstError) || oomRetried || controller.signal.aborted) throw firstError;
+                if (firstError instanceof MissingRequiredNodeError || this.bridge.hasArchiveReceipt(task.id) || !isComfyOomError(firstError) || oomRetried || controller.signal.aborted) throw firstError;
                 oomRetried = true;
                 const firstMessage = firstError instanceof Error ? firstError.message : String(firstError);
                 this.tasks.addEvent(task.id, "oom_retry", { attempt: 1, error: firstMessage });
@@ -1691,6 +1691,7 @@ export class WorkflowExecutor {
                 this.tasks.addEvent(task.id, "oom_retry_exhausted", { originalError: message, fix: COMFY_OOM_FIX });
                 message = COMFY_OOM_FIX;
             }
+            if(this.bridge.hasArchiveReceipt(task.id)) message=`ComfyUI 已确认原任务完成，但归档失败：${message}；仅取回原产物，勿重新生成。`;
             const observed = this.tasks.get(task.id);
             const phase = observed && workflowObservation(observed)?.phase;
             if (observed && !controller.signal.aborted && observed.status === "running" &&
@@ -1710,6 +1711,7 @@ export class WorkflowExecutor {
             if (observedState?.status !== "cancelled" && !crashReported) {
                 this.tasks.update(task.id, { status: "failed", error: message, ...comfyFailurePatch(error, () => this.tasks.get(task.id)?.result) });
                 this.events?.publish({ type: "task.failed", entityId: task.id, payload: { error: message } });
+                this.bridge.scheduleArchiveRecovery(task.id);
             }
             const failedAt = new Date().toISOString();
             const llmMs = Number(llmReport?.ms ?? 0) || 0;
@@ -1919,6 +1921,7 @@ export class WorkflowExecutor {
                 provision?.notify.signal.throwIfAborted();
                 const checkStop = captureManualStopFence(this.tasks, "comfyui", comfyUrl);
                 checkStop();
+                if(provision?.task)this.tasks.update(provision.task.id,{params:{provisionPhase:"admitted"}});
 
                 if (longVideo) {
                     const parent = provision?.task ?? this.tasks.create(clientTaskId || crypto.randomUUID(), "workflow",
@@ -2174,6 +2177,8 @@ export class WorkflowExecutor {
                         comfyUrl, workflow, switchKey: `workflow:${workflowName}`, clientId: task.id, signal: controller.signal, attempts: 1,
                         receiptTimeoutMs: 60_000,
                         beforeSend: () => {
+                            const endpoint=persistableComfyEndpoint(comfyUrl);
+                            if(endpoint)this.tasks.addEvent(task.id,"comfy.submit_intent",{comfyUrl:endpoint});
                             recordWorkflowPhase(this.tasks, task.id, "submitting", { promptId: undefined, outputNodes });
                             connect();
                         },

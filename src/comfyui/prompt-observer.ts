@@ -130,7 +130,7 @@ async function poll(context: Observation & PromptContext, promptId: string, cloc
     const { comfyUrl, taskId, tasks, signal, execution, settings, outputNodes, stallMs = 0 } = context;
     const recovered = !context.submit;
     const probe = (id: string, probeSignal: AbortSignal) => findMatchingPrompt(comfyUrl, id, probeSignal, promptId);
-    const gone = () => new Error(`ComfyUI 已重启，队列与 history 中都找不到本任务（clientId=${taskId}，promptId=${promptId}）；本次未产出任何媒体，可直接重跑。`);
+    const gone = () => new Error(`ComfyUI 已重启，队列与 history 中都找不到本任务（clientId=${taskId}，promptId=${promptId}）；无法核实原任务是否已产生媒体，请先核对原实例，不要重复生成。`);
     let initialItem = context.submit ? undefined : context.initialItem;
     let unknownQueuePolls = 0;
     let unconfirmedPolls = 0;

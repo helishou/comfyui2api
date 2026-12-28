@@ -474,7 +474,7 @@ async function fetchWithRetry(url: string, signal: AbortSignal, attempts = 4, de
 
 export type CollectedMedia = { url: string; storageKey?: string; mimeType: string; filename: string; sourceUrl?: string };
 
-export async function collectOutputMedia(outputs: Record<string, any>, baseUrl: string, mediaStore: MediaStore, signal: AbortSignal): Promise<CollectedMedia[]> {
+export function outputFiles(outputs: Record<string, any>): Record<string, any>[] {
     // 对齐旧版 Python 项目的做法：递归遍历 outputs 的所有键，收集任何带 filename 的条目，
     // 不局限于 images/gifs/videos 三个固定键——自定义节点（rgthree 的 a_images/b_images、
     // 各类 Save 节点的自定义键）也能被捞起。仅按 filename+subfolder+type 去重。
@@ -493,13 +493,17 @@ export async function collectOutputMedia(outputs: Record<string, any>, baseUrl: 
             const isH3VideoOutput = /\.(mp4|webm|mov|m4v|mkv)$/i.test(String(value.filename)) && /(^|[\\/])infinite-canvas[\\/]output([\\/]|$)/i.test(subfolder);
             if (outputType === "input" && !isH3VideoOutput) return;
             const key = JSON.stringify([value.filename, value.subfolder || "", value.type || "output"]);
-            if (!seen.has(key)) { seen.add(key); items.push(value); }
+            if (!seen.has(key)) { seen.add(key); items.push({ filename: value.filename, subfolder: String(value.subfolder || ""), type: String(value.type || "output") }); }
             return;
         }
         Object.values(value).forEach(visit);
     };
     visit(outputs);
-    return Promise.all(items.map(async (item) => {
+    return items;
+}
+
+export async function collectOutputMedia(outputs: Record<string, any>, baseUrl: string, mediaStore: MediaStore, signal: AbortSignal): Promise<CollectedMedia[]> {
+    return Promise.all(outputFiles(outputs).map(async (item) => {
         const query = new URLSearchParams({ filename: String(item.filename), subfolder: String(item.subfolder || ""), type: String(item.type || "output") });
         const sourceUrl = `${baseUrl}/view?${query.toString()}`;
         const response = await fetchWithRetry(sourceUrl, signal);
