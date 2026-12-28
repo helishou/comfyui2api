@@ -324,7 +324,7 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
             <Typography.Text type="secondary">只影响后续生成请求；已提交任务无法通过修改预设改变预览。预览会占用额外资源，可按需关闭。</Typography.Text>
             <Space direction="vertical" size={8} style={{ width: "100%" }}>
                 <Space>
-                    <Typography.Text strong>LoRA 栈（按应用顺序）</Typography.Text>
+                    <Typography.Text strong>LoRA 栈（按应用顺序，0 为禁用）</Typography.Text>
                     <Button size="small" icon={<PlusOutlined />} onClick={() => patch({ loras: [...draft.loras, { file: "", strength: 1 }] })}>添加</Button>
                 </Space>
                 {draft.loras.length ? draft.loras.map((lora, index) => <Space key={index} size={8} wrap>
@@ -335,7 +335,7 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
                         options={loraChoices}
                         filterOption={matchChoice}
                         notFoundContent="无可用 H3 LoRA" />
-                    <InputNumber style={{ width: 120 }} value={lora.strength} min={-10} max={10} step={0.05}
+                    <InputNumber aria-label={`LoRA ${index+1} 强度`} style={{ width: 120 }} value={lora.strength} min={-10} max={10} step={0.05}
                         onChange={v => setLora(index, { strength: typeof v === "number" ? v : 0 })} />
                     <Button type="text" danger icon={<DeleteOutlined />} aria-label={`删除第 ${index + 1} 个 LoRA`}
                         onClick={() => patch({ loras: draft.loras.filter((_, i) => i !== index) })} />

@@ -36,5 +36,5 @@ export function useRunResource<T>(
         return () => { controller.abort(); clearTimeout(timer); };
     }, [fetcher, auto, enabled, revision, shouldPoll, intervalMs]);
     if (!enabled) return { loading: false };
-    return snapshot?.owner === fetcher ? snapshot : { loading: true };
+    return snapshot && snapshot.owner === fetcher ? snapshot : { loading: true };
 }

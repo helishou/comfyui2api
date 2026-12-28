@@ -7,8 +7,19 @@ const LABELS: Record<string, [string, string]> = {
 export const runStatusLabel = (status: string) => LABELS[status]?.[0] ?? status;
 export const runStatusColor = (status: string) => LABELS[status]?.[1] ?? "default";
 /** An ended gateway wait is not evidence the upstream generation failed. */
-export function observedRunStatus(run: Pick<RunSummary, "status" | "kind" | "error" | "telaObservation" | "workflowPhase">) {
+export function observedRunStatus(run: Pick<RunSummary, "status" | "kind" | "error" | "telaObservation" | "workflowPhase" | "lifecyclePhase">) {
     const live = run.status === "running" || run.status === "queued";
+    const stages: Record<string,[string,string]> = {
+        waiting_dispatch:["等待调度","blue"], waiting_resource:["等待资源","blue"], switching_engine:["引擎切换","blue"],
+        startup_protection:["等待启动保护期","blue"], starting_engine:["启动引擎","processing"], submitting:["正在提交","processing"],
+        accepted:["引擎已接收","processing"], executing:["执行中","processing"], archiving:["归档中","processing"],
+        reconciling:["待核对原任务","warning"], archive_failed:["归档失败","red"],
+    };
+    const phase = run.lifecyclePhase && stages[run.lifecyclePhase];
+    // Provider observation has more precise sampling/quiet semantics after acceptance.
+    const workflowObserved = run.kind === "workflow" && ["sampling","quiet","executing","pending","accepted"].includes(run.workflowPhase ?? "");
+    if (phase && (live || run.status === "failed") && (!workflowObserved || !["accepted","executing"].includes(run.lifecyclePhase ?? "")))
+        return {label:phase[0],color:phase[1]};
     const labels: Record<string, string> = { preparing: "准备中", submitting: "等待提交回执", accepted: "引擎已接收", pending: "引擎排队中", quiet: "引擎仍在执行 · 进度未更新", executing: "引擎执行中", sampling: "采样中", checking: "核对原任务", archived: "结果未核实" };
     if (run.kind === "workflow" && run.workflowPhase && (live || (run.status === "failed" && run.workflowPhase === "archived"))) {
         return { label: labels[run.workflowPhase] || runStatusLabel(run.status), color: ["checking","archived"].includes(run.workflowPhase) ? "warning" : runStatusColor(run.status) };

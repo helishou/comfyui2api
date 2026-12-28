@@ -193,6 +193,14 @@ test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela 
         assert.equal(duplicate.preset.defaults.preview, "vae:fps=3");
         assert.equal((await (await request(endpoint)).json()).preset.defaults.preview, "vae:fps=3");
         assert.equal(submitted.length, 0);
+        const zero = {file:"disabled.safetensors",strength:0};
+        const savedStack = [...preview.preset.loras, zero];
+        const updatedStack = await request(presetPath,"PUT",{loras:savedStack});
+        assert.equal(updatedStack.status,200);
+        assert.deepEqual((await updatedStack.json()).preset.loras,savedStack);
+        assert.deepEqual((await (await request(presetPath.replace(/\/[^/]+$/, ""))).json()).data.find((p:any)=>p.id===preset.id).loras,savedStack);
+        const effective = await (await request("/v1/videos","POST",{model:preset.id,prompt:"validate zero",dry_run:true})).json();
+        assert.deepEqual(effective.values.loras,preview.preset.loras);
         const response = await request("/v1/videos", "POST", { model: preset.id, prompt: "test via local stub", options: ["lora=wrong.safetensors:2"], loras: [{file:"wrong.safetensors", strength: 2}] });
         const task = await response.json();
         assert.equal(response.status, 200, JSON.stringify(task));

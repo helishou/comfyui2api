@@ -78,7 +78,7 @@ test("legacy identities remain distinct, pruned tasks use tombstones; status, st
     const legacy=await json("/api/runs/"+encodeURIComponent("log:"+old.id)); assert.equal(legacy.task,null); assert.equal(legacy.canCancel,false); assert.equal(legacy.outputs[0].url,"/media/output%3Alegacy");
     const prune=await json("/api/runs/task:pruned"); assert.equal(prune.status,"failed"); assert.equal(prune.runtimeTaskId,"pruned"); assert.equal(prune.taskId,null); assert.equal(prune.logCount,2); assert.equal(prune.canReclaim,false);
     assert.equal((await json("/api/runs?status=awaiting_confirmation")).data[0].canCancel,false);
-    assert.equal((await json("/api/runs/task:"+old.id)).canReclaim,true);
+    assert.equal((await json("/api/runs/task:"+old.id)).canReclaim,false);
     assert.equal((await json("/api/runs/log:"+blank.id)).runtimeTaskId,null);
     assert.equal((await call("/api/runs?limit=-1")).status,400);assert.equal((await call("/api/runs?offset=0.5")).status,400);
     assert.equal((await call("/api/runs?status=x")).status,400);assert.equal((await call("/api/runs/task:missing")).status,404);
@@ -213,4 +213,33 @@ test("run detail returns separate resolution evidence from this exact log, outpu
     assert.deepEqual((await json("/api/runs/log:"+hist.id)).logs[0].resolution,{aspectRatio:"16:9"});
     e.tasks.create("size-tela","tela:video",{requestParameters:{size:"720x1280"},resolutionSnapshot:{requestedTier:"900P"}},{size:"720x1280"});
     assert.deepEqual((await json("/api/runs/task:size-tela")).taskResolution,{requestedTier:"900P",submittedSize:"720x1280"});
+});
+
+test("one persisted lifecycle projection across list and detail; cancelled/never submitted tasks are not recoverable",async t=>{
+    const {engine:e,json,call}=await boot(t);
+    const row=(id:string)=>json("/api/runs/task:"+id);
+    const id="waiting";
+    e.tasks.create(id,"tela:video",{prompt:"subject_definitions"},{});
+    const event=(type:string,payload:Record<string,unknown>={})=>e.tasks.addEvent(id,type,payload);
+    event("engine_handoff_wait",{reason:"peer_work"});
+    assert.equal((await row(id)).lifecyclePhase,"waiting_resource");
+    assert.equal((await json("/api/runs?status=active")).data[0].lifecyclePhase,"waiting_resource");
+    event("engine_handoff_wait",{reason:"startup_protection"});
+    assert.equal((await row(id)).lifecyclePhase,"startup_protection");
+    event("engine_autostart");assert.equal((await row(id)).lifecyclePhase,"starting_engine");
+    event("engine_ready");assert.equal((await row(id)).lifecyclePhase,"submitting");
+    event("submitted",{provider:"tela",taskId:"exact",origin:"http://fixture"});assert.equal((await row(id)).lifecyclePhase,"accepted");
+    e.tasks.update(id,{status:"running"});
+    event("tela.progress");assert.equal((await row(id)).lifecyclePhase,"executing");
+    event("tela.output_ready",{taskId:"exact",origin:"http://fixture"});assert.equal((await row(id)).lifecyclePhase,"archiving");
+    e.tasks.update(id,{status:"failed",error:"download failed"});assert.equal((await row(id)).lifecyclePhase,"archive_failed");assert.equal((await row(id)).canReclaim,true);
+    e.tasks.create("cancelled","workflow",{},{});e.tasks.addEvent("cancelled","submitted",{promptId:"old"});
+    e.tasks.update("cancelled",{status:"cancelled"});assert.equal((await row("cancelled")).canReclaim,false);
+    assert.equal((await (await call("/api/tasks/cancelled/reclaim",{method:"POST"})).json()).reclaim.status,"noop");
+    e.tasks.create("never","workflow",{},{});e.tasks.update("never",{status:"failed",result:{submission:{version:1,outcome:"not_submitted",retryClass:"correct_input",intentAt:1}}});
+    assert.equal((await row("never")).canReclaim,false);
+    e.tasks.create("unknown","workflow",{},{});e.tasks.addEvent("unknown","submission_unknown",{});e.tasks.update("unknown",{status:"failed"});
+    assert.equal((await row("unknown")).lifecyclePhase,"reconciling");assert.equal((await row("unknown")).canReclaim,true);
+    e.tasks.update("unknown",{result:{submission:{version:1,outcome:"unknown",retryClass:"reconcile_submission",intentAt:1}}});
+    assert.deepEqual(await json("/api/runs/counts"),{running:0,queued:0,reconciling:1,archiveFailed:1,failed:1});
 });

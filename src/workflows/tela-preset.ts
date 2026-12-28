@@ -338,7 +338,7 @@ export function editTelaPreset(settings: SettingStore, id: string, patch: TelaPr
     if (patch.defaults !== undefined) next.defaults = normalizeTelaPresetDefaults(patch.defaults);
     if (patch.loras !== undefined) {
         const loras = readTelaLoraStack(patch.loras);
-        if (!loras) throw new Error("LoRA 栈格式无效：仅支持裸 .safetensors 文件名、非零且不重复的强度");
+        if (!loras) throw new Error("LoRA 栈格式无效：仅支持不重复的裸 .safetensors 文件名和有效数值强度");
         next.loras = loras;
     }
     if (JSON.stringify([current.title, current.checkpoint, current.defaults, current.loras])

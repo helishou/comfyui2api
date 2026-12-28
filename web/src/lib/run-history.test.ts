@@ -48,3 +48,12 @@ test("无执行路线的历史 Tela 任务仍从预设映射解析可读标题",
     assert.equal(title.name, "海螺H3 全功能·Fusion 4步加速 · Ns");
     assert.equal(title.model, undefined);
 });
+
+test("lifecycle distinguishes waits, archive failure and cancellation", async () => {
+    const {observedRunStatus}=await import("./run-history");
+    assert.equal(observedRunStatus({status:"queued",kind:"workflow",error:null,lifecyclePhase:"waiting_resource"}).label,"等待资源");
+    assert.equal(observedRunStatus({status:"queued",kind:"workflow",error:null,lifecyclePhase:"startup_protection"}).label,"等待启动保护期");
+    assert.equal(observedRunStatus({status:"failed",kind:"tela:video",error:"download failed",lifecyclePhase:"archive_failed"}).label,"归档失败");
+    assert.equal(observedRunStatus({status:"cancelled",kind:"workflow",error:null,lifecyclePhase:"reconciling"}).label,"已取消");
+    assert.equal(observedRunStatus({status:"running",kind:"workflow",error:null,lifecyclePhase:"executing",workflowPhase:"sampling"}).label,"采样中");
+});

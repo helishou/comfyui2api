@@ -246,7 +246,9 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         if (taskMatch[2] === "/reclaim" && method === "POST") {
             // 引擎判失败但 ComfyUI 可能已经跑完：优先核对原 prompt 回执，不重新提交。
             try {
-                const reclaim = await engine.bridge.reclaim(id);
+                const reclaim = task.kind === "tela:video"
+                    ? (engine.tela?.recoverArchive(id) ?? {status: "noop"})
+                    : await engine.bridge.reclaim(id);
                 return { status: 200, body: { ...taskSummary(engine.tasks.getSummary(id) ?? task), reclaim } };
             } catch (failure) {
                 const code = (failure as { code?: string }).code ?? "RECLAIM_FAILED";

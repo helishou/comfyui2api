@@ -139,7 +139,7 @@ export function TelaPresetDetailModal({ open, preset, sourceLink, availability, 
                                 <Tag style={{ marginInlineEnd: 0 }}>#{index + 1}</Tag>
                                 {copyText(lora.file)}
                                 {fileOrigin(lora.file, catalog, "lora")}
-                                <Typography.Text type="secondary">强度 {lora.strength}</Typography.Text>
+                                <Typography.Text type="secondary">强度 {lora.strength}{lora.strength === 0 ? " · 已禁用" : ""}</Typography.Text>
                             </div>
                         ))}
                     </Space>

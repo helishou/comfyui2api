@@ -1,3 +1,4 @@
+import { registerProvision } from "../runtime/provision-admission.js";
 import { collectMedia, bindComfy, routeMediaCheck, type RouteMediaCheck } from "./route-inputs.js";
 import { omniReferenceBudget } from "./omni-reference-budget.js";
 import { emptyMedia, sceneCount, type InputMedia } from "../runtime/input-media.js";
@@ -1220,7 +1221,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     const executionRoute = routeSnapshot(engine, model, boundMedia, telaTarget, undefined, preset, selection.resolved, selection.directModel);
                     if (json.dry_run === true || json.dry_run === "true") {
                     return send(res, 200, { object: "params_preview", model, workflow: null, execution_route: executionRoute, values: {
-                            size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, preview: input.preview, checkpoint: engine.tela.effectiveCheckpoint(preset?.checkpoint), ...(preset?.loras ? { loras: preset.loras } : {}),
+                            size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, preview: input.preview, checkpoint: engine.tela.effectiveCheckpoint(preset?.checkpoint), ...(preset?.loras ? { loras: preset.loras.filter(lora => lora.strength !== 0) } : {}),
                             references: Array.isArray(refs) ? refs.length : 0, videos: Array.isArray(videos) ? videos.length : 0,
                             audios: Array.isArray(audios) ? audios.length : 0, first_frame: !!input["first-frame"], last_frame: !!input["last-frame"],
                         } });
@@ -1327,16 +1328,20 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         : engine.tasks.create("workflow", mockInput, mockParams);
                     engine.tasks.update(mockTask.id, { model: detail.name, executor: "comfyui" });
                     // 拉起事件写进本任务行，保证「触发自动启动」是任务日志第一条；与真跑 provisionSink 一致。
-                    const notify: ProvisionNotify = (event, detail) => {
-                        try { engine.tasks.addEvent(mockTask.id, event, detail ?? {}); } catch { /* 日志失败不阻断 */ }
-                    };
+                    const provisionController = new AbortController();
+                    const finishProvision = registerProvision(engine.tasks, mockTask.id, provisionController);
+                    const notify: ProvisionNotify = Object.assign((event: string, detail?: Record<string, unknown>) => {
+                        try { if (!provisionController.signal.aborted) engine.tasks.addEvent(mockTask.id, event, detail ?? {}); } catch { /* 日志失败不阻断 */ }
+                    }, { signal: provisionController.signal });
                     try {
                         await prepareComfy(notify);
+                        provisionController.signal.throwIfAborted();
                         pendingClient.signal.throwIfAborted();
                     } catch (error) {
-                        engine.tasks.update(mockTask.id, { status: "failed", error: error instanceof Error ? error.message : String(error) });
+                        if (engine.tasks.get(mockTask.id)?.status !== "cancelled")
+                            engine.tasks.update(mockTask.id, { status: "failed", error: error instanceof Error ? error.message : String(error) });
                         throw error;
-                    }
+                    } finally { finishProvision(); }
                     // 干跑：mock 不能只把链路走通就报成功。按真实提交同一套准备流程（字段默认值、媒体上传、
                     // 参数注入、裁剪、提交前校验）建出最终图，再对照 ComfyUI object_info 核对节点/必填/下拉值。
                     const mockPromptId = `mock-${crypto.randomUUID()}`;
@@ -1346,6 +1351,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     try {
                         const dryRun = await engine.executor.dryRun(detail.workflow, detail.config, { ...prefetch.values, __executionRoute: executionRoute }, clientId, undefined, detail.name, mockTask);
                         mockLog = { id: dryRun.logId, params: dryRun.logParams };
+                        if (engine.tasks.get(mockTask.id)?.status === "cancelled") throw new HttpError(499, "任务已取消");
                         engine.tasks.addEvent(mockTask.id, "mock_dry_run", { nodes: dryRun.nodes, inputs: dryRun.inputs, outputs: dryRun.outputs, mock: true });
                         engine.tasks.addEvent(mockTask.id, "submitted", { promptId: mockPromptId, outputNodes: dryRun.outputs, comfyUrl: engine.bridge.getUrl(), mock: true });
                         engine.tasks.addEvent(mockTask.id, "execution_started", { promptId: mockPromptId, queuedForMs: 0, mock: true });
@@ -1357,13 +1363,15 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                             catch { /* 日志失败不掩盖原始错误 */ }
                         }
                         engine.tasks.addEvent(mockTask.id, "error", { error: message, mock: true });
-                        engine.tasks.update(mockTask.id, { status: "failed", error: message });
+                        if (engine.tasks.get(mockTask.id)?.status !== "cancelled") engine.tasks.update(mockTask.id, { status: "failed", error: message });
                         throw error;
                     }
                     await mockDelay(engine);
+                    if (engine.tasks.get(mockTask.id)?.status === "cancelled") throw new HttpError(499, "任务已取消");
                     const file = await mockMediaFile(engine, "video", `${detail.name}|${typeof json.prompt === "string" ? json.prompt : ""}`, mockSpec);
                     const mockMediaUrl = absoluteMediaUrl(baseUrlOf(req), engine.media.url(file));
                     const mockFilename = `mock-video${file.mimeType === "video/mp4" ? ".mp4" : ".png"}`;
+                    if (engine.tasks.get(mockTask.id)?.status === "cancelled") throw new HttpError(499, "任务已取消");
                     engine.tasks.update(mockTask.id, {
                         status: "succeeded",
                         progress: 1,

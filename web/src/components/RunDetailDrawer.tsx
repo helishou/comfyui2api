@@ -23,7 +23,7 @@ import { RunOutputs } from "./RunOutputs";
 
 import "./run-detail.css";
 
-const pending = (detail: RunDetail) => detail.telaObservation === "checking" || ["queued", "running", "awaiting_confirmation"].includes(detail.status);
+const pending = (detail: RunDetail) => detail.lifecyclePhase === "archiving" || detail.telaObservation === "checking" || ["queued", "running", "awaiting_confirmation"].includes(detail.status);
 
 type LivePreviewFrame = NonNullable<NonNullable<RunDetail["task"]>["preview"]>;
 
@@ -154,7 +154,7 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
     const status = observedRunStatus(detail);
     const failure = detail.status === "failed" && !detail.telaObservation;
     const errorText = detail.error ? diagnosticText(detail.error) : null;
-    const advice = detail.telaObservation ? null : runAdvice(detail.status, detail.error);
+    const advice = ["archive_failed","archiving"].includes(detail.lifecyclePhase || "") ? "原引擎已生成成片，只恢复原任务的下载或归档，不重新生成。" : detail.telaObservation ? null : runAdvice(detail.status, detail.error);
     const title = runTitle(detail, telaPresets);
     const route = detail.executionRoute;
     const destinations = route ? executionRouteDestinations(route) : undefined;
@@ -214,7 +214,7 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
         {!route && detail.kind === "tela:video" && !detail.workflow && <small className="run-asset-note">历史任务未记录实际子工作流，无法还原当时的选路。</small>}
         {!route && detail.historicalOmni && <small className="run-asset-note">历史选路来自本任务对应日志；当时未记录完整匹配场景及模型快照。</small>}
         {(failure || detail.telaObservation || errorText || advice) && <Alert type={failure ? "error" : "warning"} showIcon
-            message={detail.telaObservation === "checking" ? "已结束前台等待，后台正在核对原任务" : detail.telaObservation === "archived" ? "远端结果未能核实，已保留原任务记录" : failure ? "任务失败" : detail.status === "awaiting_confirmation" ? "等待确认" : "执行提示"}
+            message={detail.lifecyclePhase === "archiving" ? "引擎已出片，正在恢复归档" : detail.lifecyclePhase === "archive_failed" ? (detail.telaObservation === "checking" ? "引擎已出片，正在恢复归档" : "引擎已出片，归档失败") : detail.telaObservation === "checking" ? "已结束前台等待，后台正在核对原任务" : detail.telaObservation === "archived" ? "远端结果未能核实，已保留原任务记录" : failure ? "任务失败" : detail.status === "awaiting_confirmation" ? "等待确认" : "执行提示"}
             description={<div>{errorText ? <Typography.Paragraph copyable className="run-error-text">{errorText}</Typography.Paragraph>
                 : failure && "没有记录具体错误。可在执行事件或生成日志中核对。"}
                 {advice && <div className="run-advice">{advice}</div>}</div>} />}

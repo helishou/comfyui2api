@@ -33,3 +33,5 @@
 .tasks-page-advanced:not([hidden]) { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; width: 100%; }
 .run-history .task-inline-error { margin-top: 2px; }
 .task-inline-output .ant-btn { padding-inline: 0; }
+
+.tasks-page-runtime-summary { display:flex; flex-wrap:wrap; gap:4px 8px; align-items:center; }

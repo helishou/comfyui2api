@@ -133,10 +133,11 @@ export function localEngineIdentity(deps: Dependencies = {}) {
             return {pid:e.pid,born:e.born,signature:e.signature};
         } catch { return null; }
     }
-    async function stop(input:LocalEngineLookup,expected:LocalEngineTarget):Promise<void> {
+    async function stop(input:LocalEngineLookup,expected:LocalEngineTarget,beforeSignal?:()=>void):Promise<void> {
         const current = await identify(input);
         if (!current || !expected || current.pid!==expected.pid || current.born!==expected.born || current.signature!==expected.signature)
             throw new Error("监听进程已更换或无法核实，未停止任何进程");
+        beforeSignal?.();
         const result = await probe(platform as Platform,{...request(input,endpoint(input)!),target:current});
         if ((result as {stopped?:boolean}|null)?.stopped !== true) throw new Error("原引擎进程退出尚未确认");
     }
