@@ -135,10 +135,10 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
         typeof (wire ?? telaParams)?.size === "string" ? String((wire ?? telaParams)?.size) : undefined,
         outputsForLog(detail.task?.media, detail.outputs, window.location.origin), true);
     const telaMetrics = [...telaResolution,...(wire
-        ? ["seconds", "frames", "steps", "knots", "cfg", "seed", "sampler", "audio", "model"]
-        : ["seconds", "fps", "frames", "steps", "cfg", "seed"]).flatMap((key): Array<[string, string]> => {
+        ? ["seconds", "frames", "steps", "knots", "cfg", "seed", "sampler", "audio", "model", "preview"]
+        : ["seconds", "fps", "frames", "steps", "cfg", "seed", "preview"]).flatMap((key): Array<[string, string]> => {
         const value = (wire ?? telaParams)?.[key];
-        return typeof value === "string" || typeof value === "number" ? [[key, String(value)]] : [];
+        return typeof value === "string" || typeof value === "number" || key === "preview" && typeof value === "boolean" ? [[key, parameterText(key, value)]] : [];
     })];
     const wfResolution=detail.taskResolution && !isTela && !log ? resolutionRows(detail.taskResolution,undefined,outputsForLog(detail.task?.media,detail.outputs,window.location.origin), detail.outputs.some(o=>o.mimeType?.startsWith("video/"))) : [];
     const showTaskParameters = detail.taskParameters !== undefined || (!detail.logs.length && !!detail.prompt);
@@ -222,7 +222,8 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
             <TelaRunPreview key={detail.taskId} taskId={detail.taskId} auto={auto} />}
         {live && detail.telaPreviewMode && detail.telaPreviewMode !== "enabled" &&
             <small className="run-asset-note">{detail.telaPreviewMode === "disabled"
-                ? "本次未启用实时预览" : "沿用 Tela 服务的预览配置，暂无实时帧"}</small>}
+                ? "本次未启用实时预览" : "沿用 Tela 服务的预览配置，暂无实时帧"}
+                {destinations?.workflow && route?.workflowId.startsWith("tela-h3-preset-") && <> · <Link to={destinations.workflow}>配置后续任务预览</Link></>}</small>}
         <RunLivePreview preview={detail.task?.preview} />
         <Tabs activeKey={tab} onChange={setTab} className="run-detail-tabs" items={[
             { key: "content", label: "生成内容", children: <div className="run-content">

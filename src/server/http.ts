@@ -142,7 +142,7 @@ function telaModelDetail(preset?: TelaPreset) {
         fields: [
             { id: "width", name: "宽度", type: "slider", role: "width", input: "width", min: 32, max: 4096, step: 32, default: 1280 },
             { id: "height", name: "高度", type: "slider", role: "height", input: "height", min: 32, max: 4096, step: 32, default: 704 },
-            { id: "preview", name: "生成中预览", type: "dropdown", input: "preview", options: ["off", "on", "auto", "linear", "vae"], default: "off" },
+            { id: "preview", name: "生成中预览", type: "dropdown", input: "preview", options: ["", "off", "on", "auto", "linear", "vae", ...(typeof preset?.defaults.preview === "string" && preset.defaults.preview.includes(":") ? [preset.defaults.preview] : [])], default: "" },
         ],
         media_inputs: { images: ["images"], videos: ["videos"], audios: ["audios"] },
         standard_params: {

@@ -784,7 +784,7 @@ export function PlaygroundPage() {
                             )}
                             {tela && <Space size={7}>
                                 <Switch aria-label="生成中预览" size="small" checked={telaPreview} onChange={setTelaPreview} />
-                                <Typography.Text style={{ fontSize: 12 }}>生成中预览</Typography.Text>
+                                <Tooltip title="开启时强制启用本次预览；关闭时沿用工作流或服务默认设置"><Typography.Text style={{ fontSize: 12 }}>强制开启预览</Typography.Text></Tooltip>
                             </Space>}
                         </Space>
                     </div>

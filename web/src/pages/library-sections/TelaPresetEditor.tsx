@@ -18,6 +18,8 @@ type Draft = {
     cfg?: number;
     audio?: "generate" | "none";
     sampler?: string;
+    previewMode: string;
+    previewFps: string;
     loras: LoraRow[];
 };
 type ComfyFile = { name: string; path: string };
@@ -87,6 +89,7 @@ function buildChoices(
 
 function fromPreset(preset: TelaPreset): Draft {
     const d = preset.defaults;
+    const [previewMode, modifier] = String(d.preview ?? "").split(":");
     return {
         title: preset.title,
         checkpoint: preset.checkpoint,
@@ -101,6 +104,8 @@ function fromPreset(preset: TelaPreset): Draft {
         cfg: typeof d.cfg === "number" ? d.cfg : undefined,
         audio: d.audio === "generate" || d.audio === "none" ? d.audio : undefined,
         sampler: typeof d.sampler === "string" ? d.sampler : undefined,
+        previewMode,
+        previewFps: modifier?.replace(/^fps=/, "") ?? "",
         loras: (preset.loras ?? []).map(lora => ({ file: lora.file, strength: lora.strength })),
     };
 }
@@ -117,6 +122,7 @@ function toPatch(draft: Draft) {
     if (draft.cfg !== undefined) defaults.cfg = draft.cfg;
     if (draft.audio) defaults.audio = draft.audio;
     if (draft.sampler) defaults.sampler = draft.sampler;
+    if (draft.previewMode) defaults.preview = draft.previewMode + (["auto", "on", "vae"].includes(draft.previewMode) && text(draft.previewFps) ? ":fps=" + text(draft.previewFps) : "");
     return {
         title: draft.title,
         checkpoint: draft.checkpoint ?? "",
@@ -300,6 +306,22 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
                 {field("采样器", <Select allowClear showSearch value={draft.sampler} onChange={v => patch({ sampler: v })} placeholder="留空使用 Tela 默认"
                     options={(catalog?.samplers ?? (draft.sampler ? [draft.sampler] : [])).map(id => ({ label: id, value: id }))} />)}
             </div>
+            <Typography.Text strong>生成中实时预览</Typography.Text>
+            <div style={grid}>
+                {field("预览模式", <Select aria-label="生成中预览模式" style={{ width: "100%" }} value={draft.previewMode}
+                    onChange={value => patch({ previewMode: value, previewFps: "" })}
+                    options={[
+                        { value: "", label: "沿用 Tela 服务配置" },
+                        { value: "off", label: "关闭" },
+                        { value: "auto", label: "自动（auto）" },
+                        { value: "on", label: "开启（on）" },
+                        { value: "linear", label: "线性预览（linear）" },
+                        { value: "vae", label: "VAE 预览（vae）" },
+                    ]} />)}
+                {["auto", "on", "vae"].includes(draft.previewMode) && field("预览帧率", <Input aria-label="预览帧率" value={draft.previewFps}
+                    onChange={event => patch({ previewFps: event.target.value })} placeholder="留空默认，或 auto / full / 1–24" />)}
+            </div>
+            <Typography.Text type="secondary">只影响后续生成请求；已提交任务无法通过修改预设改变预览。预览会占用额外资源，可按需关闭。</Typography.Text>
             <Space direction="vertical" size={8} style={{ width: "100%" }}>
                 <Space>
                     <Typography.Text strong>LoRA 栈（按应用顺序）</Typography.Text>
