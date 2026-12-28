@@ -228,3 +228,41 @@ test("a long switch queue revalidates the runner before any release or POST", as
     await assert.rejects(next, MissingRequiredNodeError);
     assert.equal(reads, 2);
 });
+
+test("UI workflow runtime conversion reads selected runner schema and preserves the actual submitted scalar controls", async t=>{
+    const catalog={
+        Int:{input:{required:{Number:["INT"]}},output:["INT"]},
+        EmptyLatentImage:{input:{required:{width:["INT",{forceInput:true}],height:["INT"],batch_size:["INT"]}},output:["LATENT"]},
+        SaveImage:{input:{required:{images:["IMAGE"],filename_prefix:["STRING"]}},output:[],output_node:true},
+        Decode:{input:{required:{samples:["LATENT"]}},output:["IMAGE"]},
+    };
+    const source={nodes:[
+        {id:816,type:"Int",inputs:[],widgets_values:[512]},
+        {id:717,type:"EmptyLatentImage",inputs:[{name:"width",link:1}],widgets_values:[768,1]},
+        {id:720,type:"Decode",inputs:[{name:"samples",link:2}],widgets_values:[]},
+        {id:743,type:"SaveImage",inputs:[{name:"images",link:3}],widgets_values:["actual"]},
+    ],links:[[1,816,0,717,0],[2,717,0,720,0],[3,720,0,743,0]]};
+    const before=structuredClone(source);
+    let submitted:Record<string,any>|undefined,posts=0;
+    const endpoint=await listen(t,http.createServer(async(req,res)=>{
+        let result:unknown={};
+        if(req.url==="/object_info")result=catalog;
+        else if(req.url==="/prompt"){posts++;let body="";for await(const c of req)body+=String(c);submitted=JSON.parse(body).prompt;result={prompt_id:"fixture-743"};}
+        else if(req.url==="/queue")result={queue_running:[[0,"fixture-743",{},{}]]};
+        else if(req.url==="/history/fixture-743")result={"fixture-743":{status:{status_str:"success",completed:true},outputs:{"743":{images:[{filename:"a.png"}]}}}};
+        else if(req.url?.startsWith("/view?")){res.end(Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489","hex"));return;}
+        res.setHeader("content-type","application/json");res.end(JSON.stringify(result));
+    }));
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),"runner-ui-"));const engine=createEngine({dirs:{dataDir:dir},comfyUrl:endpoint});
+    t.after(()=>{engine.close();fs.rmSync(dir,{recursive:true,force:true})});
+    const config={title:"test",backend:"comfyui",operation:"t2i",description:"",fields:[],outputNodes:["743"]};
+    const result=await engine.executor.run(source,config,{},"fixture",endpoint,"test","ui-controls");
+    assert.equal(result.promptId,"fixture-743");
+    assert.deepEqual(submitted?.["816"].inputs,{Number:512});
+    assert.deepEqual(submitted?.["717"].inputs,{width:["816",0],height:768,batch_size:1});
+    assert.deepEqual(submitted?.["743"].inputs,{images:["720",0],filename_prefix:"actual"});
+    assert.deepEqual(source,before);
+    const invalid=structuredClone(submitted!);delete invalid["816"].inputs.Number;
+    await assert.rejects(engine.executor.run(invalid,config,{},"fixture",endpoint,"test","bad-controls"),/816.*Number/);
+    assert.equal(posts,1);
+});

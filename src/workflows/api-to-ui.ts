@@ -14,6 +14,8 @@ export type ApiGraph = Record<string, { class_type?: string; inputs?: Record<str
 
 export type ObjectInfoMap = Record<string, {
     input?: { required?: Record<string, unknown>; optional?: Record<string, unknown> };
+    input_order?: { required?: string[]; optional?: string[] };
+    output_node?: boolean;
     output?: unknown[];
     output_name?: string[];
 }>;
@@ -153,6 +155,7 @@ export function convertApiWorkflowToUi(api: ApiGraph, options: ConvertOptions = 
             outputs,
             properties: { "Node name for S&R": classType },
             widgets_values: widgetsValues,
+            widgets_values_named: Object.fromEntries(literalInputs),
         });
         nextSlot.set(id, targetSlot);
     }

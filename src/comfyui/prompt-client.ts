@@ -46,7 +46,7 @@ export function formatComfyNodeErrors(nodeErrors: unknown): string {
             const detail = errors.map((entry) => {
                 if (entry && typeof entry === "object") {
                     const item = entry as Record<string, unknown>;
-                    return String(item.message || item.details || item.type || "");
+                    return [item.message || item.type, item.details].filter(Boolean).map(String).join("：");
                 }
                 return String(entry ?? "");
             }).filter(Boolean).join("; ");
@@ -144,6 +144,15 @@ function comfyUnavailableMessage(promptId: string, code: string) {
 export type ComfyHistoryRead = { kind: "history"; history: Record<string, any> } | { kind: "missing" } | { kind: "retry" } | { kind: "unavailable"; code: string };
 
 export type ComfyPromptSubmission = { prompt_id: string; node_errors?: unknown };
+export function rejectedOutputDiagnostic(nodeErrors: unknown, outputNodes: string[] = []): string | undefined {
+    if (!isRecord(nodeErrors) || !Object.keys(nodeErrors).length) return;
+    const errors = Object.values(nodeErrors);
+    // ComfyUI's HTTP 200 may still omit output branches. Only ignore errors
+    // proven to affect exclusively unrelated outputs.
+    if (outputNodes.length && errors.every(error => isRecord(error) && Array.isArray(error.dependent_outputs) &&
+        error.dependent_outputs.length && !error.dependent_outputs.some(id=>outputNodes.includes(String(id))))) return;
+    return formatComfyNodeErrors(nodeErrors);
+}
 
 /** 工作流和预设复用相同的回执判定；各自保留原有的提交策略与网络错误处理。 */
 export async function readPromptSubmission(response: Response): Promise<ComfyPromptSubmission> {
@@ -170,6 +179,7 @@ type SubmitOptions = {
     clientId: string;
     signal: AbortSignal;
     switchKey?: string;
+    outputNodes?: string[];
     receiptTimeoutMs?: number;
     attempts?: number;
     delayMs?: number;
@@ -244,7 +254,7 @@ export async function resolveExpandedH3Nodes({ workflow, comfyUrl, signal }: Pic
 const isRecord = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
 
 /** Read-only. Inspect exactly the graph going to /prompt, after optional branches and the H3 version have been resolved. */
-export async function prepareComfyPrompt(options: Pick<SubmitOptions, "workflow" | "comfyUrl" | "signal">) {
+export async function prepareComfyPrompt(options: Pick<SubmitOptions, "workflow" | "comfyUrl" | "signal" | "outputNodes">) {
     options.signal.throwIfAborted();
     const info = await readRunnerCatalog(options.comfyUrl, options.signal);
     options.signal.throwIfAborted();
@@ -261,6 +271,27 @@ export async function prepareComfyPrompt(options: Pick<SubmitOptions, "workflow"
         const name = (node as { class_type: string }).class_type;
         if (!Object.hasOwn(catalog, name)) throw new MissingRequiredNodeError(name, id);
     }
+    const requested=options.outputNodes || [];
+    const reachable=new Set<string>();
+    const visit=(id:string)=>{
+        if (reachable.has(id)) return;
+        if (!Object.hasOwn(workflow,id)) throw new Error(`Prompt outputs failed validation: 指定输出节点 ${id} 不存在或已被裁剪`);
+        reachable.add(id);
+        const node=workflow[id] as {inputs?:Record<string,unknown>};
+        for(const value of Object.values(node.inputs || {}))
+            if(Array.isArray(value)&&value.length===2&&typeof value[0]==="string"&&typeof value[1]==="number"&&Object.hasOwn(workflow,value[0])) visit(value[0]);
+    };
+    const declared=requested.length?requested:nodes.filter(([,node])=>(catalog[(node as {class_type:string}).class_type] as {output_node?:boolean})?.output_node===true).map(([id])=>id);
+    for(const id of declared) visit(id);
+    // Scope to the requested output's dependency closure. Ancillary text
+    // branches may be invalid without making the requested media invalid.
+    const missing:string[]=[];
+    for(const id of reachable) {
+        const node=workflow[id] as {class_type:string;inputs:Record<string,unknown>};
+        for(const name of Object.keys(catalog[node.class_type]?.input?.required || {}))
+            if(!Object.hasOwn(node.inputs || {},name)||node.inputs[name]==null) missing.push(`节点 ${id} (${node.class_type}) 缺少必填输入 ${name}`);
+    }
+    if(missing.length) throw new Error("Prompt outputs failed validation: "+missing.join("；"));
     return { workflow, compatibility: "compatible" as const };
 }
 

@@ -144,3 +144,10 @@ Media2API 为项目与控制台品牌。为保证既有部署平滑升级，仓�
 未来若正式改仓库和发布包名，应先审计依赖、子模块、启动器及发布渠道，提供旧名称转接，再单独执行迁移。
 
 MIT License.
+
+
+### ComfyUI 工作流导入与输出校验
+
+UI 格式（nodes/links）保留原始文件；本地执行在所选 ComfyUI 就绪后读取该实例的 `/object_info`，依据输入名/顺序解析控件值，之后才注入字段与上传媒体。纯控件（不出现在 inputs 插槽中）也参与转换。原生 API JSON 直接使用其命名参数。无法证明自定义控件顺序或 UE 高级规则时，要求在原实例通过 `app.graphToPrompt()` 导出 API 图，避免猜测连线或参数；不会擅自覆盖存储的原图。
+
+`POST /api/workflows/convert-graph` 默认用于离线图形检查（`conversion: inspection_only`）；传入 `execution: true` 可请求当前实例目录支持的转换。提交前对目标输出的依赖图校验必填输入，HTTP 200 的 `node_errors` 也会按受影响输出判定并留存实际 prompt_id；指定输出缺失时不使用其他预览或文本冒充成片，保留落盘宽限与实际 history 节点诊断。

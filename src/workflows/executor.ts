@@ -14,13 +14,14 @@ import type { ComfyUiBackend } from "../comfyui/bridge.js";
 import { MissingRequiredNodeError, comfyFailurePatch } from "../comfyui/required-node.js";
 import { ordinaryWorkflow, recordWorkflowPhase, workflowObservation } from "./workflow-observation.js";
 import { isDefiniteRejection } from "../runtime/submission-outcome.js";
-import { ComfyUnavailableError, submitTrackedPrompt } from "../comfyui/prompt-client.js";
+import { ComfyUnavailableError, rejectedOutputDiagnostic, submitTrackedPrompt } from "../comfyui/prompt-client.js";
 import { ComfyExecution, observePrompt } from "../comfyui/prompt-observer.js";
 import { describeWorkflowNodes } from "../comfyui/prompt-events.js";
 import type { MediaStore, TaskStore } from "../contracts.js";
 import type { EngineEventBus } from "../events.js";
 import { redactInlineMedia } from "../runtime/redact-inline-media.js";
 import { workflowGenerationSettingsSnapshot } from "../canvas/generation-settings.js";
+import { readRunnerCatalog } from "../comfyui/runner-catalog.js";
 import { convertComfyWorkflowToApi, removeUiNotes } from "./comfyui-workflow-conversion.js";
 import { workflowInputValue } from "./field-value.js";
 import { applyWorkflowDuration } from "./duration.js";
@@ -44,6 +45,13 @@ import {
 
 import { assembleLongVideo, longVideoChildId, persistableComfyEndpoint, segmentReceipt, type SegmentReceipt } from "./long-video-recovery.js";
 
+async function compileLocalUiWorkflow(graph: Record<string,unknown>, endpoint:string, signal:AbortSignal) {
+    const catalog=await readRunnerCatalog(endpoint,signal);
+    if(!catalog || !Object.keys(catalog).length || Object.values(catalog).some(info=>!info || typeof info.input!=="object" || !Array.isArray(info.output)))
+        throw new Error("无法读取当前 ComfyUI object_info，不能可靠转换 UI 工作流；请连接原实例或导入原生 API JSON");
+    signal.throwIfAborted();
+    return convertComfyWorkflowToApi(graph,catalog);
+}
 type RunParams = Record<string, unknown>;
 type FieldValues = Record<string, unknown>;
 /** 动态 LoRA（实验性）本次运行的落图事实，进任务事件与生成日志。 */
@@ -1150,7 +1158,7 @@ export class WorkflowExecutor {
     }> {
         // Compile the current authoritative source on every run, including UI graphs
         // saved before this version. Never write the derived prompt back to the store.
-        if (Array.isArray(workflowJson.nodes)) workflowJson = convertComfyWorkflowToApi(workflowJson);
+        if (Array.isArray(workflowJson.nodes)) workflowJson = await compileLocalUiWorkflow(workflowJson, comfyUrl ?? this.bridge.getUrl(), AbortSignal.timeout(25_000));
         // __llm / __route 是 http 层塞进 values 的内部报告：取出来后必须从字段副本里摘掉，
         // 否则它们会混进 persistedFieldValues → 任务/生成日志的 fields 里出现一份重复的长 JSON。
         const incomingValues = { ...(fieldValues as Record<string, unknown>) };
@@ -1605,7 +1613,7 @@ export class WorkflowExecutor {
                 finalResult = await runOnce();
             } catch (firstError) {
                 // OOM：先 POST /free 彻底释放模型与执行缓存，再原样重跑一次。只重试一次，避免死循环。
-                if (firstError instanceof MissingRequiredNodeError || this.bridge.hasArchiveReceipt(task.id) || !isComfyOomError(firstError) || oomRetried || controller.signal.aborted) throw firstError;
+                if (firstError instanceof MissingRequiredNodeError || /Prompt outputs failed validation/.test(String(firstError)) || this.bridge.hasArchiveReceipt(task.id) || !isComfyOomError(firstError) || oomRetried || controller.signal.aborted) throw firstError;
                 oomRetried = true;
                 const firstMessage = firstError instanceof Error ? firstError.message : String(firstError);
                 this.tasks.addEvent(task.id, "oom_retry", { attempt: 1, error: firstMessage });
@@ -1900,8 +1908,8 @@ export class WorkflowExecutor {
             }
             // Source files can be UI graphs. Plan and window the executable graph,
             // not the editor's top-level nodes/links container.
-            const graph = Array.isArray(workflowJson.nodes) ? convertComfyWorkflowToApi(workflowJson) : workflowJson;
-            const longVideo = await this.planLongVideoRun(graph, config, fieldValues);
+            let graph = workflowJson;
+            let longVideo = Array.isArray(graph.nodes) ? null : await this.planLongVideoRun(graph, config, fieldValues);
             if (longVideo && fieldValues.__engineContinuation) throw new Error("自动长片分段与显式续接暂不能混用");
             // 本地提交的引擎启动阶段事件先落一条任务行：「触发自动启动」成为任务日志第一条；
             // 未走到启动阶段的纯资源拒绝不产生任务行，保持原有无任务语义。
@@ -1923,6 +1931,12 @@ export class WorkflowExecutor {
                 checkStop();
                 if(provision?.task)this.tasks.update(provision.task.id,{params:{provisionPhase:"admitted"}});
 
+                if (Array.isArray(graph.nodes)) {
+                    const signal = provision?.notify.signal ?? AbortSignal.timeout(25_000);
+                    graph = await compileLocalUiWorkflow(graph, comfyUrl, signal);
+                    longVideo = await this.planLongVideoRun(graph, config, fieldValues);
+                    if (longVideo && fieldValues.__engineContinuation) throw new Error("自动长片分段与显式续接暂不能混用");
+                }
                 if (longVideo) {
                     const parent = provision?.task ?? this.tasks.create(clientTaskId || crypto.randomUUID(), "workflow",
                         { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: longVideo.plan },
@@ -2174,7 +2188,7 @@ export class WorkflowExecutor {
                 },
                 submit: async connect => {
                     const body = await submitTrackedPrompt({
-                        comfyUrl, workflow, switchKey: `workflow:${workflowName}`, clientId: task.id, signal: controller.signal, attempts: 1,
+                        comfyUrl, workflow, outputNodes, switchKey: `workflow:${workflowName}`, clientId: task.id, signal: controller.signal, attempts: 1,
                         receiptTimeoutMs: 60_000,
                         beforeSend: () => {
                             const endpoint=persistableComfyEndpoint(comfyUrl);
@@ -2188,6 +2202,14 @@ export class WorkflowExecutor {
                     const endpoint = persistableComfyEndpoint(comfyUrl);
                     this.tasks.addEvent(task.id, "submitted", { promptId, outputNodes, ...(endpoint ? { comfyUrl: endpoint } : {}) });
                     recordWorkflowPhase(this.tasks, task.id, "accepted", { promptId });
+                    const rejected = rejectedOutputDiagnostic(body.node_errors, outputNodes);
+                    if (body.node_errors && Object.keys(body.node_errors as object).length) this.tasks.addEvent(task.id, "comfy.validation_nodes", { promptId, diagnostic: rejected || "仅非目标分支被忽略" });
+                    if (rejected) {
+                        // Retain the accepted ID. Other branches may still be
+                        // executing; never globally interrupt a shared runner.
+                        execution.promptId = promptId;
+                        throw new Error(rejected);
+                    }
                     return promptId;
                 },
             });

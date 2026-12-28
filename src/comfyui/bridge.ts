@@ -31,7 +31,7 @@ import { mediaToolPath } from "../runtime/media-tools.js";
 import { holdUnknownSubmission, isDefiniteRejection, readSubmission, submissionDecision, writeSubmission } from "../runtime/submission-outcome.js";
 
 import { comfyFailurePatch, MissingRequiredNodeError } from "./required-node.js";
-import { ComfyUnavailableError, collectOutputMedia, outputFiles, findComfyPromptByClientId, lookupComfyPrompt, submitTrackedPrompt, type ComfyPromptMatch } from "./prompt-client.js";
+import { ComfyUnavailableError, collectOutputMedia, outputFiles, findComfyPromptByClientId, lookupComfyPrompt, rejectedOutputDiagnostic, submitTrackedPrompt, type ComfyPromptMatch } from "./prompt-client.js";
 import { planPromptResult } from "./prompt-result.js";
 import { ComfyExecution, observePrompt } from "./prompt-observer.js";
 import { describeWorkflowNodes } from "./prompt-events.js";
@@ -897,6 +897,14 @@ export class ComfyUiBackend {
                     if (!controller.signal.aborted) writeSubmission(this.deps.tasks, task.id, {
                         outcome: "accepted", retryClass: "recover_result", provider: "local", providerRequestId: promptId,
                     });
+                    const rejected = rejectedOutputDiagnostic(body.node_errors);
+                    if (rejected) {
+                        this.deps.tasks.addEvent(task.id, "comfy.validation_nodes", {promptId, diagnostic:rejected});
+                        // observer owns cancellation of the exact accepted prompt.
+                        const execution = this.comfyExecutions.get(task.id);
+                        if (execution) execution.promptId = promptId;
+                        throw new Error(rejected);
+                    }
                     return promptId;
                 },
             });

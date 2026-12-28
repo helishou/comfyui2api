@@ -146,21 +146,36 @@ test("预设的多个同名节点、重复执行、外来回执和迟到帧不�
     assert.equal(app.tasks.events(id).filter(e => e.type === "result").length, 1);
 });
 
-test("指定节点：失败抢救和成功回退都只归档一次，保留告警", { timeout: 5000 }, async t => {
-    for (const failure of [true, false]) await t.test(failure ? "抢救" : "回退", async t => {
-        const app = fixture(t, url => {
-            if (url.pathname === "/history/p1") return Response.json({
-                p1: failure
-                    ? { status: { status_str: "failed", completed: true }, outputs: { "1": image("ignore.png"), ...good } }
-                    : { status, outputs: { "7": image("actual.png") } },
-            });
-        });
-        const result = await app.run();
-        assert.match(result.warning!, failure ? /整体失败/ : /全部输出/);
-        assert.deepEqual(app.views, [failure ? "final.png" : "actual.png"]);
-        assert.equal(app.tasks.events(id).filter(e => e.type === "output_node_fallback").length, failure ? 0 : 1);
-        assert.deepEqual(app.tasks.events(id).find(e => e.type === "submitted")?.payload.outputNodes, ["9"]);
-    });
+test("指定节点：失败抢救只接受指定节点，不用其他媒体冒充", { timeout: 5000 }, async t => {
+    const app = fixture(t, url => url.pathname === "/history/p1" ? Response.json({
+        p1: { status: { status_str: "failed", completed: true }, outputs: { "1": image("ignore.png"), ...good } },
+    }):undefined);
+    const result=await app.run();
+    assert.match(result.warning!, /整体失败/);
+    assert.deepEqual(app.views,["final.png"]);
+    assert.deepEqual(app.tasks.events(id).find(e=>e.type==="submitted")?.payload.outputNodes,["9"]);
+});
+
+test("HTTP 200 部分分支校验失败保留 prompt_id、原错误、立即结束，不下载其他结果", { timeout: 5000 }, async t => {
+    const app=fixture(t,url=>url.pathname==="/prompt"?Response.json({prompt_id:promptId,node_errors:{
+        "818":{class_type:"LoraLoaderModelOnly",errors:[{message:"Required input is missing",details:"lora_name"}],dependent_outputs:["9"]},
+    }}):undefined);
+    await assert.rejects(app.run(),/818.*LoraLoaderModelOnly.*Required input/);
+    assert.equal(app.tasks.get(id)?.status,"failed");
+    assert.equal(app.tasks.events(id).find(e=>e.type==="submitted")?.payload.promptId,promptId);
+    assert.ok(app.tasks.events(id).some(e=>e.type==="comfy.validation_nodes"));
+    assert.deepEqual(app.views,[]);
+    assert.equal(app.requests.filter(x=>x==="POST /prompt").length,1);
+    assert.deepEqual(app.cancels,[]);
+});
+
+test("history 只有非目标文字和辅助预览时不归档，宽限后报告实际输出", {timeout:5000},async t=>{
+    const app=fixture(t,url=>url.pathname==="/history/p1"?Response.json({p1:{status,outputs:{"768":{text:["ok"]},"770":image("preview.png")}}}):undefined);
+    const running=assert.rejects(app.run(),/指定.*9.*实际.*768.*770/);
+    await app.submitted;await tick();
+    await app.advance(65_000);await running;
+    assert.deepEqual(app.views,[]);
+    assert.equal(app.tasks.get(id)?.status,"failed");
 });
 
 test("恢复观察：同一 clientId 的上一段不能掩盖本段；按本段声明的节点回收，绝不重提", { timeout: 5000 }, async t => {
@@ -300,7 +315,7 @@ test("WS 提前完成但 history 只有占位符：不跑嵌套重试，后续 V
 
 test("WS 完成后重复通知不能无限续期，宽限从首次完成起算", { timeout: 5000 }, async t => {
     const app = fixture(t, () => undefined);
-    const run = assert.rejects(app.run([]), /已在 WebSocket 报告完成/);
+    const run = assert.rejects(app.run([]), /完成信号不等于指定分支成功/);
     await tick();
     await app.advance(90_000); // 提交已超过 1 分钟
     app.send("execution_success");
