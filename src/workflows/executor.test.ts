@@ -4,6 +4,16 @@ import test from "node:test";
 import { redactInlineMedia } from "../runtime/redact-inline-media.js";
 import { injectParams, removeEmptyMediaNodes, resolveOptionalManualSigmas, validatePromptGraph, detachDanglingVideoComponents, comfyGraphIssues, comboChoicesOf } from "./executor.js";
 import { isWorkflowMediaOutput } from "./media-output.js";
+import { buildParams } from "./executor.js";
+
+test("分辨率派生的百万像素保留小数，步数仍取整", () => {
+    const params = buildParams([
+        { id: "std_megapixels", name: "百万像素", type: "number", node: "115", input: "megapixels" },
+        { id: "steps", name: "步数", type: "number", node: "17", input: "steps" },
+    ], { std_megapixels: 0.4, steps: 7.9 }, { "115": { class_type: "ResolutionSelector", inputs: {} } });
+    assert.equal(params["115"].megapixels, 0.4);
+    assert.equal(params["17"].steps, 8);
+});
 
 test("展开流可选自定义 Sigma：留空回退调度器，填写则归一化落图", () => {
     const graph: Record<string, any> = {

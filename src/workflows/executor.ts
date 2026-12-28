@@ -220,8 +220,9 @@ export function buildParams(fields: WorkflowField[], values: FieldValues, workfl
                     const normalized = normalizeLoraStrength(field, num);
                     if (normalized !== null) value = normalized;
                 } else {
-                    // slider 本身是连续的（加速 1.3 / 颗粒 0.7 这类），只有 number 才取整
-                    value = field.type === "slider" || (field.step !== undefined && field.step < 1) ? num : Math.round(num);
+                    // 工作流的百万像素字段可能没有 step，按整数取整会把 480p 的 0.4 MP 清零。
+                    const fractional = field.step === undefined ? /(?:^|_)megapixels$/i.test(field.input) : field.step < 1;
+                    value = field.type === "slider" || fractional ? num : Math.round(num);
                 }
             }
         } else if (field.type === "boolean") {

@@ -211,16 +211,19 @@ export async function submitComfyPrompt(options: SubmitOptions): Promise<ComfyPr
 // Keep the authored graph intact for contract checks and V15 installations.
 export async function resolveExpandedH3Nodes({ workflow, comfyUrl, signal }: Pick<SubmitOptions, "workflow" | "comfyUrl" | "signal">, catalog?: ObjectInfoMap) {
     const graph = workflow as Record<string, { class_type: string; inputs: Record<string, unknown> }>;
-    if (graph?.nf_start?.class_type !== "NanFengH3ReleaseAtStartV15") return workflow;
+    const expanded = graph?.nf_start?.class_type === "NanFengH3ReleaseAtStartV15";
+    // 单段工作流可只使用限边节点，节点 ID 由工作流作者决定。
+    const limiter = "NanFengH3LimitImageLongEdgeV15";
+    if (!expanded && !Object.values(graph ?? {}).some(n => n?.class_type === limiter)) return workflow;
     const schema = async (name: string) => {
         if (catalog) return Object.hasOwn(catalog, name) ? catalog[name] : undefined;
         const response = await fetch(`${comfyUrl}/object_info/${encodeURIComponent(name)}`, { signal, redirect: "error" });
         if (!response.ok) throw new Error(`ComfyUI object_info/${name}: HTTP ${response.status}`);
         return (await response.json() as Record<string, { input: { required?: Record<string, unknown> } }>)[name];
     };
-    if (await schema(graph.nf_start.class_type)) return workflow;
+    if (await schema(expanded ? graph.nf_start.class_type : limiter)) return workflow;
     const updated = { ...graph };
-    const names = new Set(Object.values(graph).map(n => n.class_type).filter(name => /^(NanFeng|MiniMaxH3).*V15/.test(name)));
+    const names = expanded ? new Set(Object.values(graph).map(n => n.class_type).filter(name => /^(NanFeng|MiniMaxH3).*V15/.test(name))) : new Set([limiter]);
     await Promise.all([...names].map(async old => {
         const name = old.replace("V15", "V17");
         const info = await schema(name);
