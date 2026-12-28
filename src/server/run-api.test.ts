@@ -273,15 +273,18 @@ test("Comfy archive lifecycle requires exact latest completed submission; exclud
 
 test("RunningHub confirmed completion is distinct from execution failure and unknown receipts",async t=>{
     const {engine:e,json}=await boot(t);
-    for(const id of ["rh-exact","rh-stale","rh-no-account"]){
+    for(const id of ["rh-exact","rh-stale","rh-no-account","rh-stopped","rh-new-intent","rh-new-provider"]){
         e.tasks.create(id,"runninghub:image",{},{});
         e.tasks.addEvent(id,"submitted",{backend:"runninghub",taskId:"remote-1",config:{baseUrl:"https://example.invalid"},...(id==="rh-no-account"?{}:{credentialFingerprint:"fixture-hash"})});
         e.tasks.addEvent(id,"runninghub.output_ready",{taskId:"remote-1"});
         if(id==="rh-stale")e.tasks.addEvent(id,"submitted",{backend:"runninghub",taskId:"remote-2",config:{baseUrl:"https://example.invalid"},credentialFingerprint:"fixture-hash"});
+        if(id==="rh-stopped")e.tasks.addEvent(id,"local_engine.manual_stop",{});
+        if(id==="rh-new-intent")e.tasks.addEvent(id,"submission_intent",{});
+        if(id==="rh-new-provider")e.tasks.addEvent(id,"submitted",{backend:"other",taskId:"remote-2"});
         e.tasks.update(id,{status:"failed",error:"archive failed"});
     }
     assert.equal((await json("/api/runs/task:rh-exact")).lifecyclePhase,"archive_failed");
     assert.equal((await json("/api/runs/task:rh-exact")).canReclaim,true);
-    for(const id of ["rh-stale","rh-no-account"])assert.notEqual((await json("/api/runs/task:"+id)).lifecyclePhase,"archive_failed");
-    assert.deepEqual(await json("/api/runs/counts"),{running:0,queued:0,reconciling:0,archiveFailed:1,failed:2});
+    for(const id of ["rh-stale","rh-no-account","rh-stopped","rh-new-intent","rh-new-provider"])assert.notEqual((await json("/api/runs/task:"+id)).lifecyclePhase,"archive_failed");
+    assert.deepEqual(await json("/api/runs/counts"),{running:0,queued:0,reconciling:0,archiveFailed:1,failed:5});
 });

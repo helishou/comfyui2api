@@ -56,10 +56,12 @@ const comfyCompletedEvidence = `(${ordinaryComfy}) AND ${noMedia} AND ${notStopp
         (${get('sub.payload_json','$.comfyUrl')} IS NULL OR ${get('sub.payload_json','$.comfyUrl')}=${get('o.payload_json','$.comfyUrl')})
         AND ${jt('o.payload_json','$.files')}='array' AND json_array_length(${safeJson('o.payload_json')},'$.files')>0
         AND NOT EXISTS(SELECT 1 FROM task_events later WHERE later.task_id=t.id AND later.id>o.id AND later.type='comfy.submit_intent')`)}`;
-const runningHubCompletedEvidence = `t.kind LIKE 'runninghub:%' AND ${noMedia} AND
+const runningHubCompletedEvidence = `t.kind LIKE 'runninghub:%' AND ${noMedia} AND ${notStopped} AND
     ${receipt('runninghub.output_ready','$.taskId',`${get('s.payload_json','$.backend')}='runninghub'`,
         `${jt('sub.payload_json','$.config.baseUrl')}='text' AND ${jt('sub.payload_json','$.credentialFingerprint')}='text'
-        AND length(${get('sub.payload_json','$.credentialFingerprint')})>0`)}`;
+        AND length(${get('sub.payload_json','$.credentialFingerprint')})>0
+        AND NOT EXISTS(SELECT 1 FROM task_events later WHERE later.task_id=t.id AND later.id>sub.id AND later.type='submitted')
+        AND NOT EXISTS(SELECT 1 FROM task_events later WHERE later.task_id=t.id AND later.id>o.id AND later.type='submission_intent')`)}`;
 const completedEvidence = `(${telaCompletedEvidence} OR ${comfyCompletedEvidence} OR ${runningHubCompletedEvidence})`;
 /** Shared by the task-center read model and the v1 video response. */
 export function hasCompletedArchiveEvidence(db: EngineDatabase, taskId: string) {

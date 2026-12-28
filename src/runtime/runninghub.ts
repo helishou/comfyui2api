@@ -11,6 +11,7 @@ import type { MediaStore, SettingStore, TaskStore } from "../contracts.js";
 import type { EngineEventBus } from "../events.js";
 import { randomUUID } from "node:crypto";
 import { H3ExecutionQueue } from "./h3-queue.js";
+import { LateQueue } from "./tela-observation.js";
 import { holdUnknownSubmission, isDefiniteRejection, readSubmission, submissionDecision, writeSubmission } from "./submission-outcome.js";
 import { collectBrowserSessions, jwtExpiry, probeSession, readSession, clearSession, sessionStatus, writeSession, type RunningHubBrowserSession, type RunningHubSession, type RunningHubSessionStatus } from "./runninghub-session.js";
 import { flattenUseEverywhere, type FlattenResult } from "./runninghub-use-everywhere.js";
@@ -31,6 +32,7 @@ const SITE_URLS = { ai: "https://www.runninghub.ai", cn: "https://www.runninghub
 const SITE_LABEL = { ai: "runninghub.ai（国际站）", cn: "runninghub.cn（国内站）" } as const;
 const TERMINAL = new Set(["succeeded", "failed", "cancelled"]);
 const WS_FILE_RETRY_DELAYS_MS = [0, 350, 800, 1600, 3200, 6400];
+const ARCHIVE_RETRY_DELAYS_MS = [30_000, 120_000, 300_000, 900_000];
 
 /**
  * 上传前对 UI 图做两步预处理：
@@ -87,6 +89,10 @@ export class RunningHubBackend {
     private readonly cancellations = new Map<string, Promise<void>>();
     private readonly wsDownloads = new Map<string, Set<Promise<void>>>();
     private readonly archiveLife=new AbortController();
+    private readonly archiveQueue = new LateQueue(async id => {
+        const recovery = this.startArchiveRecovery(id, true);
+        await recovery.work;
+    });
     readonly queue: H3ExecutionQueue;
 
     constructor(private readonly tasks: TaskStore, private readonly settings: SettingStore, private readonly events?: EngineEventBus, private readonly media?: MediaStore, queue?: H3ExecutionQueue) {
@@ -426,39 +432,70 @@ export class RunningHubBackend {
             }
         }
         // Recovered receipts occupy their original provider slots before pending jobs can dispatch.
-        for (const id of [...known, ...other]) {if(this.tasks.get(id)?.status==="failed")void this.recoverArchive(id);else this.resume(id);}
+        for (const id of [...known, ...other]) {if(this.tasks.get(id)?.status==="failed")this.scheduleArchiveRecovery(id);else this.resume(id);}
     }
     private completedArchive(task:RuntimeTask) {
         if(!task.kind.startsWith("runninghub:")||task.status!=="failed"||
             (task.result?.specification as any)?.status==="mismatch"||
             (Array.isArray(task.result?.media)&&task.result.media.length))return;
         const events=this.tasks.events(task.id);
-        const submitted=events.findLast(e=>e.type==="submitted"&&e.payload.backend==="runninghub"&&typeof e.payload.taskId==="string");
-        if(!submitted)return;
+        const submitted=events.findLast(e=>e.type==="submitted");
+        if(!submitted || submitted.payload.backend!=="runninghub" || typeof submitted.payload.taskId!=="string" || !submitted.payload.taskId.trim())return;
         const ready=events.findLast(e=>e.type==="runninghub.output_ready"&&e.id>submitted.id&&e.payload.taskId===submitted.payload.taskId);
         const config=record(submitted.payload.config),credential=submitted.payload.credentialFingerprint;
-        if(!ready||typeof config.baseUrl!=="string"||typeof credential!=="string"||!credential)return;
+        if(!ready||typeof config.baseUrl!=="string"||typeof credential!=="string"||!credential||
+            events.some(e=>e.type==="local_engine.manual_stop" || (e.id>ready.id&&e.type==="submission_intent")))return;
         const current={...this.runConfig(task.params),...config,remoteId:String(submitted.payload.taskId)};
         // Do not transmit a current credential to a former site or a different account.
         if(this.runConfig(task.params).baseUrl!==config.baseUrl||!keyFor(current)||fingerprint(keyFor(current))!==credential)return;
         return current;
     }
+    private scheduleArchiveRecovery(id: string) {
+        if (this.archiveLife.signal.aborted) return;
+        const task = this.tasks.get(id);
+        if (!task || !this.completedArchive(task) || this.owns(id)) return;
+        const prior = record(task.result?.runningHubArchiveRecovery);
+        const attempts = Number.isSafeInteger(prior.attempts) && prior.attempts >= 0 ? prior.attempts : 0;
+        if (attempts >= ARCHIVE_RETRY_DELAYS_MS.length) return;
+        // Persist the due time, so restarts don't reset the budget or retry immediately.
+        const nextAt = Number.isSafeInteger(prior.nextAt) && prior.nextAt > 0
+            ? prior.nextAt : Date.now() + ARCHIVE_RETRY_DELAYS_MS[attempts];
+        if (prior.nextAt !== nextAt) this.tasks.update(id, { result: { ...task.result, runningHubArchiveRecovery: { attempts, nextAt } } });
+        this.archiveQueue.add(id, nextAt);
+    }
+
     recoverArchive(id:string):{status:"running"|"noop";remoteTaskId?:string} {
+        const { work, ...receipt } = this.startArchiveRecovery(id, false);
+        void work?.catch(()=>{});
+        return receipt;
+    }
+
+    private startArchiveRecovery(id: string, automatic: boolean): { status:"running"|"noop"; remoteTaskId?:string; work?:Promise<void> } {
+        if(this.archiveLife.signal.aborted)return {status:"noop"};
         const task=this.tasks.get(id);
-        if(!task||this.archiveLife.signal.aborted||this.owns(id))return {status:"noop"};
+        if(!task||this.owns(id))return {status:"noop"};
         const config=this.completedArchive(task);
         if(!config)return {status:"noop"};
+        const prior = record(task.result?.runningHubArchiveRecovery);
+        const attempts = Number.isSafeInteger(prior.attempts) && prior.attempts >= 0 ? prior.attempts : 0;
+        if (automatic && (attempts >= ARCHIVE_RETRY_DELAYS_MS.length || typeof prior.nextAt !== "number" || prior.nextAt > Date.now())) return {status:"noop"};
         const controller = new AbortController();
         this.controllers.set(id,controller);this.runs.set(id,config);
-        this.update(id,{status:"running",error:null});
-        void this.poll(task,config,AbortSignal.any([controller.signal,this.archiveLife.signal]),true).catch(error=>{
-            if(!controller.signal.aborted&&!this.archiveLife.signal.aborted)this.fail(id,error);
+        // Count only background download attempts; explicit reclaim remains available
+        // after the bounded automatic budget, and never submits a new inference job.
+        this.update(id,{status:"running",error:null,result:{...task.result,runningHubArchiveRecovery:{
+            attempts:attempts+(automatic?1:0),nextAt:null
+        }}});
+        const signal = AbortSignal.any([controller.signal,this.archiveLife.signal]);
+        const work = this.poll(task,config,signal,true).catch(error=>{
+            if(!signal.aborted)this.fail(id,error);
         }).finally(()=>{
             this.controllers.delete(id);this.runs.delete(id);
+            this.scheduleArchiveRecovery(id);
         });
-        return {status:"running",remoteTaskId:config.remoteId};
+        return {status:"running",remoteTaskId:config.remoteId,work};
     }
-    closeArchiveRecovery(){this.archiveLife.abort();}
+    closeArchiveRecovery(){this.archiveLife.abort();this.archiveQueue.close();}
 
     resume(id: string) {
         const task = this.tasks.get(id);
@@ -485,9 +522,17 @@ export class RunningHubBackend {
             this.fail(id, new Error("RunningHub API Key 已变更，无法恢复原账号任务；未重复提交"));
             return;
         }
-        const completed=events.some(e=>e.type==="runninghub.output_ready"&&e.payload.taskId===config.remoteId);
-        if(completed && (typeof submitted.payload.credentialFingerprint!=="string" || typeof record(submitted.payload.config).baseUrl!=="string")){
+        const completed=events.findLast(e=>e.type==="runninghub.output_ready"&&e.id>submitted.id&&e.payload.taskId===config.remoteId);
+        if(completed && (typeof submitted.payload.credentialFingerprint!=="string" || typeof record(submitted.payload.config).baseUrl!=="string" ||
+            events.some(e=>e.type==="local_engine.manual_stop" || (e.id>completed.id&&e.type==="submission_intent")))){
             this.fail(id,new Error("原成功任务缺少可核实的站点和账号回执，未发起新请求")); return;
+        }
+        if(completed && task.result?.runningHubArchiveRecovery) {
+            // A crash during a download has already consumed that durable attempt.
+            // Restore only the remaining archive budget, never the inference queue.
+            this.update(id,{status:"failed",error:"RunningHub 原任务已确认生成完成，等待继续归档"});
+            this.scheduleArchiveRecovery(id);
+            return;
         }
         this.observe(task, config, true);
     }
@@ -573,7 +618,9 @@ export class RunningHubBackend {
                     if (netWssUrl) closeWs = this.listen(task.id, netWssUrl, controller.signal, { config, outputNodes: outputNodesOf(task.params) });
                     else this.tasks.addEvent(task.id, "progress_channel_unavailable", { reason: "netWssUrl_not_available", fallback: "poll" });
                 }
-                const completed=this.tasks.events(task.id).some(e=>e.type==="runninghub.output_ready"&&e.payload.taskId===config.remoteId);
+                const receiptEvents=this.tasks.events(task.id);
+                const submitted=receiptEvents.findLast(e=>e.type==="submitted");
+                const completed=receiptEvents.some(e=>e.type==="runninghub.output_ready"&&e.id>(submitted?.id??0)&&e.payload.taskId===config.remoteId);
                 await this.poll(task, config, controller.signal, recovered&&completed);
             } catch (error) { this.fail(task.id, error); }
             finally {
@@ -584,6 +631,7 @@ export class RunningHubBackend {
                 this.controllers.delete(task.id);
                 this.runs.delete(task.id);
                 this.wsDownloads.delete(task.id);
+                this.scheduleArchiveRecovery(task.id);
             }
         };
         if (recovered) { this.queue.recover(task, "runninghub", work); return Promise.resolve(); }
@@ -730,14 +778,18 @@ export class RunningHubBackend {
         for (;;) {
             if (signal.aborted || readTaskState(this.tasks, task.id)?.status === "cancelled") return;
             const response = await this.request(config, "/openapi/v2/query", { apiKey: keyFor(config), taskId: config.remoteId }, signal);
-            const identity = record(response.data || response).taskId;
-            if(identity!==undefined && String(identity)!==config.remoteId)throw new Error("RunningHub 返回不匹配的原任务编号");
+            if (signal.aborted || readTaskState(this.tasks, task.id)?.status === "cancelled") return;
+            const identities = [response.taskId, record(response.data).taskId].filter(value=>value!==undefined);
+            if(identities.some(value=>String(value)!==config.remoteId))throw new Error("RunningHub 返回不匹配的原任务编号");
             const data = normalizeRunningHubQuery(response);
             if (archiveOnly && !["SUCCESS", "SUCCEEDED", "SUCCEED", "COMPLETED", "FINISHED"].includes(data.status))
                 throw new Error("原任务已确认完成，当前查询未返回可核实的成功结果；不重提生成");
             if (data.status !== lastStatus) { this.tasks.addEvent(task.id, "remote_status", { taskId: config.remoteId, status: data.status }); lastStatus = data.status; }
             if (["SUCCESS", "SUCCEEDED", "SUCCEED", "COMPLETED", "FINISHED"].includes(data.status)) {
-                if(!this.tasks.events(task.id).some(e=>e.type==="runninghub.output_ready"&&e.payload.taskId===config.remoteId))
+                if (signal.aborted || readTaskState(this.tasks, task.id)?.status === "cancelled") return;
+                const receiptEvents=this.tasks.events(task.id);
+                const submitted=receiptEvents.findLast(e=>e.type==="submitted");
+                if(!receiptEvents.some(e=>e.type==="runninghub.output_ready"&&e.id>(submitted?.id??0)&&e.payload.taskId===config.remoteId))
                     this.tasks.addEvent(task.id,"runninghub.output_ready",{taskId:config.remoteId});
                 // 用户可指定输出节点：只保留选中节点产出的媒体与文本，未指定时保持原样。
                 const selectedNodes = outputNodesOf(task.params);
@@ -754,6 +806,8 @@ export class RunningHubBackend {
                     // Some sites return no file URLs from /openapi/v2/query even after SUCCESS.
                     try {
                         const fallbackResponse = await this.request(config, "/task/openapi/outputs", { apiKey: keyFor(config), taskId: config.remoteId }, signal);
+                        const fallbackIds = [fallbackResponse.taskId, record(fallbackResponse.data).taskId].filter(value=>value!==undefined);
+                        if (fallbackIds.some(value=>String(value)!==config.remoteId)) throw new Error("RunningHub 输出回执与原任务不符");
                         const fallbackResults = selectRunningHubResults(normalizeRunningHubOutputs(fallbackResponse), selectedNodes);
                         outputEndpointResultCount = fallbackResults.length;
                         if (fallbackResults.length) {
@@ -802,8 +856,9 @@ export class RunningHubBackend {
                 }
                 if (signal.aborted || readTaskState(this.tasks, task.id)?.status === "cancelled") return;
                 const result = { media: all, ...(texts.length ? { texts } : {}), taskId: config.remoteId, backend: "runninghub", mode: config.mode, ...(outputNodeFallback ? { warning: `指定的输出节点没有对应产物，已改用工作流全部输出节点（${selectedNodes.join("、")}）的结果` } : {}) };
-                this.tasks.addEvent(task.id, "result", result);
                 const checked: Record<string, any> = this.media ? await inspectH3Result(result, task.params, this.media) : result;
+                if (signal.aborted || readTaskState(this.tasks, task.id)?.status === "cancelled") return;
+                this.tasks.addEvent(task.id, "result", result);
                 this.update(task.id, { status: checked.specification?.status === 'mismatch' ? 'failed' : 'succeeded', progress: 1, result: checked, ...(checked.specification?.status === 'mismatch' ? { error: checked.specification.issues.join('；') } : {}) });
                 return;
             }
