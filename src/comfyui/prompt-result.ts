@@ -1,6 +1,7 @@
 /** /history 与 WS 的终态在这里汇合。先判定，再归档；只有观察者能提交结果。 */
 import type { MediaStore, TaskStore } from "../contracts.js";
-import { collectOutputMedia, extractComfyErrorMessage } from "./prompt-client.js";
+import { persistableComfyEndpoint } from "../workflows/long-video-recovery.js";
+import { collectOutputMedia, extractComfyErrorMessage, outputFiles } from "./prompt-client.js";
 
 export type Outputs = Record<string, unknown>;
 export type PromptEvidence = {
@@ -48,10 +49,9 @@ export function planPromptResult(evidence: PromptEvidence, outputNodes?: string[
     if (source === "socket" && outputNodes && (!outputNodes.length || !outputNodes.every(id => Object.hasOwn(outputs, id)))) return;
     const selected = selectOutputNodes(outputs, outputNodes);
     if (outputNodes?.length && !Object.keys(selected).length) {
-        return {
-            outputs, fallback: true,
-            warning: `指定的输出节点没有对应产物，已改用工作流全部输出节点（${outputNodes.join("、")}）的结果`,
-        };
+        // A completed history containing auxiliary outputs does not prove
+        // the explicitly requested branch was executed. Never substitute them.
+        return;
     }
     return { outputs: selected, fallback: false };
 }
@@ -62,7 +62,7 @@ export type PromptContext = {
     signal: AbortSignal;
     outputNodes?: string[];
     media: MediaStore;
-    tasks: Pick<TaskStore, "addEvent">;
+    tasks: Pick<TaskStore, "addEvent"> & Partial<Pick<TaskStore, "events">>;
 };
 
 export async function collectPromptResult(
@@ -76,6 +76,14 @@ export async function collectPromptResult(
     const plan = planPromptResult(evidence, outputNodes);
     if (!plan) return;
     const { outputs, warning, failure } = plan;
+    const files = outputFiles(outputs);
+    if (outputNodes?.length && !failure && !outputNodes.every(id => outputFiles({ [id]: outputs[id] }).length > 0)) return;
+    // Persist only the selected output file descriptors, never arbitrary history,
+    // workflow input or data URIs. This receipt survives output download failures.
+    if (!failure && files.length && (evidence.status?.status_str === "success" || evidence.status?.completed === true)
+        && persistableComfyEndpoint(comfyUrl) && context.tasks.events && !context.tasks.events(taskId).some(e => e.type === "comfy.output_ready" && e.payload.promptId === promptId)) {
+        context.tasks.addEvent(taskId,"comfy.output_ready",{promptId,comfyUrl,files,...(warning?{warning}:{})});
+    }
     const media = await collectOutputMedia(outputs, comfyUrl, context.media, signal);
     signal.throwIfAborted();
     if (!media.length) {

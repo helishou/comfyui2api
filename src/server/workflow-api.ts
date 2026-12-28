@@ -10,6 +10,7 @@ import { openInComfy } from "../comfyui/open-in-comfy.js";
 import { loadInstances } from "../comfyui/instances.js";
 import { ComfySourceFileMissing, readLocalComfyWorkflow } from "../comfyui/local-workflow-file.js";
 import { findUiWorkflowFile } from "../workflows/ui-workflow-file.js";
+import { readRunnerCatalog } from "../comfyui/runner-catalog.js";
 import { convertApiWorkflowToUi, loadObjectInfo } from "../workflows/api-to-ui.js";
 import nodePath from "node:path";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
@@ -248,7 +249,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             try {
                 const reclaim = task.kind === "tela:video"
                     ? (engine.tela?.recoverArchive(id) ?? {status: "noop"})
-                    : await engine.bridge.reclaim(id);
+                    : task.kind.startsWith("runninghub:") ? engine.runningHub.recoverArchive(id) : await engine.bridge.reclaim(id);
                 return { status: 200, body: { ...taskSummary(engine.tasks.getSummary(id) ?? task), reclaim } };
             } catch (failure) {
                 const code = (failure as { code?: string }).code ?? "RECLAIM_FAILED";
@@ -352,8 +353,14 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         if (!input || typeof input !== "object" || Array.isArray(input)) return error(400, "缺少 workflow 对象");
         const uiWorkflow = Array.isArray((input as { nodes?: unknown }).nodes) ? (input as Record<string, unknown>) : undefined;
         try {
-            const workflow = convertComfyWorkflowToApi(input);
-            return { status: 200, body: { workflow, ...(uiWorkflow ? { uiWorkflow } : {}) } };
+            // Existing inspection callers remain offline-compatible. Execution
+            // exports must explicitly request the actual runner's schema.
+            const strict = payload.execution === true;
+            const catalog = strict && uiWorkflow ? await readRunnerCatalog(engine.bridge.getUrl(),AbortSignal.timeout(25_000)) : undefined;
+            if(strict && uiWorkflow && (!catalog || !Object.keys(catalog).length || Object.values(catalog).some(info=>!info?.input||!Array.isArray(info.output))))
+                return error(503,"当前 ComfyUI object_info 不可用，无法可靠转换执行图；请在原实例导出原生 API JSON");
+            const workflow = convertComfyWorkflowToApi(input,catalog||undefined);
+            return { status: 200, body: { workflow, ...(uiWorkflow ? { uiWorkflow, conversion: strict ? "runner_schema" : "inspection_only" } : {conversion:"native_api"}) } };
         } catch (cause) {
             return error(400, cause instanceof Error ? cause.message : String(cause));
         }

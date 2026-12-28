@@ -1,3 +1,4 @@
+import { videoSubmissions } from "./video-submissions.js";
 import { cancelProvision } from "../runtime/provision-admission.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -38,6 +39,8 @@ export function createEngine(options: EngineBuildOptions = {}) {
     fs.mkdirSync(dirs.mediaDir, { recursive: true, mode: 0o700 });
 
     const db: EngineDatabase = openEngineDatabase(options.databaseFile);
+    // Complete only durable pre-admission reservations before starting any recovery.
+    videoSubmissions(db).recoverInterruptedProvision();
     const tasks = createEngineTaskStore(db);
     const media = createEngineMediaStore(db);
     const settings = createEngineSettingStore(db);
@@ -190,6 +193,7 @@ export function createEngine(options: EngineBuildOptions = {}) {
             cancelLifetime.abort();
             bridge.closeRecovery();
             longVideos.close();
+            runningHub.closeArchiveRecovery();
             tela?.close();
             try { db.close(); } catch { /* 已关闭 */ }
         },

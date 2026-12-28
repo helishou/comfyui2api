@@ -25,14 +25,48 @@ const terminal = (status: string) => ["succeeded", "cancelled", "failed"].includ
 const statusFrom = (snapshot: string) => `coalesce(t.status, CASE WHEN tomb.terminal_status IN ('succeeded','failed','cancelled') THEN tomb.terminal_status END,
     CASE ${snapshot} WHEN 'success' THEN 'succeeded' ELSE ${snapshot} END)`;
 const runStatus = statusFrom('l.status');
-const telaCompletedEvidence = `t.kind='tela:video' AND EXISTS(
+// Display only durable receipts; eligible recovery still validates original endpoint,
+// provider identity, current credentials, and output evidence at the execution boundary.
+const safeJson = (col: string) => `CASE WHEN json_valid(${col}) THEN ${col} ELSE '{}' END`;
+const get = (col: string, path: string) => `json_extract(${safeJson(col)},'${path}')`;
+const jt = (col: string, path: string) => `json_type(${safeJson(col)},'${path}')`;
+const noMedia = `coalesce(json_array_length(${safeJson('t.result_json')},'$.media'),0)=0
+    AND coalesce(${get('t.result_json','$.specification.status')},'')<>'mismatch'`;
+const notStopped = `NOT EXISTS(SELECT 1 FROM task_events stopped WHERE stopped.task_id=t.id AND stopped.type='local_engine.manual_stop')`;
+const longParent = (row: string) => `(${row}.kind='workflow' AND
+    coalesce(${jt(row+'.input_json','$.longVideo')},'')='object' AND coalesce(${jt(row+'.params_json','$.longVideo')},'')='object'
+    AND ${get(row+'.params_json','$.parentTaskId')} IS NULL)`;
+const ordinaryComfy = `(t.kind LIKE 'comfyui:%' OR (t.kind='workflow'
+    AND (t.executor IS NULL OR t.executor='comfyui')
+    AND NOT ${longParent('t')}
+    AND NOT EXISTS(SELECT 1 FROM tasks parent WHERE parent.id=${get('t.params_json','$.parentTaskId')} AND ${longParent('parent')})))
+    AND coalesce(${get('t.params_json','$.autoSplit')},0)<>1`;
+const receipt = (event: string, key: string, submissionMatch: string, extra: string) => `EXISTS(
     SELECT 1 FROM task_events o JOIN task_events sub ON sub.id=(
         SELECT s.id FROM task_events s WHERE s.task_id=t.id AND s.type='submitted'
-            AND json_valid(s.payload_json) AND json_extract(s.payload_json,'$.provider')='tela' ORDER BY s.id DESC LIMIT 1)
-    WHERE o.task_id=t.id AND o.type='tela.output_ready' AND o.id>sub.id
-        AND json_valid(o.payload_json) AND json_extract(o.payload_json,'$.taskId')=json_extract(sub.payload_json,'$.taskId')
-        AND json_extract(o.payload_json,'$.origin')=json_extract(sub.payload_json,'$.origin')
-        AND json_type(sub.payload_json,'$.taskId')='text' AND json_type(sub.payload_json,'$.origin')='text')`;
+            AND ${jt('s.payload_json',key)}='text' AND (${submissionMatch}) ORDER BY s.id DESC LIMIT 1)
+    WHERE o.task_id=t.id AND o.type='${event}' AND o.id>sub.id
+        AND ${get('o.payload_json',key)}=${get('sub.payload_json',key)} AND (${extra}))`;
+const telaCompletedEvidence = `t.kind='tela:video' AND ${receipt('tela.output_ready','$.taskId',
+    `${get('s.payload_json','$.provider')}='tela'`,
+    `${jt('sub.payload_json','$.origin')}='text' AND ${get('o.payload_json','$.origin')}=${get('sub.payload_json','$.origin')}`)}`;
+const comfyCompletedEvidence = `(${ordinaryComfy}) AND ${noMedia} AND ${notStopped} AND
+    ${receipt('comfy.output_ready','$.promptId','1',
+        `${jt('o.payload_json','$.comfyUrl')}='text' AND
+        (${get('sub.payload_json','$.comfyUrl')} IS NULL OR ${get('sub.payload_json','$.comfyUrl')}=${get('o.payload_json','$.comfyUrl')})
+        AND ${jt('o.payload_json','$.files')}='array' AND json_array_length(${safeJson('o.payload_json')},'$.files')>0
+        AND NOT EXISTS(SELECT 1 FROM task_events later WHERE later.task_id=t.id AND later.id>o.id AND later.type='comfy.submit_intent')`)}`;
+const runningHubCompletedEvidence = `t.kind LIKE 'runninghub:%' AND ${noMedia} AND ${notStopped} AND
+    ${receipt('runninghub.output_ready','$.taskId',`${get('s.payload_json','$.backend')}='runninghub'`,
+        `${jt('sub.payload_json','$.config.baseUrl')}='text' AND ${jt('sub.payload_json','$.credentialFingerprint')}='text'
+        AND length(${get('sub.payload_json','$.credentialFingerprint')})>0
+        AND NOT EXISTS(SELECT 1 FROM task_events later WHERE later.task_id=t.id AND later.id>sub.id AND later.type='submitted')
+        AND NOT EXISTS(SELECT 1 FROM task_events later WHERE later.task_id=t.id AND later.id>o.id AND later.type='submission_intent')`)}`;
+const completedEvidence = `(${telaCompletedEvidence} OR ${comfyCompletedEvidence} OR ${runningHubCompletedEvidence})`;
+/** Shared by the task-center read model and the v1 video response. */
+export function hasCompletedArchiveEvidence(db: EngineDatabase, taskId: string) {
+    return Boolean(db.prepare(`SELECT 1 FROM tasks t WHERE t.id=? AND t.status='failed' AND ${completedEvidence}`).get(taskId));
+}
 const oldStatus = (value: string): GenerationLog["status"] => (value === "succeeded" ? "success" : value) as GenerationLog["status"];
 
 // Runtime state always wins, even when a workflow crashes before updating its log. Only the latest
@@ -53,7 +87,7 @@ function runs(keyClause = "") {
             CASE WHEN t.kind='workflow' AND coalesce(h.long_parent,0)=0 AND json_valid(t.result_json)
                  THEN json_extract(t.result_json,'$.workflowObservation.phase') END AS workflowPhase,
             phase.type AS lifecycleEvent,
-            CASE WHEN ${telaCompletedEvidence} THEN 1 ELSE 0 END AS outputReady,
+            CASE WHEN ${completedEvidence} THEN 1 ELSE 0 END AS outputReady,
             CASE WHEN json_valid(phase.payload_json) THEN json_extract(phase.payload_json,'$.reason') END AS lifecycleReason,
             coalesce(json_extract(h.execution_route,'$.requestedModel'),json_extract(s.execution_route,'$.requestedModel'),
                 nullif(l.model,''),nullif(t.model,''),h.model_hint) AS model,
@@ -75,8 +109,7 @@ function runs(keyClause = "") {
             CASE WHEN l.updated_at > coalesce(t.updated_at,'') THEN l.updated_at ELSE t.updated_at END AS updatedAt,
             coalesce(nullif(l.duration_ms,0), CASE WHEN t.status IN ('succeeded','failed','cancelled') THEN
                 nullif(max(0,round((julianday(t.updated_at)-julianday(t.created_at))*86400000)),0) END) AS durationMs,
-            CASE WHEN (${telaCompletedEvidence} OR t.kind LIKE 'comfyui:%' OR (t.kind='workflow' AND coalesce(h.long_parent,0)=0
-                AND (t.executor IS NULL OR t.executor='comfyui')))
+            CASE WHEN (${completedEvidence} OR (${ordinaryComfy}))
                 AND NOT EXISTS(SELECT 1 FROM task_events e WHERE e.task_id=t.id AND e.type='local_engine.manual_stop')
                 AND (NOT json_valid(t.result_json) OR coalesce(json_extract(t.result_json,'$.submission.outcome'),'') <> 'not_submitted') THEN 1 ELSE 0 END AS reclaimTarget
         FROM owners o
@@ -91,7 +124,7 @@ function runs(keyClause = "") {
             SELECT e.id FROM task_events e WHERE e.task_id=t.id
                 AND e.type IN ('engine_handoff_wait','engine_autostart','engine_spawned','engine_ready','h3_queued','h3_dispatching',
                     'submission_intent','submission_accepted','submission_not_submitted','submission_unknown','submitted',
-                    'tela.progress','tela.output_ready','tela.archive_recheck_started','tela.archive_recheck_failed','execution_started','sampling_started','progress')
+                    'tela.progress','tela.output_ready','comfy.output_ready','runninghub.output_ready','tela.archive_recheck_started','tela.archive_recheck_failed','execution_started','sampling_started','progress')
             ORDER BY e.id DESC LIMIT 1)
     )`;
 }
@@ -225,7 +258,7 @@ export function runtimeRunCounts(db: EngineDatabase) {
     for (const row of live) counts[row.status as "running"|"queued"] = Number(row.n);
     // Only failed runtime rows need recovery classification; avoid reading full result blobs into JS.
     const rows = db.prepare(`SELECT
-        CASE WHEN ${telaCompletedEvidence} THEN 'archiveFailed'
+        CASE WHEN ${completedEvidence} THEN 'archiveFailed'
         WHEN json_valid(t.result_json) AND (json_extract(t.result_json,'$.telaObservationArchived')=1 OR json_extract(t.result_json,'$.workflowObservation.phase') IN ('checking','archived')
             OR json_extract(t.result_json,'$.submission.outcome')='unknown') THEN 'reconciling' ELSE 'failed' END AS bucket,
         count(*) AS n FROM tasks t WHERE status='failed' GROUP BY bucket`).all();

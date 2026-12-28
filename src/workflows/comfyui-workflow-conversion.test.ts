@@ -125,3 +125,77 @@ test("表达式驱动的动态开关在裁剪空媒体时保留整链，不被�
   assert.ok(prepared["748"]);
   assert.doesNotThrow(() => validatePromptGraph(prepared));
 });
+
+test("runtime catalog restores pure controls using authoritative names, not socket list or guessed names", () => {
+    const nodes=[
+        {id:818,type:"LoraLoaderModelOnly",inputs:[{name:"model",link:null,type:"MODEL"}],widgets_values:["my.safetensors",0.5]},
+        {id:821,type:"QwenImage21Cache",inputs:[],widgets_values:["cuda","fp16"]},
+        {id:717,type:"EmptyLatentImage",inputs:[{name:"width",widget:{name:"width"},link:null}],widgets_values:[1024,768,1]},
+        {id:816,type:"Int",inputs:[],widgets_values:[0]},
+        {id:751,type:"CLIPTextEncode",inputs:[],widgets_values:["face"]},
+        {id:753,type:"GrowMask",inputs:[],widgets_values:[8,false]},
+        {id:755,type:"SolidMask",inputs:[],widgets_values:[0,512,512]},
+        {id:757,type:"ImageCompositeMasked",inputs:[],widgets_values:[0,0,true]},
+        {id:743,type:"SaveImage",inputs:[],widgets_values_named:{filename_prefix:"selected"}},
+    ];
+    const schema=(required:Record<string,unknown>,output:unknown[]=[])=>( {input:{required},output} );
+    const info={
+        LoraLoaderModelOnly:schema({model:["MODEL"],lora_name:[["my.safetensors"]],strength_model:["FLOAT"]}),
+        QwenImage21Cache:schema({device:[["cuda","cpu"]],dtype:[["fp16","fp32"]]}),
+        EmptyLatentImage:schema({width:["INT"],height:["INT"],batch_size:["INT"]}),
+        Int:schema({Number:["INT"]}), CLIPTextEncode:schema({clip:["CLIP"],text:["STRING"]}),
+        GrowMask:schema({mask:["MASK"],expand:["INT"],tapered_corners:["BOOLEAN"]}),
+        SolidMask:schema({value:["FLOAT"],width:["INT"],height:["INT"]}),
+        ImageCompositeMasked:schema({destination:["IMAGE"],source:["IMAGE"],x:["INT"],y:["INT"],resize_source:["BOOLEAN"]}),
+        SaveImage:schema({images:["IMAGE"],filename_prefix:["STRING"]}),
+    };
+    const ui={nodes,links:[]};
+    const before=structuredClone(ui);
+    const api=convertComfyWorkflowToApi(ui,info) as Record<string,{inputs:Record<string,unknown>}>;
+    assert.deepEqual(api["818"].inputs,{lora_name:"my.safetensors",strength_model:0.5});
+    assert.deepEqual(api["821"].inputs,{device:"cuda",dtype:"fp16"});
+    assert.deepEqual(api["717"].inputs,{width:1024,height:768,batch_size:1});
+    assert.deepEqual(api["816"].inputs,{Number:0});
+    assert.deepEqual(api["751"].inputs,{text:"face"});
+    assert.deepEqual(api["753"].inputs,{expand:8,tapered_corners:false});
+    assert.deepEqual(api["755"].inputs,{value:0,width:512,height:512});
+    assert.deepEqual(api["757"].inputs,{x:0,y:0,resize_source:true});
+    assert.deepEqual(api["743"].inputs,{filename_prefix:"selected"});
+    assert.deepEqual(ui,before);
+});
+
+test("unknown custom layout is not guessed; input_order wins, seed controls don't shift, live links win",()=>{
+    const info={Custom:{input:{required:{b:["INT"],a:["INT"],seed:["INT",{control_after_generate:true}]},optional:{label:["STRING"]}},input_order:{required:["seed","a","b"],optional:["label"]},output:[]}};
+    const u={nodes:[{id:1,type:"Custom",inputs:[],widgets_values:[42,"fixed",10,20,"hello"]}],links:[]};
+    assert.deepEqual((convertComfyWorkflowToApi(u,info)["1"] as any).inputs,{seed:42,a:10,b:20,label:"hello"});
+    assert.throws(()=>convertComfyWorkflowToApi({...u,nodes:[{...u.nodes[0],widgets_values:[42,"fixed",10,20,"unknown custom marker","hello"]}]},info),/graphToPrompt/);
+});
+
+test("repository ultimate asset UI source preserves real 743 dependency widgets and false/zero values", async ()=>{
+    const fs=await import("node:fs/promises");
+    const source=JSON.parse(await fs.readFile(new URL("../../workflows/custom/终极资产图 (1)-api.json",import.meta.url),"utf8"));
+    const selected=new Set([818,820,821,717,724,816,765,751,753,755,757,743,14,669]);
+    const nodes=source.nodes.filter((n:any)=>selected.has(n.id)).map((n:any)=>({...n,inputs:(n.inputs||[]).map((i:any)=>({...i,link:null}))}));
+    const schema=(required:Record<string,unknown>,output:unknown[]=[])=>( {input:{required},output} );
+    const info={
+        LoraLoaderModelOnly:schema({model:["MODEL"],lora_name:[["model"]],strength_model:["FLOAT"]}),
+        QwenImage21Cache:schema({model:["MODEL"],device:[["auto"]],dtype:[["default"]]}),
+        EmptyLatentImage:schema({width:["INT"],height:["INT"],batch_size:["INT"]}),
+        Int:schema({Number:["INT"]}),CLIPTextEncode:schema({clip:["CLIP"],text:["STRING"]}),
+        GrowMask:schema({mask:["MASK"],expand:["INT"],tapered_corners:["BOOLEAN"]}),
+        SolidMask:schema({value:["FLOAT"],width:["INT"],height:["INT"]}),
+        ImageCompositeMasked:schema({destination:["IMAGE"],source:["IMAGE"],x:["INT"],y:["INT"],resize_source:["BOOLEAN"]}),
+        SaveImage:schema({images:["IMAGE"],filename_prefix:["STRING"]}),
+        LoadImage:schema({image:[["file"],{image_upload:true}]}),
+    };
+    const graph=convertComfyWorkflowToApi({nodes,links:[]},info) as Record<string,{inputs:Record<string,unknown>}>;
+    assert.equal(graph["816"].inputs.Number,15);
+    assert.equal(graph["765"].inputs.Number,0);
+    assert.equal(graph["717"].inputs.batch_size,1);
+    assert.equal(graph["724"].inputs.batch_size,1);
+    assert.equal(graph["751"].inputs.text,"face");
+    assert.equal(graph["757"].inputs.resize_source,false);
+    assert.equal(graph["820"].inputs.strength_model,0.6);
+    assert.equal(graph["743"].inputs.filename_prefix,"ComfyUI");
+    assert.equal(graph["14"].inputs.image,graph["669"].inputs.image);
+});

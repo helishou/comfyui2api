@@ -9,6 +9,7 @@ import { videoSubmissions } from "./video-submissions.js";
 import { imageBatches, imageRequestFingerprint, imageIdempotencyKey, explicitImageIdentity, ImageKeyConflict, imagePlans, imagePlanDigest, singleFlight, LegacyImageBatchUnknown, type ImageBatch } from "./image-batches.js";
 export { imageRequestFingerprint, imageIdempotencyKey } from "./image-batches.js";
 import { videoFailureCode } from "../comfyui/required-node.js";
+import { hasCompletedArchiveEvidence } from "../storage/runs.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { Readable } from "node:stream";
@@ -1334,7 +1335,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         specSource.height = effectiveParams.height;
                     }
                     const mockSpec = mockVideoSpec(specSource);
-                    const mockParams = { ...effectiveParams, size: `${mockSpec.width}x${mockSpec.height}`, seconds: String(mockSpec.seconds), executionRoute };
+                    const mockParams = { ...effectiveParams, size: `${mockSpec.width}x${mockSpec.height}`, seconds: String(mockSpec.seconds), executionRoute, provisionPhase: "waiting" };
                     invokingExecutor = true;
                     // 与真实工作流任务同口径记录 kind/model/executor：任务列表的「任务/工作流」读 model，
                     // 「平台」缺 executor 时会退化成 kind，mock 任务不能只剩一个 "video"。
@@ -1352,6 +1353,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         await prepareComfy(notify);
                         provisionController.signal.throwIfAborted();
                         pendingClient.signal.throwIfAborted();
+                        engine.tasks.update(mockTask.id,{params:{provisionPhase:"admitted"}});
                     } catch (error) {
                         if (engine.tasks.get(mockTask.id)?.status !== "cancelled")
                             engine.tasks.update(mockTask.id, { status: "failed", error: error instanceof Error ? error.message : String(error) });
@@ -1507,7 +1509,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 progress: task.progress,
                 model: task.model,
                 ...(readExecutionRoute(task.params.executionRoute) ? { execution_route: readExecutionRoute(task.params.executionRoute) } : {}),
-                error: task.error && ["failed", "cancelled"].includes(task.status) ? { code: videoFailureCode(task), message: task.error } : null,
+                error: task.error && ["failed", "cancelled"].includes(task.status) ? { code: hasCompletedArchiveEvidence(engine.db,task.id) ? "generation_archive_pending" : videoFailureCode(task), message: task.error } : null,
                 seconds: typeof task.params?.seconds === "string" || typeof task.params?.seconds === "number" ? String(task.params.seconds) : null,
                 size: typeof task.params?.size === "string" ? task.params.size : null,
                 created_at: Math.floor(new Date(task.createdAt).getTime() / 1000),

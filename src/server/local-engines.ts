@@ -35,7 +35,8 @@ type State = { port?: number; base?: string; instanceId?: string; child?: ChildP
 const handoffs = new WeakMap<Engine, ReturnType<typeof createCustomCalls>>();
 const pendingReturnKey = "local-engines.tela-pending-return";
 const pendingReturnStartedAtKey = "local-engines.tela-pending-return-at";
-type Slots = Record<Driver, State> & { admissions: number; unclassified: number; lane: EngineTurns; onDrained: Set<() => void>; batchHolds: BatchHolds };
+type ReadinessFlight = { promise: Promise<void>; controller: AbortController; subscribers: Set<ProvisionNotify>; waiters: number };
+type Slots = Record<Driver, State> & { flights: Map<string, ReadinessFlight>; admissions: number; unclassified: number; lane: EngineTurns; onDrained: Set<() => void>; batchHolds: BatchHolds };
 const engineSlots = new WeakMap<Engine, Slots>();
 // This documented server address is a read-only discovery hint, never a launch or dispatch target.
 const defaultTelaBase = "http://127.0.0.1:8765";
@@ -300,7 +301,7 @@ export function failTasksBoundToEngineCrash(
 
 export function localEngineApi(engine: Engine, env = process.env, updateDependencies?: Partial<UpdateDependencies>) {
     let shared = engineSlots.get(engine);
-    if (!shared) { shared = { comfyui: { uses: 0, waiting: 0 }, tela: { uses: 0, waiting: 0 }, admissions: 0, unclassified: 0, lane: new EngineTurns(), onDrained: new Set(), batchHolds: new BatchHolds() }; engineSlots.set(engine, shared); }
+    if (!shared) { shared = { comfyui: { uses: 0, waiting: 0 }, tela: { uses: 0, waiting: 0 }, admissions: 0, unclassified: 0, flights: new Map(), lane: new EngineTurns(), onDrained: new Set(), batchHolds: new BatchHolds() }; engineSlots.set(engine, shared); }
     const slots = shared;
     const manual = { tela: manualStopControl(), comfyui: manualStopControl() };
     const stopInterrupt = () => new LaunchError(409, "本机引擎已手动关闭，本次等待已结束，未重新提交。", "local_engine_manually_stopped");
@@ -431,7 +432,10 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     }
 
     const stopProblem = (driver: Driver, handoff = false): "busy" | "unknown" | undefined => {
-        try { return (handoff ? slots.unclassified : slots.admissions) || slots[driver].uses || hasWork(driver) ? "busy" : undefined; }
+        // FIFO owns the dispatch fence. An unfinished upload has not acquired
+        // either driver and cannot submit without joining the lane; otherwise a
+        // later request that is still reading its body can starve the head.
+        try { return (!handoff && slots.admissions) || slots[driver].uses || hasWork(driver) ? "busy" : undefined; }
         catch { return "unknown"; }
     };
 
@@ -1089,8 +1093,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         return !slot.child && record?.instanceId===instance && record.base===target("tela")?.base ? "recovered":"gone";
     },stop:interruptTela});
 
-    type ReadinessFlight = { promise: Promise<void>; controller: AbortController; subscribers: Set<ProvisionNotify>; waiters: number };
-    const flights = new Map<string, ReadinessFlight>();
+    const flights = slots.flights;
     const timeout = Number(env.COMFYUI2API_LAUNCH_TIMEOUT_MS);
     const timeoutMs = Number.isSafeInteger(timeout) && timeout >= 100 && timeout <= 600_000 ? timeout : 120_000;
     async function ensureReady(driver: Driver, url: string, canStart: boolean, notify?: ProvisionNotify, waiterSignal?: AbortSignal) {
@@ -1175,29 +1178,31 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     /** 外部同款空闲实例的严格核验自动交接：
      *  仅当监听进程与配置启动器完全一致（exe 绝对路径 + main.py/serve 入口 + 端口）、
      *  队列空闲且本网关无在途任务时，经 pid/born/signature 二次核验安全停止并等端口释放。
-     *  任何一项不确定都返回 false，交回原来的 local_engine_handoff_external 拒绝路径。 */
-    async function autoReleaseExternalPeer(peer: Driver, peerDest: Destination, signal?: AbortSignal): Promise<boolean> {
+     *  队列明确繁忙则继续等待；身份或队列无法核实才返回 unknown，拒绝交接。 */
+    async function autoReleaseExternalPeer(peer: Driver, peerDest: Destination, signal?: AbortSignal): Promise<"released" | "busy" | "unknown"> {
         const lookup = manualContext(peer).lookup();
         // acquire 已排除本网关在途工作；这里再核一次对端占用与队列，不套用人工停止的全局 admission 口径。
-        if (!lookup || slots[peer].uses || hasWork(peer)) return false;
-        if (await idleTarget(peerDest, peer) !== true) return false;
+        if (!lookup) return "unknown";
+        const slot = slots[peer];
+        const safeToStop = () => target(peer)?.base === peerDest.base && !slot.child && !slot.pending && !slot.uses && !slot.manualStopActive && !slot.updating && !slot.stopLock && !hasWork(peer);
+        if (!safeToStop()) return "busy";
         const identity = await identifyLocalEngine(lookup);
-        if (!identity) return false;
+        if (!identity) return "unknown";
         signal?.throwIfAborted();
-        if (slots.unclassified || slots[peer].uses || hasWork(peer) || await idleTarget(peerDest, peer) !== true) return false;
+        const idle = await idleTarget(peerDest, peer);
         signal?.throwIfAborted();
-        const safeToStop = () => target(peer)?.base === peerDest.base && !slots.unclassified && !slots[peer].child && !slots[peer].pending && !slots[peer].uses && !hasWork(peer);
-        if (!safeToStop()) return false;
+        if (!safeToStop() || idle === false) return "busy";
+        if (idle !== true) return "unknown";
         await stopLocalEngine(lookup, identity, () => { signal?.throwIfAborted(); if (!safeToStop()) throw new LaunchError(409, "原引擎当前有任务或配置已变更，未关闭进程。", "local_engine_handoff_identity"); });
         for (let attempt = 0; attempt < 100; attempt++) {
             signal?.throwIfAborted();
             if (!await launchPortOccupied(peerDest)) {
                 console.log(`[local-engines] 已自动交接外部空闲 ${peer} 实例 pid=${identity.pid}`);
-                return true;
+                return "released";
             }
             await delay(100, undefined, { signal });
         }
-        return false;
+        return "unknown";
     }
 
     // Only engines configured on this gateway's loopback share this resource lane.
@@ -1279,7 +1284,12 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     await guardOldChild(peer, expectedExecutableFor(peer, peerDest.port));
                     if (await launchPortOccupied(peerDest)) {
                         check();
-                        if (canControl) { await checkLaunchable(); if (await autoReleaseExternalPeer(peer, peerDest, signal)) continue; }
+                        if (canControl) {
+                            await checkLaunchable();
+                            const result = await autoReleaseExternalPeer(peer, peerDest, signal);
+                            if (result === "released") continue;
+                            if (result === "busy") { await wait("peer_work"); continue; }
+                        }
                         throw new LaunchError(409, `${peerName} 的本机端口由本服务以外的进程占用，无法核实显存和内存已释放。请在原启动器安全结束该进程，并在「本机引擎」配置两端启动器以便自动交接。`, "local_engine_handoff_external");
                     }
                     check();
@@ -1288,7 +1298,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 }
                 if (!canControl) throw new LaunchError(403, `切换前需要关闭受管的 ${peerName}；请从本机控制台或使用网关 Bearer 授权提交。`, "local_engine_handoff_unauthorized");
                 await checkLaunchable();
-                if (slots.unclassified || other.uses || hasWork(peer)) { await wait("peer_work"); continue; }
+                if (other.uses || hasWork(peer)) { await wait("peer_work"); continue; }
                 const id = other.instanceId;
                 if (id && other.child) {
                     try { await stop(peer, id, "handoff", signal); }

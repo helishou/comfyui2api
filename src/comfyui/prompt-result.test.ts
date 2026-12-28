@@ -8,7 +8,7 @@ import { planPromptResult, type PromptEvidence } from "./prompt-result.js";
 const ids = ["1", "11", "toString", "__proto__"];
 const subsets = Array.from({ length: 1 << ids.length }, (_, mask) => ids.filter((_, i) => mask & (1 << i)));
 
-test("节点筛选性质：中间态不能归档；成功只能在历史确实缺失全部指定节点时回退；失败只能抢救交集", () => {
+test("节点筛选性质：中间态不能归档；成功不可在历史缺失指定节点时回退；失败只能抢救交集", () => {
     let count = 0;
     for (const available of subsets) for (const wanted of subsets) {
         const outputs = Object.freeze(Object.fromEntries(available.map(id => [id, { filename: id + ".png" }])));
@@ -31,11 +31,13 @@ test("节点筛选性质：中间态不能归档；成功只能在历史确实�
                 assert.equal(plan(), undefined, label);
             } else if (!available.length) {
                 assert.throws(plan, /无输出/, label);
+            } else if (wanted.length && !intersection.length) {
+                assert.equal(plan(),undefined,label);
             } else {
                 const result = plan()!;
-                assert.deepEqual(Object.keys(result.outputs), intersection.length ? intersection : available, label);
-                assert.equal(result.fallback, !!wanted.length && !intersection.length, label);
-                assert.equal(!!result.warning, result.fallback, label);
+                assert.deepEqual(Object.keys(result.outputs), wanted.length ? intersection : available, label);
+                assert.equal(result.fallback,false,label);
+                assert.equal(result.warning,undefined,label);
             }
         }
     }

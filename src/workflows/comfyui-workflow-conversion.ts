@@ -1,3 +1,6 @@
+import type { ObjectInfoMap } from "./api-to-ui.js";
+import { decodeComfyWidgets } from "./comfyui-widget-values.js";
+import { flattenUseEverywhere } from "../runtime/runninghub-use-everywhere.js";
 type Row = Record<string, any>;
 
 const UI_NOTE_TYPES = new Set(["Note", "MarkdownNote", "孤海注释"]);
@@ -56,13 +59,25 @@ export function isComfyApiWorkflow(value: unknown): value is Record<string, unkn
 }
 
 /** Converts the frontend graph JSON saved by ComfyUI into the API prompt graph. */
-export function convertComfyWorkflowToApi(value: unknown): Record<string, unknown> {
+export function convertComfyWorkflowToApi(value: unknown, objectInfo?: ObjectInfoMap): Record<string, unknown> {
   if (isComfyApiWorkflow(value)) return removeUiNotes(value);
-  const graph = row(value);
+  let graph = row(value);
   if (!graph || !Array.isArray(graph.nodes) || graph.nodes.length === 0) {
     throw new Error("文件不是 ComfyUI 工作流图或 API 工作流 JSON");
   }
 
+  // The simple UE broadcast is frontend-only. Preserve authored graph and
+  // resolve it once for both metadata-backed execution and offline inspection.
+  const broadcasts = (graph.nodes as Row[]).filter(n=>[n?.type,n?.properties?.["Node name for S&R"]].some(v=>/^anything\s*everywhere/i.test(String(v||""))) && n.mode!==2 && n.mode!==4);
+  if (broadcasts.length) {
+    if(objectInfo && broadcasts.some(n=>{
+      const p=n.properties?.ue_properties || {};
+      return ["group_restricted","color_restricted","send_to_any","string_to_combo","title_restricted","regex"].some(k=>Boolean(p[k]));
+    })) throw new Error("ComfyUI UE 包含作用域或高级匹配规则；请使用原实例 graphToPrompt 导出原生 API JSON，禁止猜测广播连接");
+    const flattened = flattenUseEverywhere(structuredClone(graph));
+    if (objectInfo && flattened.ambiguous) throw new Error(`ComfyUI UE 存在 ${flattened.ambiguous} 个广播歧义；请使用原实例 graphToPrompt 导出原生 API JSON`);
+    graph = flattened.workflow;
+  }
   const links = new Map<string, { originId: string; originSlot: number; targetId: string; targetSlot: number }>();
   const rawLinks = Array.isArray(graph.links)
     ? graph.links
@@ -85,7 +100,7 @@ export function convertComfyWorkflowToApi(value: unknown): Record<string, unknow
   }
 
   const api: Record<string, { class_type: string; inputs: Record<string, unknown> }> = {};
-  const nodes = graph.nodes.map(row);
+  const nodes: Array<Row | null> = (graph.nodes as unknown[]).map(row);
   const nodeById = new Map(nodes.filter((node): node is Row => Boolean(node && node.id !== undefined)).map((node) => [String(node.id), node]));
   const incoming = new Map<string, { originId: string; originSlot: number; targetId: string; targetSlot: number }>();
   for (const link of links.values()) incoming.set(`${link.targetId}:${link.targetSlot}`, link);
@@ -141,7 +156,7 @@ export function convertComfyWorkflowToApi(value: unknown): Record<string, unknow
     const id = String(node.id);
     if (api[id]) throw new Error(`ComfyUI 工作流包含重复节点 ID：${id}`);
     const inputs: Record<string, unknown> = {};
-    const nodeInputs = Array.isArray(node.inputs) ? node.inputs.map(row).filter((item): item is Row => Boolean(item)) : [];
+    const nodeInputs = Array.isArray(node.inputs) ? (node.inputs as unknown[]).map(row).filter((item): item is Row => Boolean(item)) : [];
     const widgetValues = Array.isArray(node.widgets_values) ? node.widgets_values : [];
     const widgetObject = row(node.widgets_values_named) || row(node.widgets_values);
     let widgetIndex = 0;
@@ -155,7 +170,7 @@ export function convertComfyWorkflowToApi(value: unknown): Record<string, unknow
         const resolved = resolveSource(link.originId, link.originSlot);
         if (resolved) inputs[inputName] = resolved;
       }
-      if (input.widget) {
+      if (input.widget && !objectInfo?.[node.type]) {
         const widget = row(input.widget);
         const widgetName = typeof widget?.name === "string" ? widget.name : inputName;
         const value = widgetObject && Object.hasOwn(widgetObject, widgetName) ? widgetObject[widgetName] : widgetValues[widgetIndex];
@@ -166,6 +181,13 @@ export function convertComfyWorkflowToApi(value: unknown): Record<string, unknow
             ["fixed", "increment", "decrement", "randomize"].includes(widgetValues[widgetIndex])) widgetIndex += 1;
         if ((input.link === null || input.link === undefined) && value !== undefined) inputs[inputName] = value;
       }
+    }
+    // Schema-backed values include pure widgets missing from node.inputs.
+    // Actual resolved links always win; never overwrite them with defaults.
+    const decoded = decodeComfyWidgets(node, objectInfo?.[node.type]);
+    for (const [name,value] of Object.entries(decoded)) {
+      if (nodeInputs.some(input=>input.name===name && input.link != null)) continue;
+      if (objectInfo?.[node.type] || !Object.hasOwn(inputs,name)) inputs[name]=value;
     }
     api[id] = { class_type: node.type, inputs };
   }

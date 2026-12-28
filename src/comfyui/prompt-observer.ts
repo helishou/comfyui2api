@@ -130,13 +130,14 @@ async function poll(context: Observation & PromptContext, promptId: string, cloc
     const { comfyUrl, taskId, tasks, signal, execution, settings, outputNodes, stallMs = 0 } = context;
     const recovered = !context.submit;
     const probe = (id: string, probeSignal: AbortSignal) => findMatchingPrompt(comfyUrl, id, probeSignal, promptId);
-    const gone = () => new Error(`ComfyUI 已重启，队列与 history 中都找不到本任务（clientId=${taskId}，promptId=${promptId}）；本次未产出任何媒体，可直接重跑。`);
+    const gone = () => new Error(`ComfyUI 已重启，队列与 history 中都找不到本任务（clientId=${taskId}，promptId=${promptId}）；无法核实原任务是否已产生媒体，请先核对原实例，不要重复生成。`);
     let initialItem = context.submit ? undefined : context.initialItem;
     let unknownQueuePolls = 0;
     let unconfirmedPolls = 0;
     let lastQueueCheck = 0;
     let lastQueuePhase: "pending" | "quiet" | "executing" | undefined;
     let successObservedAt: number | undefined;
+    let latestHistoryOutputs: Record<string,unknown> | undefined;
     for (;;) {
         signal.throwIfAborted();
         let pending = false;
@@ -226,6 +227,7 @@ async function poll(context: Observation & PromptContext, promptId: string, cloc
         if (item) {
             unconfirmedPolls = 0;
             const status = item.status;
+            latestHistoryOutputs = item.outputs;
             if (status?.status_str === "success" || status?.completed === true) successObservedAt ??= Date.now();
             const result = await collectPromptResult(context, promptId,
                 { source: "history", outputs: item.outputs, status }, !!outputNodes || events.terminal);
@@ -237,10 +239,10 @@ async function poll(context: Observation & PromptContext, promptId: string, cloc
         // 完成信号和 history 落盘有时间差。宽限从首次完成起算，重复消息不能延长期限。
         if (!socket && events.terminal) continue;
         if (events.completedAt !== undefined && Date.now() - events.completedAt > MEDIA_GRACE_MS) {
-            throw new Error(`ComfyUI 已在 WebSocket 报告完成但仍未取回结果（promptId: ${promptId}；输出节点: ${outputNodes?.join("、") || "全部"}）`);
+            throw new Error(`ComfyUI 完成信号不等于指定分支成功（promptId: ${promptId}；指定输出: ${outputNodes?.join("、") || "全部"}；history 实际输出: ${Object.keys(latestHistoryOutputs || {}).join("、") || "无"}）。请核查提交校验与节点错误。`);
         }
         if (successObservedAt !== undefined && Date.now() - successObservedAt > MEDIA_GRACE_MS) {
-            throw new Error("ComfyUI 执行结束但输出中没有可用媒体");
+            throw new Error(`ComfyUI 执行结束但指定输出无可用媒体（promptId: ${promptId}；指定: ${outputNodes?.join("、") || "全部"}；实际: ${Object.keys(latestHistoryOutputs || {}).join("、") || "无"}）`);
         }
         await events.wait(recovered ? RECOVERY_POLL_MS : POLL_MS);
     }
