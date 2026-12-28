@@ -1,5 +1,5 @@
 import { registerProvision } from "../runtime/provision-admission.js";
-import { collectMedia, bindComfy, routeMediaCheck, type RouteMediaCheck } from "./route-inputs.js";
+import { collectMedia, bindComfy, routeMediaCheck, normalizeMirroredVideoFields, type RouteMediaCheck } from "./route-inputs.js";
 import { omniReferenceBudget } from "./omni-reference-budget.js";
 import { emptyMedia, sceneCount, type InputMedia } from "../runtime/input-media.js";
 import { mapVideoWorkflow, nativeVideoSize } from "./h3-video-size.js";
@@ -1182,7 +1182,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         }
 
         if ((path === "/v1/videos" || path === "/v1/videos/pinned" || path === "/v1/videos/continuation" || path === "/v1/videos/pinned-continuation") && method === "POST") {
-            const { json, uploads, parts } = await parseRequest(req);
+            const parsed = await parseRequest(req);
+            let { json } = parsed;
+            const { uploads, parts } = parsed;
             const pinned = path === "/v1/videos/pinned" || path === "/v1/videos/pinned-continuation";
             const continuation = path.endsWith("-continuation") || path === "/v1/videos/continuation";
             if (!continuation && json.continuation !== undefined) throw new HttpError(400, "请使用专用续接提交接口");
@@ -1207,7 +1209,14 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             }
             let invokingExecutor = false;
             try {
-                const {media,entries} = await requestInputs(engine,json,uploads,parts);
+                let {media,entries} = await requestInputs(engine,json,uploads,parts);
+                if (!parts) {
+                    const normalized = normalizeMirroredVideoFields(json,entries);
+                    if (normalized !== json) {
+                        json = normalized;
+                        ({media,entries} = await requestInputs(engine,json,uploads,parts));
+                    }
+                }
                 const mediaCheck = routeMediaCheck(json, entries, uploads, parts);
                 const selection = await resolveVideoRoute(engine, model, media, String(json.prompt ?? ""), pinned, false, mediaCheck);
                 const { telaTarget } = selection;

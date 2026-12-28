@@ -40,6 +40,41 @@ export function describeSlots(d:WorkflowDetail) {
     }
     return {slots,cap,fields};
 }
+/** Compatibility with older Canvas clients that send one complete ordered media
+ * list both as numbered Comfy fields and as native arrays. Only collapse a proven
+ * mirror, never repeated slots in one list, distinct roles, or enriched options.
+ * Run before route counts and binding so every candidate sees the same input. */
+export function normalizeMirroredVideoFields(json: Dict, entries: readonly Entry[]): Dict {
+    const fields = obj(json.fields);
+    let changed = false;
+    const next = { ...fields };
+    const body = {...json};
+    const plain = (value: unknown): string | undefined => {
+        if (typeof value === "string") return value || undefined;
+        const row = obj(value);
+        if (Object.keys(row).length !== 1) return;
+        const data = row.data ?? row.image_url;
+        return typeof data === "string" && data ? data : undefined;
+    };
+    for (const [role, singular] of [["images", "image"], ["videos", "video"], ["audios", "audio"]] as const) {
+        const list = json[role];
+        if (!Array.isArray(list) || !list.length) continue;
+        const slots = Object.keys(fields).filter(key => new RegExp("^reference_" + singular + "_[1-9]\\d*$").test(key));
+        if (slots.length !== list.length) continue;
+        const ordered = list.map((_, index) => "reference_" + singular + "_" + (index + 1));
+        if (ordered.some((key, index) => !Object.hasOwn(fields,key) || !plain(list[index])
+            || plain(fields[key]) !== plain(list[index]) || Object.hasOwn(json,key)
+            || entries.filter(e => e.field === key && e.role === role).length !== 1)) continue;
+        // Keep explicit field addresses for Comfy; restore numerical order
+        // for Tela's projection, which reads the named fields in caller order.
+        for (const key of ordered) delete next[key];
+        for (const key of ordered) next[key] = fields[key];
+        delete body[role];
+        changed = true;
+    }
+    return changed ? {...body, fields: next} : json;
+}
+
 export async function collectMedia(engine:Engine, json:Dict, uploads:Upload[], parts?:Part[]) {
     const supplied=obj(json.fields), namedKeys=Object.keys(supplied), known=new Map<string,MediaRole>();
     const raw=String(json.model??"").split("::").pop()??"", model=readRegistry(engine.settings).find(m=>m.name===raw||m.alias===raw);

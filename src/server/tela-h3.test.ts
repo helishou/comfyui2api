@@ -29,6 +29,53 @@ const image = "data:image/png;base64,AA==";
 const video = "data:video/mp4;base64,AA==";
 const audio = "data:audio/wav;base64,AA==";
 
+test("Tela collapses only a complete mirrored numbered list before routing and preserves intentional repeated slots", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tela-mirror-"));
+    const posted: Record<string, unknown>[] = [];
+    const upstream = http.createServer(async (req,res) => {
+        const json = (body:unknown, status=200) => res.writeHead(status,{"content-type":"application/json"}).end(JSON.stringify(body));
+        if (req.url === "/health") return json({ok:true,ready:true,jobs_queued:0,jobs_in_progress:0});
+        if (req.url === "/v1/models") return json({data:[{id:"checkpoint.safetensors",capabilities:{video:true}}]});
+        if (req.url === "/v1/videos" && req.method === "POST") {
+            const chunks:Buffer[]=[]; for await(const chunk of req) chunks.push(chunk);
+            posted.push(JSON.parse(Buffer.concat(chunks).toString()));
+            return json({id:"remote-"+posted.length,status:"queued"},202);
+        }
+        if (req.url?.endsWith("/content")) return res.writeHead(200,{"content-type":"video/mp4"}).end(sample);
+        return json({status:"completed",model:"checkpoint.safetensors"});
+    });
+    const url=await listen(upstream);
+    const engine=createEngine({dirs:{dataDir:dir},tela:{url,model:"checkpoint.safetensors"}});
+    const server=createEngineServer(engine,{token:"client"}),base=await listen(server);
+    const headers={authorization:"Bearer client","content-type":"application/json"};
+    const post=(data:unknown)=>fetch(base+"/v1/videos",{method:"POST",headers,body:JSON.stringify(data)});
+    const images=[image,"data:image/png;base64,AQ==","data:image/png;base64,Ag=="];
+    const fields=Object.fromEntries(images.map((v,i)=>["reference_image_"+(i+1),v]).reverse());
+    const payload={model:"tela-h3",prompt:"references",images,fields};
+    try {
+        const preview=await (await post({...payload,dry_run:true})).json() as any;
+        assert.equal(preview.values.references,3);
+        assert.equal(preview.execution_route.referenceCount,3);
+        const response=await post(payload);assert.equal(response.status,200,await response.clone().text());
+        const {id}=await response.json() as any;
+        await eventually(()=>engine.tasks.get(id)?.status==="succeeded");
+        assert.deepEqual(posted[0].refs,images.map(data=>({data})));
+        const detail=await (await fetch(base+"/api/runs/"+encodeURIComponent("task:"+id),{headers})).json() as any;
+        assert.equal(detail.submittedReferences.length,3);
+        assert.equal(detail.executionRoute.referenceCount,3);
+        const repeated=await (await post({model:"tela-h3",prompt:"explicit repeated roles",images:[image,image],first_frame:image,dry_run:true})).json() as any;
+        assert.equal(repeated.values.references,2);assert.equal(repeated.values.first_frame,true);
+        const modified=await (await post({...payload,fields:{...fields,reference_image_1:{data:image,prompt_only:true}},dry_run:true})).json() as any;
+        assert.equal(modified.values.references,6,"different options cannot be silently collapsed");
+        const different=await (await post({...payload,images:[...images].reverse(),dry_run:true})).json() as any;
+        assert.equal(different.values.references,6,"a different ordered list is not a mirror");
+    } finally {
+        engine.close(); server.closeAllConnections(); upstream.closeAllConnections();
+        await Promise.all([new Promise<void>(resolve=>server.close(()=>resolve())),new Promise<void>(resolve=>upstream.close(()=>resolve()))]);
+        fs.rmSync(dir,{recursive:true,force:true});
+    }
+});
+
 test("Tela H3: discovery, validation, media mapping, restart recovery and cancellation", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tela-h3-"));
     let state = "in_progress";
