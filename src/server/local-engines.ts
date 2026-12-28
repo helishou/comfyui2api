@@ -1204,9 +1204,12 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 throw new LaunchError(409, "交接期间引擎地址已改变，请核对本机引擎设置后再提交。", "local_engine_handoff_identity");
         };
         const pause = async () => { try { await delay(180, undefined, { signal }); } catch { signal.throwIfAborted(); } };
-        let waitNoted = false;
+        let lastWaitReason: string | undefined;
         const wait = async (reason: string) => {
-            if (!waitNoted) { waitNoted = true; notify?.("engine_handoff_wait", { driver, base: url, reason }); }
+            if (lastWaitReason !== reason) {
+                lastWaitReason = reason;
+                notify?.("engine_handoff_wait", { driver, base: url, reason });
+            }
             await pause();
         };
         slot.waiting++;
@@ -1237,6 +1240,11 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     return beginUse(driver, url, opts.allowUpdating);
                 }
                 if (!canControl) throw new LaunchError(403, `切换前需要关闭受管的 ${peerName}；请从本机控制台或使用网关 Bearer 授权提交。`, "local_engine_handoff_unauthorized");
+                // 保护期属于可取消的交接等待。沿用原交接期限，期满再检查身份和实时队列。
+                if (other.startedAt !== undefined && Date.now() - other.startedAt < freshEngineGuardMs) {
+                    await wait("peer_startup_guard");
+                    continue;
+                }
                 // Do not evict a usable engine for a target that cannot be used.
                 if (!rejectDraining(await probeTarget(dest.base, driver, { signal }))) {
                     if (!opts.manual && !opts.onDemand && !slot.evicted)
@@ -1251,6 +1259,10 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 if (id && other.child) {
                     try { await stop(peer, id, "handoff", signal); }
                     catch (err) {
+                        if (err instanceof LaunchError && err.code === "local_engine_starting") {
+                            await wait("peer_startup_guard");
+                            continue;
+                        }
                         if (!(err instanceof LaunchError) || !["local_engine_stop_busy", "local_engine_stopping", "local_engine_stop_unknown"].includes(err.code)) throw err;
                         if (err.code === "local_engine_stop_unknown" && (other.seenOnline || await probeTarget(peerDest.base, peer, { signal }) === "online"))
                             throw new LaunchError(409, `无法从 ${peerName} 核实队列为空，未停止进程或提交任务；请检查原引擎的队列接口与授权。`, "local_engine_handoff_queue_unknown");

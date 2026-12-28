@@ -56,13 +56,14 @@ const roots: string[] = [];
 // 统一在全部用例结束后清理：各用例可能另外创建引擎，必须在它们的 t.after 关闭之后
 // 才能删除目录；Windows 上删除仍被 SQLite 打开的文件只会 EBUSY 重试。
 after(async () => { for (const root of roots) await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
-async function setup(t: import("node:test").TestContext, onDemand = false, passwordless = false) {
+async function setup(t: import("node:test").TestContext, onDemand = false, passwordless = false, guardMs?: number) {
     const root=await fs.mkdtemp(path.join(os.tmpdir(),"local-engine-controls-")); roots.push(root);
     const comfy=await freeAddress(), tela=await freeAddress();
     const exe=path.join(root,process.platform==="win32"?"tela.exe":"tela");
     if(process.platform==="win32") await fs.copyFile(process.execPath,exe); else await fs.symlink(process.execPath,exe);
     for(const file of ["main.py","serve"]) await fs.writeFile(path.join(root,file),processCode);
     const env={COMFYUI2API_LAUNCH_ON_DEMAND:onDemand?"1":"0",COMFYUI2API_LAUNCH_TIMEOUT_MS:"6000",
+        ...(guardMs === undefined ? {} : { COMFYUI2API_FRESH_ENGINE_GUARD_MS: String(guardMs) }),
         COMFYUI2API_LAUNCH_TELA_EXE:exe,COMFYUI2API_LAUNCH_COMFYUI_ROOT:root,COMFYUI2API_LAUNCH_COMFYUI_EXE:process.execPath};
     const prev=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]])); Object.assign(process.env,env);
     const engine=createEngine({dirs:{dataDir:root},comfyUrl:comfy,tela:{url:tela}});
@@ -523,4 +524,47 @@ test("confirmed busy external ComfyUI closes only its actual local listener thro
     await waitFor(async()=>child.exitCode!==null||child.signalCode!==null);
     await assert.rejects(fetch(comfy+"/system_stats"));
     assert.equal((await status("comfyui")).phase,"offline");
+});
+
+test("ComfyUI 刚就绪时 Tela 等待保护期结束，重新核对队列后只提交一次", async t => {
+    const {engine,local,status,flag,read,call}=await setup(t,true,false,2000);
+    await flag("comfyui.ready"); await flag("tela.ready");
+    assert.equal((await local("comfyui","start")).status,200);
+    await waitFor(async()=> (await status("comfyui")).phase==="online");
+    const response=await call("/v1/videos",{model:"tela-h3",prompt:"handoff after warmup"});
+    assert.equal(response.status,200,await response.clone().text());
+    const task=await response.json();
+    const waits=engine.tasks.events(task.id).filter(e=>e.type==="engine_handoff_wait");
+    assert.ok(JSON.stringify(waits).includes("peer_startup_guard"));
+    await waitFor(async()=>Boolean(await read("tela.submit")));
+    assert.equal((await read("tela.submit")).trim(),"1");
+    assert.equal((await status("tela")).resourceHandoff.waiting,0);
+});
+
+test("取消等资源中的任务会中止准入等待、释放 waiting 并保留 cancelled 状态", async t => {
+    const {engine,call,read,status,flag,clear}=await setup(t,true);
+    await flag("comfyui.ready"); await flag("tela.ready");
+    const first=await call("/v1/videos",{model:"tela-h3",prompt:"first"});
+    assert.equal(first.status,200);
+    const firstId=(await first.json()).id as string;
+    await waitFor(async()=>Boolean(await read("tela.submit")));
+    await flag("tela.busy");
+    const waiting=call("/v1/videos",{model:"pipe.json",prompt:"cancel-while-waiting"});
+    await waitFor(async()=>(await status("comfyui")).resourceHandoff.waiting===1);
+    const row=await waitFor(async()=>engine.tasks.list({status:"queued",limit:50})
+        .find(item=>engine.tasks.events(item.id).some(event=>event.type==="engine_handoff_wait")));
+    const cancel=await call("/api/tasks/"+encodeURIComponent(row.id)+"/cancel",{});
+    assert.equal(cancel.status,200);
+    assert.equal((await cancel.json()).status,"cancelled");
+    await waitFor(async()=>(await status("comfyui")).resourceHandoff.waiting===0);
+    const denied=await waiting;
+    assert.equal(denied.status,499,await denied.clone().text());
+    assert.equal(engine.tasks.get(row.id)?.status,"cancelled");
+    assert.equal(await read("comfyui.submit"),"");
+    assert.equal(await read("comfyui.pid"),"");
+    await clear("tela.busy");
+    engine.tasks.update(firstId,{status:"succeeded"});
+    await sleep(260);
+    assert.equal((await status("comfyui")).resourceHandoff.waiting,0);
+    assert.equal((await (await call("/api/local-engines")).json()).callsHandoff.state,"idle");
 });

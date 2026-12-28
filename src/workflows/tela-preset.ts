@@ -21,9 +21,10 @@ type Snapshot = { id: string; title: string; sourceWorkflow: string; copyKey?: s
 export type TelaPreset = Snapshot & { createdAt: string; updatedAt: string };
 type GraphNode = { class_type?: string; inputs?: Record<string, unknown> };
 type Graph = Record<string, GraphNode>;
-const nativeTypes = new Set(["NanFengH3MultiReferenceGeneratorV15", "InfiniteCanvasH3ConfirmedGeneratorV15"]);
+export const TELA_NATIVE_H3_TYPES = new Set(["NanFengH3MultiReferenceGeneratorV15", "NanFengH3MultiReferenceGeneratorV17", "InfiniteCanvasH3ConfirmedGeneratorV15"]);
+const nativeTypes = TELA_NATIVE_H3_TYPES;
 const expandedTypes = new Set(["MiniMaxH3ReferenceToVideo", "MiniMaxH3ReferenceToVideo2", "MiniMaxH3ImageToVideo", "MiniMaxH3AudioConditioningT8", "JZL_MiniMaxH3ReferenceToVideo2"]);
-const videoOutput = /^(?:SaveVideo.*|PreviewVideo.*|CreateVideo|VHS_VideoCombine.*|.*VideoCombine)$/i;
+const videoOutput = /^(?:SaveVideo.*|PreviewVideo.*|NanFengSaveVideo.*|CreateVideo|VHS_VideoCombine.*|.*VideoCombine)$/i;
 const sameValues = (values: unknown[]) => {
     const found = values.filter(value => value !== undefined && value !== null && value !== "");
     return found.length && found.every(value => String(value) === String(found[0])) ? found[0] : undefined;

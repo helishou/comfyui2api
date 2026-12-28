@@ -10,8 +10,8 @@ const modelFileInput = new Map([
     ...["CheckpointLoader", "CheckpointLoaderSimple"].map((type): [string, string] => [type, "ckpt_name"]),
 ]);
 const modelWrappers = new Set(["BasicGuider", "CFGGuider", "DualCFGGuider", "BasicScheduler", "ModelSamplingSD3",
-    "NanFengH3KJPreviewBridgeV15", "NanFengH3ReleaseBeforeSamplingV15", "MiniMaxH3MemoryEfficientSageAttentionPatch",
-    "MiniMaxH3SigmaShift", "ModelAttentionBackend", "BlockSparseAttention"]);
+    "NanFengH3KJPreviewBridgeV15", "NanFengH3ReleaseBeforeSamplingV15", "NanFengH3KJPreviewBridgeV17", "NanFengH3ReleaseBeforeSamplingV17",
+    "MiniMaxH3MemoryEfficientSageAttentionPatch", "MiniMaxH3SigmaShift", "ModelAttentionBackend", "BlockSparseAttention"]);
 const samplers = new Set(["SamplerCustomAdvanced", "SamplerCustom", "KSampler", "KSamplerAdvanced", "SelfLiftH3Sampler"]);
 const fail = (id: string, reason: string): never => { throw new Error("无法迁移 LoRA（节点 " + id + "）：" + reason); };
 export function isTelaLoraFile(file: unknown): file is string {
@@ -89,7 +89,7 @@ export function extractTelaLoras(graph: Graph, roots: string[], nativeTypes: Set
         seen.add(key);
         const type = graph[id].class_type;
         if (type === "ImpactExecutionOrderController" && port === 1) return checkpointFile(input(id, "value"), seen);
-        if (type === "NanFengH3ReleaseAtStartV15" && port === 0) return checkpointFile(input(id, "unet_name"), seen);
+        if ((type === "NanFengH3ReleaseAtStartV15" || type === "NanFengH3ReleaseAtStartV17") && port === 0) return checkpointFile(input(id, "unet_name"), seen);
         const branch = port === 0 && switchKey(id);
         if (typeof branch === "string") return checkpointFile(input(id, branch), seen);
         return scalar(value);

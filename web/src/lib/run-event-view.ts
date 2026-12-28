@@ -95,7 +95,15 @@ export function describeEvent(event: RunEvent) {
         && typeof p.total === "number" && Number.isFinite(p.total) && p.total > 0) facts.push(p.value + " / " + p.total);
     if (["engine_handoff_wait", "engine_autostart", "engine_spawned", "engine_ready"].includes(event.type)) {
         if (typeof p.driver === "string") facts.push(excerpt(p.driver, 40));
-        if (typeof p.reason === "string") facts.push(excerpt(p.reason, 160));
+        if (typeof p.reason === "string") {
+            const label = new Map([
+                ["peer_startup_guard", "等待另一引擎启动保护期结束，随后重新核对队列"],
+                ["peer_work", "等待另一引擎完成任务"],
+                ["engine_stopping", "等待引擎切换完成"],
+                ["handoff_settle", "等待确认资源已释放"],
+            ]).get(p.reason);
+            facts.push(label || excerpt(p.reason, 160));
+        }
         if (typeof p.phase === "string") facts.push(excerpt(p.phase, 80));
         if (typeof p.pid === "number" && Number.isFinite(p.pid)) facts.push(`PID ${p.pid}`);
         if (typeof p.timeoutMs === "number" && Number.isFinite(p.timeoutMs)) facts.push(`超时 ${Math.round(p.timeoutMs)} ms`);

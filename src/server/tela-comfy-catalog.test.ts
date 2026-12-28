@@ -197,3 +197,45 @@ test("带目录前缀的历史 Tela checkpoint 归一为裸文件名", async () 
         assert.equal(listTelaPresets(engine.settings)[0]?.checkpoint, "南风H3.safetensors");
     } finally { engine.close(); await fs.rm(dir, { recursive: true, force: true }); }
 });
+
+test("路由指向 Tela 预设的模型详情不再把预设 ID 当工作流文件读取", async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tela-model-detail-"));
+    const stub = http.createServer((req, res) => {
+        if (req.url === "/v1/models") {
+            res.setHeader("content-type", "application/json");
+            res.end(JSON.stringify({ data: [{ id: "南风H3.safetensors", capabilities: { video: true } }] }));
+            return;
+        }
+        res.writeHead(404); res.end("{}");
+    });
+    const telaUrl = await open(stub);
+    const engine = createEngine({
+        dirs: { dataDir: path.join(dir, "data"), workflowsDir: path.join(dir, "flows"), mediaDir: path.join(dir, "media") },
+        tela: { url: telaUrl, key: "fixture" },
+    });
+    const preset = saveTelaPreset(engine.settings, {
+        id: telaPresetId("custom/南风V17.json"), title: "南风 H3 V17 多参视频 · Tela", sourceWorkflow: "custom/南风V17.json",
+        defaults: {}, loras: [], checkpoint: "南风H3.safetensors", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    }, []);
+    engine.settings.set("models.registry", [{
+        id: "m-test-ns", name: "NS视频专用", capability: "video", workflows: [preset.id],
+        routing: { text: preset.id, single: preset.id, multi: preset.id }, params: {}, origin: "manual",
+    }]);
+    const server = createEngineServer(engine);
+    const base = await open(server);
+    t.after(async () => {
+        await close(server);
+        await close(stub);
+        engine.close();
+        await fs.rm(dir, { recursive: true, force: true });
+    });
+
+    for (const model of ["NS视频专用", "engine-local::NS视频专用"]) {
+        const res = await fetch(base + "/v1/models/" + encodeURIComponent(model));
+        assert.equal(res.status, 200, model + ": " + await res.clone().text());
+        const body = await res.json() as Record<string, unknown>;
+        assert.equal(body.id, preset.id);
+        assert.equal(body.title, preset.title);
+        assert.equal(body.driver, "tela");
+    }
+});

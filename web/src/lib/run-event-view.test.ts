@@ -7,6 +7,12 @@ function make(type: string, payload: Record<string, unknown> = {}, id = 1): RunE
     return { id, type, taskId: "example", createdAt: "2026-12-21T08:00:00Z", payload };
 }
 
+test("引擎交接显示保护期原因并保留未知原因", () => {
+    const event = (reason: string) => describeEvent(make("engine_handoff_wait", { driver: "tela", reason }));
+    assert.match(event("peer_startup_guard").facts.join(" "), /启动保护期/);
+    assert.ok(event("future_reason").facts.includes("future_reason"));
+});
+
 test("RunningHub exception exposes the failing node, class and reason, not its traceback or private parameters", () => {
     const row = describeEvent(make("ws_execution_error", { node: "42", nodeName: "模型采样", nodeType: "KSampler",
         exceptionType: "ValueError", exceptionMessage: "steps missing https://upstream/?token=secretA", traceback: "private stack",

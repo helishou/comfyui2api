@@ -8,7 +8,7 @@ import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
-import { previewTelaPreset } from "../workflows/tela-preset.js";
+import { isH3VideoWorkflow, previewTelaPreset } from "../workflows/tela-preset.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 
 async function open(server: http.Server) {
@@ -584,4 +584,20 @@ test("one authenticated catalog snapshot survives an offline Tela without cleari
         const fresh=await catalog();assert.equal(fresh.stale,false);assert.deepEqual(fresh.data,[]);
         assert.equal((await patch(id,{checkpoint:sourceCheckpoint,defaults:{steps:5}})).status,200);
     } finally {engine.close();await Promise.all([close(server),close(stub)]);fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test("bundled NanFeng V17 multi-reference workflow converts with its checkpoint, LoRA stack and sigma curve", () => {
+    const file = "workflows/custom/南风V17.json";
+    const w = JSON.parse(fs.readFileSync(file, "utf8"));
+    const cfg = JSON.parse(fs.readFileSync(file + ".config.json", "utf8"));
+    assert.equal(isH3VideoWorkflow(w, cfg.outputNodes, cfg.fields, cfg.operation), true);
+    const preview = previewTelaPreset({ name: "custom/南风V17.json", workflow: w, config: cfg }, w);
+    assert.deepEqual(preview.preset.sourceCheckpoints, ["南风H3.safetensors"]);
+    assert.deepEqual(preview.preset.loras, [
+        { file: "丝袜质感.safetensors", strength: 0.4 },
+        { file: "H3_COMBAT_V3.safetensors", strength: 0.4 },
+    ]);
+    assert.equal(preview.preset.defaults.sampler, "er_sde");
+    assert.equal(preview.preset.defaults.seconds, 8);
+    assert.equal(preview.preset.defaults.knots, "1,0.988235,0.972973,0.952381,0.923077,0.878049,0.8,0.631579,0.42,0.18,0");
 });

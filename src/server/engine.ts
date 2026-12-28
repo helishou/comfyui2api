@@ -121,9 +121,28 @@ export function createEngine(options: EngineBuildOptions = {}) {
         AND json_type(input_json, '$.longVideo') = 'object' AND json_type(params_json, '$.longVideo') = 'object'`).all();
     for (const row of interruptedLongVideos) void longVideos.reconcile(String(row.id));
 
+    // 正在等待另一引擎释放显存/内存的 HTTP 准入请求：按任务行 ID 绑定到它的取消控制器。
+    // 只把任务表改成 cancelled 不会中止 acquire() 的轮询，slot.waiting 会泄漏，
+    // 让顶部「等资源 · N」和 callsHandoff 一直卡住。
+    const admissionWaits = new Map<string, () => void>();
+    const abortAdmissionWait = (id: string): boolean => {
+        const abort = admissionWaits.get(id);
+        if (!abort) return false;
+        admissionWaits.delete(id);
+        const current = tasks.get(id);
+        // 先收敛为 cancelled，避免等待中止后的 provision.fail 把已取消任务改写成 failed。
+        if (current && ["queued", "running"].includes(current.status)) tasks.cancel(id);
+        abort();
+        return true;
+    };
+
     return {
         dirs, db, tasks, media, settings, persistence, workflows, bridge, executor, runningHub, bus, tela,
         workflowsDir: path.join(dirs.dataDir, "workflows"),
+        bindAdmissionWait(id: string, abort: () => void): () => void {
+            admissionWaits.set(id, abort);
+            return () => { if (admissionWaits.get(id) === abort) admissionWaits.delete(id); };
+        },
         /**
          * 取消任务的唯一入口。
          *
@@ -134,11 +153,13 @@ export function createEngine(options: EngineBuildOptions = {}) {
          * 所以这里按「谁在跟踪这个任务」分发，匹配不到才退化为只收敛状态。
          */
         async requestCancelTask(id: string, allowManagedExit = false): Promise<RuntimeTask | undefined> {
+            abortAdmissionWait(id);
             const task = tasks.get(id);
             if (task?.kind === TELA_TASK_KIND) return tela ? tela.cancel(task, allowManagedExit) : task;
             return this.cancelTask(id);
         },
         cancelTask(id: string): RuntimeTask | undefined {
+            abortAdmissionWait(id);
             const task = tasks.get(id);
             if (!task) return undefined;
             if (!["queued", "running"].includes(task.status)) return task;
@@ -158,6 +179,7 @@ export function createEngine(options: EngineBuildOptions = {}) {
             return cancelled;
         },
         close() {
+            admissionWaits.clear();
             cancelLifetime.abort();
             bridge.closeRecovery();
             longVideos.close();

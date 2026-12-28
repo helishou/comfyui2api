@@ -804,6 +804,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             return u.protocol==="http:" && ["localhost","127.0.0.1"].includes(u.hostname)
                 ? AbortSignal.any([pendingClient.signal,initialEpoch[driver]]) : pendingClient.signal;
         };
+        const bindAdmissionWait = (id: string) => engine.bindAdmissionWait(id, () =>
+            pendingClient.abort(new LaunchError(499, "任务已取消，已释放资源等待，未提交任务。", "local_engine_handoff_cancelled")));
         const disconnected = () => {
             if (!res.writableEnded) pendingClient.abort(new LaunchError(499, "客户端已取消等待，未提交任务。", "local_engine_handoff_cancelled"));
         };
@@ -988,7 +990,17 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 const name = id.includes("::") ? id.split("::").slice(1).join("::") : id;
                 const entry = readRegistry(engine.settings).find((item) => item.name === name || item.alias === name);
                 if (!entry || !entry.workflows.length) throw error;
-                detail = await engine.workflows.get(entry.workflows[0]);
+                // 模型路由指向 Tela 版时 resolveWorkflow 按设计抛「仅支持视频接口」；
+                // 此处回落的第一个工作流可能是 Tela 预设 ID 而非 .json 文件，
+                // 不能当工作流文件读取（会误报「工作流名称不合法」500）。
+                const first = entry.workflows[0];
+                if (isTelaPresetId(first) || first === TELA_H3_MODEL) {
+                    if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
+                    const preset = isTelaPresetId(first)
+                        ? listTelaPresets(engine.settings).find(row => row.id === first) : undefined;
+                    return send(res, 200, telaModelDetail(preset));
+                }
+                detail = await engine.workflows.get(first);
             }
             // 解析结果可能是 Tela 预设（如全能模型路由到预设）：走 Tela 详情，带宽高字段。
             if (resolved?.detail.name === TELA_H3_MODEL && engine.tela) return send(res, 200, telaModelDetail());
@@ -1249,7 +1261,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     }
                     // 与 ComfyUI 一致：进入引擎准备阶段就先落一条可归属的任务行，让等待在日志列表可见；
                     // 纯资源拒绝（未走到启动阶段）仍不产生任务行。
-                    const provision = engine.tela.provisionSink(input, model, preset?.checkpoint, reservation?.row.task_id, requestedResolution(json), executionRoute);
+                    const admissionId = reservation?.row.task_id ?? crypto.randomUUID();
+                    releases.push(bindAdmissionWait(admissionId));
+                    const provision = engine.tela.provisionSink(input, model, preset?.checkpoint, admissionId, requestedResolution(json), executionRoute);
                     const notify: ProvisionNotify = provision.notify;
                     const signal = leaseSignal("tela", target);
                     let task: RuntimeTask;
@@ -1326,6 +1340,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     const mockTask = reservation ? engine.tasks.create(reservation.row.task_id, "workflow", mockInput, mockParams)
                         : engine.tasks.create("workflow", mockInput, mockParams);
                     engine.tasks.update(mockTask.id, { model: detail.name, executor: "comfyui" });
+                    releases.push(bindAdmissionWait(mockTask.id));
                     // 拉起事件写进本任务行，保证「触发自动启动」是任务日志第一条；与真跑 provisionSink 一致。
                     const notify: ProvisionNotify = (event, detail) => {
                         try { engine.tasks.addEvent(mockTask.id, event, detail ?? {}); } catch { /* 日志失败不阻断 */ }
@@ -1399,8 +1414,10 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     };
                 }
                 invokingExecutor = true;
+                const admissionId = reservation?.row.task_id ?? crypto.randomUUID();
+                releases.push(bindAdmissionWait(admissionId));
                 const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
-                    { ...prefetch.values, ...continuationFields, __executionRoute: executionRoute, __requestedResolution: requestedResolution(json) }, clientId, prepareComfy, detail.name, reservation?.row.task_id ?? (continuation ? crypto.randomUUID() : undefined));
+                    { ...prefetch.values, ...continuationFields, __executionRoute: executionRoute, __requestedResolution: requestedResolution(json) }, clientId, prepareComfy, detail.name, admissionId);
                 return send(res, 202, {
                     id: taskId, object: "video", status: "queued", model: detail.name, execution_route: executionRoute,
                     ...(revision ? { workflow_revision: revision } : {}),
