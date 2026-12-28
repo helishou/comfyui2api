@@ -86,6 +86,7 @@ test("Tela H3: discovery, validation, media mapping, restart recovery and cancel
             res.writeHead(status, {"content-type": "application/json"}).end(JSON.stringify(body));
         };
         if (req.headers.authorization !== "Bearer from-config") return json(401, {});
+        if (req.url === "/health") return json(200, {ok:true,ready:true,jobs_queued:0,jobs_in_progress:0});
         if (req.url === "/v1/videos" && req.method === "POST") {
             const chunks: Buffer[] = [];
             for await (const chunk of req) chunks.push(chunk);
@@ -237,6 +238,7 @@ async function cancelFixture(t: import("node:test").TestContext, options: {
     let deletes = 0, missingReads = 0;
     const upstream = http.createServer(async (req, res) => {
         const json = (code: number, data: unknown) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(data));
+        if (req.url === "/health") return json(200, {ok:true,ready:true,jobs_queued:0,jobs_in_progress:0});
         if (req.url === "/v1/videos" && req.method === "POST") { req.resume(); return json(202, { id: "upstream-1", status: "queued" }); }
         if (req.url !== "/v1/videos/upstream-1") return json(404, {});
         if (req.method === "DELETE") { deletes++; const [code, data] = await options.deleted!(); return json(code, data); }
@@ -466,6 +468,7 @@ test("Tela ignores a status reply for a different job and recovers the original 
     let matches = false;
     const upstream = http.createServer((req, res) => {
         const json = (data: unknown) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(data));
+        if (req.url === "/health") return json({ok:true,ready:true,jobs_queued:0,jobs_in_progress:0});
         if (req.method === "POST") { req.resume(); posts++; return json({ id: "expected" }); }
         if (req.url === "/v1/videos/expected/content") {
             downloads++;
@@ -550,8 +553,10 @@ test("a cancel during the original POST survives delayed acceptance; only the ex
     const trace: string[] = [];
     const upstream = http.createServer(async (req, res) => {
         const json = (code: number, body: unknown) => res.writeHead(code, {"content-type":"application/json"}).end(JSON.stringify(body));
-        req.resume(); trace.push(req.method + " " + req.url);
+        req.resume();
         if (req.headers.authorization !== "Bearer engine-only") return json(401,{});
+        if (req.url === "/health") return json(200, {ok:true,ready:true,jobs_queued:0,jobs_in_progress:0});
+        trace.push(req.method + " " + req.url);
         if (req.method === "POST" && req.url === "/v1/videos") { await held; return json(202,{id:"late-opaque-id"}); }
         if (req.url !== "/v1/videos/late-opaque-id") return json(404,{});
         return req.method === "DELETE" ? json(200,{id:"late-opaque-id",object:"video.deleted",deleted:true}) : json(200,{id:"late-opaque-id",status:"queued"});
