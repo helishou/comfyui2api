@@ -63,6 +63,7 @@ async function setup(t: import("node:test").TestContext, startupMs = 7000, enabl
     else await fs.symlink(process.execPath, telaExe);
     for (const file of ["main.py","serve"]) await fs.writeFile(path.join(root, file), fixture);
     const env = { COMFYUI2API_LAUNCH_ON_DEMAND: enabled ? "1" : "0", COMFYUI2API_LAUNCH_TIMEOUT_MS: String(startupMs),
+        COMFYUI2API_FRESH_ENGINE_GUARD_MS: "0", // Dedicated settle-retry tests exercise the real guard.
         COMFYUI2API_LAUNCH_COMFYUI_EXE: process.execPath, COMFYUI2API_LAUNCH_COMFYUI_ROOT: root, COMFYUI2API_LAUNCH_TELA_EXE: telaExe };
     const before = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
     Object.assign(process.env, env);
@@ -117,9 +118,11 @@ test("production Comfy and Tela requests single-flight startup, wait for readine
     assert.deepEqual(await read("tela.pids"),[],"opposite driver must not warm up alongside ComfyUI");
     for(const driver of ["comfyui","tela"]) assert.deepEqual(await read(driver+".posts"),[]);
     // 本地设计：进入启动/交接等待阶段就先落可归属的预置行，但尚未向引擎提交任何 prompt。
+    // Each logical request owns a row; repeated image-a shares its idempotency row.
+    await until(async()=>engine.tasks.list().length===4);
     const startup=engine.tasks.list();
-    assert.equal(startup.filter(row=>row.executor==="comfyui").length,1);
-    assert.equal(startup.filter(row=>row.executor==="tela").length,1);
+    assert.equal(startup.filter(row=>row.executor==="comfyui").length,2);
+    assert.equal(startup.filter(row=>row.executor==="tela").length,2);
     assert.ok(startup.every(row=>row.status==="queued"));
     assert.equal((await call("/api/tasks?activity=1",undefined,false)).status,401);
     assert.deepEqual(await (await call("/api/tasks?activity=1")).json(),{object:"engine.activity.v1",busy:true},

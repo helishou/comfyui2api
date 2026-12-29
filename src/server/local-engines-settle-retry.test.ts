@@ -148,3 +148,55 @@ test("workflow terminal event with minimal payload still triggers after once the
     await until(() => hits.includes("/after"), 5000);
     assert.deepEqual(hits, ["/before", "/after"]);
 });
+
+test("temporary unknown native queue after a terminal is rechecked without new submissions", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-settle-unknown-"));
+    const telaUrl = await freeUrl(), comfyUrl = await freeUrl();
+    const exe = path.join(root, process.platform === "win32" ? "tela.exe" : "tela");
+    if (process.platform === "win32") await fs.copyFile(process.execPath, exe);
+    else await fs.symlink(process.execPath, exe);
+    const script = `
+const fs = require("node:fs"), http = require("node:http");
+const args = process.argv.slice(2), port = Number(args[args.indexOf("--listen") + 1].split(":").at(-1));
+fs.writeFileSync("pid", String(process.pid));
+http.createServer((req, res) => {
+    const unknown = fs.existsSync("unknown"), busy = fs.existsSync("busy");
+    if (unknown) fs.appendFileSync("unknown-probes", "1\\n");
+    if (busy) fs.appendFileSync("busy-probes", "1\\n");
+    res.end(JSON.stringify({ ok: true, ready: true, ...(unknown ? {} : { jobs_queued: busy ? 1 : 0, jobs_in_progress: 0 }) }));
+}).listen(port, "127.0.0.1");
+`;
+    await fs.writeFile(path.join(root, "serve"), script);
+    const hits: string[] = [];
+    const peer = http.createServer((req, res) => { hits.push(req.url!); res.end("{}"); });
+    const peerUrl = await listen(peer);
+    const engine = createEngine({ dirs: { dataDir: root }, comfyUrl, tela: { url: telaUrl + "/v1" } });
+    const api = localEngineApi(engine, { ...process.env, COMFYUI2API_LAUNCH_TELA_EXE: exe,
+        COMFYUI2API_LAUNCH_TIMEOUT_MS: "7000", COMFYUI2API_FRESH_ENGINE_GUARD_MS: "0" });
+    t.after(async () => {
+        api.disposeCustomCalls();
+        const pid = Number(await fs.readFile(path.join(root, "pid"), "utf8").catch(() => ""));
+        if (pid > 0) try { process.kill(pid); } catch {}
+        engine.close(); await close(peer);
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    });
+    await api("PUT", "/api/local-engines/calls", async () => ({ enabled: true,
+        before: { method: "POST", url: peerUrl + "/before" }, after: { method: "POST", url: peerUrl + "/after" } }));
+    const release = await api.prepareGeneration("tela", telaUrl, true, true, new AbortController().signal);
+    release();
+    await fs.writeFile(path.join(root, "unknown"), "");
+    const task = engine.tasks.create("tela:video", {}, {});
+    engine.tasks.update(task.id, { status: "succeeded", executor: "tela" });
+    engine.bus.publish({ type: "task.completed", entityId: task.id, payload: engine.tasks.get(task.id)! });
+    await until(async () => (await fs.readFile(path.join(root, "unknown-probes"), "utf8").catch(() => "")).length > 0);
+    assert.deepEqual(hits, ["/before"]);
+    // No event will be published on queue recovery. Busy must also never authorize exit.
+    await fs.writeFile(path.join(root, "busy"), "");
+    await fs.unlink(path.join(root, "unknown"));
+    await until(async () => (await fs.readFile(path.join(root, "busy-probes"), "utf8").catch(() => "")).length > 0);
+    assert.deepEqual(hits, ["/before"]);
+    await fs.unlink(path.join(root, "busy"));
+    await until(() => hits.includes("/after"), 6000);
+    assert.deepEqual(hits, ["/before", "/after"]);
+    assert.equal(engine.tasks.list().length, 1);
+});

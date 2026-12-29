@@ -416,6 +416,7 @@ POST /v1/images/generations
 - 对应本地归档的 OpenAI 兼容状态为 failed，error.code 为 tela_observation_archived；它不是上游执行失败的证明。可通过 COMFYUI2API_TELA_STALL_WARN_MS、COMFYUI2API_TELA_STALL_LIMIT_MS、COMFYUI2API_TELA_UNAVAILABLE_MS 和 COMFYUI2API_TELA_STATUS_TIMEOUT_MS 配置阈值（毫秒，正整数）。
 
 - 同一任务等待资源或启动时取消，立即撤销该任务申请；其他共同等待者不受影响。引擎启动保护期内继续等待并重新核对原队列。任务中心从原事件派生阶段；已取消任务不能被接回。
+- 批次结束后的自动资源归还若暂时查不到原受管引擎的队列，或原队列仍忙，将以 1、2、4 秒递增、最多 30 秒间隔重新核对；无需新任务触发。只在相同实例、无新任务或批次持有、原队列明确空闲并确认进程退出后才触发归还，不会因此重投生成请求。新实例或新任务撤销原归还重试，启动保护期保持原配置。
 - Tela 原回执确认生成完成但媒体下载或归档失败时，只恢复原成片；自动复查结束后可通过原任务的「取回成片」进行 GET 恢复，不再次提交推理。
 - GET /api/runs/counts 返回全局实际任务数 running、queued、reconciling、archiveFailed、failed，而非当前列表页计数。
 

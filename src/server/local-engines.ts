@@ -518,6 +518,13 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         return Number.isFinite(raw) && raw >= 100 && raw <= 60_000 ? raw : 10_000;
     })();
     const settleRetryTimers: Partial<Record<Driver, ReturnType<typeof setTimeout>>> = {};
+    const queueRetry: Partial<Record<Driver, { instance: string; delayMs: number }>> = {};
+    function clearSettleRetry(driver: Driver) {
+        const timer = settleRetryTimers[driver];
+        if (timer) clearTimeout(timer);
+        delete settleRetryTimers[driver];
+        delete queueRetry[driver];
+    }
     function scheduleSettleRetry(driver: Driver, delayMs: number) {
         if (disposed) return;
         const pending = settleRetryTimers[driver];
@@ -534,10 +541,27 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         const slot = slots[driver];
         if (!slot.child || !slot.instanceId || slot.stopping) return;
         if (settledInstances[driver] !== slot.instanceId) return;
-        try { await stop(driver, slot.instanceId, "coordination"); }
-        catch (error) {
+        const instance = slot.instanceId;
+        try {
+            await stop(driver, instance, "coordination");
+            clearSettleRetry(driver);
+        } catch (error) {
+            // Queue probes may time out, or native jobs may still be finishing
+            // outside the gateway. No further task event is guaranteed. Retry
+            // the read-only check, never treat timeout as idle or force a stop.
+            if (error instanceof LaunchError && ["local_engine_stop_busy", "local_engine_stop_unknown", "local_engine_stopping"].includes(error.code)) {
+                if (slot.instanceId !== instance || settledInstances[driver] !== instance || disposed) return;
+                const previous = queueRetry[driver];
+                const wait = previous?.instance === instance ? Math.min(previous.delayMs * 2, 30_000) : 1000;
+                queueRetry[driver] = { instance, delayMs: wait };
+                if (!previous || previous.instance !== instance || previous.delayMs !== wait)
+                    noteCalls(`${driver} 暂未证明可安全归还（${error.message}），${wait / 1000} s 后重新核对`);
+                scheduleSettleRetry(driver, wait);
+                return;
+            }
             noteCalls(`${driver} 停止被拒：${error instanceof Error ? error.message : String(error)}`);
             if (error instanceof LaunchError && error.code === "local_engine_starting") {
+                delete queueRetry[driver];
                 const elapsed = slot.startedAt !== undefined ? Date.now() - slot.startedAt : 0;
                 const wait = Math.max(0, freshEngineGuardMs - elapsed) + 250;
                 noteCalls(`${driver} 刚到 ${Math.round(elapsed / 1000)} s，${Math.ceil(wait / 1000)} s 后重试归还`);
@@ -564,6 +588,8 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             settlementRequested = false;
             delete settledInstances.tela;
             delete settledInstances.comfyui;
+            clearSettleRetry("tela");
+            clearSettleRetry("comfyui");
             await calls.fireAfter();
             attachCallRecords(lastLocalCallTaskId);
             lastLocalCallTaskId = undefined;
@@ -818,6 +844,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", log.fd, log.fd] });
                 slot.child = child;
                 delete settledInstances[driver];
+                clearSettleRetry(driver);
                 if (child.pid) engine.settings.set(processKey(driver), { instanceId: slot.instanceId, pid: child.pid, base: destination.base });
                 slot.evicted = false;
                 failedLaunch = false;
@@ -913,6 +940,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         // Its last synchronous rejectBusy() will observe this lease before TERM.
         if (slot.manualStopActive || slot.stopping || slot.stopLock === "manual" || slot.stopLock === "handoff" || slot.stopLock === "cancel" || slot.exitUnproven) throw new LaunchError(409, unavailableStop(slot.stopping ? "stopping" : "checking"), "local_engine_stopping");
         delete settledInstances[driver];
+        clearSettleRetry(driver);
         slot.uses++;
         let released = false;
         return () => {
