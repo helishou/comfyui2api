@@ -147,7 +147,20 @@ function targetOf(raw: string | undefined, driver: Driver) {
 
 const queueCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
-type Health = { attentionRequested?: Attention | "other"; phase: "online" | "starting" | "stopping"; idle?: boolean };
+type EngineResources = { observedAt: string; ramTotalBytes?: number; ramFreeBytes?: number; devices: Array<{ index: number; vramTotalBytes?: number; vramFreeBytes?: number; torchVramTotalBytes?: number; torchVramFreeBytes?: number }> };
+const byteCount = (v: unknown): number | undefined => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+function observedResources(system: Record<string, unknown>, devices: unknown[]): EngineResources {
+    return { observedAt: new Date().toISOString(), ramTotalBytes: byteCount(system.ram_total), ramFreeBytes: byteCount(system.ram_free),
+        devices: devices.flatMap((value, index) => {
+            if (!value || typeof value !== "object") return [];
+            const row = value as Record<string, unknown>;
+            const vramTotalBytes = byteCount(row.vram_total), vramFreeBytes = byteCount(row.vram_free);
+            const torchVramTotalBytes = byteCount(row.torch_vram_total), torchVramFreeBytes = byteCount(row.torch_vram_free);
+            if ([vramTotalBytes, vramFreeBytes, torchVramTotalBytes, torchVramFreeBytes].every(v=>v===undefined)) return [];
+            return [{ index: byteCount(row.index) ?? index, vramTotalBytes, vramFreeBytes, torchVramTotalBytes, torchVramFreeBytes }];
+        }) };
+}
+type Health = { resources?: EngineResources; attentionRequested?: Attention | "other"; phase: "online" | "starting" | "stopping"; idle?: boolean };
 type ProbeOptions = { signal?: AbortSignal; discovering?: boolean; timeoutMs?: number; headers?: HeadersInit };
 async function observeHealth(base: string, driver: Driver, opts: ProbeOptions = {}): Promise<Health | null> {
     const { signal, discovering, timeoutMs = 900, headers } = opts;
@@ -172,7 +185,7 @@ async function observeHealth(base: string, driver: Driver, opts: ProbeOptions = 
             argv.includes("--use-pytorch-cross-attention") ? "pytorch" :
             argv.some((arg: unknown) => typeof arg === "string" && /^--use-(?:split-cross-attention|quad-cross-attention|flash-attention|ck-attention)$/.test(arg)) ? "other" : "auto"
         ) : undefined;
-        return { phase: "online", ...(attentionRequested ? { attentionRequested } : {}) };
+        return { phase: "online", ...(attentionRequested ? { attentionRequested } : {}), resources: observedResources(body.system, body.devices) };
     } catch { return null; }
 }
 const probe = async (base: string, driver: Driver, opts?: ProbeOptions) => (await observeHealth(base, driver, opts))?.phase ?? null;
@@ -673,7 +686,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             managed, instanceId: managed ? slot.instanceId : undefined, canStop: managed && !blocked,
             manualStopAvailable: Boolean((managed || actual || listeningWithoutHealth || probeBase && activeTasks) && !slot.manualStopActive),
             stopReason: slowExit ? "进程还未退出，未再次发送终止请求；请检查引擎或原启动器。" : blocked ? unavailableStop(blocked) : undefined,
-            url: probeBase, ...(driver === "comfyui" && health?.attentionRequested ? { attentionRequested: health.attentionRequested } : {}), profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram, attention: profile.attention ?? "auto", reserveVramGb: profile.reserveVramGb ?? null } : { device: profile.device, idleUnload: profile.idleUnload } };
+            url: probeBase, ...(health?.resources ? { resources: health.resources } : {}), ...(driver === "comfyui" && health?.attentionRequested ? { attentionRequested: health.attentionRequested } : {}), profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram, attention: profile.attention ?? "auto", reserveVramGb: profile.reserveVramGb ?? null } : { device: profile.device, idleUnload: profile.idleUnload } };
     }
     function rejectDraining(phase: Health["phase"] | null) {
         if (phase === "stopping") throw new LaunchError(409, "引擎正在退出，本次未提交；请在退出后重试", "local_engine_stopping");

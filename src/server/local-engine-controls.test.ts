@@ -690,3 +690,21 @@ test("same-engine readiness is shared between controllers and one cancellation c
     assert.equal((await status("comfyui")).phase,"online");
     assert.equal(await read("comfyui.starts"),"1\n");
 });
+
+
+test("ComfyUI status reports only valid observed memory counters, without another probe or raw launch args",async t=>{
+    const {engine,status}=await setup(t);
+    let online=true;let probes=0;
+    const server=http.createServer((req,res)=>{
+        if(req.url==="/system_stats"){
+            probes++; if(!online){res.writeHead(503).end();return;}
+            res.end(JSON.stringify({system:{ram_total:64*2**30,ram_free:8*2**30,argv:["private-launch-path"]},devices:[{index:0,name:"private-name",vram_total:32*2**30,vram_free:4*2**30,torch_vram_free:-1},{index:1,vram_total:"invalid"}]}));return;
+        }res.end(JSON.stringify({queue_running:[],queue_pending:[]}));
+    });
+    const base=await listen(server);t.after(()=>close(server));engine.bridge.setUrl(base);
+    const row=await status("comfyui");assert.equal(row.phase,"online");assert.equal(probes,1);
+    assert.equal(row.resources.ramFreeBytes,8*2**30);assert.equal(row.resources.ramTotalBytes,64*2**30);
+    assert.deepEqual(row.resources.devices,[{index:0,vramTotalBytes:32*2**30,vramFreeBytes:4*2**30}]);
+    assert.ok(Number.isFinite(Date.parse(row.resources.observedAt)));assert.ok(!JSON.stringify(row).includes("private-launch-path"));assert.ok(!JSON.stringify(row).includes("private-name"));
+    online=false;const offline=await status("comfyui");assert.equal(offline.resources,undefined);assert.equal(probes,2);
+});

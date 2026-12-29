@@ -127,6 +127,11 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
             </Space>}>
             <Space direction="vertical" size={10} style={{ width: "100%" }}>
                 {wait && <Alert type="info" message={wait.detail} showIcon />}
+                {row.resources && <Typography.Text type="secondary" title={`ComfyUI 采样：${new Date(row.resources.observedAt).toLocaleTimeString()}`}>
+                    {[row.resources.ramFreeBytes !== undefined && row.resources.ramTotalBytes !== undefined ? `系统内存可用 ${(row.resources.ramFreeBytes / 2**30).toFixed(1)} / ${(row.resources.ramTotalBytes / 2**30).toFixed(1)} GiB` : "",
+                        ...row.resources.devices.filter(d=>d.vramFreeBytes !== undefined && d.vramTotalBytes !== undefined).map(d=>`GPU ${d.index} 显存可用 ${(d.vramFreeBytes! / 2**30).toFixed(1)} / ${(d.vramTotalBytes! / 2**30).toFixed(1)} GiB`)].filter(Boolean).join(" · ") || "暂无内存指标"}
+                </Typography.Text>}
+
                 <Space wrap size={12}>
                     <Space size={4}>
                         <label htmlFor={row.driver + "-gpu"}>GPU 编号</label>
