@@ -291,8 +291,37 @@ export async function prepareComfyPrompt(options: Pick<SubmitOptions, "workflow"
     const missing:string[]=[];
     for(const id of reachable) {
         const node=workflow[id] as {class_type:string;inputs:Record<string,unknown>};
-        for(const name of Object.keys(catalog[node.class_type]?.input?.required || {}))
-            if(!Object.hasOwn(node.inputs || {},name)||node.inputs[name]==null) missing.push(`节点 ${id} (${node.class_type}) 缺少必填输入 ${name}`);
+        const nodeInputs = node.inputs || {};
+        const requiredSpecs = (catalog[node.class_type]?.input?.required || {}) as Record<string, unknown>;
+        for(const name of Object.keys(requiredSpecs)) {
+            const spec = requiredSpecs[name];
+            let satisfied = Object.hasOwn(nodeInputs, name) && nodeInputs[name] != null;
+            // COMFY_AUTOGROW_V3 dynamic groups (e.g. TextEncodeQwenImage21 images) submit as
+            // expanded child keys "<group>.<child>" (images.image_1), a nested group object, or
+            // flat template child names — never a bare [node,slot] link; min:0 groups are optional.
+            if (!satisfied && Array.isArray(spec) && typeof spec[0] === "string" && spec[0].includes("AUTOGROW")) {
+                const cfg = spec[1] as { template?: { names?: unknown; min?: unknown } } | undefined;
+                const namesRaw = cfg?.template?.names;
+                const names = Array.isArray(namesRaw)
+                    ? namesRaw.filter((n): n is string => typeof n === "string")
+                    : [];
+                const bare = nodeInputs[name];
+                if (bare != null && (Array.isArray(bare) || (typeof bare === "object" && Object.keys(bare as object).length > 0)))
+                    satisfied = true;
+                for (const child of names) {
+                    if (nodeInputs[`${name}.${child}`] != null || nodeInputs[child] != null)
+                        satisfied = true;
+                }
+                const prefix = name + ".";
+                for (const inputName of Object.keys(nodeInputs)) {
+                    if (inputName.startsWith(prefix) && nodeInputs[inputName] != null)
+                        satisfied = true;
+                }
+                if (cfg?.template?.min === 0)
+                    satisfied = true;
+            }
+            if(!satisfied) missing.push(`节点 ${id} (${node.class_type}) 缺少必填输入 ${name}`);
+        }
     }
     if(missing.length) throw new Error("Prompt outputs failed validation: "+missing.join("；"));
     return { workflow, compatibility: "compatible" as const };

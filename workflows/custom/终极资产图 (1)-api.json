@@ -110,16 +110,16 @@
       ],
       "negative_prompt": "碎发，飞扬的头发，extra limbs, missing limbs, floating limbs, mutated hands, badly drawn hands, wrong number of fingers, missing fingers, extra digits，deformed, distorted, disproportionate, bad anatomy, asymmetrical",
       "resolution": 992,
-      "images.image_1": [
-        "14",
-        0
-      ],
       "clip": [
         "736",
         0
       ],
       "vae": [
         "737",
+        0
+      ],
+      "images.image_1": [
+        "14",
         0
       ]
     }
@@ -134,7 +134,8 @@
       "height": [
         "715",
         1
-      ]
+      ],
+      "batch_size": 1
     }
   },
   "718": {
@@ -222,20 +223,20 @@
       ],
       "negative_prompt": "碎发，飞扬的头发，extra limbs, missing limbs, floating limbs, mutated hands, badly drawn hands, wrong number of fingers, missing fingers, extra digits，deformed, distorted, disproportionate, bad anatomy, asymmetrical",
       "resolution": 992,
-      "images.image_1": [
-        "14",
-        0
-      ],
-      "images.image_2": [
-        "669",
-        0
-      ],
       "clip": [
         "736",
         0
       ],
       "vae": [
         "737",
+        0
+      ],
+      "images.image_1": [
+        "14",
+        0
+      ],
+      "images.image_2": [
+        "669",
         0
       ]
     }
@@ -250,7 +251,8 @@
       "height": [
         "722",
         1
-      ]
+      ],
+      "batch_size": 1
     }
   },
   "725": {
@@ -322,7 +324,8 @@
     "class_type": "CLIPLoader",
     "inputs": {
       "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
-      "type": "qwen_image"
+      "type": "qwen_image",
+      "device": "default"
     }
   },
   "737": {
@@ -376,7 +379,8 @@
       "clip": [
         "750",
         1
-      ]
+      ],
+      "text": "face"
     }
   },
   "752": {
@@ -405,7 +409,9 @@
       "mask": [
         "752",
         0
-      ]
+      ],
+      "expand": -5,
+      "tapered_corners": true
     }
   },
   "754": {
@@ -427,7 +433,8 @@
       "height": [
         "754",
         1
-      ]
+      ],
+      "value": 0.9000000000000001
     }
   },
   "756": {
@@ -453,7 +460,10 @@
       "mask": [
         "753",
         0
-      ]
+      ],
+      "x": 0,
+      "y": 0,
+      "resize_source": false
     }
   },
   "764": {
@@ -479,7 +489,7 @@
   "765": {
     "class_type": "Int",
     "inputs": {
-      "value": 0
+      "Number": 0
     }
   },
   "768": {
@@ -495,7 +505,8 @@
         "700",
         0
       ],
-      "text_c": "保持原图的高一致性"
+      "text_c": "保持原图的高一致性",
+      "result": "身材高挑，胸部微微隆起, Create a new head-neck-and-shoulders portrait of the character in <image1>, keeping their face, hair, skin tone, and any visible outfit at the neckline and shoulders. Take only the character’s identity from <image1>; create a new pose, camera angle, and lighting. Camera at eye level. The view is strictly and perfectly frontal: the head, neck, and shoulders face directly toward the camera, straight-on, with absolutely no turn, no tilt, no three-quarter angle, and no profile. This must be a fully front-facing, en face view. Both eyes are visible and look straight into the lens. The head is upright, with a neutral expression and the mouth closed. Framing: head, neck, and shoulders only. Both shoulders must be fully visible, centered, symmetrical, and completely inside the frame; the shoulder line should be straight and horizontal. Do not crop, cut off, or hide either shoulder. Crop just below the shoulder line, not at the base of the neck. Do not include the chest, arms, or torso beyond the upper shoulder area. Include the entire top of the head and all hair completely inside the frame, with clear headroom above the crown; do not crop or cut off any part of the top of the head. The frame runs from clearly above the top of the head to just below the shoulders, with the head and both shoulders centered horizontally. Background: plain, seamless, solid fill color #EAF6FF, uniform across the entire frame; no shadows, no gradient, no vignette. Single character, no text., 保持原图的高一致性"
     }
   },
   "770": {
@@ -511,7 +522,8 @@
         "701",
         0
       ],
-      "text_c": "保持原图的高一致性"
+      "text_c": "保持原图的高一致性",
+      "result": "身材高挑，胸部微微隆起, Create one character turnaround sheet showing exactly two full-body views of the same character side by side: left = full-body front view, right = full-body true back view. One character design only, no other characters, no text. Use <Image1> ONLY for the facial identity of the front view. Do not copy <Image1>’s head angle, crop, close-up framing, pose, background, or lighting. Use <Image2> ONLY to confirm the character’s hair, outfit, body proportions, colors, and details; do not copy <Image2>’s pose, camera angle, framing, background, or lighting. Consistency requirements: both views must show the exact same character with identical height, body proportions, outfit design and colors, hair length/volume/silhouette, shoes, and accessory details. Same scale, same ground line, same framing, same unified background color #EAF6FF, same soft even studio lighting, no shadows. Both figures centered and aligned on the same ground line. No overlap, no extra views. Composition requirements: make the two full-body figures large and fill the frame as much as possible. Use a tight two-view layout with minimal but safe margins above the head and below the feet; the top of the head and the soles of the shoes should sit close to the top and bottom edges without being cropped. The two figures should stand close together side by side with only a narrow, clear gap between them, roughly half a shoulder width, while still not overlapping. Avoid excessive empty space, avoid zooming out, and avoid making the characters small in the frame. Each figure should occupy nearly half of the canvas width. Keep the whole body visible from top of head to soles of shoes in both views. Front view: character stands upright, head and face turned squarely toward the camera, shoulders/hips/feet pointed straight at the lens, symmetrical face with both eyes and both sides of the jaw equally visible, eyes looking into the camera, neutral expression, arms relaxed at the sides, weight on both feet, feet shoulder-width apart. Camera at chest height, straight on, far enough back to fit the entire figure but close enough that the figure fills the frame. Back view: true 180-degree back view, character faces directly away from the camera, face not visible, back of the head covered by hair, back of the body, back of the outfit, and backs of the legs visible. Head facing straight ahead, not turned over either shoulder, arms relaxed at the sides, feet shoulder-width apart, same scale and framing as the front view, whole body visible head to feet. Background: plain, seamless, solid fill color #EAF6FF, uniform across the entire frame; no shadows, no gradient, no vignette., 保持原图的高一致性"
     }
   },
   "773": {
@@ -523,7 +535,7 @@
   "816": {
     "class_type": "Int",
     "inputs": {
-      "value": 15
+      "Number": "15"
     }
   },
   "818": {
@@ -532,7 +544,9 @@
       "model": [
         "819",
         0
-      ]
+      ],
+      "lora_name": "Q2.1_Quality_lora.safetensors",
+      "strength_model": 1
     }
   },
   "819": {
@@ -548,7 +562,9 @@
       "model": [
         "818",
         0
-      ]
+      ],
+      "lora_name": "Q2.1_id_lora.safetensors",
+      "strength_model": 0.6
     }
   },
   "821": {
@@ -557,7 +573,9 @@
       "model": [
         "820",
         0
-      ]
+      ],
+      "device": "auto",
+      "dtype": "default"
     }
   },
   "822": {
