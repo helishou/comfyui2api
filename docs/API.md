@@ -443,3 +443,30 @@ POST /v1/images/generations
 - ComfyUI 显存档位为自动且大权重接近显存上限时，保守选择低显存及预留显存；GPU/文件证据不足时保留现有启动参数。显式档位、显式预留和服务端注意力参数优先；不假设 SageAttention 已经安装，工作流专用加速不改写。对于已经运行的引擎，记录建议，但不擅自停止或重启。
 - Tela 启动可在已有 checkpoint 参数未指定、模型文件已核实的情况下使用本次 checkpoint；执行请求仍使用用户原选模型。发现当前权重头与同一文件的原生缺失量化键错误相互印证时，在启动/交接之前阻止重复提交；不自动换模型。文件或 Tela 可执行文件更新后重新评估，不永久拉黑同名模型。
 - 任务事件 `engine_model_profile` 记录决策依据，`engine_spawned.launchPlan` 记录本次启动计划；`engine_model_incompatible` 对明确格式冲突说明原因。没有可靠证据时保留原执行路径。
+## 13. 创作与执行分离（executionOnly）
+
+对于已经由导演 Agent 或用户完成的提示词，从 Canvas 到网关提交生成任务时可明确设定
+JSON 布尔值 `executionOnly: true`。支持图片 generation/edit、视频普通及 pinned / continuation
+入口、音频 speech，以及控制台的工作流 run（使用原有 fields 字段）。multipart 使用
+`executionOnly=true`。未传或为 false 时，原有自动选流、提示词编译行为保持不变。
+
+- 先查询 `GET /v1/models/{model}?executionOnly=1&reference_count=0`；只有
+  `execution_only.allowed === true` 且 `execution_only.textCalls === 0` 才表示网关
+  可使用该固定工作流及已声明的参考素材数量。该查询不联系文字模型、不会启动生成。
+  对实际素材及字段，再使用相同 POST 参数加 `dry_run:true` 验证。
+- 启用 Omni 动态文字选流的模型返回 409 / `execution_only_llm_route_required`，
+  带明确 action 及可验证的固定工作流候选（候选无需文字模型）。纯执行不会猜选
+  Omni 默认工作流，也不调用 compilePrompt、workflow LLM 或文本渠道。
+- 本地 ComfyUI 工作流须有明确的正向字面量提示词角色/字段绑定；明确传入的非空
+  negative_prompt 也必须匹配原文。Tela 原生请求保留正负向提示词字节，不 trim。
+  不能核实字段、检测到已知文字生成/改写节点、云端不透明工作流、素材槽不足时，
+  返回结构化阻塞原因，不降级到自动模式。
+- 本地自定义节点的实现本身未被网关审计。零文字调用指 Media2API 网关自身；
+  网关可核对提交的图和字段字节，不能单靠节点类名证明任意第三方插件内部逻辑。
+  能力回执明确给出 `textCallScope: "gateway"`、`enginePluginBehavior: "not_audited"`。
+- 请求回执、任务及日志保存正负向提示词的 SHA-256、UTF-8 字节数、字段地址，
+  并在 ComfyUI 提交前核对最终执行图中对应输入。摘要不新增明文提示词副本、
+  内联媒体或凭据。dry_run 回参描述待提交参数，不代表真实推理或验收。
+- 同一视频请求 ID、图片显式 Idempotency-Key 不允许在纯执行／自动模式间混用或
+  改变输入后接回旧任务。历史模式不明的回执不能作为本次纯执行证据。
+  已接受任务只接回原编号；纯执行不自行触发自动长片拆分或 OOM 后重复推理。

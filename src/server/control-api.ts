@@ -1,3 +1,4 @@
+import { ExecutionOnlyError, executionOnlyRequested } from "../workflows/execution-only.js";
 import {readInputMedia,sceneCount} from "../runtime/input-media.js";
 import {scenarioFromReferenceCount} from "../models/registry.js";
 import { handleRunApi } from "./run-api.js";
@@ -243,6 +244,7 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
     }
     if (path === "/api/models/omni/analyze" && method === "POST") {
         const payload = await body();
+        if(executionOnlyRequested(payload.executionOnly)) throw new ExecutionOnlyError("execution_only_text_forbidden", "纯执行不会调用文字模型", "author_prompt");
         const names = Array.isArray(payload.workflows) ? payload.workflows.map(String).filter(Boolean) : (await engine.workflows.list()).map((item) => item.name);
         const capability: ModelCapability | undefined =
             payload.capability === "image" || payload.capability === "video" || payload.capability === "audio" || payload.capability === "text"
@@ -279,6 +281,7 @@ async function handleModels(engine: Engine, method: string, path: string, url: U
     }
     if (path === "/api/models/omni/route-preview" && method === "POST") {
         const payload = await body();
+        if(executionOnlyRequested(payload.executionOnly)) throw new ExecutionOnlyError("execution_only_text_forbidden", "纯执行不会调用文字模型", "author_prompt");
         const media=readInputMedia(payload.inputMedia);
         if(payload.inputMedia!==undefined&&!media)return err(400,"inputMedia 必须为五项非负整数，首尾帧各不超过 1");
         const scenario = media?scenarioFromReferenceCount(sceneCount(media)):(["text", "single", "multi"].includes(String(payload.scenario)) ? payload.scenario : "text") as InputScenario;
@@ -904,6 +907,7 @@ async function handleLlm(engine: Engine, method: string, path: string, url: URL,
 
     if (llmMatch[2] === "/preview" && method === "POST") {
         const payload = await body();
+        if(executionOnlyRequested(payload.executionOnly)) throw new ExecutionOnlyError("execution_only_text_forbidden", "纯执行不会调用文字模型", "author_prompt");
         let detail;
         try {
             detail = await engine.workflows.get(name);
@@ -945,6 +949,7 @@ async function handleLlm(engine: Engine, method: string, path: string, url: URL,
 
     if (llmMatch[2] === "/fields" && method === "POST") {
         const payload = await body();
+        if(executionOnlyRequested(payload.executionOnly)) throw new ExecutionOnlyError("execution_only_text_forbidden", "纯执行不会调用文字模型", "author_prompt");
         let detail;
         try {
             detail = await engine.workflows.get(name);

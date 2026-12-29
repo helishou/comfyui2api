@@ -79,7 +79,8 @@ function migrate(db: DatabaseSync) {
             model TEXT NOT NULL,
             workflow_revision TEXT,
             task_id TEXT NOT NULL UNIQUE,
-            not_submitted INTEGER NOT NULL DEFAULT 0
+            not_submitted INTEGER NOT NULL DEFAULT 0,
+            execution_only_digest TEXT
         );
         CREATE TABLE IF NOT EXISTS task_tombstones (
             task_id TEXT PRIMARY KEY,
@@ -149,6 +150,7 @@ function migrate(db: DatabaseSync) {
             WHERE platform = 'workflow' AND status IN ('queued', 'running');
     `);
     // 老库补列：CREATE TABLE IF NOT EXISTS 不会给已存在的表加列
+    ensureColumn(db, "video_submissions", "execution_only_digest", "TEXT");
     ensureColumn(db, "workflow_configs", "llm_json", "TEXT NOT NULL DEFAULT ''");
     ensureColumn(db, "media_files", "original_name", "TEXT");
     const current = Number(readMeta(db, "schema_version") ?? 0);

@@ -1,5 +1,6 @@
 import type { WorkflowConfig, ProvisionNotify } from "../contracts.js";
 import { WorkflowRequestConflict, workflowRequestSignature } from "../workflows/executor.js";
+import { ExecutionOnlyError, executionOnlyRequested, assertNoClientExecutionMetadata, readExecutionOnlyEvidence, strictPromptField, strictWorkflowValues } from "../workflows/execution-only.js";
 import fs from "node:fs/promises";
 import nodeFs from "node:fs";
 import { applyGraphLinkEdit, applyGraphNodeValueEdit, listGraphLinks, listGraphNodeValues, type GraphLinkEdit } from "../workflows/graph-links.js";
@@ -757,7 +758,17 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             const payload = await body();
             const detail = await engine.workflows.get(name);
             if (payload.dry_run === true || payload.dry_run === "true") return { status: 400, body: { error: { message: "此运行接口不支持 dry_run，请使用 /v1 的参数预览" } } };
-            const fields = (payload.fields && typeof payload.fields === "object" ? payload.fields : {}) as Record<string, unknown>;
+            const executionOnly=executionOnlyRequested(payload.executionOnly);
+            let fields = (payload.fields && typeof payload.fields === "object" ? payload.fields : {}) as Record<string, unknown>;
+            if(Object.hasOwn(fields,"__executionOnly") || (executionOnly && ["__llm","__route"].some(key=>Object.hasOwn(fields,key)))) throw new ExecutionOnlyError(
+                    "execution_only_receipt_conflict","执行回执由网关生成，不接受客户端内部字段","correct_request",{},400);
+            if(executionOnly) {
+                assertNoClientExecutionMetadata(payload);
+                const prompt = strictPromptField(detail.config);
+                const negative=detail.config.fields.find(f=>f.role==="negative_prompt");
+                fields = strictWorkflowValues(detail.workflow,detail.config,fields,
+                    payload.prompt ?? fields[prompt.id],payload.negative_prompt ?? (negative ? fields[negative.id] : undefined));
+            }
             const clientTaskId = typeof payload.clientTaskId === "string" ? payload.clientTaskId : undefined;
             const signature = clientTaskId ? workflowRequestSignature(name, detail.workflow, detail.config, fields) : undefined;
             try {
@@ -765,7 +776,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
                     clientTaskId, undefined, undefined, undefined, signature);
                 // 任务表记下工作流名：任务列表与"按工作流"历史都要靠它分组。
                 if (engine.tasks.getSummary(taskId)?.model !== name) engine.tasks.update(taskId, { model: name });
-                return { status: 200, body: { taskId } };
+                return { status: 200, body: { taskId, ...(executionOnly?{execution_only:readExecutionOnlyEvidence(fields.__executionOnly)}:{}) } };
             } catch (error) {
                 if (error instanceof WorkflowRequestConflict) return { status: 409, body: { error: { code: "idempotency_conflict", message: error.message } } };
                 throw error;

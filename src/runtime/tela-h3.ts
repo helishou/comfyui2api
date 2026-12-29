@@ -12,6 +12,7 @@ import { normalizeTelaKnots, TELA_SAMPLERS, type TelaFrame } from "./tela-option
 import { resolveTelaSchedule } from "./tela-schedule.js";
 import { sharedLogger } from "../logger.js";
 import { readExecutionRoute, type ExecutionRoute } from "./execution-route.js";
+import { executionOnlyRequested, ExecutionOnlyError, strictTelaEvidence, type ExecutionOnlyEvidence } from "../workflows/execution-only.js";
 
 const telaLog = () => sharedLogger("tela");
 
@@ -65,8 +66,13 @@ export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ fiel
     if (body.shots !== undefined && body.shots !== null) {
         throw new Error("Media2API 暂不支持 Tela 原生多镜头参数 shots；本次未提交生成");
     }
-    const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
-    if (!prompt) throw new Error("Tela H3 需要提示词");
+    const executionOnly=executionOnlyRequested(body.executionOnly);
+    const authored = typeof body.prompt === "string" ? body.prompt : "";
+    const prompt = executionOnly ? authored : authored.trim();
+    if (!prompt.trim()) {
+        if (executionOnly) throw new ExecutionOnlyError("execution_only_prompt_missing","缺少已创作提示词","author_prompt",{},422);
+        throw new Error("Tela H3 需要提示词");
+    }
     const width = body.width, height = body.height;
     if ((width === undefined) !== (height === undefined)) throw new Error("width 和 height 必须同时指定");
     const dimensions = width === undefined ? undefined : `${width}x${height}`;
@@ -111,11 +117,11 @@ export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ fiel
         const value = body[key];
         if (value === undefined) return [];
         if (typeof value !== "string") throw new Error(`${key} 必须是文本`);
-        return [value.trim()];
+        return [executionOnly ? value : value.trim()];
     });
     if (new Set(negatives).size > 1) throw new Error("负面提示词的多个参数值不一致");
     // Always emit the same key, regardless of which public spelling the caller used.
-    if (negatives[0]) out["prompt-neg"] = negatives[0];
+    if (negatives[0] || executionOnly && negatives.length) out["prompt-neg"] = negatives[0];
     return Object.assign(out, boundMedia ?? telaMediaInput(body, uploads, frameSlots, parts));
 }
 
@@ -266,9 +272,14 @@ export class TelaH3 {
     /** Lazy provision row: the first engine-preparation event creates the task row so
      * the run is visible while waiting, while pure resource refusals create none.
      * Mirrors WorkflowExecutor.provisionSink. */
-    provisionSink(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string, requested?: RecordedResolution, route?: ExecutionRoute) {
+    provisionSink(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string, requested?: RecordedResolution, route?: ExecutionRoute, strictEvidence?: ExecutionOnlyEvidence) {
         const chosenCheckpoint = this.effectiveCheckpoint(checkpoint);
-        const submitted = { ...input, ...(chosenCheckpoint ? { model: chosenCheckpoint } : {}) };
+        const submitted: Record<string,unknown> = { ...input, ...(chosenCheckpoint ? { model: chosenCheckpoint } : {}) };
+        if (strictEvidence) {
+            const actual=strictTelaEvidence(String(submitted.prompt ?? ""),typeof submitted["prompt-neg"]==="string" ? submitted["prompt-neg"]:undefined,strictEvidence.requestSha256);
+            if (JSON.stringify(actual)!==JSON.stringify(strictEvidence)) throw new ExecutionOnlyError(
+                "execution_only_receipt_conflict","Tela 最终请求与创作原文摘要不同","review_original_task");
+        }
         // Store the effective bridge request, without inline media or provider credentials.
         const { size, seconds, prompt, frames, seed, steps, cfg, sampler, knots, audio, options, refs, videos, audios } = input;
         const schedule = resolveTelaSchedule(input);
@@ -289,6 +300,7 @@ export class TelaH3 {
         params.provisionPhase="waiting";
         const executionRoute = readExecutionRoute(route);
         if (executionRoute) params.executionRoute = executionRoute;
+        if (strictEvidence) params.executionOnly=strictEvidence;
         if (typeof input.preview === "boolean" || typeof input.preview === "string") params.preview = input.preview;
         const taskInput = {
             ...(typeof safePrompt === "string" ? { prompt: safePrompt } : {}),

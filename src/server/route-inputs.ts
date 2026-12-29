@@ -187,6 +187,19 @@ export function routeMediaCheck(json:Dict, entries:Entry[], uploads:Upload[], pa
         }
     };
 }
+export function workflowMediaBlocker(detail:WorkflowDetail, media:InputMedia, check?:RouteMediaCheck): string {
+    const {slots,cap,fields}=describeSlots(detail);
+    let reason="";
+    if(check?.refOptions)reason="此工作流不能保留参考素材修饰参数";
+    const n=media.images+media.firstFrame+media.lastFrame;
+    if(!cap.imageCounts.includes(n))reason="可接图片数："+(cap.imageCounts.join("、")||"无");
+    for(const r of roles){
+        const keys=[...slots].filter(([,role])=>role===r).map(([k])=>k);
+        if(media[r]>keys.length)reason=`${r} 需要 ${media[r]} 个输入槽，工作流只有 ${keys.length} 个`;
+        if(media[r]<fields.filter(f=>keys.includes(f.id)&&f.required===true).length)reason="缺少工作流必需的 "+r;
+    }
+    return reason;
+}
 export async function eligibleRoutes(engine:Engine, candidates:OmniCandidate[], media:InputMedia, check?:RouteMediaCheck){
     const enabled:OmniCandidate[]=[],excluded:{workflow:string;reason:string}[]=[];
     for(const c of candidates){
@@ -204,15 +217,7 @@ export async function eligibleRoutes(engine:Engine, candidates:OmniCandidate[], 
                     if(missing.length && !(media.firstFrame+media.lastFrame===0 && media.images===frames.length))reason="缺少所需的首尾帧";
                 }
             }else{
-                const d=await engine.workflows.get(c.workflow), {slots,cap,fields}=describeSlots(d);
-                if(check?.refOptions)reason="此工作流不能保留参考素材修饰参数";
-                const n=media.images+media.firstFrame+media.lastFrame;
-                if(!cap.imageCounts.includes(n))reason="可接图片数："+(cap.imageCounts.join("、")||"无");
-                for(const r of roles){
-                    const keys=[...slots].filter(([,role])=>role===r).map(([k])=>k);
-                    if(media[r]>keys.length)reason=`${r} 需要 ${media[r]} 个输入槽，工作流只有 ${keys.length} 个`;
-                    if(media[r]<fields.filter(f=>keys.includes(f.id)&&f.required===true).length)reason="缺少工作流必需的 "+r;
-                }
+                reason=workflowMediaBlocker(await engine.workflows.get(c.workflow),media,check);
             }
         }catch{reason="无法核实工作流的媒体输入能力";}
         if(!reason && (c.minImages??0)>media.images+media.firstFrame+media.lastFrame)reason="低于候选声明的最少图片数："+c.minImages;

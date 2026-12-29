@@ -33,11 +33,13 @@ const SUMMARY = `id, kind, status, progress, '{}' AS input_json, result_json, er
 
 // OpenAI 视频状态还要两个原字符串。不要为此把整份工作流和输入素材搬回 JS。
 const VIDEO_OPTIONS = `CASE WHEN json_valid(params_json)
-    THEN json_patch(json_patch(json_object('seconds', json_extract(params_json, '$.seconds'), 'size', json_extract(params_json, '$.size')),
+    THEN json_patch(json_patch(json_patch(json_object('seconds', json_extract(params_json, '$.seconds'), 'size', json_extract(params_json, '$.size')),
         CASE WHEN kind = 'tela:video' AND json_type(params_json, '$.preview') IN ('true','false','text')
             THEN json_object('preview', params_json -> '$.preview') ELSE '{}' END),
         CASE WHEN json_type(params_json, '$.executionRoute')='object' AND length(json_extract(params_json, '$.executionRoute'))<=8192
-            THEN json_object('executionRoute',params_json -> '$.executionRoute') ELSE '{}' END)
+            THEN json_object('executionRoute',params_json -> '$.executionRoute') ELSE '{}' END),
+        CASE WHEN json_type(params_json, '$.executionOnly')='object' AND length(json_extract(params_json, '$.executionOnly'))<=4096
+            THEN json_object('executionOnly',params_json -> '$.executionOnly') ELSE '{}' END)
     ELSE '{}' END`;
 
 export type EngineTaskStore = TaskStore & {
@@ -48,7 +50,9 @@ export type EngineTaskStore = TaskStore & {
 /** 独立服务的任务台账：tasks + task_events 两张表，语义对齐宿主实现（status 变更自动追事件）。 */
 export function createEngineTaskStore(db: EngineDatabase): EngineTaskStore {
     const state = db.prepare("SELECT status, progress FROM tasks WHERE id = ?");
-    const summary = db.prepare(`SELECT ${SUMMARY}, '{}' AS params_json FROM tasks WHERE id = ?`);
+    const summary = db.prepare(`SELECT ${SUMMARY}, CASE
+        WHEN json_valid(params_json) AND json_type(params_json,'$.executionOnly')='object' AND length(json_extract(params_json,'$.executionOnly'))<=4096
+        THEN json_object('executionOnly',params_json -> '$.executionOnly') ELSE '{}' END AS params_json FROM tasks WHERE id = ?`);
     const videoSummary = db.prepare(`SELECT ${SUMMARY}, ${VIDEO_OPTIONS} AS params_json FROM tasks WHERE id = ?`);
     function getState(id: string) {
         const row = state.get(id) as Pick<RuntimeTask, "status" | "progress"> | undefined;

@@ -185,6 +185,8 @@ type SubmitOptions = {
     delayMs?: number;
     /** Synchronous ledger transition immediately before each POST, including retries. */
     beforeSend?: () => void;
+    /** Called with the final graph after all compatibility transformations. */
+    validatePrepared?: (workflow: unknown) => void;
     /** 每次出现「确定没发出」的失败时回调，调用方借此把提交记录退回 not_submitted。 */
     onNotSent?: (error: unknown, attempt: number) => void;
 };
@@ -330,6 +332,7 @@ export async function prepareComfyPrompt(options: Pick<SubmitOptions, "workflow"
 async function submit(options: SubmitOptions, receiptSignal: AbortSignal, requestError?: (error: unknown) => Error) {
     const prepare = async () => {
         const { workflow } = await prepareComfyPrompt(options);
+        options.validatePrepared?.(workflow);
         return JSON.stringify({ prompt: workflow, client_id: options.clientId });
     };
     const send = (body: string) => sendPreparedPrompt(options, body, receiptSignal, requestError);

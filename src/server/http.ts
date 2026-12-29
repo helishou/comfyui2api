@@ -1,5 +1,6 @@
+import { cleanText } from "../runtime/generation-settings.js";
 import { registerProvision } from "../runtime/provision-admission.js";
-import { collectMedia, bindComfy, routeMediaCheck, normalizeMirroredVideoFields, type RouteMediaCheck } from "./route-inputs.js";
+import { workflowMediaBlocker, collectMedia, bindComfy, routeMediaCheck, normalizeMirroredVideoFields, eligibleRoutes, type RouteMediaCheck } from "./route-inputs.js";
 import { omniReferenceBudget } from "./omni-reference-budget.js";
 import { emptyMedia, sceneCount, type InputMedia } from "../runtime/input-media.js";
 import { mapVideoWorkflow, nativeVideoSize } from "./h3-video-size.js";
@@ -45,6 +46,7 @@ import { publicCatalogExtras, publicTelaModel, telaCatalogItem } from "../models
 import { bindStyleRecipeStore } from "../models/style-recipe.js";
 import { videoWorkflowRevision } from "./video-workflow-revision.js";
 import { CONSOLE_HTML } from "./console.js";
+import { ExecutionOnlyError, executionOnlyRequested, assertNoClientExecutionMetadata, qualifyExecutionOnlyWorkflow, strictWorkflowValues, strictTelaEvidence, readExecutionOnlyEvidence } from "../workflows/execution-only.js";
 
 /** 前端构建产物：`npm run build:web` 生成 `<包>/dist/web`，serve 直接托管。 */
 const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../web");
@@ -225,13 +227,15 @@ async function parseRequest(req: http.IncomingMessage): Promise<{ json: Record<s
                 continue;
             }
             const text = part.data.toString("utf8");
+            if(part.name==="executionOnly" && Object.hasOwn(json,"executionOnly") && json.executionOnly!==text)
+                throw new ExecutionOnlyError("execution_only_invalid_flag","multipart 中 executionOnly 重复且冲突","correct_request",{},400);
             if (part.name === "fields" || part.name === "params") {
                 try { json[part.name] = JSON.parse(text); } catch { json[part.name] = text; }
             } else json[part.name] = text;
         }
         // multipart 的文本部分全是字符串：布尔/数字要按 JSON 的语义归一，
         // 否则 `-F dry_run=true` 会走成真跑图（严格等于 true 判断不到）。
-        for (const key of ["dry_run", "stream", "keep_prompt"]) {
+        for (const key of ["dry_run", "stream", "keep_prompt", "executionOnly"]) {
             if (json[key] === "true") json[key] = true;
             else if (json[key] === "false") json[key] = false;
         }
@@ -271,6 +275,12 @@ function bindRequestedMedia(json:Record<string,unknown>,detail:WorkflowDetail,en
     try{return bindComfy(json,detail,entries);}
     catch(error){throw new HttpError(422,error instanceof Error?error.message:String(error),{code:"media_inputs_unsupported"});}
 }
+async function assertStrictMedia(engine:Engine,detail:WorkflowDetail,media:InputMedia,check:RouteMediaCheck) {
+    qualifyExecutionOnlyWorkflow(detail.workflow,detail.config);
+    const reason=workflowMediaBlocker(detail,media,check);
+    if(reason) throw new ExecutionOnlyError("execution_only_media_unsupported",
+        "所选工作流不能完整接收本次素材","provide_image",{excluded:[{workflow:detail.name,reason}]},422);
+}
 async function requestInputs(engine:Engine,json:Record<string,unknown>,uploads:NamedUpload[],parts?:MultipartPart[]){
     try{return await collectMedia(engine,json,uploads,parts);}
     catch(err){throw new HttpError(400,err instanceof Error?err.message:String(err),{code:"invalid_input_media"});}
@@ -286,7 +296,7 @@ function baseUrlOf(req: http.IncomingMessage) {
  * 所以这里先按"模型名/别名 + 参考图数量"解析出工作流，再取实体。
  * 解析不到模型时，退一步按工作流名直调（兼容只传文件名的老调用方）。
  */
-async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia = emptyMedia(), prompt = "", pinned = false, discovery = false, mediaCheck?: RouteMediaCheck): Promise<{
+async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia = emptyMedia(), prompt = "", pinned = false, discovery = false, mediaCheck?: RouteMediaCheck, executionOnly = false): Promise<{
     detail: WorkflowDetail;
     params: Record<string, unknown>;
     routeModel?: { id: string; name: string; scenario: "text" | "single" | "multi" };
@@ -323,6 +333,24 @@ async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia
         }
         let omniInfo: Awaited<ReturnType<typeof resolveWorkflow>>["omni"];
         if (omni?.enabled) {
+            if (executionOnly) {
+                // Do not reinterpret the author's prompt or choose the default
+                // by guessing what the absent LLM would have done.
+                const {enabled, excluded} = await eligibleRoutes(engine, omni.candidates, media, mediaCheck);
+                const candidates: string[] = [];
+                for (const candidate of enabled) {
+                    if (isTelaPresetId(candidate.workflow) || candidate.workflow === TELA_H3_MODEL) {
+                        candidates.push(candidate.workflow); continue;
+                    }
+                    try {
+                        const detail = await engine.workflows.get(candidate.workflow);
+                        qualifyExecutionOnlyWorkflow(detail.workflow,detail.config);
+                        candidates.push(candidate.workflow);
+                    } catch { /* unverified candidates are not offered as fixed paths */ }
+                }
+                throw new ExecutionOnlyError("execution_only_llm_route_required",
+                    "纯执行不能调用文字模型选择工作流；请显式指定固定工作流", "choose_fixed_workflow", {candidates,excluded});
+            }
             // A workflow pin may never call a routing LLM, even to discover a mismatch.
             if (pinned) throw new HttpError(409, "动态模型路由无法固定工作流版本", { code: "workflow_revision_unavailable" });
             if (discovery) throw new HttpError(409, "动态模型须根据提交的素材和提示词分析，不能预先固定工作流", {code:"workflow_revision_unavailable"});
@@ -370,12 +398,12 @@ async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia
  * 造型/图生图链路（影策的 /v1/images/edits）在 mock 下也要能走通，
  * 否则假数据永远只能覆盖文生图那一条。关掉 mock 仍按真实槽位严格路由。
  */
-async function resolveWorkflowForRequest(engine: Engine, model: unknown, media: InputMedia, prompt = "", mediaCheck?: RouteMediaCheck): ReturnType<typeof resolveWorkflow> {
+async function resolveWorkflowForRequest(engine: Engine, model: unknown, media: InputMedia, prompt = "", mediaCheck?: RouteMediaCheck, executionOnly = false): ReturnType<typeof resolveWorkflow> {
     try {
-        return await resolveWorkflow(engine, model, media, prompt, false, false, mediaCheck);
+        return await resolveWorkflow(engine, model, media, prompt, false, false, mediaCheck, executionOnly);
     } catch (error) {
         const code = error instanceof HttpError ? String(error.extra.code ?? "") : "";
-        if (!isMocked(engine) || code !== "route_unsupported" || !sceneCount(media)) throw error;
+        if (executionOnly || !isMocked(engine) || code !== "route_unsupported" || !sceneCount(media)) throw error;
         return resolveWorkflow(engine, model, emptyMedia());
     }
 }
@@ -418,16 +446,16 @@ function routeSnapshot(engine: Engine, model: unknown, media: InputMedia, workfl
 
 /** Resolve a dynamic video model once. A scene default is a fallback, not a
  * shortcut around the model's enabled trigger rules. */
-async function resolveVideoRoute(engine: Engine, model: string, media: InputMedia, prompt: string, pinned = false, discovery = false, mediaCheck?: RouteMediaCheck) {
+async function resolveVideoRoute(engine: Engine, model: string, media: InputMedia, prompt: string, pinned = false, discovery = false, mediaCheck?: RouteMediaCheck, executionOnly = false) {
     const name = model.includes("::") ? model.split("::").slice(1).join("::") : model;
     const count=sceneCount(media);
     const registered = resolveModel(engine, name, count);
-    const dynamic = registered.ok && registered.model.omni?.enabled;
+    const dynamic = registered.ok ? registered.model.omni?.enabled : executionOnly && readRegistry(engine.settings).some(entry => (entry.name === name || entry.alias === name) && entry.omni?.enabled);
     const directTela = dynamic ? null : telaTargetFromModelRoute(engine, model, count);
     if (directTela) return { telaTarget: directTela, resolved: undefined, directModel: registered.ok
         ? { id: registered.model.id, name: registered.model.name, scenario: registered.scenario } : undefined };
-    const resolved = pinned || discovery ? await resolveWorkflow(engine, model, media, prompt, pinned, discovery, mediaCheck)
-        : await resolveWorkflowForRequest(engine, model, media, prompt, mediaCheck);
+    const resolved = pinned || discovery ? await resolveWorkflow(engine, model, media, prompt, pinned, discovery, mediaCheck, executionOnly)
+        : await resolveWorkflowForRequest(engine, model, media, prompt, mediaCheck, executionOnly);
     const id = resolved.detail.name;
     return { telaTarget: isTelaPresetId(id) || id === TELA_H3_MODEL ? id : null, resolved };
 }
@@ -644,6 +672,10 @@ async function applyLlmPrefetch(
     values: Record<string, unknown>,
     request: Record<string, unknown>,
 ): Promise<{ values: Record<string, unknown>; report: Record<string, unknown> | null }> {
+    if (executionOnlyRequested(request.executionOnly)) {
+        return { values: strictWorkflowValues(detail.workflow,detail.config,values,
+            request.prompt ?? request.input, request.negative_prompt), report:null };
+    }
     const llm = workflowLlmOf(engine, detail.config);
     // mock 的门在路由层，但解析在门之前：这里必须自己短路，否则调试模式仍打真实文字渠道、计费并拖慢返回。
     if (!llm.enabled || isMocked(engine)) return { values, report: null };
@@ -926,6 +958,26 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const registeredEntry = readRegistry(engine.settings).find(item => item.name === bareId || item.alias === bareId);
             const dynamicEntry = registeredEntry?.omni?.enabled ? registeredEntry : undefined;
             const preset = isTelaPresetId(id) ? listTelaPresets(engine.settings).find(row => row.id === id) : undefined;
+            if (url.searchParams.get("executionOnly") === "1") {
+                res.setHeader("cache-control","no-store");
+                const rawCount = url.searchParams.get("reference_count") ?? "0";
+                const count = Number(rawCount);
+                if (!/^\d+$/.test(rawCount) || !Number.isSafeInteger(count)) throw new HttpError(400,"reference_count 必须是非负整数");
+                const media = emptyMedia(count);
+                const selection = await resolveVideoRoute(engine,id,media,"",false,true,undefined,true);
+                const {telaTarget,resolved} = selection;
+                const workflow = telaTarget ?? resolved!.detail.name;
+                const {enabled,excluded} = await eligibleRoutes(engine,[{workflow,enabled:true,triggers:[]}],media);
+                if (!enabled.length) throw new ExecutionOnlyError("execution_only_media_unsupported",
+                    "所选工作流不支持本次已声明参考图数量或缺少模型配置","choose_fixed_workflow",{excluded},422);
+                const execution_only = {allowed:true,textCalls:0,workflow,scope:"route_and_declared_media",textCallScope:"gateway",enginePluginBehavior:"not_audited"};
+                if (telaTarget) {
+                    const targetPreset = listTelaPresets(engine.settings).find(row=>row.id===telaTarget);
+                    return send(res,200,{...telaModelDetail(targetPreset),execution_only});
+                }
+                qualifyExecutionOnlyWorkflow(resolved!.detail.workflow,resolved!.detail.config);
+                return send(res,200,{...modelDetailOf(resolved!.detail),workflow_revision:videoWorkflowRevision(resolved!,isMocked(engine),true),execution_only});
+            }
             if (preset || id === TELA_H3_MODEL && engine.tela) {
                 if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
                 return send(res, 200, telaModelDetail(preset));
@@ -1017,19 +1069,28 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
         if ((path === "/v1/images/generations" || path === "/v1/images/edits") && method === "POST") {
             const { json, uploads, parts } = await parseRequest(req);
+            const executionOnly=executionOnlyRequested(json.executionOnly);
+            if(executionOnly) assertNoClientExecutionMetadata(json);
             const {media:inputMedia,entries} = await requestInputs(engine,json,uploads,parts);
             const key = req.headers["idempotency-key"];
             if (key !== undefined && (typeof key !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(key))) {
                 throw new HttpError(400, "Idempotency-Key 需要 1 至 128 位字母、数字或 _ . : -", { code: "invalid_idempotency_key" });
             }
-            const explicit = key ? explicitImageIdentity(key, path, json, uploads) : undefined;
+            const imageStrictBody=executionOnly&&parts?{...json,__multipartOrder:parts.map(p=>[p.name,p.filename,p.mimeType,crypto.createHash("sha256").update(p.data).digest("hex")])}:json;
+            const imageStrictDigest=executionOnly ? explicitImageIdentity("strict-image",path,imageStrictBody,uploads).signature:undefined;
+            const explicit = key ? explicitImageIdentity(key, path, imageStrictBody, uploads) : undefined;
 
             const prepare = async () => {
-                const resolved = await resolveWorkflowForRequest(engine, json.model, inputMedia, String(json.prompt ?? ""));
+                const resolved = await resolveWorkflowForRequest(engine, json.model, inputMedia, String(json.prompt ?? ""), executionOnly ? routeMediaCheck(json,entries,uploads,parts) : undefined, executionOnly);
                 const detail = resolved.detail;
+                if (executionOnly) await assertStrictMedia(engine,detail,inputMedia,routeMediaCheck(json,entries,uploads,parts));
                 const mapped = fieldValuesForDetailed(detail.config, bindRequestedMedia(json,detail,entries), []);
                 const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
                 const values = prefetch.values;
+                if(executionOnly) {
+                    const evidence=readExecutionOnlyEvidence(values.__executionOnly)!;
+                    values.__executionOnly={...evidence,requestSha256:imageStrictDigest};
+                }
                 // 全能模型的路由信息随任务带走：__ 前缀不会被注入 ComfyUI 节点。
                 // 执行器把它写进生成日志的 model / params.omni，否则日志只剩索引后的工作流名。
                 if (resolved.omni) {
@@ -1049,13 +1110,14 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     model: detail.name,
                     workflow: detail.workflow ? detail.name : detail.name,
                     values,
+                    ...(executionOnly ? {execution_only:readExecutionOnlyEvidence(values.__executionOnly)}:{}),
                     ...paramReportFields(mapped.report, mapped.values),
                     ...llmReportOf(prefetch.report),
                 });
             }
             // 调试模式：不提交 ComfyUI，直接回可用的假图（开关在控制台「调试」页 / PUT /api/debug）
             if (isMocked(engine)) {
-                const { detail, mapped } = await prepare();
+                const { detail, mapped, values } = await prepare();
                 await mockDelay(engine);
                 const imageSize = mockImageSize(json as Record<string, unknown>);
                 const wanted = Math.max(1, Math.min(4, Math.floor(Number(json.n ?? 1)) || 1));
@@ -1083,6 +1145,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     data,
                     task_id: mockTaskId,
                     mock: true,
+                    ...(executionOnly ? {execution_only:{...readExecutionOnlyEvidence(values.__executionOnly),mock:true}}:{}),
                     seed: mockSeed,
                     ...paramReportFields(mapped.report, mapped.values),
                 });
@@ -1112,7 +1175,13 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 }
                 let execution: Pick<Awaited<ReturnType<typeof prepare>>, "detail" | "values"> | undefined = prepared;
                 const nextRound = async (id: string) => {
-                    if (engine.tasks.getState(id)) return waitForImageOrAudioTask(engine, id, syncTimeoutMs);
+                    if (engine.tasks.getState(id)) {
+                        const task = await waitForImageOrAudioTask(engine,id,syncTimeoutMs);
+                        const evidence=readExecutionOnlyEvidence(task.params.executionOnly);
+                        if(executionOnly && (!evidence || evidence.requestSha256!==imageStrictDigest)) throw new ExecutionOnlyError(
+                            "execution_only_receipt_conflict","原图片任务缺少一致的纯执行回执","review_original_task");
+                        return task;
+                    }
                     if (batch.completed || engine.tasks.getTombstone?.(id))
                         throw new HttpError(410, "原批次的任务记录已不可用，不能安全重发", { code: "image_receipt_unavailable", task_id: id });
                     if (!execution) {
@@ -1120,7 +1189,10 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         // own fields reproduce the pinned inputs, without a second billed LLM call.
                         const detail = await engine.workflows.get(plan!.name).catch(() => null);
                         if (!detail) throw new HttpError(409, "原图片批次的工作流暂不可用，不能继续提交", { code: "image_plan_changed", task_id: batch.ids[0] });
-                        const values = fieldValuesForDetailed(detail.config, json, uploads).values;
+                        const restored = executionOnly ? await prepare() : undefined;
+                        if(restored && (restored.detail.name !== plan!.name || imagePlanDigest([restored.detail.workflow,restored.detail.config])!==plan!.revision))
+                            throw new HttpError(409,"本次选择的工作流与原图片批次不同，未提交",{code:"image_plan_changed",task_id:batch.ids[0]});
+                        const values = restored?.values ?? fieldValuesForDetailed(detail.config, json, uploads).values;
                         if (plan!.executionRoute) values.__executionRoute = plan!.executionRoute;
                         if (imagePlanDigest([detail.workflow, detail.config]) !== plan!.revision || imagePlanDigest(values) !== plan!.inputsDigest)
                             throw new HttpError(409, "无法从本次请求还原原批次的工作流参数，请先核对已完成的轮次", { code: "image_plan_changed", task_id: batch.ids[0] });
@@ -1171,6 +1243,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 task_id: primary.id,
                 ...(imageSeed !== undefined ? { seed: imageSeed } : {}),
                 ...imageFields,
+                ...(executionOnly ? {execution_only:readExecutionOnlyEvidence(primary.params.executionOnly)} : {}),
             });
         }
 
@@ -1186,6 +1259,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const parsed = await parseRequest(req);
             let { json } = parsed;
             const { uploads, parts } = parsed;
+            const executionOnly=executionOnlyRequested(json.executionOnly);
+            if(executionOnly) assertNoClientExecutionMetadata(json);
             const pinned = path === "/v1/videos/pinned" || path === "/v1/videos/pinned-continuation";
             const continuation = path.endsWith("-continuation") || path === "/v1/videos/continuation";
             if (!continuation && json.continuation !== undefined) throw new HttpError(400, "请使用专用续接提交接口");
@@ -1196,14 +1271,23 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 throw new HttpError(400, "无效的视频请求 ID", { code: "invalid_video_request_id" });
             }
             const expectedRevision = pinned && typeof json.expected_workflow_revision === "string" ? json.expected_workflow_revision : null;
-            const reservation = !dryRun && requestId ? submissions.reserve(requestId, model, expectedRevision) : undefined;
+            // Explicit request identity includes the mode and authored input. Strict
+            // callers may not borrow an earlier auto-mode receipt under the same ID.
+            const strictRequestDigest = executionOnly ? explicitImageIdentity("strict-video",path,parts?{...json,__multipartOrder:parts.map(p=>[p.name,p.filename,p.mimeType,crypto.createHash("sha256").update(p.data).digest("hex")])}:json,uploads).signature : undefined;
+            const reservation = !dryRun && requestId ? submissions.reserve(requestId, model, expectedRevision, strictRequestDigest) : undefined;
             if (reservation && !reservation.fresh) {
                 const prior = submissions.lookup(reservation.row.request_id);
+                if ((reservation.row.execution_only_digest ?? undefined)!==strictRequestDigest) throw new ExecutionOnlyError(
+                    "execution_only_receipt_conflict", "原视频请求与本次纯执行模式或输入不同，请先核对原任务", "review_original_task");
                 if (prior?.outcome === "accepted" && prior.model === model && prior.workflow_revision === expectedRevision) {
                     const original = prior.task_id ? engine.tasks.getSummary(prior.task_id, true) : null;
                     const executionRoute = readExecutionRoute(original?.params.executionRoute);
+                    const originalProof=readExecutionOnlyEvidence(original?.params.executionOnly);
+                    if(executionOnly && (!originalProof || originalProof.requestSha256!==strictRequestDigest)) throw new ExecutionOnlyError(
+                        "execution_only_receipt_conflict","原任务缺少一致的纯执行回执","review_original_task");
                     return send(res, 202, { id: prior.task_id, object: "video", model,
                         ...(executionRoute ? { execution_route: executionRoute } : {}),
+                        ...(readExecutionOnlyEvidence(original?.params.executionOnly) ? {execution_only:readExecutionOnlyEvidence(original?.params.executionOnly)} : {}),
                         ...(expectedRevision ? { workflow_revision: expectedRevision } : {}) });
                 }
                 throw new HttpError(409, "该视频请求 ID 已登记，请查询原提交回执", { code: "video_request_already_registered" });
@@ -1219,7 +1303,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     }
                 }
                 const mediaCheck = routeMediaCheck(json, entries, uploads, parts);
-                const selection = await resolveVideoRoute(engine, model, media, String(json.prompt ?? ""), pinned, false, mediaCheck);
+                const selection = await resolveVideoRoute(engine, model, media, String(json.prompt ?? ""), pinned, false, mediaCheck, executionOnly);
                 const { telaTarget } = selection;
                 const preset = telaTarget && isTelaPresetId(telaTarget)
                     ? listTelaPresets(engine.settings).find(row => row.id === telaTarget)
@@ -1234,16 +1318,22 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         "此 Tela 预设没有已验证的 LoRA 栈，请从原工作流重新转换后再生成", { code: "tela_lora_reconversion_required" });
                     let input: ReturnType<typeof telaH3Input>;
                     try { input = telaH3Input(withTelaPresetDefaults(json, preset?.defaults), uploads, preset?.frameSlots, parts, mediaCheck.tela(preset?.frameSlots)); }
-                    catch (error) { throw new HttpError(400, error instanceof Error ? error.message : String(error)); }
+                    catch (error) { if(error instanceof ExecutionOnlyError) throw error; throw new HttpError(400, error instanceof Error ? error.message : String(error)); }
                     if (preset && !preset.checkpoint) throw new HttpError(409,
                         "此 Tela 工作流未绑定视频模型，请从原工作流重新转换并选择模型", { code: "tela_checkpoint_required" });
                     if (preset?.loras) input.options = telaLoraOptions(preset.loras);
+                    if (executionOnly && (typeof json.prompt!=="string" || input.prompt!==json.prompt))
+                        throw new ExecutionOnlyError("execution_only_prompt_missing","缺少原样提交的创作提示词","author_prompt",{},422);
+                    const strictEvidence = executionOnly
+                        ? strictTelaEvidence(json.prompt as string, typeof input["prompt-neg"]==="string" ? input["prompt-neg"]:undefined,strictRequestDigest)
+                        : undefined;
                     const { refs, videos, audios } = input;
                     // Tela can map ordinary pictures onto first/last-frame anchors. Record the validated provider payload.
                     const boundMedia:InputMedia={images:Array.isArray(refs)?refs.length:0,videos:Array.isArray(videos)?videos.length:0,audios:Array.isArray(audios)?audios.length:0,firstFrame:input["first-frame"]?1:0,lastFrame:input["last-frame"]?1:0};
                     const executionRoute = routeSnapshot(engine, model, boundMedia, telaTarget, undefined, preset, selection.resolved, selection.directModel);
                     if (json.dry_run === true || json.dry_run === "true") {
-                    return send(res, 200, { object: "params_preview", model, workflow: null, execution_route: executionRoute, values: {
+                    return send(res, 200, { object: "params_preview", model, workflow: null, execution_route: executionRoute,
+                            ...(strictEvidence ? {execution_only:strictEvidence} : {}), values: {
                             size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, preview: input.preview, checkpoint: engine.tela.effectiveCheckpoint(preset?.checkpoint), ...(preset?.loras ? { loras: preset.loras.filter(lora => lora.strength !== 0) } : {}),
                             references: Array.isArray(refs) ? refs.length : 0, videos: Array.isArray(videos) ? videos.length : 0,
                             audios: Array.isArray(audios) ? audios.length : 0, first_frame: !!input["first-frame"], last_frame: !!input["last-frame"],
@@ -1252,9 +1342,10 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     const target = engine.tela.serviceUrl();
                     // 调试模式：不拉起、不接触 Tela 引擎（零内存/显存占用），直接建任务并用假产物收尾。
                     if (isMocked(engine)) {
-                        const mockInput = { prompt: typeof json.prompt === "string" ? json.prompt : null, mock: true };
+                        const mockInput = { prompt: typeof json.prompt === "string" ? (strictEvidence ? cleanText(json.prompt) : json.prompt) : null, mock: true };
                         const mockSpec = mockVideoSpec(input as Record<string, unknown>);
-                        const mockParams = { ...input, size: `${mockSpec.width}x${mockSpec.height}`, seconds: String(mockSpec.seconds), executionRoute };
+                        const mockParams = { ...(strictEvidence ? { size:input.size, seconds:input.seconds,frames:input.frames,seed:input.seed,checkpoint:engine.tela.effectiveCheckpoint(preset?.checkpoint),refs:boundMedia.images,videos:boundMedia.videos,audios:boundMedia.audios } : input), size: `${mockSpec.width}x${mockSpec.height}`, seconds: String(mockSpec.seconds), executionRoute,
+                            ...(strictEvidence ? {executionOnly:strictEvidence} : {}) };
                         invokingExecutor = true;
                         const mockTask = reservation ? engine.tasks.create(reservation.row.task_id, TELA_TASK_KIND, mockInput, mockParams)
                             : engine.tasks.create(TELA_TASK_KIND, mockInput, mockParams);
@@ -1268,6 +1359,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         });
                         recordMock(engine, { kind: "video", path, model: telaTarget, taskId: mockTask.id, bytes: file.bytes, prompt: typeof json.prompt === "string" ? json.prompt : null }, `size=${mockSpec.width}x${mockSpec.height} seconds=${mockSpec.seconds}`);
                         return send(res, 200, { id: mockTask.id, object: "video", status: "queued", model, execution_route: executionRoute,
+                            ...(strictEvidence ? {execution_only:strictEvidence} : {}),
                             seconds: String(mockSpec.seconds), size: `${mockSpec.width}x${mockSpec.height}`,
                             created_at: Math.floor(Date.now() / 1000), mock: true });
                     }
@@ -1275,7 +1367,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     // 纯资源拒绝（未走到启动阶段）仍不产生任务行。
                     const admissionId = reservation?.row.task_id ?? crypto.randomUUID();
                     releases.push(bindAdmissionWait(admissionId));
-                    const provision = engine.tela.provisionSink(input, model, preset?.checkpoint, admissionId, requestedResolution(json), executionRoute);
+                    const provision = engine.tela.provisionSink(input, model, preset?.checkpoint, admissionId, requestedResolution(json), executionRoute, strictEvidence);
                     const notify: ProvisionNotify = provision.notify;
                     const launchCheckpoint = engine.tela.effectiveCheckpoint(preset?.checkpoint);
                     if (launchCheckpoint) notify.launchModel = {checkpoints:[launchCheckpoint]};
@@ -1293,6 +1385,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         throw error;
                     }
                     return send(res, 200, { id: task.id, object: "video", status: "queued", model, execution_route: executionRoute,
+                        ...(strictEvidence ? {execution_only:strictEvidence} : {}),
                         seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });
                 }
                 if (pinned && (typeof json.expected_workflow_revision !== "string" || !/^v1:[a-f0-9]{64}$/.test(json.expected_workflow_revision))) {
@@ -1302,8 +1395,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 // Validate exactly the objects passed to the executor below, before any
                 // provider I/O. A race after this point cannot swap the named graph.
                 const mock = isMocked(engine);
-                const revision = pinned ? videoWorkflowRevision(resolved, mock) : null;
-                if (pinned && (!revision || json.styleRecipeId || (json.params as Record<string, unknown> | undefined)?.styleRecipeId)) {
+                const revision = pinned ? videoWorkflowRevision(resolved, mock, executionOnly) : null;
+                if ((pinned && !revision) || ((pinned || executionOnly) && (json.styleRecipeId || (json.params as Record<string, unknown> | undefined)?.styleRecipeId))) {
                     throw new HttpError(409, "当前工作流的外部配置无法固定", { code: "workflow_revision_unavailable" });
                 }
                 if (pinned && revision !== json.expected_workflow_revision) {
@@ -1312,21 +1405,25 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 let continuationFields: Record<string, unknown> = {};
                 if (continuation) {
                     if (mock && !dryRun) throw new HttpError(400, "模拟模式不能证明真实续接");
-                    try { continuationFields = continuationValues(engine, resolved.detail, json.continuation, videoWorkflowRevision(resolved, mock)); }
+                    try { continuationFields = continuationValues(engine, resolved.detail, json.continuation, videoWorkflowRevision(resolved, mock, executionOnly)); }
                     catch (error) { if (error instanceof ContinuationRequestError) throw new HttpError(400, error.message, { code: "invalid_video_continuation" }); throw error; }
                 }
+                if (executionOnly) await assertStrictMedia(engine,resolved.detail,media,mediaCheck);
                 const mapped = mapVideoWorkflow(resolved.detail, bindRequestedMedia(json,resolved.detail,entries), [], resolved.params);
                 const detail = mapped.detail;
                 const executionRoute = routeSnapshot(engine, model, media, detail.name, detail, undefined, resolved);
                 const clientId = `comfyui2api-${crypto.randomUUID()}`;
                 const defaults = mergeModelParams(resolved.params, mapped.values);
-                const prefetch = pinned ? { values: defaults, report: null } : await applyLlmPrefetch(engine, detail, defaults, json);
+                const prefetch = executionOnly ? { values: strictWorkflowValues(detail.workflow,detail.config,defaults,json.prompt,json.negative_prompt,strictRequestDigest), report:null }
+                    : pinned ? { values: defaults, report: null } : await applyLlmPrefetch(engine, detail, defaults, json);
+                const strictEvidence = readExecutionOnlyEvidence(prefetch.values.__executionOnly);
                 if (json.dry_run === true || json.dry_run === "true") {
                     // 视频/音频模型也要能看到选路结果：否则「到底路由到文戏还是武戏」只能靠真跑一次才知道。
                     const values: Record<string, unknown> = { ...prefetch.values };
                     if (resolved.omni) values.__route = { requestedModel: String(json.model ?? ""), omni: resolved.omni };
                     return send(res, 200, {
                         object: "params_preview", model: detail.name, workflow: detail.name, execution_route: executionRoute, values,
+                        ...(strictEvidence ? {execution_only:strictEvidence} : {}),
                         ...(continuation ? { continuation: { requested: true, execution_verified: false } } : {}),
                         ...(revision ? { workflow_revision: revision } : {}),
                         ...paramReportFields(mapped.report, mapped.values), ...llmReportOf(prefetch.report),
@@ -1335,7 +1432,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 // 调试模式：仍走完整的引擎准备（含按需拉起与事件链），只跳过真实 GPU 推理、用假产物收尾，
                 // 这样 mock 能把「离线→自动拉起→就绪→生成」整条链路测过去。GET /v1/videos/{id} 与 /content 照常可读。
                 if (mock) {
-                    const mockInput = { prompt: typeof json.prompt === "string" ? json.prompt : null, mock: true };
+                    const mockInput = { prompt: typeof json.prompt === "string" ? (strictEvidence ? cleanText(json.prompt) : json.prompt) : null, mock: true };
                     const effectiveParams = mergeModelParams(resolved.params, mapped.values) as Record<string, unknown>;
                     // 工作流已经把 size/duration 映射成具体宽高与秒数：优先按生效参数出假产物，
                     // 避免原始请求里的比例/档位再被解析一遍得到另一套尺寸。
@@ -1347,7 +1444,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         specSource.height = effectiveParams.height;
                     }
                     const mockSpec = mockVideoSpec(specSource);
-                    const mockParams = { ...effectiveParams, size: `${mockSpec.width}x${mockSpec.height}`, seconds: String(mockSpec.seconds), executionRoute, provisionPhase: "waiting" };
+                    const mockParams = { ...effectiveParams, size: `${mockSpec.width}x${mockSpec.height}`, seconds: String(mockSpec.seconds), executionRoute, provisionPhase: "waiting",
+                        ...(strictEvidence ? {executionOnly:strictEvidence} : {}) };
                     invokingExecutor = true;
                     // 与真实工作流任务同口径记录 kind/model/executor：任务列表的「任务/工作流」读 model，
                     // 「平台」缺 executor 时会退化成 kind，mock 任务不能只剩一个 "video"。
@@ -1420,6 +1518,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     recordMock(engine, { kind: "video", path, model: detail.name, taskId: mockTask.id, bytes: file.bytes, prompt: typeof json.prompt === "string" ? json.prompt : null }, `size=${mockSpec.width}x${mockSpec.height} seconds=${mockSpec.seconds}`);
                     return send(res, 202, {
                         id: mockTask.id, object: "video", status: "queued", model: detail.name, execution_route: executionRoute,
+                        ...(strictEvidence ? {execution_only:strictEvidence} : {}),
                         seconds: String(mockSpec.seconds),
                         size: `${mockSpec.width}x${mockSpec.height}`,
                         created_at: Math.floor(Date.now() / 1000),
@@ -1443,6 +1542,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     { ...prefetch.values, ...continuationFields, __executionRoute: executionRoute, __requestedResolution: requestedResolution(json) }, clientId, prepareComfy, detail.name, admissionId);
                 return send(res, 202, {
                     id: taskId, object: "video", status: "queued", model: detail.name, execution_route: executionRoute,
+                    ...(strictEvidence ? {execution_only:strictEvidence} : {}),
                     ...(revision ? { workflow_revision: revision } : {}),
                     ...llmReportOf(prefetch.report),
                     seconds: typeof json.seconds === "string" || typeof json.seconds === "number" ? String(json.seconds) : null,
@@ -1522,6 +1622,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 progress: task.progress,
                 model: task.model,
                 ...(readExecutionRoute(task.params.executionRoute) ? { execution_route: readExecutionRoute(task.params.executionRoute) } : {}),
+                ...(readExecutionOnlyEvidence(task.params.executionOnly) ? {execution_only:readExecutionOnlyEvidence(task.params.executionOnly)} : {}),
                 error: task.error && ["failed", "cancelled"].includes(task.status) ? { code: hasCompletedArchiveEvidence(engine.db,task.id) ? "generation_archive_pending" : videoFailureCode(task), message: task.error } : null,
                 seconds: typeof task.params?.seconds === "string" || typeof task.params?.seconds === "number" ? String(task.params.seconds) : null,
                 size: typeof task.params?.size === "string" ? task.params.size : null,
@@ -1537,6 +1638,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         // 文字模型：OpenAI 兼容上游原样转发（流式直通）。引擎不解析内容，只做鉴权/路由/记账。
         if (path === "/v1/chat/completions" && method === "POST") {
             const { json } = await parseRequest(req);
+            if (executionOnlyRequested(json.executionOnly)) throw new ExecutionOnlyError("execution_only_text_forbidden",
+                "纯执行请求不能调用文字模型","author_prompt");
             const requested = typeof json.model === "string" ? json.model.trim() : "";
             if (!requested) throw new HttpError(400, "缺少 model 字段", { code: "model_required" });
             const messages = Array.isArray(json.messages) ? (json.messages as Array<{ role?: unknown; content?: unknown }>) : [];
@@ -1659,10 +1762,13 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
         if (path === "/v1/audio/speech" && method === "POST") {
             const { json, uploads, parts } = await parseRequest(req);
+            const executionOnly=executionOnlyRequested(json.executionOnly);
+            if(executionOnly) assertNoClientExecutionMetadata(json);
             const {media,entries} = await requestInputs(engine,json,uploads,parts);
 
-            const resolved = await resolveWorkflowForRequest(engine, json.model, media, String(json.prompt ?? ""));
+            const resolved = await resolveWorkflowForRequest(engine, json.model, media, String(json.prompt ?? ""), executionOnly ? routeMediaCheck(json,entries,uploads,parts) : undefined, executionOnly);
             const detail = resolved.detail;
+            if (executionOnly) await assertStrictMedia(engine,detail,media,routeMediaCheck(json,entries,uploads,parts));
             const mapped = fieldValuesForDetailed(detail.config, bindRequestedMedia(json,detail,entries), []);
             const prefetch = await applyLlmPrefetch(engine, detail, mergeModelParams(resolved.params, mapped.values), json);
             prefetch.values.__executionRoute = routeSnapshot(engine, json.model, media, detail.name, detail, undefined, resolved);
@@ -1672,6 +1778,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 if (resolved.omni) values.__route = { requestedModel: String(json.model ?? ""), omni: resolved.omni };
                 return send(res, 200, {
                     object: "params_preview", model: detail.name, workflow: detail.name, values,
+                    ...(executionOnly ? {execution_only:readExecutionOnlyEvidence(values.__executionOnly)}:{}),
                     ...paramReportFields(mapped.report, mapped.values), ...llmReportOf(prefetch.report),
                 });
             }
@@ -1794,7 +1901,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
     const server = http.createServer((req, res) => {
         const releases: Array<() => void> = [];
         route(req, res, releases).finally(() => { for (const release of releases) release(); }).catch((error) => {
-            const status = error instanceof HttpError || error instanceof LaunchError ? error.status : 500;
+            const status = error instanceof HttpError || error instanceof LaunchError || error instanceof ExecutionOnlyError ? error.status : 500;
             // 传输层原因（ECONNRESET / ECONNREFUSED / 头超时）藏在 error.cause 里，
             // 只回 error.message 会得到一句无从下手的「fetch failed」。
             const cause = (error as { cause?: { code?: unknown; message?: unknown } }).cause;
@@ -1802,9 +1909,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const payload = {
                 error: {
                     message: error instanceof Error ? error.message : String(error),
-                    type: error instanceof HttpError ? "invalid_request_error" : "server_error",
+                    type: error instanceof HttpError || error instanceof ExecutionOnlyError ? "invalid_request_error" : "server_error",
                     ...(causeText ? { cause: causeText } : {}),
-                    ...(error instanceof HttpError ? error.extra : error instanceof LaunchError ? { code: error.code } : {}),
+                    ...(error instanceof HttpError || error instanceof ExecutionOnlyError ? error.extra : error instanceof LaunchError ? { code: error.code } : {}),
                 },
             };
             if (!res.headersSent) send(res, status, payload);

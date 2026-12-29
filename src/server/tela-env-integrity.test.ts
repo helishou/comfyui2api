@@ -12,19 +12,19 @@ const programFiles = {
 };
 
 test("Tela 子进程环境补齐 ProgramFiles 系列变量并在缺失时拒绝启动", () => {
-  const parent = { ...programFiles, COMFYUI2API_LAUNCH_TELA_EXE: "D:\\Tela\\bin\\tela.exe" };
-  const command = configuredCommand("tela", { device: null, idleUnload: 300 }, 8765, parent);
+  const parent = { ...programFiles, COMFYUI2API_LAUNCH_TELA_EXE: process.execPath };
+  const command = configuredCommand("tela", { device: null, vram:"auto", idleUnload: 300 }, 8765, parent);
   // 模拟白名单漏掉 PROGRAMFILES(X86) 与 COMMONPROGRAMFILES(X86)
   delete command.env["PROGRAMFILES(X86)"];
   delete command.env["COMMONPROGRAMFILES(X86)"];
-  assertWindowsEngineEnv("tela", command, parent);
+  assertWindowsEngineEnv("tela", command, parent, "win32");
   for (const key of WINDOWS_ENGINE_ENV_KEYS) {
     const found = Object.keys(command.env).some(candidate => candidate.toUpperCase() === key.toUpperCase());
     assert.ok(found, `${key} 应被补齐`);
   }
 
   const broken = { env: { PATH: "C:\\Windows\\System32" } };
-  assert.throws(() => assertWindowsEngineEnv("tela", broken, {}), (error: unknown) =>
+  assert.throws(() => assertWindowsEngineEnv("tela", broken, {}, "win32"), (error: unknown) =>
     error instanceof LaunchError && /cannot upgrade shared ledger gate/.test(error.message));
 });
 

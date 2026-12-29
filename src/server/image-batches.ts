@@ -15,7 +15,7 @@ function stable(value: unknown, internal: boolean): string {
 }
 
 export function imageRequestFingerprint(workflow: string, values: Record<string, unknown>, repeat: number) {
-    return `${workflow}|${repeat}|${stable(values, false)}`;
+    return `${workflow}|${repeat}|${stable(values, false)}${values.__executionOnly ? "|execution-only:" + stable(values.__executionOnly,true) : ""}`;
 }
 export function imageIdempotencyKey(fingerprint: string) {
     // Preserve task IDs already handed out by earlier gateway versions.

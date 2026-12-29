@@ -2,6 +2,8 @@ import { workflowLaunchModel } from "../server/model-launch-plan.js";
 import { registerProvision, cancelProvision } from "../runtime/provision-admission.js";
 import { workflowResolution } from "./recorded-resolution.js";
 import { readExecutionRoute } from "../runtime/execution-route.js";
+import { assertStrictValues, proveStrictGraph, validateStrictSubmittedGraph, readExecutionOnlyEvidence, ExecutionOnlyError } from "./execution-only.js";
+import { cleanText } from "../runtime/generation-settings.js";
 import { captureManualStopFence, pinLocalTask, MANUAL_STOP_REASON } from "../runtime/manual-stop-fence.js";
 import { isWorkflowMediaOutput } from "./media-output.js";
 import { retainRunInput, type LoggedInput, type InputKind } from "./input-references.js";
@@ -1023,6 +1025,7 @@ export class WorkflowExecutor {
         kind: "workflow" | "runninghub:workflow";
         profile: string;
         requestSignature?: string;
+        executionOnly?: ReturnType<typeof readExecutionOnlyEvidence>;
         submission: Promise<{ taskId: string }>;
     }>();
     private readonly comfyExecutions = new Map<string, ComfyExecution>();
@@ -1088,12 +1091,13 @@ export class WorkflowExecutor {
         const controller = new AbortController();
         let finish = () => {};
         const executionRoute = readExecutionRoute(fieldValues.__executionRoute);
-        const input = plan
-            ? { prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null, longVideo: plan }
-            : { workflow: "custom", prompt: typeof fieldValues.prompt === "string" ? fieldValues.prompt : null };
+        const strictEvidence = readExecutionOnlyEvidence(fieldValues.__executionOnly);
+        const prompt = strictEvidence ? cleanText(String(fieldValues[strictEvidence.prompt.fieldId] ?? "")) : typeof fieldValues.prompt === "string" ? fieldValues.prompt : null;
+        const input = plan ? { prompt, longVideo: plan } : { workflow: "custom", prompt };
         const params = {
             model: name ?? "", provisionPhase: "waiting",
             ...(executionRoute ? { executionRoute } : {}),
+            ...(strictEvidence ? {executionOnly:strictEvidence}:{}),
             ...(plan ? { longVideo: plan } : {}),
             ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}),
         };
@@ -1164,6 +1168,9 @@ export class WorkflowExecutor {
         // __llm / __route 是 http 层塞进 values 的内部报告：取出来后必须从字段副本里摘掉，
         // 否则它们会混进 persistedFieldValues → 任务/生成日志的 fields 里出现一份重复的长 JSON。
         const incomingValues = { ...(fieldValues as Record<string, unknown>) };
+        // Validate the native executable graph, not UI-only or inferred bindings.
+        const strictEvidence=assertStrictValues(workflowJson,config,incomingValues);
+        delete incomingValues.__executionOnly;
         const engineContinuation = incomingValues.__engineContinuation as { workflow: string; revision: string | null; saveRequested: boolean; sourceTaskId?: string; latentSource?: string; requestedMode: string } | undefined;
         delete incomingValues.__engineContinuation;
         const llmReport = incomingValues.__llm as Record<string, unknown> | undefined;
@@ -1337,8 +1344,16 @@ export class WorkflowExecutor {
                 }
             }
         }
-        const promptText = buildPrompt(config.fields, processedValues) || config.title;
+        // Strict receipt identifies the exact input separately from a bounded,
+        // credential-redacted display string; never archive a second raw copy.
+        const promptText = strictEvidence ? cleanText(String(processedValues[strictEvidence.prompt.fieldId] ?? "")) : buildPrompt(config.fields, processedValues) || config.title;
         const persistedFieldValues = redactInlineMedia(effectiveFieldValues);
+        if(strictEvidence) {
+            for(const proof of [strictEvidence.prompt,strictEvidence.negativePrompt]) {
+                if(proof && typeof persistedFieldValues[proof.fieldId]==="string")
+                    persistedFieldValues[proof.fieldId]=cleanText(persistedFieldValues[proof.fieldId] as string);
+            }
+        }
         // Never retain a signed source URL or inline bytes in this log's diagnostic fields.
         // The archive key was bound above to the actual staged bytes, not guessed from the URL.
         for (const ref of inputRefs) persistedFieldValues[ref.fieldId] = ref.storageKey
@@ -1453,6 +1468,7 @@ export class WorkflowExecutor {
         // 空视频参考裁剪后，原生 H3 的 GetVideoComponents 可能残留为指向已删 LoadVideo 的悬空节点，
         // 校验前收尾清掉，避免「video 指向不存在的节点」误拦截（只清悬空视频组件链）。
         detachDanglingVideoComponents(prepared);
+        const enginePromptEvidence = strictEvidence ? proveStrictGraph(prepared,config,strictEvidence) : undefined;
         // 提交前静态校验：必须用「裁剪+清理后」的最终图 prepared，不能用裁剪前的 full；
         // 否则 removeEmptyMediaNodes 第 3 步已经清掉的悬空 input 会被误判为「指向已被裁剪的节点」。
         try {
@@ -1478,7 +1494,13 @@ export class WorkflowExecutor {
             mechanism: latentLoaded ? "latent" : resumePrev ? "video" : "source",
             ...(latentSummary ? { latent: latentSummary } : {}), ...(continuationSummary ? { video: continuationSummary } : {}),
         } : undefined;
-        const taskParams = { ...params, ...(gatewayContinuation ? { engineContinuation: gatewayContinuation } : {}), ...(executionRoute ? { executionRoute } : {}), ...(parentTaskId ? { parentTaskId } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) };
+        const taskParams:Record<string,unknown> = { ...params, ...(strictEvidence ? {executionOnly:strictEvidence,enginePromptEvidence}:{}), ...(gatewayContinuation ? { engineContinuation: gatewayContinuation } : {}), ...(executionRoute ? { executionRoute } : {}), ...(parentTaskId ? { parentTaskId } : {}), ...(requestSignature ? { workflowRequestSignature: requestSignature } : {}) };
+        if(strictEvidence && enginePromptEvidence) for(const address of [...enginePromptEvidence.prompt,...(enginePromptEvidence.negativePrompt ?? [])]) {
+            // Clone only the logged params; prepared remains the authoritative
+            // exact outgoing graph.
+            const saved = taskParams[address.nodeId] as Record<string,unknown> | undefined;
+            if(saved && typeof saved[address.input]==="string") taskParams[address.nodeId]={...saved,[address.input]:cleanText(saved[address.input] as string)};
+        }
         const taskInput = { workflow: "custom", fields: persistedFieldValues, prompt: promptText, resolutionSnapshot: workflowResolution(config.fields || [], prepared, requestedResolution) };
         if (existingTask && !["queued","running"].includes(readTaskState(this.tasks, existingTask.id)?.status ?? "")) throw new Error("任务已经终止，未提交生成");
         const task = existingTask
@@ -1510,6 +1532,7 @@ export class WorkflowExecutor {
         } else if (!requestedPreviewNodeId && previewNodeId) {
             this.tasks.addEvent(task.id, "preview_node_auto", { nodeId: previewNodeId });
         }
+        if (strictEvidence && enginePromptEvidence) this.tasks.addEvent(task.id,"execution_only_inputs_verified",{...strictEvidence,enginePromptEvidence});
         if (llmReport) this.tasks.addEvent(task.id, "llm_preparse", llmReport);
         if (dynamicLora) this.tasks.addEvent(task.id, "dynamic_loras", dynamicLora);
         const execution = new ComfyExecution(url, controller, target => this.bridge.cancelPromptExecution(url, target, task.id));
@@ -1582,6 +1605,7 @@ export class WorkflowExecutor {
             ...(llmReport ? { llm: llmReport } : {}),
             ...(routeInfo ? { omni: routeInfo.omni } : {}),
             ...(task.params.executionRoute ? { executionRoute: readExecutionRoute(task.params.executionRoute) } : {}),
+            ...(task.params.executionOnly ? {executionOnly:readExecutionOnlyEvidence(task.params.executionOnly),enginePromptEvidence:task.params.enginePromptEvidence}:{}),
             ...(dynamicLora ? { dynamicLora } : {}),
             ...(task.params.engineContinuation ? { engineContinuation: task.params.engineContinuation } : {}),
         };
@@ -1615,7 +1639,7 @@ export class WorkflowExecutor {
                 finalResult = await runOnce();
             } catch (firstError) {
                 // OOM：先 POST /free 彻底释放模型与执行缓存，再原样重跑一次。只重试一次，避免死循环。
-                if (firstError instanceof MissingRequiredNodeError || /Prompt outputs failed validation/.test(String(firstError)) || this.bridge.hasArchiveReceipt(task.id) || !isComfyOomError(firstError) || oomRetried || controller.signal.aborted) throw firstError;
+                if (task.params.executionOnly || firstError instanceof MissingRequiredNodeError || /Prompt outputs failed validation/.test(String(firstError)) || this.bridge.hasArchiveReceipt(task.id) || !isComfyOomError(firstError) || oomRetried || controller.signal.aborted) throw firstError;
                 oomRetried = true;
                 const firstMessage = firstError instanceof Error ? firstError.message : String(firstError);
                 this.tasks.addEvent(task.id, "oom_retry", { attempt: 1, error: firstMessage });
@@ -1792,6 +1816,7 @@ export class WorkflowExecutor {
         nodeId?: string,
         parentTaskId?: string,
     ): Promise<RunResult> {
+        assertStrictValues(workflowJson,config,fieldValues);
         if (isCloudRun(config)) return this.runOnRunningHub(config, fieldValues, clientTaskId, true) as Promise<RunResult>;
         const ctx = await this.prepareRun(workflowJson, config, fieldValues, clientId, comfyUrl, name, clientTaskId, projectId, nodeId, parentTaskId);
         return this.executeAndFinalize(ctx);
@@ -1884,12 +1909,15 @@ export class WorkflowExecutor {
         requestSignature?: string,
     ): Promise<{ taskId: string }> {
         // 一个 clientTaskId 对应同一次执行，包含规划、上传、云端准备期及已有终态。
+        const strictEvidence=assertStrictValues(workflowJson,config,fieldValues);
         const kind = isCloudRun(config) ? "runninghub:workflow" : "workflow";
         const profile = isCloudRun(config) ? String(config.runningHubProfileId || "").trim() : "";
         if (clientTaskId) {
             const existing = this.tasks.get(clientTaskId);
             if (existing) {
                 if (requestSignature && existing.params.workflowRequestSignature !== requestSignature) throw new WorkflowRequestConflict();
+                if (JSON.stringify(readExecutionOnlyEvidence(existing.params.executionOnly))!==JSON.stringify(strictEvidence))
+                    throw new WorkflowRequestConflict();
                 if (existing.kind !== kind || (kind === "runninghub:workflow" && existing.params.runninghubProfileId !== profile)) {
                     throw new Error("clientTaskId belongs to a different task kind or profile");
                 }
@@ -1898,6 +1926,7 @@ export class WorkflowExecutor {
             const pending = this.backgroundSubmissions.get(clientTaskId);
             if (pending) {
                 if (requestSignature && pending.requestSignature !== requestSignature) throw new WorkflowRequestConflict();
+                if(JSON.stringify(pending.executionOnly)!==JSON.stringify(strictEvidence)) throw new WorkflowRequestConflict();
                 if (pending.kind !== kind || pending.profile !== profile) throw new Error("clientTaskId belongs to a different task kind or profile");
                 return pending.submission;
             }
@@ -1912,6 +1941,7 @@ export class WorkflowExecutor {
             // not the editor's top-level nodes/links container.
             let graph = workflowJson;
             let longVideo = Array.isArray(graph.nodes) ? null : await this.planLongVideoRun(graph, config, fieldValues);
+            if (longVideo && strictEvidence) throw new ExecutionOnlyError("execution_only_workflow_unverified","纯执行不自动扩大生成段，需显式拆分并授权","author_segments");
             if (longVideo && fieldValues.__engineContinuation) throw new Error("自动长片分段与显式续接暂不能混用");
             // 本地提交的引擎启动阶段事件先落一条任务行：「触发自动启动」成为任务日志第一条；
             // 未走到启动阶段的纯资源拒绝不产生任务行，保持原有无任务语义。
@@ -1938,6 +1968,7 @@ export class WorkflowExecutor {
                     const signal = provision?.notify.signal ?? AbortSignal.timeout(25_000);
                     graph = await compileLocalUiWorkflow(graph, comfyUrl, signal);
                     longVideo = await this.planLongVideoRun(graph, config, fieldValues);
+                    if (longVideo && strictEvidence) throw new ExecutionOnlyError("execution_only_workflow_unverified","纯执行不自动扩大生成段，需显式拆分并授权","author_segments");
                     if (longVideo && fieldValues.__engineContinuation) throw new Error("自动长片分段与显式续接暂不能混用");
                 }
                 if (longVideo) {
@@ -1960,7 +1991,7 @@ export class WorkflowExecutor {
             } catch (error) { provision?.fail(error); throw error; }
             finally { provision?.finish(); }
         });
-        if (clientTaskId) this.backgroundSubmissions.set(clientTaskId, { kind, profile, requestSignature, submission });
+        if (clientTaskId) this.backgroundSubmissions.set(clientTaskId, { kind, profile, requestSignature, executionOnly:strictEvidence, submission });
         try { return await submission; }
         finally { if (clientTaskId) this.backgroundSubmissions.delete(clientTaskId); }
     }
@@ -2013,7 +2044,8 @@ export class WorkflowExecutor {
         if (this.db) {
             try {
                 logParams = { fields: ctx.persistedFieldValues, inputRefVersion: 2, configTitle: ctx.configTitle, mock: true,
-                    ...(ctx.task.params.executionRoute ? { executionRoute: readExecutionRoute(ctx.task.params.executionRoute) } : {}) };
+                    ...(ctx.task.params.executionRoute ? { executionRoute: readExecutionRoute(ctx.task.params.executionRoute) } : {}),
+                    ...(ctx.task.params.executionOnly ? {executionOnly:readExecutionOnlyEvidence(ctx.task.params.executionOnly),enginePromptEvidence:ctx.task.params.enginePromptEvidence}:{}) };
                 logId = this.db.createGenerationLog({
                     projectId: "workflow",
                     runtimeTaskId: ctx.task.id,
@@ -2193,6 +2225,7 @@ export class WorkflowExecutor {
                     const body = await submitTrackedPrompt({
                         comfyUrl, workflow, outputNodes, switchKey: `workflow:${workflowName}`, clientId: task.id, signal: controller.signal, attempts: 1,
                         receiptTimeoutMs: 60_000,
+                        ...(task.params.executionOnly ? {validatePrepared:(finalGraph:unknown)=>validateStrictSubmittedGraph(finalGraph as Record<string,unknown>,task.params.enginePromptEvidence)}:{}),
                         beforeSend: () => {
                             const endpoint=persistableComfyEndpoint(comfyUrl);
                             if(endpoint)this.tasks.addEvent(task.id,"comfy.submit_intent",{comfyUrl:endpoint});

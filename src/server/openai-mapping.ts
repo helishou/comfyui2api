@@ -19,7 +19,7 @@ const STANDARD_KEYS = new Set([
     "seed", "steps", "num_inference_steps", "seconds", "duration", "input", "voice", "speed",
     "language", "negative_prompt", "image", "mask", "file", "images", "audios", "videos",
     "audio", "video", "fields", "params", "overrides", "workflow", "task_id", "input_reference",
-    "dry_run", "extra_body", "metadata", "X-Async",
+    "dry_run", "extra_body", "metadata", "X-Async", "executionOnly",
     "cfg", "cfg_scale", "guidance", "guidance_scale", "aspect_ratio", "fps", "frames",
     "ratio", "resolution", "image_size", "imageResolution", "image_resolution",
     "output_format", "background", "moderation", "output_compression", "partial_images", "input_fidelity",

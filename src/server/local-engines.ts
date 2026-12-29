@@ -279,9 +279,9 @@ export function configuredCommand(driver: Driver, profile: Profile, port: number
 export const WINDOWS_ENGINE_ENV_KEYS = ["PROGRAMFILES"] as const;
 
 export function assertWindowsEngineEnv(
-    driver: Driver, command: { env: NodeJS.ProcessEnv }, parentEnv: NodeJS.ProcessEnv = process.env,
+    driver: Driver, command: { env: NodeJS.ProcessEnv }, parentEnv: NodeJS.ProcessEnv = process.env, platform:NodeJS.Platform=process.platform,
 ): void {
-    if (process.platform !== "win32" || driver !== "tela") return;
+    if (platform !== "win32" || driver !== "tela") return;
     const lookup = (env: NodeJS.ProcessEnv, key: string) => {
         const upper = key.toUpperCase();
         const found = Object.keys(env).find(candidate => candidate.toUpperCase() === upper);
