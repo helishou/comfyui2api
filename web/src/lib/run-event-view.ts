@@ -103,6 +103,15 @@ export function describeEvent(event: RunEvent) {
         if (typeof p.pid === "number" && Number.isFinite(p.pid)) facts.push(`PID ${p.pid}`);
         if (typeof p.timeoutMs === "number" && Number.isFinite(p.timeoutMs)) facts.push(`超时 ${Math.round(p.timeoutMs)} ms`);
     }
+    if (event.type === "engine_model_profile" || event.type === "engine_model_incompatible") {
+        const models = Array.isArray(p.model) ? p.model : [p.model];
+        facts.push(...models.filter((m):m is string=>typeof m==="string").map(m=>excerpt(m,120)));
+        if (typeof p.weightBytes==="number") facts.push((p.weightBytes/2**30).toFixed(1)+" GiB");
+        if (typeof p.quantization==="string") facts.push(excerpt(p.quantization,80));
+        if(p.vram==="low") facts.push("低显存建议");
+        if(p.evidence==="unknown") facts.push("文件未核实");
+        if(event.type==="engine_model_incompatible") facts.push("原加载错误已证实，未重投");
+    }
     if (event.type === "custom_http_call") {
         const phase = p.phase === "before" ? "before" : p.phase === "after" ? "after" : "HTTP";
         const method = excerpt(p.method, 8), url = excerpt(p.url, 240);
@@ -165,7 +174,7 @@ export function timelineRows(events: RunEvent[]) {
 // 关键里程碑保持独立成行，不参与同类型折叠；错误/提醒本身也不会折叠。
 const atomicTypes = new Set([
     "status", "remote_status", "submitted", "result", "error", "cancelled", "remote_cancelled",
-    "custom_http_call", "engine_handoff_wait", "engine_autostart", "engine_spawned", "engine_ready",
+    "custom_http_call", "engine_handoff_wait", "engine_autostart", "engine_spawned", "engine_ready", "engine_model_profile", "engine_model_incompatible",
     "local_engine.bound", "tela.model", "tela.output_ready", "tela.cancel", "generation_timing",
 ]);
 const repeatable = (row: EventView) => row.level === "info" && !row.step && !atomicTypes.has(row.event.type);

@@ -30,6 +30,7 @@ import { absoluteMediaUrl, fieldValuesFor, fieldValuesForDetailed, standardAlias
 import { roleCoverage } from "../workflows/standard-fields.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
+import { workflowLaunchModel } from "./model-launch-plan.js";
 import { localEngineApi, LaunchError } from "./local-engines.js";
 import { handleControlApi } from "./control-api.js";
 import { videoPoster } from "./media-poster.js";
@@ -1276,6 +1277,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     releases.push(bindAdmissionWait(admissionId));
                     const provision = engine.tela.provisionSink(input, model, preset?.checkpoint, admissionId, requestedResolution(json), executionRoute);
                     const notify: ProvisionNotify = provision.notify;
+                    const launchCheckpoint = engine.tela.effectiveCheckpoint(preset?.checkpoint);
+                    if (launchCheckpoint) notify.launchModel = {checkpoints:[launchCheckpoint]};
                     const signal = leaseSignal("tela", target);
                     let task: RuntimeTask;
                     try {
@@ -1359,6 +1362,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         try { if (!provisionController.signal.aborted) engine.tasks.addEvent(mockTask.id, event, detail ?? {}); } catch { /* 日志失败不阻断 */ }
                     }, { signal: provisionController.signal });
                     try {
+                        notify.launchModel = workflowLaunchModel(detail.workflow, detail.config.fields || [], effectiveParams);
                         await prepareComfy(notify);
                         provisionController.signal.throwIfAborted();
                         pendingClient.signal.throwIfAborted();

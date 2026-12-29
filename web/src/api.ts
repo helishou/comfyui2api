@@ -102,6 +102,7 @@ export type LocalEngineStatus = {
     notice?: string;
     profile: LocalEngineProfile;
     attentionRequested?: "auto" | "sage" | "pytorch" | "other";
+    modelLaunchPlan?: {model:string[];evidence:"header"|"file"|"unknown";weightBytes?:number;quantization?:string;vram?:"low";reserveVramGb?:number;checkpoint?:string;actualVram?:string;actualReserveVramGb?:number;actualCheckpoint?:string;reason:string;gpuGiB?:number};
     resources?: { observedAt: string; ramTotalBytes?: number; ramFreeBytes?: number; devices: Array<{ index: number; vramTotalBytes?: number; vramFreeBytes?: number; torchVramTotalBytes?: number; torchVramFreeBytes?: number }> };
     resourceHandoff?: { waiting: number; peer: LocalEngineName };
 };

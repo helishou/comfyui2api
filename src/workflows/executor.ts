@@ -1,3 +1,4 @@
+import { workflowLaunchModel } from "../server/model-launch-plan.js";
 import { registerProvision, cancelProvision } from "../runtime/provision-admission.js";
 import { workflowResolution } from "./recorded-resolution.js";
 import { readExecutionRoute } from "../runtime/execution-route.js";
@@ -1921,6 +1922,7 @@ export class WorkflowExecutor {
             try {
                 // Only fresh, non-cloud submissions reach this point. Pin one URL for
                 // warmup, media uploads, all video segments and the actual prompt.
+                if (provision) (provision.notify as ProvisionNotify).launchModel = workflowLaunchModel(graph, config.fields || [], migrateStaleFieldValues(config.fields || [], fieldValues));
                 comfyUrl = (typeof target === "function" ? await target(provision?.notify) : target) ?? this.bridge.getUrl();
             } catch (error) {
                 provision?.fail(error);

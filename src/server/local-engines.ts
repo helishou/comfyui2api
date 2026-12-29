@@ -1,3 +1,4 @@
+import { gpuCapacityGiB, modelLaunchPlan, resolveLaunchModels, telaQuantConflict, type ModelLaunchPlan, type LaunchModel } from "./model-launch-plan.js";
 import { isProvisionWaiting } from "../runtime/provision-admission.js";
 import { engineConsoleTail, nativeConsoleSpec, openNativeConsole } from "./local-engine-console.js";
 import { randomUUID } from "node:crypto";
@@ -30,7 +31,7 @@ type Attention = "auto" | "sage" | "pytorch";
 type Profile = { attention?: Attention; reserveVramGb?: number | null; device: number | null; vram: "auto" | "low" | "high" | "none"; idleUnload: number | null; calls?: CustomCalls };
 type Phase = "disabled" | "offline" | "starting" | "online" | "stopping" | "unreachable" | "failed";
 type Destination = { base: string; port: number };
-type State = { port?: number; base?: string; instanceId?: string; child?: ChildProcess; pending?: Promise<void>;
+type State = { launchPlan?: ModelLaunchPlan; port?: number; base?: string; instanceId?: string; child?: ChildProcess; pending?: Promise<void>;
     startedAt?: number; error?: string; uses: number; waiting: number; evicted?: boolean; stopping?: boolean; stopLock?: "manual" | "coordination" | "handoff" | "cancel"; stopRequestedBy?: "manual" | "coordination" | "handoff" | "cancel"; privateInstance?: string; exitUnproven?: boolean; seenOnline?: boolean; cancelled?: boolean; stoppingSince?: number; updating?: boolean; updatePort?: number; manualStopActive?: boolean; stopEpoch?: AbortController };
 const handoffs = new WeakMap<Engine, ReturnType<typeof createCustomCalls>>();
 const pendingReturnKey = "local-engines.tela-pending-return";
@@ -218,7 +219,8 @@ function launchPortOccupied(destination: Destination) {
     return occupied(destination.port).then(inUse => inUse || (new URL(destination.base).hostname === "localhost" && occupied(destination.port, "::1")));
 }
 
-export function configuredCommand(driver: Driver, profile: Profile, port: number, env: NodeJS.ProcessEnv) {
+export function configuredCommand(driver: Driver, profile: Profile, port: number, env: NodeJS.ProcessEnv, plan?: ModelLaunchPlan) {
+    const effective = { ...profile, ...(driver === "comfyui" && plan && profile.vram === "auto" ? {vram: plan.vram ?? "auto", reserveVramGb: profile.reserveVramGb ?? plan.reserveVramGb} : {}) };
     const prefix = `COMFYUI2API_LAUNCH_${driver.toUpperCase()}`;
     const executable = env[prefix + "_EXE"]?.trim();
     const root = env.COMFYUI2API_LAUNCH_COMFYUI_ROOT?.trim();
@@ -238,20 +240,22 @@ export function configuredCommand(driver: Driver, profile: Profile, port: number
     // A typed UI selection overrides only the corresponding legacy flag group.
     // Auto / blank preserves existing deployment arguments exactly.
     const attentionFlags = /^--use-(?:sage-attention|pytorch-cross-attention|split-cross-attention|quad-cross-attention|flash-attention|ck-attention)(?:=|$)/;
-    const attention = profile.attention ?? "auto";
+    const attention = effective.attention ?? "auto";
     const extraArgs = extra as string[];
+    if (profile.reserveVramGb == null && extraArgs.some(arg => /^--reserve-vram(?:=|$)/.test(arg))) effective.reserveVramGb = null;
+    const telaCheckpoint = driver === "tela" && plan?.checkpoint && plan.evidence !== "unknown" && !extraArgs.some(arg => /^--checkpoint(?:=|$)/.test(arg)) ? plan.checkpoint : undefined;
     const effectiveExtra = driver === "comfyui" ? extraArgs.filter((arg, i) =>
         !(attention !== "auto" && attentionFlags.test(arg))
-        && !(profile.reserveVramGb != null && (/^--reserve-vram(?:=|$)/.test(arg) || extraArgs[i - 1] === "--reserve-vram"))
+        && !(effective.reserveVramGb != null && (/^--reserve-vram(?:=|$)/.test(arg) || extraArgs[i - 1] === "--reserve-vram"))
     ) : extraArgs;
     const args = driver === "comfyui"
         ? [path.join(root!, "main.py"), ...effectiveExtra,
             ...(attention === "sage" ? ["--use-sage-attention"] : attention === "pytorch" ? ["--use-pytorch-cross-attention"] : []),
-            ...(profile.reserveVramGb == null ? [] : ["--reserve-vram", String(profile.reserveVramGb)]),
+            ...(effective.reserveVramGb == null ? [] : ["--reserve-vram", String(effective.reserveVramGb)]),
             "--disable-auto-launch", "--listen", "127.0.0.1", "--port", String(port),
             ...(profile.device === null ? [] : ["--cuda-device", String(profile.device)]),
-            ...(profile.vram === "auto" ? [] : [profile.vram === "none" ? "--novram" : `--${profile.vram}vram`])]
-        : ["serve", ...extra, "--listen", `127.0.0.1:${port}`,
+            ...(effective.vram === "auto" ? [] : [effective.vram === "none" ? "--novram" : `--${effective.vram}vram`])]
+        : ["serve", ...extra, ...(telaCheckpoint ? ["--checkpoint",telaCheckpoint] : []), "--listen", `127.0.0.1:${port}`,
             ...(profile.device === null ? [] : ["--device", String(profile.device)]),
             ...(profile.idleUnload === null ? [] : ["--idle-unload-seconds", String(profile.idleUnload)])];
     // Do not inherit the gateway's bearer credentials or unrelated service secrets.
@@ -336,12 +340,12 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         const global = engine.settings.get(callsKey);
         return global === undefined ? profileOf("tela").calls ?? defaultCustomCalls : parseCalls(global);
     };
-    async function config(driver: Driver, destination = target(driver)) {
+    async function config(driver: Driver, destination = target(driver), plan?:ModelLaunchPlan) {
         if (!destination) return { destination, reason: driver === "tela"
             ? "请为服务端 COMFYUI2API_TELA_URL 设置同机回环 HTTP 地址（可带 /v1）"
             : "当前 ComfyUI 默认实例不是同机回环 HTTP 地址；远程实例需独立启动" };
         try {
-            const command = configuredCommand(driver, profileOf(driver), destination.port, env);
+            const command = configuredCommand(driver, profileOf(driver), destination.port, env, plan);
             const key = `COMFYUI2API_LAUNCH_${driver.toUpperCase()}_EXE`;
             await requireFile(command.executable, constants.X_OK, `${key} 未指向当前服务账户可执行的文件，请核对路径和运行权限`);
             if (driver === "comfyui") await requireFile(path.join(command.cwd!, "main.py"), constants.R_OK,
@@ -715,7 +719,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             managed, instanceId: managed ? slot.instanceId : undefined, canStop: managed && !blocked,
             manualStopAvailable: Boolean((managed || actual || listeningWithoutHealth || probeBase && activeTasks) && !slot.manualStopActive),
             stopReason: slowExit ? "进程还未退出，未再次发送终止请求；请检查引擎或原启动器。" : blocked ? unavailableStop(blocked) : undefined,
-            url: probeBase, ...(health?.resources ? { resources: health.resources } : {}), ...(driver === "comfyui" && health?.attentionRequested ? { attentionRequested: health.attentionRequested } : {}), profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram, attention: profile.attention ?? "auto", reserveVramGb: profile.reserveVramGb ?? null } : { device: profile.device, idleUnload: profile.idleUnload } };
+            url: probeBase, ...(managed && slot.launchPlan ? {modelLaunchPlan:slot.launchPlan}:{}), ...(health?.resources ? { resources: health.resources } : {}), ...(driver === "comfyui" && health?.attentionRequested ? { attentionRequested: health.attentionRequested } : {}), profile: driver === "comfyui" ? { device: profile.device, vram: profile.vram, attention: profile.attention ?? "auto", reserveVramGb: profile.reserveVramGb ?? null } : { device: profile.device, idleUnload: profile.idleUnload } };
     }
     function rejectDraining(phase: Health["phase"] | null) {
         if (phase === "stopping") throw new LaunchError(409, "引擎正在退出，本次未提交；请在退出后重试", "local_engine_stopping");
@@ -780,7 +784,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         throw handoffError(driver);
     }
 
-    function start(driver: Driver, destination: Destination | null, signal?: AbortSignal, notify?: ProvisionNotify, options?: { allowUpdating?: boolean }): Promise<void> {
+    function start(driver: Driver, destination: Destination | null, signal?: AbortSignal, notify?: ProvisionNotify, options?: { allowUpdating?: boolean; launchPlan?:ModelLaunchPlan }): Promise<void> {
         if (!destination) throw new LaunchError(409, "只能启动已配置的同机回环 HTTP 引擎");
         checkTarget(driver, destination);
         const slot = slots[driver];
@@ -793,6 +797,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         const other = slots[driver === "comfyui" ? "tela" : "comfyui"];
         if (other.updatePort === destination.port || ((other.pending || other.child) && other.port === destination.port)) throw new LaunchError(409, "另一个引擎正在使用该端口");
         // Reserve before the first await, including against the other driver and manual starts.
+        slot.launchPlan = options?.launchPlan;
         slot.port = destination.port;
         slot.base = destination.base;
         slot.instanceId = randomUUID();
@@ -803,7 +808,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         try { engine.settings.delete(bootFailureKey(driver)); } catch { /* 清理旧诊断失败不影响启动 */ }
         let coordinated = false;
         const launching = Promise.resolve().then(async () => {
-            const { command, reason } = await config(driver, destination);
+            const { command, reason } = await config(driver, destination, options?.launchPlan);
             if (!command) throw new LaunchError(409, reason ?? "引擎未配置", "local_engine_not_configured");
             if (rejectDraining(await probeTarget(destination.base, driver, { signal }))) return;
             // The launcher binds v4; localhost clients may prefer ::1. Neither may have a foreign listener.
@@ -846,6 +851,12 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 const child = spawn(command.executable, command.args, { cwd: command.cwd, env: command.env, shell: false,
                     detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", log.fd, log.fd] });
                 slot.child = child;
+                if (slot.launchPlan) {
+                    const requestedVram = command.args.includes("--lowvram") ? "low" : command.args.includes("--highvram") ? "high" : command.args.includes("--novram") ? "none" : "auto";
+                    const reserveFlag = command.args.findIndex(a=>a==="--reserve-vram"||a.startsWith("--reserve-vram="));
+                    const actualReserve = reserveFlag===-1 ? undefined : Number(command.args[reserveFlag].includes("=")?command.args[reserveFlag].split("=")[1]:command.args[reserveFlag+1]);
+                    slot.launchPlan = {...slot.launchPlan, ...(driver==="comfyui" ? {actualVram:requestedVram, ...(Number.isFinite(actualReserve)?{actualReserveVramGb:actualReserve}:{})}:{}), ...(driver==="tela" && command.args.includes("--checkpoint") ? {actualCheckpoint:path.basename(command.args[command.args.indexOf("--checkpoint")+1].replaceAll("\\","/"))}:{})};
+                }
                 delete settledInstances[driver];
                 clearSettleRetry(driver);
                 if (child.pid) engine.settings.set(processKey(driver), { instanceId: slot.instanceId, pid: child.pid, base: destination.base });
@@ -911,7 +922,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     child.once("error", () => reject(new LaunchError(409, "无法启动已配置的引擎，请检查运行权限")));
                 });
                 child.unref();
-                notify?.("engine_spawned", { driver, pid: child.pid ?? null, base: destination.base });
+                notify?.("engine_spawned", { driver, pid: child.pid ?? null, base: destination.base, ...(slot.launchPlan ? { launchPlan:slot.launchPlan } : {}) });
             } finally { await log.close(); }
         }).catch(error => {
             if (slot.cancelled) return;
@@ -1138,7 +1149,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     const flights = slots.flights;
     const timeout = Number(env.COMFYUI2API_LAUNCH_TIMEOUT_MS);
     const timeoutMs = Number.isSafeInteger(timeout) && timeout >= 100 && timeout <= 600_000 ? timeout : 120_000;
-    async function ensureReady(driver: Driver, url: string, canStart: boolean, notify?: ProvisionNotify, waiterSignal?: AbortSignal) {
+    async function ensureReady(driver: Driver, url: string, canStart: boolean, notify?: ProvisionNotify, waiterSignal?: AbortSignal, launchPlan?:ModelLaunchPlan) {
         waiterSignal?.throwIfAborted();
         const destination = targetOf(url, driver);
         if (!destination) return; // Remote and non-launchable endpoints retain normal execution.
@@ -1154,7 +1165,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         if (flight?.controller.signal.aborted) {
             await flight.promise.catch(() => {});
             waiterSignal?.throwIfAborted();
-            return ensureReady(driver, url, canStart, notify, waiterSignal);
+            return ensureReady(driver, url, canStart, notify, waiterSignal, launchPlan);
         }
         if (!flight) {
             const controller = new AbortController();
@@ -1179,7 +1190,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 // 日志优先：触发启动前先把这条写进任务事件，再开始拉进程。
                 broadcast("engine_autostart", { driver, base: destination.base, phase: state ?? "offline", timeoutMs });
                 launched = true;
-                if (!state) await start(driver, destination, signal, broadcast);
+                if (!state) await start(driver, destination, signal, broadcast, {launchPlan});
                 // Tela may already be listening while loading; never start another process.
                 while (true) {
                     signal.throwIfAborted();
@@ -1363,12 +1374,36 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
 
         let release: (() => void) | undefined;
         try {
+            // Read before resource handoff; no process is started, stopped or loaded for an invalid model.
+            const request = notify?.launchModel;
+            const evidence = await resolveLaunchModels(driver,request,env);
+            signal.throwIfAborted();
+            const launchPlan = modelLaunchPlan(driver,request,evidence,driver==="comfyui" && request && evidence.length ? await gpuCapacityGiB(profileOf(driver).device,env) : undefined);
+            if (driver==="tela" && evidence.length===1 && request?.checkpoints.length===1 && telaQuantConflict(evidence[0])) {
+                const model=launchPlan!.model[0], file=evidence[0];
+                // Require the exact prior native failure against the current file. Hybrid checkpoints
+                // can intentionally mix formats; a name or partial header alone is not proof.
+                const executable=env.COMFYUI2API_LAUNCH_TELA_EXE;
+                const executableMtime=executable && path.isAbsolute(executable) ? await fs.stat(executable).then(s=>s.mtimeMs,()=>undefined):undefined;
+                const cutoff=new Date(Math.max(file.mtimeMs,executableMtime??0)).toISOString();
+                const candidates=engine.db.prepare(`SELECT error,status,updated_at FROM tasks WHERE kind=? AND status IN ('failed','succeeded') AND json_valid(params_json)
+                    AND json_extract(params_json,'$.checkpoint')=? AND updated_at>=?
+                    AND (status='succeeded' OR error LIKE '%missing model.diffusion_model.blocks.0.attn.qkv_proj.comfy_quant%')
+                    ORDER BY updated_at DESC LIMIT 20`).all(TELA_TASK_KIND,model,cutoff);
+                const prior=candidates.find(r=>r.status==="succeeded" || typeof r.error==="string" && r.error.replaceAll("\\","/").toLowerCase().includes(file.file.replaceAll("\\","/").toLowerCase()));
+                if(prior?.status==="failed" && typeof prior.error==="string" && prior.error.includes("missing model.diffusion_model.blocks.0.attn.qkv_proj.comfy_quant") && prior.error.replaceAll("\\","/").toLowerCase().includes(file.file.replaceAll("\\","/").toLowerCase())) {
+                    notify?.("engine_model_incompatible",{driver,model,reason:"comfy_quant_missing",evidence:"header_and_original_loader_error"});
+                    throw new LaunchError(409,"Tela 已证实当前模型的 qkv 量化格式不兼容；未再次启动或生成，请选用兼容工作流/模型或更新权重。","local_engine_model_incompatible");
+                }
+            }
+            signal.throwIfAborted();
             release = await acquire(driver, url, canControl, { onDemand, signal }, notify);
+            if(launchPlan) notify?.("engine_model_profile",{driver,...launchPlan,applied:"next_managed_start_only",explicitProfile:profileOf(driver).vram!=="auto"});
             signal.throwIfAborted();
             await fireCustomBefore();
             if (notify) attachCallRecords(undefined, notify);
             signal.throwIfAborted();
-            if (onDemand || targetOf(url, driver) && slots[driver].evicted) await ensureReady(driver, url, canControl, notify, signal);
+            if (onDemand || targetOf(url, driver) && slots[driver].evicted) await ensureReady(driver, url, canControl, notify, signal, launchPlan);
             signal.throwIfAborted();
             return release;
         } catch (err) {

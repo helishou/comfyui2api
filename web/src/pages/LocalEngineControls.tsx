@@ -142,7 +142,7 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
                         <Space size={4}>
                             <Typography.Text>显存模式</Typography.Text>
                             <Select aria-label="显存模式" value={profile.vram ?? "auto"} disabled={Boolean(busy)} onChange={(vram) => edit({ vram })}
-                                options={[{ value: "auto", label: "自动" }, { value: "low", label: "低显存" }, { value: "high", label: "高显存" }, { value: "none", label: "极低显存" }]} />
+                                options={[{ value: "auto", label: "自动（按模型与显存）" }, { value: "low", label: "低显存" }, { value: "high", label: "高显存" }, { value: "none", label: "极低显存" }]} />
                         </Space>
                     ) : (
                         <Space size={4}>
@@ -167,6 +167,9 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
                 </Space>
                 {row.driver === "comfyui" && <Typography.Text type="secondary">
                     {row.attentionRequested ? ("当前进程参数：" + ({ sage: "请求 SageAttention", pytorch: "请求 PyTorch SDPA", auto: "未显式指定", other: "其他注意力后端" }[row.attentionRequested])) : "当前进程注意力参数未核实"}。Sage 需要已安装兼容组件；实际加速以后端启动及采样日志为准。工作流专用 Sage 节点独立生效。
+                </Typography.Text>}
+                {row.modelLaunchPlan && <Typography.Text type="secondary">
+                    本次托管启动模型：{row.modelLaunchPlan.model.join("、")}；{row.modelLaunchPlan.evidence === "unknown" ? "模型文件未核实，沿用既有参数" : row.modelLaunchPlan.weightBytes === undefined ? "已核对模型" : "权重 " + (row.modelLaunchPlan.weightBytes / 2**30).toFixed(1) + " GiB"}{row.modelLaunchPlan.quantization ? " · "+row.modelLaunchPlan.quantization : ""}。{row.modelLaunchPlan.actualVram === "low" ? "本次启动请求低显存模式。" : "保留实际启动档位；运行中的引擎不自动重启。"}
                 </Typography.Text>}
                 <EngineUpdateControls key={JSON.stringify([row.driver, row.configured, row.url, row.instanceId, row.phase])}
                     driver={row.driver} busy={busy} setBusy={setBusy} refresh={refresh} />

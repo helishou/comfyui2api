@@ -43,7 +43,7 @@ const eventNames: Record<string, string> = {
     mock_dry_run: "工作流干跑校验",
     custom_http_call: "自定义 HTTP 调用",
     engine_handoff_wait: "等待引擎交接", engine_autostart: "自动启动本机引擎",
-    engine_spawned: "已启动引擎进程", engine_ready: "本机引擎就绪", cancelled_before_submission:"提交前已取消", "tela.output_ready":"上游已完成，等待归档",
+    engine_model_profile: "模型启动档位", engine_model_incompatible: "模型格式不兼容", engine_spawned: "已启动引擎进程", engine_ready: "本机引擎就绪", cancelled_before_submission:"提交前已取消", "tela.output_ready":"上游已完成，等待归档",
     ws_execution_error: "上游执行报错", intermediate: "收到中间产物",
     execution_node_started: "节点开始", execution_cached: "命中缓存",
     "tela.status_unreachable":"原任务状态暂不可读", "tela.status_reachable":"原任务状态已恢复", "tela.observation_archived":"本地等待结束，保留回执",

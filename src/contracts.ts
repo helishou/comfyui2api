@@ -27,7 +27,7 @@ export type RuntimeTaskEvent = {
 export type TaskPatch = { status?: RuntimeTaskStatus; progress?: number; result?: Record<string, unknown> | null; error?: string | null; executor?: string; model?: string; /** 整体替换任务 input（预置任务行在执行前重写真实输入用）。 */ input?: Record<string, unknown>; /** 浅合并进任务 params（预置任务行补齐真实参数用）。 */ params?: Record<string, unknown> };
 
 /** 生成前置阶段（本机引擎按需启动）的事件上报：event 写进任务日志，detail 随事件负载。 */
-export type ProvisionNotify = ((event: string, detail?: Record<string, unknown>) => void) & { signal?: AbortSignal };
+export type ProvisionNotify = ((event: string, detail?: Record<string, unknown>) => void) & { signal?: AbortSignal; launchModel?: { checkpoints: string[]; dedicatedAttention?: boolean; loader?: string } };
 
 /** 任务 store：tasks + task_events。引擎只依赖该接口，权威实现由宿主注入。 */
 export type TaskStore = {
