@@ -15,7 +15,12 @@ export function observationPolicy(options:Partial<TelaObservationPolicy> = {}):T
         lateDelaysMs:(options.lateDelaysMs??[30_000,120_000,300_000,900_000]).slice(0,8).map(n=>ms(n,30_000))};
 }
 export type ReceiptWatch = {at:number; stage:string; percent:number; preview:number; unavailableAt?:number; misses?:number};
-export type LateWatch = {attempts:number; nextAt:number|null; reason:string};
+export type LateWatch = {attempts:number; nextAt:number|null; reason:string; originalGone?:boolean};
+/** Give a busy listener a longer read window after consecutive misses, bounded at
+ * 30s (or the explicitly configured base when it is longer). No extra POST. */
+export function statusReadTimeout(base:number,misses:number) {
+    return Math.min(Math.max(base,30_000),base*2**Math.min(3,Math.max(0,misses)));
+}
 export type TelaJob = {id?:unknown;status?:string;progress?:number;preview_seq?:number;created_at?:unknown;error?:{message?:string}|string};
 export function nativeCancelled(job:TelaJob) {
     const message=typeof job.error==="string"?job.error:job.error?.message;

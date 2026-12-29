@@ -50,6 +50,16 @@ const receipt = (event: string, key: string, submissionMatch: string, extra: str
 const telaCompletedEvidence = `t.kind='tela:video' AND ${receipt('tela.output_ready','$.taskId',
     `${get('s.payload_json','$.provider')}='tela'`,
     `${jt('sub.payload_json','$.origin')}='text' AND ${get('o.payload_json','$.origin')}=${get('sub.payload_json','$.origin')}`)}`;
+const telaUnknownReceipt = `t.kind='tela:video' AND ${noMedia} AND ${notStopped}
+    AND ${get('t.result_json','$.telaObservationArchived')}=1
+    AND coalesce(${get('t.result_json','$.telaForcedStop')},0)<>1
+    AND coalesce(${get('t.result_json','$.telaRecovery.originalGone')},0)<>1
+    AND ${jt('t.result_json','$.telaRecovery')}='object'
+    AND EXISTS (SELECT 1 FROM task_events sub WHERE sub.id=(
+        SELECT s.id FROM task_events s WHERE s.task_id=t.id AND s.type='submitted'
+        AND ${get('s.payload_json','$.provider')}='tela' ORDER BY s.id DESC LIMIT 1)
+        AND ${jt('sub.payload_json','$.origin')}='text' AND ${jt('sub.payload_json','$.taskId')}='text'
+        AND ${get('sub.payload_json','$.taskId')}=${get('t.result_json','$.remoteTaskId')})`;
 const comfyCompletedEvidence = `(${ordinaryComfy}) AND ${noMedia} AND ${notStopped} AND
     ${receipt('comfy.output_ready','$.promptId','1',
         `${jt('o.payload_json','$.comfyUrl')}='text' AND
@@ -104,13 +114,14 @@ function runs(keyClause = "") {
             substr(CASE WHEN t.id IS NULL THEN l.error WHEN t.status='failed' THEN coalesce(t.error,l.error) ELSE t.error END,1,512) AS error,
             CASE WHEN t.kind='tela:video' AND t.status='failed' AND json_valid(t.result_json) THEN
                 CASE WHEN json_extract(t.result_json,'$.telaObservationArchived')=1 THEN
-                    CASE WHEN json_type(t.result_json,'$.telaRecovery.nextAt')='integer' THEN 'checking' ELSE 'archived' END END END AS telaObservation,
+                    CASE WHEN json_type(t.result_json,'$.telaRecovery.nextAt')='integer' OR phase.type='tela.observation_recheck_started' THEN 'checking' ELSE 'archived' END END END AS telaObservation,
             coalesce(t.created_at,o.first_at) AS createdAt,
             CASE WHEN l.updated_at > coalesce(t.updated_at,'') THEN l.updated_at ELSE t.updated_at END AS updatedAt,
             coalesce(nullif(l.duration_ms,0), CASE WHEN t.status IN ('succeeded','failed','cancelled') THEN
                 nullif(max(0,round((julianday(t.updated_at)-julianday(t.created_at))*86400000)),0) END) AS durationMs,
-            CASE WHEN (${completedEvidence} OR (${ordinaryComfy}))
+            CASE WHEN (${completedEvidence} OR (${ordinaryComfy}) OR (${telaUnknownReceipt}))
                 AND NOT EXISTS(SELECT 1 FROM task_events e WHERE e.task_id=t.id AND e.type='local_engine.manual_stop')
+                AND (t.kind<>'tela:video' OR (coalesce(${get('t.result_json','$.telaRecovery.originalGone')},0)<>1 AND coalesce(${get('t.result_json','$.telaForcedStop')},0)<>1))
                 AND (NOT json_valid(t.result_json) OR coalesce(json_extract(t.result_json,'$.submission.outcome'),'') <> 'not_submitted') THEN 1 ELSE 0 END AS reclaimTarget
         FROM owners o
         LEFT JOIN tasks t ON t.id=o.task_id
@@ -124,7 +135,7 @@ function runs(keyClause = "") {
             SELECT e.id FROM task_events e WHERE e.task_id=t.id
                 AND e.type IN ('engine_handoff_wait','engine_autostart','engine_spawned','engine_ready','h3_queued','h3_dispatching',
                     'submission_intent','submission_accepted','submission_not_submitted','submission_unknown','submitted',
-                    'tela.progress','tela.output_ready','comfy.output_ready','runninghub.output_ready','tela.archive_recheck_started','tela.archive_recheck_failed','execution_started','sampling_started','progress')
+                    'tela.progress','tela.output_ready','comfy.output_ready','runninghub.output_ready','tela.archive_recheck_started','tela.archive_recheck_failed','tela.observation_recheck_started','tela.observation_recheck_pending','tela.observation_resumed','execution_started','sampling_started','progress')
             ORDER BY e.id DESC LIMIT 1)
     )`;
 }

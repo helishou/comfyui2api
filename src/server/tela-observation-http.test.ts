@@ -42,7 +42,7 @@ async function client(t: TestContext, upstream:string, timing = policy, dir?: st
 }
 
 const sample = Buffer.from("000000186674797069736f6d0000020069736f6d69736f32","hex");
-type Mode = "steady" | "preview" | "done" | "failed" | "cancelled" | "native-cancel" | "outage" | "missing" | "late" | "wrong-id" | "done-bad-content" | "failed-content";
+type Mode = "steady" | "slow-status" | "preview" | "done" | "failed" | "cancelled" | "native-cancel" | "outage" | "missing" | "late" | "wrong-id" | "done-bad-content" | "failed-content";
 async function fixture(t:TestContext, timing = policy) {
     const wire: Array<{method:string;route:string;mode:Mode;at:number}> = [];
     const remote = "original-opaque-uid";
@@ -62,6 +62,10 @@ async function fixture(t:TestContext, timing = policy) {
         if(route!=="/v1/videos/"+remote)return json(404,{});
         if(mode==="outage")return json(503,{});
         if(mode==="missing"||mode==="late")return json(404,{});
+        if(mode==="slow-status"){
+            const handle=setTimeout(()=>{if(!res.destroyed)json(200,{id:remote,status:"in_progress",progress:65});},260);
+            res.once("close",()=>clearTimeout(handle));return;
+        }
         const status=mode==="done"||mode==="wrong-id"||mode==="done-bad-content"?"completed":mode==="failed-content"?"failed":mode==="native-cancel"?"failed":mode==="failed"||mode==="cancelled"?mode:"in_progress";
         return json(200,{id:mode==="wrong-id"?"not-ours":remote,status,progress:42,elapsed_s:++elapsed,preview_seq:mode==="preview"?++sequence:sequence,
             ...(mode==="failed"?{error:{message:"fixture checkpoint unavailable"}}:mode==="native-cancel"?{error:{code:"server_error",message:"cancelled"}}:{})});
@@ -199,6 +203,8 @@ test("a real managed child exit releases only its original observer; replacement
     await sleep(1000);
     assert.equal((await x.video(old)).error?.code,"tela_observation_archived");
     assert.equal(x.engine.tasks.get(old)?.result?.media,undefined);
+    assert.equal((await x.run(old)).canReclaim,false);
+    assert.equal((await x.api("/api/tasks/"+old+"/reclaim",{})).reclaim.status,"noop");
     const tr=await trace(), posts=tr.filter(e=>e.event==="post");
     assert.deepEqual(posts.map(e=>e.prompt),["original","successor"]);assert.notEqual(posts[0].pid,posts[1].pid);
     assert.equal(tr.filter(e=>e.event==="content"&&e.pid===posts[1].pid).length,1,"only successor downloaded from replacement");
@@ -304,4 +310,46 @@ test("manual Tela reclaim cannot retrieve cancelled or provider-failed work with
     x.engine.tasks.cancel(id);
     assert.equal((await x.api("/api/tasks/"+id+"/reclaim",{})).reclaim.status,"noop");
     assert.ok(x.wire.every(r=>!r.route.endsWith("/content")));x.onePost();
+});
+
+test("slow status responses recover with a bounded adaptive read deadline without retiring the original",async t=>{
+    const x=await fixture(t,{...policy,minUnavailableMs:1200,stallLimitMs:3000});
+    const id=await x.submit("busy HTTP event loop");
+    await wait(async()=>x.checks("steady").length>0,"initial original status");
+    x.set("slow-status");
+    await wait(async()=>x.dbTask(id)?.progress===.65,"slow progress received after the initial short deadline");
+    assert.ok(x.events(id,"tela.status_unreachable").length>0);
+    assert.ok(x.events(id,"tela.status_reachable").length>0);
+    const checks=x.checks("slow-status").length;
+    await wait(async()=>x.checks("slow-status").length>=checks+2,"stable slow polling");
+    assert.equal(x.events(id,"tela.status_unreachable").length,1,"avoid repeatedly timing out a consistently busy listener");
+    assert.equal(x.events(id,"tela.observation_archived").length,0);
+    x.set("done");await wait(async()=>x.dbTask(id)?.status==="succeeded","original finished");x.onePost();
+});
+
+test("exhausted unknown receipt exposes manual recheck and recovers original completion without new inference",async t=>{
+    const x=await fixture(t,{...policy,lateDelaysMs:[75]});
+    const id=await x.submit("temporary disconnected listener");
+    await wait(async()=>x.dbTask(id)?.progress===.42,"initial original progress");
+    x.set("outage");
+    await wait(async()=>{const w=x.dbTask(id)?.result?.telaRecovery as any;return w?.attempts===1&&w.nextAt===null;},"exhaustion");
+    await sleep(100);
+    assert.equal((await x.run(id)).canReclaim,true);
+    x.set("done");
+    assert.equal((await x.api("/api/tasks/"+id+"/reclaim",{})).reclaim.status,"running");
+    await wait(async()=>x.dbTask(id)?.status==="succeeded","recovered old video");
+    assert.equal(x.events(id,"tela.output_ready").length,1);x.onePost();
+});
+
+test("verified new progress during late review reactivates original observer and only posts once",async t=>{
+    const x=await fixture(t,{...policy,lateDelaysMs:[200,500],stallLimitMs:1200});
+    const id=await x.submit("resume old progress");
+    await wait(async()=>x.dbTask(id)?.progress===.42,"initial original status");
+    x.set("outage");
+    await wait(async()=>x.dbTask(id)?.result?.telaObservationArchived===true,"bounded offline observer");
+    x.set("preview");
+    await wait(async()=>x.events(id,"tela.observation_resumed").length===1,"same receipt fresh preview");
+    assert.equal(x.dbTask(id)?.status,"running");
+    assert.equal(x.dbTask(id)?.result?.telaObservationArchived,false);
+    x.set("done");await wait(async()=>x.dbTask(id)?.status==="succeeded","original finished after resume");x.onePost();
 });
