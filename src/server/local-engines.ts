@@ -570,15 +570,25 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         }
     }
 
-    // A Tela terminal arms the return. Later gateway admissions, task terminals and
-    // actual child exits re-check it. No timeout is evidence that memory was released.
+    // Task termination, failed preparation and actual process exit all converge
+    // through the same resource-return barrier. A timeout alone is never exit evidence.
+    function armSettlement(driver: Driver, taskId?: string, allowStop = true) {
+        if (disposed || calls.state !== "active") return;
+        settlementRequested = true;
+        if (allowStop) settledInstances[driver] = slots[driver].instanceId;
+        if (taskId) lastLocalCallTaskId = taskId;
+    }
     const settlingBlocked = () => {
         return batchHolds.size > 0 || slots.tela.exitUnproven || slots.tela.stopLock==="cancel" || slots.tela.waiting || slots.comfyui.waiting || slots.tela.pending || slots.comfyui.pending || stopProblem("tela") || stopProblem("comfyui");
     };
     function checkSettlement() {
         if (disposed || !settlementRequested) return;
         if (settling) { wakeAgain = true; return; }
-        if (calls.state !== "active" || !callsOf().enabled) { settlementRequested = false; return; }
+        if (calls.state !== "active") { settlementRequested = false; return; }
+        // A child can exit after engine.close() has closed SQLite. No hook
+        // should cross the process boundary from a disposed gateway.
+        try { if (!callsOf().enabled) { settlementRequested = false; return; } }
+        catch { return; }
         if (settlingBlocked()) return;
         settling = true;
         void Promise.all([requestManagedStop("tela"), requestManagedStop("comfyui")]).then(async () => {
@@ -598,16 +608,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             if (wakeAgain) { wakeAgain = false; checkSettlement(); }
         });
     }
-    // 启动失败时尚未建任务，不会有终态事件。等请求释放占用及并发任务结束，
-    // 只归还本轮让出的资源，不因启动失败去停止其他受管进程。
-    let failedLaunch = false;
-    function restoreFailedLaunch() {
-        if (disposed || !failedLaunch || slots.tela.pending || slots.comfyui.pending) return;
-        if (batchHolds.size || slots.tela.child || stopProblem("tela") || stopProblem("comfyui")) return;
-        failedLaunch = false;
-        if (callsOf().enabled) void calls.fireAfter();
-    }
-    const recheckAfterAdmissions = () => { restoreFailedLaunch(); checkSettlement(); };
+    const recheckAfterAdmissions = () => { checkSettlement(); };
     // A half-read request has no known provider or task row yet. Share this
     // barrier with every gateway and the activity probe for this engine.
     function beginMediaSubmission() {
@@ -638,15 +639,17 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         const task = stored ? stored as { kind?: string; executor?: string; status?: string; result?: { telaObservationArchived?: boolean } | null } : payloadTask;
         // A local observation timeout is not evidence that native work or GPU use
         // ended. Only a real terminal receipt (including one recovered later) arms after.
-        if(task?.result?.telaObservationArchived===true)return;
         if (!task || !["succeeded", "failed", "cancelled"].includes(String(task.status))) return;
-        if (failedLaunch) return restoreFailedLaunch();
         if ((task.kind === TELA_TASK_KIND || task.executor === "tela" || task.executor === "comfyui") && calls.state === "active") {
             const driver: Driver = task.executor === "comfyui" && task.kind !== TELA_TASK_KIND ? "comfyui" : "tela";
             if (entityId && provedRemote(entityId, driver)) return;
-            settlementRequested = true;
-            settledInstances[driver] = slots[driver].instanceId;
-            lastLocalCallTaskId = entityId || lastLocalCallTaskId;
+            if (task.result?.telaObservationArchived === true) {
+                // Preserve the audit destination, but cannot stop a still-live
+                // worker on a local timeout. Its actual exit will arm settlement.
+                if (entityId) lastLocalCallTaskId = entityId;
+                return;
+            }
+            armSettlement(driver, entityId || undefined);
         }
         checkSettlement();
     });
@@ -847,7 +850,6 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 clearSettleRetry(driver);
                 if (child.pid) engine.settings.set(processKey(driver), { instanceId: slot.instanceId, pid: child.pid, base: destination.base });
                 slot.evicted = false;
-                failedLaunch = false;
                 slot.startedAt = Date.now();
                 const recordExit = (event: "exit" | "spawn-error", code: number | null, signal: NodeJS.Signals | null) => {
                     // Parent-side evidence survives restart. Never record args, env or job data.
@@ -886,10 +888,11 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                         try { failTasksBoundToEngineCrash(engine.tasks, event => engine.bus.publish(event as never), driver, destination.base, message); }
                         catch { /* 崩溃收敛不得影响引擎槽位状态机。 */ }
                     }
-                    if (coordinated && !slot.seenOnline && slot.error) {
-                        failedLaunch = true;
-                        restoreFailedLaunch();
-                    }
+                    // A crash after observation has already retired its task may
+                    // have no task.failed event at all. The exact child exit is
+                    // independent evidence for returning this handoff.
+                    if (crashed || slot.stopRequestedBy === "manual" || slot.stopRequestedBy === "cancel")
+                        armSettlement(driver, undefined, false);
                     checkSettlement();
                 };
                 child.once("exit", (code, signal) => {
@@ -923,8 +926,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     engine.tela?.managedKey(undefined);
                 }
             }
-            if (coordinated && !slot.child && !slot.seenOnline) failedLaunch = true;
-            restoreFailedLaunch();
+            if (coordinated && !slot.child && !slot.seenOnline) armSettlement(driver, undefined, false);
             checkSettlement();
         });
         slot.pending = launching;
@@ -947,7 +949,6 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             if (released) return;
             released = true;
             slot.uses--;
-            restoreFailedLaunch();
             checkSettlement();
         };
     }
@@ -1370,7 +1371,13 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             if (onDemand || targetOf(url, driver) && slots[driver].evicted) await ensureReady(driver, url, canControl, notify, signal);
             signal.throwIfAborted();
             return release;
-        } catch (err) { release?.(); if (notify?.signal?.aborted) throw new LaunchError(499, "本机资源等待已取消，未提交生成", "local_engine_handoff_cancelled"); throw err; }
+        } catch (err) {
+            // before may already own the GPU handoff even if no task row was
+            // created (e.g. aborted just before readiness). Retain the normal
+            // queue/ownership protections, and retry settlement after release.
+            if (release && calls.state === "active") armSettlement(driver);
+            release?.();
+            if (notify?.signal?.aborted) throw new LaunchError(499, "本机资源等待已取消，未提交生成", "local_engine_handoff_cancelled"); throw err; }
     }
 
     async function update(driver: Driver, expected?: UpdatePair) {

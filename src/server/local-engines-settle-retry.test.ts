@@ -35,7 +35,8 @@ async function until(check: () => Promise<boolean> | boolean, timeoutMs = 15_000
 // 复现 2026-12-24 14:44 那次：受管进程刚起来 < 60 s 就跑到任务终态，stop() 的
 // local_engine_starting 闸门把协调归还拒掉，after 再没事件来重试、一直挂着。
 // 修好后应按闸门剩余时间自动重试，闸一过就停进程并补发 after。
-test("settlement retried after the fresh-engine guard instead of leaving after pending", async t => {
+for (const terminal of ["succeeded", "failed"] as const) {
+test(`settlement retried after the fresh-engine guard (${terminal}) instead of leaving after pending`, async t => {
     const hits: string[] = [];
     const peer = http.createServer((req, res) => {
         hits.push(String(req.url));
@@ -96,7 +97,7 @@ http.createServer((req, res) => {
     assert.equal(pids.length, 1);
 
     // 任务在闸门内终态：此刻不得停进程、不得发 after。
-    engine.bus.publish({ type: "task.completed", entityId: "job-guard-1", payload: { kind: "tela:video", executor: "tela", status: "succeeded" } });
+    engine.bus.publish({ type: terminal === "failed" ? "task.failed" : "task.completed", entityId: "job-guard-1", payload: { kind: "tela:video", executor: "tela", status: terminal } });
     await delay(Math.min(800, guardMs / 2));
     assert.deepEqual(hits, ["/before"], "刚启动的进程在闸门内不得被协调归还停掉");
 
@@ -107,6 +108,7 @@ http.createServer((req, res) => {
     assert.equal(status.callsHandoff.state, "idle");
     assert.notEqual(status.data.find(row => row.driver === "tela")?.phase, "online", "重试归还后受管进程应已停止");
 });
+}
 
 test("workflow terminal event with minimal payload still triggers after once the batch is idle", async t => {
     const hits: string[] = [];
@@ -199,4 +201,31 @@ http.createServer((req, res) => {
     await until(() => hits.includes("/after"), 6000);
     assert.deepEqual(hits, ["/before", "/after"]);
     assert.equal(engine.tasks.list().length, 1);
+});
+
+test("successful before followed by abort before any task row returns exactly once", async t => {
+    const controller = new AbortController();
+    const hits: string[] = [];
+    const peer = http.createServer((req, res) => {
+        hits.push(req.url!);
+        if (req.url === "/before") controller.abort(new Error("cancelled before readiness"));
+        res.end("{}");
+    });
+    const peerUrl = await listen(peer);
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "engine-settle-before-abort-"));
+    const telaUrl = await freeUrl();
+    const engine = createEngine({ dirs: { dataDir: root }, comfyUrl: await freeUrl(), tela: { url: telaUrl } });
+    const api = localEngineApi(engine, {});
+    t.after(async () => {
+        api.disposeCustomCalls();
+        engine.close(); await close(peer);
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    await api("PUT", "/api/local-engines/calls", async () => ({
+        enabled: true, before: { method: "POST", url: peerUrl + "/before" }, after: { method: "POST", url: peerUrl + "/after" },
+    }));
+    await assert.rejects(api.prepareGeneration("tela", telaUrl, true, true, controller.signal), /cancelled before readiness/);
+    assert.equal(engine.tasks.list().length, 0);
+    await until(() => hits.includes("/after"));
+    assert.deepEqual(hits, ["/before", "/after"]);
 });

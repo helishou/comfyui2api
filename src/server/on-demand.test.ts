@@ -45,17 +45,18 @@ const srv=http.createServer((req,res) => {
  }
  if(tela && /^\\/v1\\/videos\\/v\\d+$/.test(req.url)) {
    if(fs.existsSync("simulate-exit")) process.exit(23);
-   return json({status:fs.existsSync("block-output")?"in_progress":"completed"});
+   if(fs.existsSync("status-offline")) return json({},503);
+   return json({status:fs.existsSync("native-failure")?"failed":fs.existsSync("block-output")?"in_progress":"completed", ...(fs.existsSync("native-failure")?{error:"fixture native failure"}:{})});
  }
  if(tela && req.url.endsWith("/content")) {res.writeHead(200,{"content-type":"video/mp4"});return res.end(Buffer.from("000000186674797069736f6d0000020069736f6d69736f32","hex"));}
  if(req.url.startsWith("/history/")) return json({[req.url.slice(9)]:{outputs:{"1":{images:[{filename:"a.png",type:"output",subfolder:""}]}},status:{status_str:"success",completed:true}}});
  if(req.url.startsWith("/view")) {res.writeHead(200,{"content-type":"image/png"});return res.end(Buffer.from("89504e470d0a1a0a","hex"));}
  return json({});
 });
-srv.listen(port,"127.0.0.1");setTimeout(()=>process.exit(0),30000).unref();
+srv.listen(port,"127.0.0.1");setInterval(()=>{if(fs.existsSync("exit-later"))process.exit(23)},25).unref();setTimeout(()=>process.exit(0),30000).unref();
 `;
 
-async function setup(t: import("node:test").TestContext, startupMs = 7000, enabled = true) {
+async function setup(t: import("node:test").TestContext, startupMs = 7000, enabled = true, observation?: import("../runtime/tela-h3.js").TelaOptions["observation"]) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "on-demand-"));
     const comfy = await address(), tela = await address();
     const telaExe = path.join(root, process.platform === "win32" ? "tela.exe" : "tela");
@@ -67,7 +68,7 @@ async function setup(t: import("node:test").TestContext, startupMs = 7000, enabl
         COMFYUI2API_LAUNCH_COMFYUI_EXE: process.execPath, COMFYUI2API_LAUNCH_COMFYUI_ROOT: root, COMFYUI2API_LAUNCH_TELA_EXE: telaExe };
     const before = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
     Object.assign(process.env, env);
-    const engine = createEngine({ dirs: {dataDir:root}, comfyUrl:comfy, tela:{url:tela+"/v1"} });
+    const engine = createEngine({ dirs: {dataDir:root}, comfyUrl:comfy, tela:{url:tela+"/v1",observation} });
     const server = createEngineServer(engine,{token:"test",syncTimeoutMs:10_000}); const base=await listen(server);
     const oldSocket = globalThis.WebSocket;
     Object.assign(globalThis,{WebSocket:undefined});
@@ -364,4 +365,54 @@ test("Tela submission is visible with preparation events before the engine becom
     const events=engine.tasks.events(row.id);
     assert.ok(events.some(e=>e.type==="engine_autostart"),"自动启动事件要落在同一条任务上");
     assert.ok((events.find(e=>e.type==="submitted")?.createdAt??"") >= row.createdAt,"预置行创建时间早于上游提交");
+});
+
+for (const failure of ["native-failure", "simulate-exit"] as const) {
+    test(`real failed Tela HTTP task returns resource once (${failure})`, async t => {
+        const { engine, root, read, call, ready } = await setup(t);
+        const hits: string[] = [];
+        const peer = http.createServer((req, res) => { hits.push(req.url!); res.end("{}"); });
+        const hookUrl = await listen(peer); t.after(() => close(peer));
+        engine.settings.set("local-engines.tela", { calls: { enabled: true,
+            before: { method: "POST", url: hookUrl + "/before" }, after: { method: "POST", url: hookUrl + "/after" } } });
+        await ready("tela");
+        await fs.writeFile(path.join(root, failure), "");
+        const res = await call("/v1/videos", { model: "tela-h3", prompt: "fixture failure" });
+        assert.equal(res.status, 200);
+        const { id } = await res.json();
+        await until(async () => engine.tasks.get(id)?.status === "failed");
+        await until(async () => hits.includes("/after"));
+        assert.deepEqual(hits, ["/before", "/after"]);
+        assert.equal((await read("tela.posts")).length, 1);
+        await until(async () => engine.tasks.events(id).some(e => e.type === "custom_http_call" && e.payload.phase === "after"));
+        assert.equal(engine.tasks.get(id)?.status, "failed");
+        assert.match(await fs.readFile(path.join(root, "engine-logs/tela.log"), "utf8"), /"event":"exit"/);
+    });
+}
+
+test("Tela observation failure followed by actual managed exit returns resource without another generation", async t => {
+    const { engine, root, read, call, ready } = await setup(t, 7000, true, {
+        pollMs: 30, firstRetryMs: 30, retryMs: 30, minUnavailableMs: 100,
+        lateDelaysMs: [], // no future task event or observer wake is guaranteed
+    });
+    const hits: string[] = [];
+    const peer = http.createServer((req, res) => { hits.push(req.url!); res.end("{}"); });
+    const hookUrl = await listen(peer); t.after(() => close(peer));
+    engine.settings.set("local-engines.tela", { calls: { enabled: true,
+        before: { method: "POST", url: hookUrl + "/before" }, after: { method: "POST", url: hookUrl + "/after" } } });
+    await ready("tela");
+    await fs.writeFile(path.join(root, "status-offline"), "");
+    const res = await call("/v1/videos", { model: "tela-h3", prompt: "fixture unknown" });
+    assert.equal(res.status, 200);
+    const { id } = await res.json();
+    await until(async () => engine.tasks.get(id)?.result?.telaObservationArchived === true);
+    assert.deepEqual(hits, ["/before"], "unknown native outcome while process alive is not proof of release");
+    await fs.writeFile(path.join(root, "exit-later"), "");
+    await until(async () => (await read("engine-logs/tela.log")).some(line => line.includes('"event":"exit"')));
+    await until(async () => hits.includes("/after"));
+    assert.deepEqual(hits, ["/before", "/after"]);
+    await until(async () => engine.tasks.events(id).some(e => e.type === "custom_http_call" && e.payload.phase === "after"));
+    assert.equal(engine.tasks.get(id)?.result?.remoteTaskId, "v1");
+    assert.equal(engine.tasks.get(id)?.status, "failed");
+    assert.equal((await read("tela.posts")).length, 1);
 });

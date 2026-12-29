@@ -62,6 +62,8 @@ setTimeout(() => process.exit(0), 10000).unref();`;
     const routerUrl = await listen(router);
     const overrides = {
         COMFYUI2API_LAUNCH_COMFYUI_EXE: process.execPath,
+        // This fixture tests manual switching, not the production 60 s startup guard.
+        COMFYUI2API_FRESH_ENGINE_GUARD_MS: "0",
         COMFYUI2API_LAUNCH_COMFYUI_ROOT: root,
         COMFYUI2API_LAUNCH_TELA_EXE: telaPath,
         COMFYUI2API_LAUNCH_TELA_ARGS: JSON.stringify(["--checkpoint", "with space.safetensors"]),
