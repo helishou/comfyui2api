@@ -28,6 +28,7 @@ test("Tela media: public video route retains native JSON roles, ordered multipar
             wire.push(JSON.parse(Buffer.concat(chunks).toString()));
             return res.writeHead(202, {"content-type":"application/json"}).end(JSON.stringify({id:"vid_" + wire.length,status:"queued"}));
         }
+        if (req.url === "/health") return res.writeHead(200, {"content-type":"application/json"}).end(JSON.stringify({ok:true, ready:true, jobs_queued:0, jobs_in_progress:0}));
         res.writeHead(200, {"content-type":"application/json"}).end(JSON.stringify({status:"queued"}));
     });
     const url = await listen(upstream);
@@ -65,6 +66,8 @@ test("Tela media: public video route retains native JSON roles, ordered multipar
     for (const x of [{refs:["https://example.com/a.png"]},{refs:[{data:png(2),size:"1mp:prompt"}]},
         {input_reference:{file_id:"unresolved"}},{first_frame:png(1),"first-frame":png(2)},{"last-frame":video(1)},
         {images:[{data:audio(1)}]}, {refs:[{data:audio(1),window:"w0"}]}, {refs:[{data:video(1),size:"960x640"}]},
+        {refs:[{data:video(1),size:"match"}]}, {refs:[{data:video(1),size:"max"}]},
+        {refs:[{data:audio(1),size:"match"}]}, {refs:[{data:audio(1),size:"max"}]},
         {refs:[{data:video(1),window:"2..1"}]}, {refs:[{data:png(1),window:"w64"}]}, {fps:30},{frames:73}]) {
         const response = await post(x); assert.equal(response.status,400,await response.text());
     }
@@ -95,8 +98,24 @@ test("Tela media: public video route retains native JSON roles, ordered multipar
     assert.deepEqual(wire[1],{prompt:"mixed", size:"1280x704", frames:73, model:"h3-ref.safetensors",
         refs:[10,11,12,13].map(i=>({data:png(i)})), videos:[24,16,17].map(i=>({data:video(i)})), audios:[audio(25),audio(18),audio(19)],
         "first-frame":png(14), "last-frame":png(15)});
+
+    const sized = await post({ refs:[{data:png(30),size:"match"},{data:png(31),size:"max",window:"w0-1"}], videos:[{data:video(32),window:"1-2"}] });
+    assert.equal(sized.status,200,await sized.text()); await waitWire(3);
+    assert.deepEqual(wire[2],{prompt:"<Picture 1> and <Video 2>", size:"1920x1088", seconds:8.5, model:"h3-ref.safetensors",
+        refs:[{data:png(30),size:"match"},{data:png(31),size:"max",window:"w0-1"}], videos:[{data:video(32),window:"1-2"}]});
+
+    const textForm = new FormData();
+    textForm.set("model","tela-h3"); textForm.set("prompt","text refs"); textForm.set("seconds","5");
+    textForm.append("refs", JSON.stringify({data:png(40),size:"match"}));
+    textForm.append("refs", JSON.stringify({data:png(41),size:"max",window:"w0"}));
+    textForm.append("refs", png(42));
+    const textResponse = await fetch(base + "/v1/videos", {method:"POST", body:textForm});
+    assert.equal(textResponse.status,200,await textResponse.text()); await waitWire(4);
+    assert.deepEqual(wire[3], {prompt:"text refs", size:"1280x704", seconds:5, model:"h3-ref.safetensors",
+        refs:[{data:png(40),size:"match"},{data:png(41),size:"max",window:"w0"},{data:png(42)}]});
+
     form.append("first_frame",png(20));
     const duplicated = await fetch(base + "/v1/videos", {method:"POST", body:form});
     assert.equal(duplicated.status,400,await duplicated.text());
-    assert.equal(wire.length,2); assert.equal(engine.tasks.list().length,2);
+    assert.equal(wire.length,4); assert.equal(engine.tasks.list().length,4);
 });

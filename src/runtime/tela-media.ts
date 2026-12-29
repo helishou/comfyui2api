@@ -124,7 +124,14 @@ export function prepareTelaMedia(body: Record<string, unknown>, uploads: Upload[
             // Preserve the gateway's existing support for arbitrarily named file fields.
             const mediaType = part.mimeType.split("/")[0].toLowerCase();
             const target = slot(part.name) ?? (file ? slot(legacyFiles.get(part.data) ?? (mediaType === "audio" ? "audios" : mediaType)) : undefined);
-            if (target) add(part.name, target, file ? undefined : part.referenceValue ?? part.data.toString("utf8"), file ? part : undefined);
+            if (target) {
+                let value: unknown = file ? undefined : part.referenceValue ?? part.data.toString("utf8");
+                if (!file && typeof value === "string") {
+                    const t = value.trim();
+                    if (t.startsWith("{")) { try { value = JSON.parse(t); } catch { /* 保留原始字符串 */ } }
+                }
+                add(part.name, target, value, file ? part : undefined);
+            }
         }
     } else {
         // Keep native group precedence; spellings of the same key retain caller order.

@@ -274,6 +274,51 @@ export function configuredCommand(driver: Driver, profile: Profile, port: number
     return { executable, args, cwd: driver === "comfyui" ? root : path.dirname(executable), env: childEnv };
 }
 
+/** Windows 上 nvidia-smi/NVML 需要 ProgramFiles 系列变量；白名单若漏掉则从父进程补齐，仍缺则拒绝启动。 */
+/** 实测：仅 PROGRAMFILES 为 nvidia-smi/NVML 初始化必需；其余 ProgramFiles 变体不做强制要求。 */
+export const WINDOWS_ENGINE_ENV_KEYS = ["PROGRAMFILES"] as const;
+
+export function assertWindowsEngineEnv(
+    driver: Driver, command: { env: NodeJS.ProcessEnv }, parentEnv: NodeJS.ProcessEnv = process.env,
+): void {
+    if (process.platform !== "win32" || driver !== "tela") return;
+    const lookup = (env: NodeJS.ProcessEnv, key: string) => {
+        const upper = key.toUpperCase();
+        const found = Object.keys(env).find(candidate => candidate.toUpperCase() === upper);
+        return found ? env[found] : undefined;
+    };
+    const missing: string[] = [];
+    for (const key of WINDOWS_ENGINE_ENV_KEYS) {
+        if (lookup(command.env, key)) continue;
+        const inherited = lookup(parentEnv, key);
+        if (inherited) command.env[key] = inherited;
+        else missing.push(key);
+    }
+    if (missing.length) throw new LaunchError(409,
+        `Tela 启动环境缺少 ${missing.join("、")}，NVML 初始化会失败（cannot upgrade shared ledger gate）；请修复服务进程环境后重启。`);
+}
+
+/** 启动前用实际子进程环境做一次无费用 NVML 探测：端口可用不等于具备生成能力。 */
+export async function probeWindowsNvml(childEnv: NodeJS.ProcessEnv, timeoutMs = 5000): Promise<void> {
+    if (process.platform !== "win32") return;
+    await new Promise<void>((resolve, reject) => {
+        const child = spawn("nvidia-smi", ["--query-gpu=index,name,memory.free", "--format=csv,noheader,nounits"], {
+            env: childEnv, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+        });
+        let output = "";
+        const timer = setTimeout(() => { child.kill(); reject(new LaunchError(409, "Tela 启动前 NVML 探测超时，未拉起引擎")); }, timeoutMs);
+        child.stdout.on("data", chunk => { output += String(chunk); });
+        child.stderr.on("data", chunk => { output += String(chunk); });
+        child.on("error", error => { clearTimeout(timer); reject(new LaunchError(409, `Tela 启动前 NVML 探测失败：${error.message}`)); });
+        child.on("close", code => {
+            clearTimeout(timer);
+            if (code !== 0 || !output.trim()) reject(new LaunchError(409,
+                `Tela 启动前 NVML 探测失败（code=${code}，${output.trim().slice(0, 200)}）：请检查 ProgramFiles 与显卡驱动，未拉起引擎`));
+            else resolve();
+        });
+    });
+}
+
 // GET and POST use the same preflight. Only inspect trusted deployment paths; never echo their values.
 async function requireFile(file: string, mode: number, hint: string) {
     try {
@@ -848,6 +893,10 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 // Windows 上不能 detached：detached 子进程没有控制台，引擎/自定义节点再启动
                 // 任何控制台子进程（nvidia-smi、powershell、ffmpeg 等）都会新开可见窗口弹窗。
                 // 非 detached + windowsHide 会得到隐藏控制台，子进程继承它，不再弹窗。
+                if (driver === "tela") {
+                    assertWindowsEngineEnv(driver, command, env);
+                    await probeWindowsNvml(command.env);
+                }
                 const child = spawn(command.executable, command.args, { cwd: command.cwd, env: command.env, shell: false,
                     detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", log.fd, log.fd] });
                 slot.child = child;

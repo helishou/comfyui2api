@@ -183,6 +183,13 @@ export type TelaCancellation = {
 
 export type ManagedTelaStop = "exited" | "busy" | "identity" | "unknown" | "exit_timeout";
 type ManagedTela = { identity?(instance:string):"same"|"recovered"|"gone"; capture(): string | undefined; stop(id: string, remote: string, instance: string, signal: AbortSignal): Promise<ManagedTelaStop> };
+/** 将 Tela 0.6.1 的确定性环境故障转换成可操作诊断，避免外层重复提交。 */
+export function describeTelaFailure(reason: string | undefined): string {
+    const detail = reason?.slice(0, 600) || "未返回原因";
+    if (/cannot upgrade shared ledger gate/i.test(detail)) return `Tela 生成失败：${detail}（确定性环境故障：Tela 0.6.1 共享准入闸门在本机不可用，已验证 0.5.26 可正常生成；请勿重复重试，改用已验证版本或检查 ProgramFiles/NVML 环境）`;
+    return `Tela 生成失败：${detail}`;
+}
+
 export class TelaH3 {
     private managed?: ManagedTela;
     private readonly policy:TelaObservationPolicy;
@@ -781,7 +788,7 @@ export class TelaH3 {
             if (job.status === "failed") {
                 if (this.cancellation(id)) this.cancelState(id, "already_terminal", "原任务以失败结束，不代表取消成功。", remote);
                 const reason = typeof job.error === "string" ? job.error : job.error?.message;
-                throw new Error(`Tela 生成失败：${reason?.slice(0, 600) || "未返回原因"}`);
+                throw new Error(describeTelaFailure(reason));
             }
             const now=Date.now(), previous=watch;
             watch=advance(watch,job,now);
@@ -958,7 +965,7 @@ export class TelaH3 {
             if(nativeCancelled(job)||job.status==="failed"){
                 const cancelled=nativeCancelled(job),message=typeof job.error==="string"?job.error:job.error?.message;
                 this.tasks.addEvent(id,"tela.original_resolved",{taskId:remote,status:cancelled?"cancelled":"failed"});
-                this.update(id,{status:cancelled?"cancelled":"failed",error:cancelled?null:"Tela 生成失败："+(message?.slice(0,600)||"未返回原因"),
+                this.update(id,{status:cancelled?"cancelled":"failed",error:cancelled?null:describeTelaFailure(message),
                     result:{remoteTaskId:remote}});
             }
         }catch{/* Attempt was durably counted. A bad reply never restarts generation. */}

@@ -113,7 +113,11 @@ export async function collectMedia(engine:Engine, json:Dict, uploads:Upload[], p
             const u=byData.get(part.data);
             if(u){const field=!keyRole(part.name)&&namedRole(part.name)?part.name:undefined;add(part.name,undefined,field,u);}
             else if(keyRole(part.name) && !(part.name==="audio"&&/^(true|false|on|off|auto|0|1|generate|forced|none)$/i.test(part.data.toString()))) {
-                add(part.name,part.data.toString("utf8"));
+                const text = part.data.toString("utf8");
+                let value: unknown = text;
+                const t = text.trim();
+                if (t.startsWith("{")) { try { value = JSON.parse(t); } catch { /* 保留原始字符串 */ } }
+                add(part.name, value);
             }
         }
     }else{
