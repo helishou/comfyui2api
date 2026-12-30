@@ -118,4 +118,17 @@ test("Tela media: public video route retains native JSON roles, ordered multipar
     const duplicated = await fetch(base + "/v1/videos", {method:"POST", body:form});
     assert.equal(duplicated.status,400,await duplicated.text());
     assert.equal(wire.length,4); assert.equal(engine.tasks.list().length,4);
+    const sizeForm = new FormData();
+    sizeForm.set("model","tela-h3"); sizeForm.set("prompt","default image sizes");
+    sizeForm.set("ref_image_size","max");
+    sizeForm.append("images",new Blob([Uint8Array.of(51)],{type:"image/png"}),"ref.png");
+    sizeForm.append("refs",JSON.stringify({data:png(52),size:"match",window:"w0"}));
+    sizeForm.append("refs",video(53)); sizeForm.append("first_frame",png(54));
+    const sizeResponse=await fetch(base+"/v1/videos",{method:"POST",body:sizeForm});
+    assert.equal(sizeResponse.status,200,await sizeResponse.clone().text());
+    await waitWire(5);
+    assert.deepEqual(wire[4].refs,[{data:png(51),size:"max"},{data:png(52),size:"match",window:"w0"}]);
+    assert.deepEqual(wire[4].videos,[{data:video(53)}]);
+    assert.equal(wire[4]["first-frame"],png(54));
+    assert.equal(Object.hasOwn(wire[4],"ref_image_size"),false);
 });

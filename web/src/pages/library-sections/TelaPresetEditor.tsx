@@ -18,6 +18,7 @@ type Draft = {
     cfg?: number;
     audio?: "generate" | "none";
     sampler?: string;
+    refImageSize?: "match" | "max";
     previewMode: string;
     previewFps: string;
     loras: LoraRow[];
@@ -104,6 +105,7 @@ function fromPreset(preset: TelaPreset): Draft {
         cfg: typeof d.cfg === "number" ? d.cfg : undefined,
         audio: d.audio === "generate" || d.audio === "none" ? d.audio : undefined,
         sampler: typeof d.sampler === "string" ? d.sampler : undefined,
+        refImageSize: d.ref_image_size === "match" || d.ref_image_size === "max" ? d.ref_image_size : undefined,
         previewMode,
         previewFps: modifier?.replace(/^fps=/, "") ?? "",
         loras: (preset.loras ?? []).map(lora => ({ file: lora.file, strength: lora.strength })),
@@ -122,6 +124,7 @@ function toPatch(draft: Draft) {
     if (draft.cfg !== undefined) defaults.cfg = draft.cfg;
     if (draft.audio) defaults.audio = draft.audio;
     if (draft.sampler) defaults.sampler = draft.sampler;
+    if (draft.refImageSize) defaults.ref_image_size = draft.refImageSize;
     if (draft.previewMode) defaults.preview = draft.previewMode + (["auto", "on", "vae"].includes(draft.previewMode) && text(draft.previewFps) ? ":fps=" + text(draft.previewFps) : "");
     return {
         title: draft.title,
@@ -303,6 +306,13 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
                     onChange={v => patch({ cfg: typeof v === "number" ? v : undefined })} placeholder="留空使用 Tela 默认" />)}
                 {field("音频模式", <Select allowClear value={draft.audio} onChange={v => patch({ audio: v })} placeholder="留空使用 Tela 默认"
                     options={[{ label: "生成音频（generate）", value: "generate" }, { label: "无音频（none）", value: "none" }]} />)}
+                {field("参考图尺寸模式", <Select aria-label="参考图尺寸模式" allowClear value={draft.refImageSize}
+                    onChange={value => patch({ refImageSize: value })}
+                    style={{ width: "100%" }} placeholder="沿用 Tela 默认（match）"
+                    options={[
+                        { value: "match", label: "match · 匹配生成像素面积" },
+                        { value: "max", label: "max · 保留细节（短边上限 2048）" },
+                    ]} />)}
                 {field("采样器", <Select allowClear showSearch value={draft.sampler} onChange={v => patch({ sampler: v })} placeholder="留空使用 Tela 默认"
                     options={(catalog?.samplers ?? (draft.sampler ? [draft.sampler] : [])).map(id => ({ label: id, value: id }))} />)}
             </div>

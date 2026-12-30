@@ -16,7 +16,7 @@ import { executionOnlyRequested, ExecutionOnlyError, strictTelaEvidence, type Ex
 
 const telaLog = () => sharedLogger("tela");
 
-import { TELA_DATA as DATA, telaMediaInput, type TelaPart } from "./tela-media.js";
+import { TELA_DATA as DATA, telaMediaInput, withTelaRefImageSize, type TelaPart } from "./tela-media.js";
 
 import {advance, LateQueue, nativeCancelled, observationPolicy, statusReadTimeout, type ReceiptWatch, type LateWatch, type TelaJob, type TelaObservationPolicy} from "./tela-observation.js";
 
@@ -122,7 +122,7 @@ export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ fiel
     if (new Set(negatives).size > 1) throw new Error("负面提示词的多个参数值不一致");
     // Always emit the same key, regardless of which public spelling the caller used.
     if (negatives[0] || executionOnly && negatives.length) out["prompt-neg"] = negatives[0];
-    return Object.assign(out, boundMedia ?? telaMediaInput(body, uploads, frameSlots, parts));
+    return Object.assign(out, withTelaRefImageSize(boundMedia ?? telaMediaInput(body, uploads, frameSlots, parts), body.ref_image_size));
 }
 
 /** Snapshot the final bridge inputs, including anchors consumed from ordered refs. */

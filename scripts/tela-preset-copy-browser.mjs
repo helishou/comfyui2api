@@ -49,6 +49,8 @@ try {
     await page.getByRole("button", { name: "独立副本的更多操作" }).click();
     await page.getByRole("menuitem", {name:"预设详情 / 复制 ID",exact:true}).click();
     await page.getByRole("button", {name: "编辑参数"}).click();
+    await page.getByLabel("参考图尺寸模式").click();
+    await page.getByText("max · 保留细节（短边上限 2048）", {exact:true}).click();
     await page.getByLabel("生成中预览模式").click();
     await page.getByText("VAE 预览（vae）", {exact:true}).click();
     await page.getByLabel("预览帧率").fill("3");
@@ -58,6 +60,8 @@ try {
     await page.getByText("vae:fps=3", {exact:true}).waitFor();
     const stored = () => fetch(backend + "/api/tela-workflows", {headers:{Authorization:"Bearer copy-test"}}).then(r => r.json());
     assert.equal((await stored()).data.find(row => row.id === copy.id).defaults.preview, "vae:fps=3");
+    assert.equal((await stored()).data.find(row => row.id === copy.id).defaults.ref_image_size, "max");
+    assert.equal((await stored()).data.find(row => row.id === original.id).defaults.ref_image_size, undefined);
     assert.equal((await stored()).data.find(row => row.id === copy.id).loras[0].strength,0);
     assert.equal((await stored()).data.find(row => row.id === original.id).defaults.preview, undefined);
     await page.getByRole("button", {name:"关闭",exact:true}).click();
@@ -68,12 +72,15 @@ try {
     await page.getByText("vae:fps=3", {exact:true}).waitFor();
     await page.getByRole("button", {name:"编辑参数"}).click();
     assert.equal(await page.getByLabel("预览帧率").inputValue(), "3");
+    await page.getByLabel("参考图尺寸模式").click();
+    await page.getByText("match · 匹配生成像素面积", {exact:true}).click();
     assert.equal(Number(await page.getByLabel("LoRA 1 强度").inputValue()),0);
     await page.getByLabel("生成中预览模式").click();
     await page.getByText("沿用 Tela 服务配置", {exact:true}).last().click();
     await page.getByRole("button", {name:"保存参数"}).click();
     await page.getByRole("dialog", {name:"Tela 工作流详情"}).getByText("沿用 Tela 服务配置", {exact:true}).waitFor();
     assert.equal((await stored()).data.find(row=>row.id === copy.id).defaults.preview, undefined);
+    assert.equal((await stored()).data.find(row=>row.id === copy.id).defaults.ref_image_size, "match");
     assert.equal(engine.tasks.list().length, 0);
     assert.deepEqual(errors, []);
     console.log("PASS actual library browser + SQLite / duplicate, preview mode and FPS save, reload, inherit, disabled LoRA retained, zero submissions");

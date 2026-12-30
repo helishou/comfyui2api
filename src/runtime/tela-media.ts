@@ -8,6 +8,20 @@ type File = { mimeType: string; data: Buffer };
 type Upload = File & { field: string; sourceField?: string };
 export type TelaPart = File & { name: string; filename?: string; referenceValue?: unknown };
 type Ref = { data: string; size?: string; window?: string; prompt_only?: boolean };
+export function normalizeTelaRefImageSize(value: unknown): "match" | "max" | undefined {
+    if (value === undefined || value === null || value === "") return undefined;
+    if (value === "match" || value === "max") return value;
+    throw new Error("ref_image_size 必须为 match 或 max");
+}
+
+/** Only ordinary image refs take a resize modifier, after any ordered images
+ * have been promoted to first/last-frame anchors. Explicit per-ref size wins. */
+export function withTelaRefImageSize(media: ReturnType<ReturnType<typeof prepareTelaMedia>>, value: unknown) {
+    const size = normalizeTelaRefImageSize(value);
+    if (!size || !media.refs?.length) return media;
+    return { ...media, refs: media.refs.map(ref => typeof ref === "string" ? { data: ref, size }
+        : ref.size === undefined ? { ...ref, size } : ref) };
+}
 
 // JSON order matches Tela's parse_video_json: input_reference, refs, images, videos, audios.
 // Multipart has a real wire order. Do not combine text and file values in separate passes.

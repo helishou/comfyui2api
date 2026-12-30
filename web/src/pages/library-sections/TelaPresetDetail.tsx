@@ -75,6 +75,7 @@ export function TelaPresetDetailModal({ open, preset, sourceLink, availability, 
     add("cfg", "CFG", d.cfg);
     add("audio", "音频", d.audio === "generate" ? "生成音频" : d.audio === "none" ? "无音频" : undefined);
     add("sampler", "采样器", d.sampler);
+    add("ref_image_size", "参考图尺寸模式", d.ref_image_size ?? "沿用 Tela 默认（match）");
     add("preview", "生成中预览", d.preview === "off" ? "关闭" : d.preview === "on" ? "开启" : d.preview ?? "沿用 Tela 服务配置");
 
     const overview: DescriptionsProps["items"] = [

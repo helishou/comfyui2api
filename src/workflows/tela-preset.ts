@@ -3,6 +3,7 @@ import type { SettingStore, WorkflowField } from "../contracts.js";
 import { inspectTelaGraph } from "./tela-graph.js";
 import { telaFrameSlots, telaSampling } from "./tela-sampling.js";
 import type { TelaFrame } from "../runtime/tela-options.js";
+import { normalizeTelaRefImageSize } from "../runtime/tela-media.js";
 import { bareTelaCheckpoint, telaH3Input } from "../runtime/tela-h3.js";
 import { estimateH3Dimensions } from "../vendor/h3/runtime-params.js";
 import { extractTelaLoras, readTelaLoraStack, type TelaLora } from "./tela-loras.js";
@@ -15,7 +16,7 @@ export const telaPresetId = (workflow: string) => PREFIX + hash(workflow).slice(
 const telaCopyId = (source: string, copyKey: string) => PREFIX + hash(JSON.stringify([source, copyKey])).slice(0, 24);
 export const isTelaPresetId = (id: string) => /^tela-h3-preset-[a-f0-9]{24}$/.test(id);
 
-type Param = "size" | "seconds" | "frames" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots" | "preview";
+type Param = "size" | "seconds" | "frames" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots" | "preview" | "ref_image_size";
 export type TelaPresetDefaults = Partial<Record<Param, string | number>>;
 type Snapshot = { id: string; title: string; sourceWorkflow: string; copyKey?: string; defaults: TelaPresetDefaults; frameSlots?: TelaFrame[]; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; checkpoint?: string; loras?: TelaLora[] };
 export type TelaPreset = Snapshot & { createdAt: string; updatedAt: string };
@@ -61,6 +62,7 @@ function validDefault(key: Param, value: unknown): string | number | undefined {
     if (value === undefined || value === null || value === "") return;
     try {
         // One source of truth: presets go through the same validation as a video request.
+        if (key === "ref_image_size") return normalizeTelaRefImageSize(value);
         const validated = telaH3Input({ prompt: "(validation)", [key]: value }, [])[key];
         if (key === "audio" && validated === "forced") return; // A forced audio reference must be provided again on use.
         if (key === "preview" && typeof validated === "boolean") return validated ? "on" : "off";
@@ -152,6 +154,20 @@ export function previewTelaPreset(detail: WorkflowDetail, workflow: Record<strin
     if (defaults.seconds === undefined) add("frames", frames, "原帧数");
     add("seed", role("seed") ?? (nativeSeedMode === false ? -1 : fromH3("随机种子", "seed") ?? fromType("RandomNoise", "noise_seed")), "原种子");
     add("steps", role("steps") ?? fromH3("采样步数", "steps") ?? fromType("BasicScheduler", "steps"), "原采样步数");
+    // A saved manual choice is a Tela preset override. Otherwise inherit a
+    // single unambiguous mode from active H3 consumers, never inactive branches.
+    const refModes = h3.map(id => {
+        const keys = ["ref_image_size", "参考图尺寸"];
+        return fields.find(field => String(field.node) === id && keys.includes(field.input))?.default
+            ?? keys.map(key => nodeValue(id, key)).find(value => value !== undefined);
+    }).filter(value => value !== undefined && value !== null && value !== "");
+    if (current?.defaults.ref_image_size !== undefined) {
+        add("ref_image_size", current.defaults.ref_image_size, "参考图尺寸模式");
+    } else if (refModes.length && new Set(refModes).size > 1) {
+        warnings.push("活动 H3 节点的参考图尺寸模式不一致，未迁移；请在 Tela 预设中选择。");
+    } else {
+        add("ref_image_size", refModes[0], "原参考图尺寸模式");
+    }
     add("audio", role("audio") ?? fromH3("audio", "音频模式"), "原音频模式");
     const fps = role("fps") ?? fromType("CreateVideo", "fps") ?? fromType("VHS_VideoCombine", "frame_rate");
     if (fps !== undefined && Number(fps) !== 24) warnings.push("Tela 固定使用 24 fps；原帧率未迁移。");
@@ -210,6 +226,10 @@ export function withTelaPresetDefaults(body: Record<string, unknown>, defaults: 
     // Empty model-field selection is the absence of a request override. Explicit
     // false remains meaningful; null explicitly inherits the service setting.
     if (body.preview === "") { if (defaults.preview === undefined) delete result.preview; else result.preview = defaults.preview; }
+    if (body.ref_image_size === "") {
+        if (defaults.ref_image_size === undefined) delete result.ref_image_size;
+        else result.ref_image_size = defaults.ref_image_size;
+    }
     return result;
 }
 
@@ -280,9 +300,9 @@ export function removeTelaPreset(settings: SettingStore, id: string) {
 
 const PARAM_LABELS: Record<Param, string> = {
     size: "尺寸", seconds: "时长（秒）", frames: "帧数", seed: "种子", steps: "采样步数",
-    cfg: "提示词引导强度（CFG）", audio: "音频模式", sampler: "采样器", knots: "Sigma 序列", preview: "生成中预览",
+    cfg: "提示词引导强度（CFG）", audio: "音频模式", sampler: "采样器", knots: "Sigma 序列", preview: "生成中预览", ref_image_size: "参考图尺寸模式",
 };
-const ALL_PARAMS: Param[] = ["size", "seconds", "frames", "seed", "steps", "cfg", "audio", "sampler", "knots", "preview"];
+const ALL_PARAMS: Param[] = ["size", "seconds", "frames", "seed", "steps", "cfg", "audio", "sampler", "knots", "preview", "ref_image_size"];
 
 /** 手动编辑默认参数时同样走请求级校验，避免保存后生成才发现无效值。 */
 export function normalizeTelaPresetDefaults(raw: unknown): TelaPresetDefaults {

@@ -54,3 +54,22 @@ test("persist and replace keyframe contract without changing model id",()=>{
     assert.deepEqual(stored.frameSlots,p.frameSlots);assert.deepEqual(stored.defaults,p.defaults);
     const changed=saveTelaPreset(settings,{...p,frameSlots:["first_frame"]},[stored]);assert.equal(changed.id,stored.id);assert.deepEqual(listTelaPresets(settings)[0].frameSlots,["first_frame"]);
 });
+test("reference sizing inherits active graph, projects only ordinary images after anchor binding, and respects explicit sizes",()=>{
+    const workflow=g(); Object.assign(workflow.on.inputs,{"参考图尺寸":"max"});
+    Object.assign(workflow.off.inputs,{"参考图尺寸":"match"});
+    const preset=convert(workflow).preset;
+    assert.equal(preset.defaults.ref_image_size,"max");
+    const first=img("first"), last=img("last"), ref=img("ref"), video="data:video/mp4;base64,AA==";
+    const run=(body:Record<string,unknown>)=>telaH3Input(withTelaPresetDefaults({prompt:"fixture",...body},preset.defaults),[],preset.frameSlots);
+    const anchors=run({images:[first,last]});
+    assert.equal(anchors["first-frame"],first);assert.equal(anchors["last-frame"],last);assert.equal(anchors.refs,undefined);
+    const actual=run({first_frame:first,last_frame:last,refs:[ref,{data:ref,size:"match",window:"w0"},video]});
+    assert.deepEqual(actual.refs,[{data:ref,size:"max"},{data:ref,size:"match",window:"w0"}]);
+    assert.deepEqual(actual.videos,[{data:video}]);
+    assert.equal(actual["first-frame"],first);
+    assert.deepEqual(run({first_frame:first,last_frame:last,refs:[ref],ref_image_size:"match"}).refs,[{data:ref,size:"match"}]);
+    assert.deepEqual(run({first_frame:first,last_frame:last,refs:[ref],ref_image_size:null}).refs,[{data:ref}]);
+    assert.throws(()=>run({first_frame:first,last_frame:last,ref_image_size:"invalid"}),/ref_image_size/);
+    workflow.flag.inputs.value=false;
+    assert.equal(convert(workflow).preset.defaults.ref_image_size,"match");
+});

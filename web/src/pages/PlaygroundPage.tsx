@@ -61,6 +61,7 @@ const MEDIA_PARAM_LABEL: Record<string, { label: string; type: "number" | "text"
     audio: { label: "音频模式", type: "text" },
     sampler: { label: "采样器", type: "text" },
     knots: { label: "Sigma 序列", type: "text" },
+    ref_image_size: { label: "参考图尺寸模式", type: "text" },
 };
 
 const SIZE_OPTIONS = ["", "1024x1024", "1536x1024", "1024x1536", "1792x1024", "1024x1792", "1280x720", "720x1280", "1920x1080", "1080x1920"];
@@ -678,6 +679,10 @@ export function PlaygroundPage() {
         const control = tela && param === "size"
             ? <Input size="small" value={value as string | undefined} onChange={(event) => setValue(event.target.value)}
                 placeholder={fallback === undefined ? "宽×高，均为 32 的倍数" : placeholder} />
+            : tela && param === "ref_image_size"
+                ? <Select size="small" style={{ width: "100%" }} value={value as string | undefined} allowClear
+                    options={[{ value: "match", label: "match · 匹配生成像素面积" }, { value: "max", label: "max · 保留细节" }]}
+                    placeholder={placeholder} onChange={setValue} />
             : tela && param === "audio"
                 ? <Select size="small" style={{ width: "100%" }} value={value as string | undefined} allowClear
                     options={[{ value: "generate", label: "生成音频" }, { value: "forced", label: "使用输入音频" }, { value: "none", label: "无音频" }]}

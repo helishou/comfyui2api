@@ -138,7 +138,7 @@ class HttpError extends Error {
 
 const telaRoles = [
     ["prompt", "提示词"], ["negative_prompt", "负面提示词"], ["size", "尺寸"],
-    ["seconds", "时长"], ["frames", "帧数"], ["steps", "步数"], ["cfg", "提示词引导强度"], ["seed", "种子"], ["audio", "音频模式"], ["sampler", "采样器"], ["knots", "Sigma 序列"],
+    ["seconds", "时长"], ["frames", "帧数"], ["steps", "步数"], ["cfg", "提示词引导强度"], ["seed", "种子"], ["audio", "音频模式"], ["sampler", "采样器"], ["knots", "Sigma 序列"], ["ref_image_size", "参考图尺寸模式"],
 ] as const;
 function telaModelDetail(preset?: TelaPreset) {
     return {
@@ -1335,7 +1335,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     return send(res, 200, { object: "params_preview", model, workflow: null, execution_route: executionRoute,
                             ...(strictEvidence ? {execution_only:strictEvidence} : {}), values: {
                             size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, preview: input.preview, checkpoint: engine.tela.effectiveCheckpoint(preset?.checkpoint), ...(preset?.loras ? { loras: preset.loras.filter(lora => lora.strength !== 0) } : {}),
-                            references: Array.isArray(refs) ? refs.length : 0, videos: Array.isArray(videos) ? videos.length : 0,
+                            references: Array.isArray(refs) ? refs.length : 0,
+                            ...(Array.isArray(refs) && refs.some(ref => typeof ref === "object" && ref?.size !== undefined) ? { reference_image_sizes: refs.map(ref => typeof ref === "object" ? ref?.size ?? null : null) } : {}),
+                            videos: Array.isArray(videos) ? videos.length : 0,
                             audios: Array.isArray(audios) ? audios.length : 0, first_frame: !!input["first-frame"], last_frame: !!input["last-frame"],
                         } });
                     }
