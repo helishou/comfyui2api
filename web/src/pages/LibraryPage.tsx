@@ -72,10 +72,11 @@ export function LibraryPage() {
     const [loading, setLoading] = useState(false);
     const [sourceState, setSourceState] = useState<SourceListState>("pending");
     const [presetState, setPresetState] = useState<SourceListState>("pending");
-    const [presetEditorOpen, setPresetEditorOpen] = useState(false);
+    const [editingPresetId, setEditingPresetId] = useState<string>();
     const presetDetailId = searchParams.get("preset") ?? undefined;
+    const presetEditorOpen = !!presetDetailId && editingPresetId === presetDetailId;
     const setPresetDetailId = (id?: string) => {
-        setPresetEditorOpen(false);
+        setEditingPresetId(undefined);
         setSearchParams(current => {
             const next = new URLSearchParams(current);
             if (id) next.set("preset", id);
@@ -83,7 +84,7 @@ export function LibraryPage() {
             return next;
         }, { replace: !id });
     };
-    useEffect(() => setPresetEditorOpen(false), [presetDetailId]);
+    useEffect(() => setEditingPresetId(undefined), [presetDetailId]);
     const [originalDetailName, setOriginalDetailName] = useState<string>();
     const latestLoad = useRef(0);
     const { keyword, sort, capability: cap, engine, page } = readLibraryView(searchParams);
@@ -606,8 +607,10 @@ export function LibraryPage() {
                     description={`原任务记录的预设 ID：${presetDetailId}。不会跳转到其他预设。`}
                     action={presetState === "error" ? <Button onClick={load}>重试</Button> : undefined} />}
             </Modal>}
-            <TelaPresetDetailModal
-                open={showingWorkflows && !!presetDetail}
+            {/* Details and editing are mutually exclusive. Two sibling Ant Modals
+                with open=true compete for focus, keyboard input and mask stacking. */}
+            {showingWorkflows && presetDetail && !presetEditorOpen ? <TelaPresetDetailModal
+                open
                 preset={presetDetail ?? null}
                 sourceLink={presetDetail ? sourceLink(presetDetail) : null}
                 availability={presetDetail ? availability(presetDetail) : undefined}
@@ -620,21 +623,22 @@ export function LibraryPage() {
                 ) : undefined}
                 runCount={presetDetail ? runCounts.get(presetDetail.id) ?? 0 : 0}
                 onClose={() => setPresetDetailId(undefined)}
-                onEdit={() => setPresetEditorOpen(true)}
+                onEdit={() => setEditingPresetId(presetDetail.id)}
                 onTry={() => { if (presetDetail) navigate(libraryLink(telaTryUrl(presetDetail.id))); }}
                 onDelete={() => { if (presetDetail) deletePreset(presetDetail); }}
-            />
+            /> : null}
 
-            <TelaPresetEditorModal
-                preset={presetDetail ?? null}
-                open={showingWorkflows && presetEditorOpen}
-                onClose={() => setPresetEditorOpen(false)}
+            {showingWorkflows && presetDetail && presetEditorOpen ? <TelaPresetEditorModal
+                key={presetDetail.id}
+                preset={presetDetail}
+                open
+                onClose={() => setEditingPresetId(undefined)}
                 onSaved={(updated) => {
-                    setPresetEditorOpen(false);
+                    setEditingPresetId(current => current === updated.id ? undefined : current);
                     setTela(current => ({ ...current, data: current.data.map(row => row.id === updated.id ? updated : row) }));
                     message.success("Tela 工作流参数已保存");
                 }}
-            />
+            /> : null}
 
             <Modal open={showingWorkflows && !!copySource} title={`复制工作流「${copySource?.title || (copySource && "name" in copySource ? copySource.name : "")}」`}
                 onCancel={() => { if (!copying) setCopySource(undefined); }} onOk={confirmCopy}
