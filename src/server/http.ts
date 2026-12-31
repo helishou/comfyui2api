@@ -44,7 +44,7 @@ import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveMo
 import { readExecutionRoute, type ExecutionRoute } from "../runtime/execution-route.js";
 import { publicCatalogExtras, publicTelaModel, telaCatalogItem } from "../models/catalog-extras.js";
 import { bindStyleRecipeStore } from "../models/style-recipe.js";
-import { videoWorkflowRevision } from "./video-workflow-revision.js";
+import { telaWorkflowRevision, videoWorkflowRevision } from "./video-workflow-revision.js";
 import { CONSOLE_HTML } from "./console.js";
 import { ExecutionOnlyError, executionOnlyRequested, assertNoClientExecutionMetadata, qualifyExecutionOnlyWorkflow, strictWorkflowValues, strictTelaEvidence, readExecutionOnlyEvidence } from "../workflows/execution-only.js";
 
@@ -973,7 +973,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 const execution_only = {allowed:true,textCalls:0,workflow,scope:"route_and_declared_media",textCallScope:"gateway",enginePluginBehavior:"not_audited"};
                 if (telaTarget) {
                     const targetPreset = listTelaPresets(engine.settings).find(row=>row.id===telaTarget);
-                    return send(res,200,{...telaModelDetail(targetPreset),execution_only});
+                    return send(res,200,{...telaModelDetail(targetPreset),
+                        workflow_revision:telaWorkflowRevision(targetPreset,engine.tela?.serviceUrl(),isMocked(engine)),execution_only});
                 }
                 qualifyExecutionOnlyWorkflow(resolved!.detail.workflow,resolved!.detail.config);
                 return send(res,200,{...modelDetailOf(resolved!.detail),workflow_revision:videoWorkflowRevision(resolved!,isMocked(engine),true),execution_only});
@@ -1311,7 +1312,15 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 if (telaTarget) {
                     if (continuation) throw new HttpError(400, "Tela 不支持 ComfyUI 视频/latent 续接");
                     if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
-                    if (pinned) throw new HttpError(409, "Tela H3 不使用 ComfyUI 工作流版本", { code: "workflow_revision_unavailable" });
+                    // Freeze the exact resolved preset before provider admission.
+                    const revision = pinned && executionOnly ? telaWorkflowRevision(preset, engine.tela.serviceUrl(), isMocked(engine)) : null;
+                    if (pinned && !revision) throw new HttpError(409, "Tela 固定版本要求纯执行、本地服务及完整预设", { code: "workflow_revision_unavailable" });
+                    if (pinned && (typeof json.expected_workflow_revision !== "string" || !/^v1:[a-f0-9]{64}$/.test(json.expected_workflow_revision)))
+                        throw new HttpError(400, "缺少有效的 expected_workflow_revision", { code: "invalid_workflow_revision" });
+                    if (pinned && revision !== json.expected_workflow_revision)
+                        throw new HttpError(409, "Tela 预设版本已变化，未提交", { code: "workflow_revision_changed" });
+                    if (pinned && (json.styleRecipeId || (json.params as Record<string, unknown> | undefined)?.styleRecipeId))
+                        throw new HttpError(409, "当前工作流的外部配置无法固定", { code: "workflow_revision_unavailable" });
                     if (isTelaPresetId(telaTarget) && !preset) throw new HttpError(404, "Tela 预设不存在", { code: "tela_preset_missing" });
 
                     if (preset && preset.loras === undefined) throw new HttpError(409,
@@ -1333,6 +1342,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     const executionRoute = routeSnapshot(engine, model, boundMedia, telaTarget, undefined, preset, selection.resolved, selection.directModel);
                     if (json.dry_run === true || json.dry_run === "true") {
                     return send(res, 200, { object: "params_preview", model, workflow: null, execution_route: executionRoute,
+                            ...(revision ? { workflow_revision:revision } : {}),
                             ...(strictEvidence ? {execution_only:strictEvidence} : {}), values: {
                             size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, preview: input.preview, checkpoint: engine.tela.effectiveCheckpoint(preset?.checkpoint), ...(preset?.loras ? { loras: preset.loras.filter(lora => lora.strength !== 0) } : {}),
                             references: Array.isArray(refs) ? refs.length : 0,
@@ -1387,6 +1397,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         throw error;
                     }
                     return send(res, 200, { id: task.id, object: "video", status: "queued", model, execution_route: executionRoute,
+                        ...(revision ? { workflow_revision:revision } : {}),
                         ...(strictEvidence ? {execution_only:strictEvidence} : {}),
                         seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });
                 }

@@ -105,6 +105,7 @@ JSON body。文生图用 `generations`；带参考图用 `edits`（multipart，`
 1. 请求 `GET /v1/models/{id}?video_workflow_plan=1&reference_count=0`，用本次实际参考图数量替换 `0`。响应禁止缓存；`workflow_revision` 为不透明版本字符串，无法固定时为 `null`。
 2. 向 `POST /v1/videos/pinned` 发送原视频参数，并填入 `expected_workflow_revision`。版本不符时返回 409 `workflow_revision_changed`，不会提交任务；缺失或格式错误返回 400 `invalid_workflow_revision`。已受理的响应回传 `workflow_revision`。
 3. 仅固定本地工作流图、执行配置和模型参数默认值，不固定外部模型权重。调试模式、云端执行、动态模型路由、工作流启用 LLM 和外部风格配方不走固定版本提交；普通 `POST /v1/videos` 保持可用。
+4. Tela 固定预设纯执行使用 GET 附加 `executionOnly=1`，POST 附加 `executionOnly: true`。仅明确 checkpoint、已验证有序 LoRA 栈且回环服务的完整预设可固定，绑定默认参数、帧槽和服务地址；远程、调试及裸默认模型仍不提供版本。
 
 **视频预览**（生成过程中看当前采样帧，不必等成片）：
 

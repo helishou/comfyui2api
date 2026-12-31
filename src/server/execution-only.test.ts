@@ -9,6 +9,8 @@ import {setTimeout as sleep} from "node:timers/promises";
 import {createEngine} from "./engine.js";
 import {createEngineServer} from "./http.js";
 import {createModel,updateModel} from "../models/registry.js";
+import {telaPresetId} from "../workflows/tela-preset.js";
+import {telaWorkflowRevision} from "./video-workflow-revision.js";
 import {strictWorkflowValues,proveStrictGraph,validateStrictSubmittedGraph} from "../workflows/execution-only.js";
 
 const GRAPH = {
@@ -197,4 +199,37 @@ test("direct console submission and real image batch complete without consulting
     assert.equal((await expect(await call("/v1/images/generations",payload,headers),200)).task_id,first.task_id);
     await expect(await call("/v1/images/generations",{...payload,executionOnly:false},headers),409,"idempotency_conflict");
     assert.equal(comfyCalls.length,2);assert.equal(textCalls.length,0);
+});
+
+test("fixed local Tela preset: exact plan, stale rejection, one admission and durable replay", async t=>{
+    const {engine,call,textCalls,telaCalls}=await boot(t,"tela");
+    const sourceWorkflow="fixture-video.json", presetId=telaPresetId(sourceWorkflow), now=new Date().toISOString();
+    const preset={id:presetId,sourceWorkflow,title:"Fixture",defaults:{seed:12,steps:8},checkpoint:"checkpoint.safetensors",loras:[],createdAt:now,updatedAt:now};
+    const save=(patch:Record<string,unknown>={})=>engine.settings.set("tela.presets.v1",[{...preset,...patch}]);
+    save();
+    const model=createModel(engine,{name:"strict-tela",workflows:[presetId],capability:"video"});
+    const plan=()=>expectCall("/v1/models/strict-tela?video_workflow_plan=1&reference_count=0&executionOnly=1");
+    async function expectCall(path:string,data?:unknown,headers={}){return expect(await call(path,data,headers),200);}
+    const a=await plan();assert.equal(a.execution_only.allowed,true);assert.match(a.workflow_revision,/^v1:[a-f0-9]{64}$/);
+    assert.equal(telaWorkflowRevision(preset,"https://example.com",false),null);
+    assert.equal(telaWorkflowRevision(preset,"http://127.0.0.1",true),null);
+    assert.equal(telaWorkflowRevision({...preset,loras:undefined},"http://127.0.0.1",false),null);
+    const payload={model:"strict-tela",prompt:PROMPT,negative_prompt:NEGATIVE,executionOnly:true,expected_workflow_revision:a.workflow_revision};
+    const dry=await expectCall("/v1/videos/pinned",{...payload,dry_run:true});assert.equal(dry.workflow_revision,a.workflow_revision);assert.equal(dry.values.seed,12);
+    save({defaults:{seed:44,steps:8}});const b=await plan();assert.notEqual(b.workflow_revision,a.workflow_revision);
+    const rejectedId=crypto.randomUUID();
+    await expect(await call("/v1/videos/pinned",payload,{"x-canvas-video-request-id":rejectedId}),409,"workflow_revision_changed");
+    const rejected=await expectCall("/v1/video-submissions/"+rejectedId);assert.equal(rejected.outcome,"not_submitted");
+    assert.equal(telaCalls.length,0);assert.equal(engine.tasks.list().length,0);
+    save({defaults:{seed:44,steps:8},loras:[{file:"texture.safetensors",strength:0.5}]});const c=await plan();assert.notEqual(c.workflow_revision,b.workflow_revision);
+    const valid={...payload,expected_workflow_revision:c.workflow_revision};
+    const id=crypto.randomUUID(),headers={"x-canvas-video-request-id":id};
+    const result=await expectCall("/v1/videos/pinned",valid,headers);assert.equal(result.workflow_revision,c.workflow_revision);
+    await eventually(()=>telaCalls.length===1);assert.equal(telaCalls[0].prompt,PROMPT);assert.equal(telaCalls[0].seed,44);assert.deepEqual(telaCalls[0].options,["lora=none","lora=texture.safetensors:0.5:branch"]);
+    const receipt=await expectCall("/v1/video-submissions/"+id);assert.equal(receipt.task_id,result.id);assert.equal(receipt.workflow_revision,c.workflow_revision);
+    save({defaults:{seed:99,steps:8}});
+    const replay=await expect(await call("/v1/videos/pinned",valid,headers),202);assert.equal(replay.id,result.id);assert.equal(replay.workflow_revision,c.workflow_revision);
+    assert.equal(textCalls.length,0);assert.equal(telaCalls.length,1);
+    updateModel(engine,model.id,{omni:{enabled:true,indexPrompt:"",routeRule:"choose",candidates:[{workflow:presetId,enabled:true,triggers:[]}],defaultByScenario:{text:presetId}}});
+    await expect(await call("/v1/models/strict-tela?executionOnly=1"),409,"execution_only_llm_route_required");
 });
