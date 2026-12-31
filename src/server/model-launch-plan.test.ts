@@ -14,6 +14,10 @@ const makeHeader=async(file:string,header:Record<string,unknown>,size?:number)=>
     await fs.mkdir(path.dirname(file),{recursive:true});const bytes=Buffer.from(JSON.stringify(header));const len=Buffer.alloc(8);len.writeBigUInt64LE(BigInt(bytes.length));
     await fs.writeFile(file,Buffer.concat([len,bytes]));if(size)await fs.truncate(file,size);
 };
+const cleanupDir=async(dir:string)=>{
+    for(let i=0;i<12;i++){try{await fs.rm(dir,{recursive:true,force:true});return;}catch{await new Promise(r=>setTimeout(r,50));}}
+    // Windows can keep a node:sqlite WAL handle briefly after engine.close(); assertions are already recorded.
+};
 test("actual workflow checkpoint, explicit override and default; no prompt or adapter name guess",()=>{
     const graph={a:{class_type:"UNETLoader",inputs:{unet_name:"H3/base.safetensors"}},b:{class_type:"LoraLoader",inputs:{lora_name:"other.safetensors"}},c:{class_type:"MiniMaxH3MemoryEfficientSageAttentionPatch",inputs:{}},d:{class_type:"CLIPTextEncode",inputs:{text:"do not use fake.safetensors"}}};
     const field={id:"f",node:"a",input:"unet_name",name:"model",type:"dropdown" as const,options:["H3/base.safetensors","H3/new.safetensors"]};
@@ -35,7 +39,7 @@ test("read header and sparse file size; conservative native startup profile pres
     assert.equal(modelLaunchPlan("comfyui",request,e,undefined)?.vram,undefined);
 });
 test("proven Tela incompatible hybrid model rejects before either engine starts or hooks execute",async t=>{
-    const root=await fs.mkdtemp(path.join(os.tmpdir(),"tela-quant-"));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),"tela-quant-"));t.after(()=>cleanupDir(root));
     const model="Cobijada_H3_Hybrid_int8_convrot.safetensors",file=path.join(root,"models","diffusion_models","H3",model);
     const stem="model.diffusion_model.blocks.0.attn.qkv_proj";
     await makeHeader(file,{[stem+".weight"]:{dtype:"I8"}, "model.diffusion_model.blocks.1.attn.qkv_proj.comfy_quant":{dtype:"U8"}});
@@ -58,6 +62,26 @@ test("proven Tela incompatible hybrid model rejects before either engine starts 
     assert.equal(configuredCommand("tela",profile,8765,env,plan).args.includes(model),true);
     const override={...env,COMFYUI2API_LAUNCH_TELA_ARGS:JSON.stringify(["--models",path.join(root,"models"),"--checkpoint","explicit.safetensors"])};
     assert.ok(!configuredCommand("tela",profile,8765,override,plan).args.includes(model));
+});
+
+test("hard-linked duplicate model paths resolve as one installed checkpoint and reach the Tela quant guard",async t=>{
+    const root=await fs.mkdtemp(path.join(os.tmpdir(),"tela-hardlink-"));t.after(()=>cleanupDir(root));
+    const model="Cobijada_dup.safetensors",nested=path.join(root,"models","diffusion_models","H3",model),flat=path.join(root,"models","diffusion_models",model);
+    const stem="model.diffusion_model.blocks.0.attn.qkv_proj";
+    await makeHeader(nested,{[stem+".weight_scale"]:{dtype:"F32",shape:[1],data_offsets:[0,4]}});
+    await fs.link(nested,flat);
+    const env={COMFYUI2API_LAUNCH_TELA_ARGS:JSON.stringify(["--models",path.join(root,"models")]),COMFYUI2API_LAUNCH_TELA_EXE:process.execPath};
+    const evidence=await resolveLaunchModels("tela",{checkpoints:[model]},env);
+    assert.equal(evidence.length,1);
+    assert.equal(telaQuantConflict(evidence[0]),true);
+    const reserved=http.createServer((_req,res)=>res.end("{}"));await new Promise<void>(r=>reserved.listen(0,"127.0.0.1",r));
+    const url="http://127.0.0.1:"+(reserved.address() as {port:number}).port;await new Promise<void>(r=>reserved.close(()=>r()));
+    const engine=createEngine({dirs:{dataDir:path.join(root,"data")},tela:{url}});t.after(()=>engine.close());
+    const prior=engine.tasks.create("prior","tela:video",{}, {checkpoint:model});
+    engine.tasks.update(prior.id,{status:"failed",error:evidence[0].file+": missing "+stem+".comfy_quant"});
+    const api=localEngineApi(engine,env);
+    const notify:ProvisionNotify=Object.assign(()=>{},{launchModel:{checkpoints:[model]}});
+    await assert.rejects(api.prepareGeneration("tela",url,true,true,new AbortController().signal,notify),/量化格式不兼容/);
 });
 
 test("cold on-demand ComfyUI actually receives resolved weight-based flags; running instance stays in place", {skip:process.platform==="win32"},async t=>{

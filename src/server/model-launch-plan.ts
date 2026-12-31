@@ -45,14 +45,15 @@ export function configuredTelaModels(env:NodeJS.ProcessEnv) {
 async function findModel(root:string, name:string):Promise<string|undefined> {
     if(!path.isAbsolute(root)||!valid(name))return;
     let realRoot:string;try{realRoot=await realpath(root);}catch{return;}
-    const relative=name.replaceAll("\\","/");const matches=new Set<string>();
-    const safe=async (candidate:string)=>{try{const resolved=await realpath(candidate);const rel=path.relative(realRoot,resolved);if(rel.startsWith(".."+path.sep)||rel===".."||path.isAbsolute(rel))return; if((await stat(resolved)).isFile())matches.add(resolved);}catch{/* not installed here */}};
+    const relative=name.replaceAll("\\","/");const matches=new Map<string,string>();
+    // Hard links to the same inode are one installed file, not an ambiguous duplicate.
+    const safe=async (candidate:string)=>{try{const resolved=await realpath(candidate);const rel=path.relative(realRoot,resolved);if(rel.startsWith(".."+path.sep)||rel===".."||path.isAbsolute(rel))return; const s=await stat(resolved);if(s.isFile()){const id=`${s.dev}:${s.ino}`;if(!matches.has(id))matches.set(id,resolved);}}catch{/* not installed here */}};
     for(const folder of ["",...folders]) await safe(path.join(realRoot,folder,relative));
-    if(matches.size===1 && relative.includes("/"))return [...matches][0];
+    if(matches.size===1 && relative.includes("/"))return [...matches.values()][0];
     if(relative.includes("/"))return;
     let visited=0;const scan=async(dir:string,depth:number)=>{if(depth>8||++visited>1500)return;try{for(const entry of await readdir(dir,{withFileTypes:true})){if(entry.name.startsWith("."))continue;const f=path.join(dir,entry.name);if(entry.isDirectory())await scan(f,depth+1);else if(entry.isFile()&&entry.name===relative)await safe(f);}}catch{/* unreadable */}};
     for(const folder of folders)await scan(path.join(realRoot,folder),0);
-    return matches.size===1&&visited<=1500?[...matches][0]:undefined;
+    return matches.size===1&&visited<=1500?[...matches.values()][0]:undefined;
 }
 
 type HeaderEvidence={file:string;bytes:number;mtimeMs:number;header?:Record<string,unknown>;quantization?:string;fingerprint:string};
