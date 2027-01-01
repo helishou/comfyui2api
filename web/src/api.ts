@@ -490,6 +490,11 @@ export type ExecutionRoute = {
     matchedTriggers?: string[]; reason?: string; resolverModel?: string;
 };
 /** id is the opaque identity of an execution, not necessarily a task or a log ID. */
+export type CanvasBatch = {
+    id: string; createdAt: string;
+    segments: { key: string; label: string; model: string; dependsOn?: string; canvasState: string; canvasError?: string | null;
+        attempts: {requestId:string;taskId?:string|null;hasTask?:boolean;status:string;progress?:number;error?:string|null;executor?:string;continuation?:Record<string,unknown>}[] }[];
+};
 export type RunSummary = {
     executionRoute?: ExecutionRoute;
     historicalOmni?: boolean;
@@ -641,6 +646,7 @@ export const api = {
     task: (id: string) => call<TaskDetail>(`/api/tasks/${encodeURIComponent(id)}`),
     cancelTask: (id: string) => call<TaskSummary>(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
 
+    canvasBatches: (signal?:AbortSignal) => call<{data:CanvasBatch[]}>("/api/canvas-video-batches",{signal}),
     runs: (filter: RunQuery = {}, signal?: AbortSignal) => {
         const query = new URLSearchParams();
         for (const [key, value] of Object.entries(filter)) {

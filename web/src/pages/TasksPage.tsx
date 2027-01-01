@@ -9,6 +9,7 @@ import dayjs from "dayjs";
 import "./tasks-page.css";
 import { api, type LogSummary, type RunDetail, type RunSummary } from "../api";
 import { PrefTable } from "../components/PrefTable";
+import { CanvasBatchJournal } from "../components/CanvasBatchJournal";
 import { RunDetailDrawer } from "../components/RunDetailDrawer";
 import { OutputPreview } from "../components/RunMediaPreview";
 import { useRunResource } from "../hooks/use-run-resource";
@@ -195,6 +196,7 @@ export function TasksPage() {
         </div>}
         {manualLink === shareUrl && <label className="tasks-page-share-link">请手动复制列表链接
             <Input readOnly value={shareUrl} onFocus={e => e.target.select()} /></label>}
+        <CanvasBatchJournal auto={auto} revision={revision} open={open} />
         <div className="toolbar-card run-filters">
             <div className="run-status-filters"><Segmented aria-label="按任务状态筛选" value={filters.status ?? ""} options={RUN_STATUS_OPTIONS}
                 onChange={(value) => applyFilter({ status: value || undefined })} /></div>

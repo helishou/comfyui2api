@@ -1,0 +1,41 @@
+import { useState } from "react";
+import { Alert, Button, Collapse, Space, Tag, Typography } from "antd";
+import { api } from "../api";
+import { useRunResource } from "../hooks/use-run-resource";
+import { formatLocalTime } from "../lib/local-time";
+import { continuationText } from "../lib/run-continuation";
+
+const states: Record<string,string> = {
+    waiting:"未提交", blocked:"依赖阻塞", reused:"复用原选片", written_back:"已分段回写", failed:"失败",
+    cancelled:"已取消", reconciling:"待核对", awaiting_confirmation:"待确认", 
+    queued:"引擎排队", running:"引擎运行", succeeded:"引擎成功", not_submitted:"未接单", unverified:"接单待核对",
+};
+export function CanvasBatchJournal({auto,revision,open}:{auto:boolean;revision:number;open:(id:string)=>void}) {
+    const [expanded,setExpanded]=useState(false);
+    const resource=useRunResource(api.canvasBatches,{enabled:expanded,auto:expanded&&auto,revision,intervalMs:4000});
+    return <section aria-label="画布多段批次">
+        <Button size="small" onClick={()=>setExpanded(v=>!v)} aria-expanded={expanded}>{expanded?"收起多段批次":"查看多段批次"}</Button>
+        {expanded&&<div style={{marginBlock:8}}>
+            {resource.error&&<Alert type="warning" message={resource.error}/>}
+            {resource.loading&&<Typography.Text type="secondary">读取批次…</Typography.Text>}
+            {resource.data?.data.length===0&&<Typography.Text type="secondary">暂无已登记批次</Typography.Text>}
+            <Collapse items={(resource.data?.data??[]).map(batch=>({key:batch.id,label:<Space wrap>
+                <Typography.Text>{batch.segments.length} 段 · {formatLocalTime(batch.createdAt)}</Typography.Text>
+                <Tag color="green">已回写 {batch.segments.filter(s=>["written_back","reused"].includes(s.canvasState)).length}</Tag>
+                <Tag>未回写 {batch.segments.filter(s=>!["written_back","reused"].includes(s.canvasState)).length}</Tag>
+            </Space>,children:<div style={{maxHeight:420,overflow:"auto"}}>
+                {batch.segments.map(s=><div key={s.key} style={{padding:"8px 0",borderBottom:"1px solid var(--ant-color-border-secondary)"}}>
+                    <Space wrap><Typography.Text strong>{s.label}</Typography.Text><Tag>{s.canvasState==="waiting"&&s.attempts.length?"待分段回写":states[s.canvasState]??s.canvasState}</Tag>
+                    <Typography.Text type="secondary">{s.model}</Typography.Text>
+                    {s.dependsOn&&<Typography.Text type="secondary">依赖：{batch.segments.find(p=>p.key===s.dependsOn)?.label??s.dependsOn}</Typography.Text>}</Space>
+                    {s.canvasError&&<div><Typography.Text type="danger" copyable>{s.canvasError}</Typography.Text></div>}
+                    {s.attempts.map(a=><div key={a.requestId} style={{marginInlineStart:16}}>
+                        <Space wrap><Tag>{states[a.status]??a.status}</Tag>{a.taskId&&a.hasTask&&<Button size="small" type="link" onClick={()=>open("task:"+a.taskId)}>原任务详情</Button>}
+                        {a.continuation&&<Typography.Text>{continuationText({...a.continuation,...(a.status==="succeeded"?{}:{saved:undefined})})}</Typography.Text>}</Space>
+                        {a.error&&<div><Typography.Text copyable type="danger">{a.error}</Typography.Text></div>}
+                    </div>)}
+                </div>)}
+            </div>}))}/>
+        </div>}
+    </section>;
+}

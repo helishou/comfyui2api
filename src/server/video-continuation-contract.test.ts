@@ -44,8 +44,11 @@ test("typed continuation uses exact original SHA/task, not workflow field guesse
     assert.equal((await submit({mode:"video",save_latent:false,source_task_id:"earlier",source_video:video},false)).status,202);
     assert.equal((calls.at(-1)![2] as Record<string,unknown>).latent_prev_task,"");
     assert.equal((await submit({mode:"latent",save_latent:true,source_video:"/media/foreign"})).status,400);
-    assert.equal((await submit({mode:"latent",save_latent:false,source_task_id:"earlier"})).status,400);
-    assert.equal(calls.length,3);
+    assert.equal((await submit({mode:"latent",save_latent:false,source_task_id:"earlier",source_sha256:createHash("sha256").update(bytes).digest("hex")})).status,202);
+    assert.equal((calls.at(-1)![2] as any).latent_prev_task,"earlier");
+    assert.equal((await submit({mode:"latent",save_latent:true})).status,202);
+    assert.equal((calls.at(-1)![2] as any).latent_save,true);
+    assert.equal(calls.length,5);
     assert.equal(typeof calls[0][6],"string");
 });
 
@@ -119,13 +122,20 @@ test("executor loads only the predecessor's complete AV file and stages an isola
     const sourceFile=path.join(sourceDir,"clip_00001.safetensors");fs.writeFileSync(sourceFile,latent);
     const graph={"1":{class_type:"NanFengH3MultiReferenceGeneratorV15",inputs:{}},"2":{class_type:"SaveVideo",inputs:{video:["1",0]}}};
     const executor=engine.executor as unknown as {prepareRun:(...args:unknown[])=>Promise<{prepared:Record<string,{inputs:Record<string,unknown>}>,task:{params:Record<string,unknown>}}>};
-    const result=await executor.prepareRun(graph,{title:"latent",fields:[]},{resume_prev:true,prev_video:"data:video/mp4;base64,YQ==",latent_save:true,latent_prev_task:"earlier",
+    const result=await executor.prepareRun(graph,{title:"latent",fields:[]},{resume_prev:false,prev_video:null,latent_save:true,latent_prev_task:"earlier",
         __engineContinuation:{workflow:"fixture",revision:"v1:"+"a".repeat(64),saveRequested:true,requestedMode:"latent",latentSource:"earlier"}},"test","http://127.0.0.1:8188","fixture","next",undefined,undefined,undefined);
     const descriptor=JSON.parse(String(result.prepared.nf_v15.inputs["潜空间续写任务"]));
     assert.equal(descriptor.index,2);assert.equal(descriptor.run,"next");
     assert.deepEqual(fs.readFileSync(path.join(root,"output",h3ContinuationFolder({...identity,run:"next"}),"clip_00001.safetensors")),latent);
     assert.deepEqual(fs.readFileSync(sourceFile),latent);
     assert.equal((result.task.params.engineContinuation as any).mechanism,"latent");
+    assert.equal((result.task.params.engineContinuation as any).loaded,true);
+    const last=await executor.prepareRun(graph,{title:"latent",fields:[]},{resume_prev:false,prev_video:null,latent_save:false,latent_prev_task:"earlier",
+        __engineContinuation:{workflow:"fixture",revision:"v1:"+"a".repeat(64),saveRequested:false,requestedMode:"latent",latentSource:"earlier"}},"test","http://127.0.0.1:8188","fixture","last",undefined,undefined,undefined);
+    assert.equal((last.task.params.engineContinuation as any).loaded,true);
+    assert.equal(JSON.parse(String(last.prepared.nf_v15.inputs["潜空间续写任务"])).index,2);
+    await assert.rejects(executor.prepareRun(graph,{title:"latent",fields:[]},{resume_prev:false,prev_video:null,latent_save:true,latent_prev_task:"missing",
+        __engineContinuation:{workflow:"fixture",revision:"v1:"+"a".repeat(64),saveRequested:true,requestedMode:"latent",latentSource:"missing"}},"test","http://127.0.0.1:8188","fixture","missing-output",undefined,undefined,undefined),/latent 文件缺失/);
 });
 
 test("pinned Tela continuation preview resolves native extend without leaking or submitting source media", async t => {

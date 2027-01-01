@@ -33,9 +33,9 @@ export function continuationValues(
         throw new ContinuationRequestError("续接视频须提供视频 data URL");
     if (declaredSha !== undefined && (typeof declaredSha !== "string" || !/^[a-f0-9]{64}$/i.test(declaredSha)))
         throw new ContinuationRequestError("续接视频 SHA-256 无效");
-    if (mode === "video" && !video) throw new ContinuationRequestError("视频续接缺少上一段已归档视频");
-    if (mode === "latent" && !sourceId) throw new ContinuationRequestError("潜空间续接缺少原引擎任务标识");
-    if (mode === "latent" && !video && !value.save_latent) throw new ContinuationRequestError("潜空间续接缺少上一段已归档视频");
+    const exportOnly = value.save_latent === true && sourceId === undefined && video === undefined;
+    if (!exportOnly && mode === "video" && !video) throw new ContinuationRequestError("视频续接缺少上一段已归档视频");
+    if (!exportOnly && mode === "latent" && !sourceId) throw new ContinuationRequestError("潜空间续接缺少原引擎任务标识");
     if (sourceId && mode === "video" && !video) throw new ContinuationRequestError("续接必须同时提供选中的原视频，供核验与回退");
     if ((detail.config.runTarget ?? "local") !== "local") throw new ContinuationRequestError("当前只支持本机 ComfyUI 续接");
     const graph = Array.isArray(detail.workflow.nodes) ? convertComfyWorkflowToApi(detail.workflow) : detail.workflow;
@@ -58,7 +58,7 @@ export function continuationValues(
             latentSource = String(sourceId);
         }
     }
-    if (mode === "latent" && !video && !latentSource) throw new ContinuationRequestError("潜空间续接无法核验原任务与已保存的 latent，请改用视频续接");
+    if (!exportOnly && mode === "latent" && !video && (!declaredSha || !latentSource)) throw new ContinuationRequestError("潜空间续接无法核验原任务与已保存的 latent，请改用视频续接");
     return {
         resume_prev: Boolean(video), ...(video ? { prev_video: video } : { prev_video: null }),
         latent_save: value.save_latent === true && latentCapable,

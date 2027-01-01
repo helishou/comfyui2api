@@ -1,3 +1,4 @@
+import { canvasBatchJournal, CanvasBatchError } from "./canvas-batch-journal.js";
 import { cleanText } from "../runtime/generation-settings.js";
 import { registerProvision } from "../runtime/provision-admission.js";
 import { workflowMediaBlocker, collectMedia, bindComfy, routeMediaCheck, normalizeMirroredVideoFields, eligibleRoutes, type RouteMediaCheck } from "./route-inputs.js";
@@ -784,6 +785,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
     const batches = imageBatches(engine.db);
     const plans = imagePlans(engine.db);
     const submissions = videoSubmissions(engine.db);
+    const canvasBatches = canvasBatchJournal(engine.db);
     const joinImages = singleFlight<{ tasks: RuntimeTask[]; model: string; fields: Record<string, unknown> }>();
     const syncTimeoutMs = options.syncTimeoutMs ?? Number(process.env.COMFYUI2API_SYNC_TIMEOUT_MS ?? 600_000);
     // 幂等窗口：同参数的请求在这个时间内重投，接回原任务；超出就当新请求重跑。
@@ -921,6 +923,18 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const result = await localEngines(method, path, readJsonBody, { onDemand: onDemand && canStart, generationEnabled: !isMocked(engine), signal: pendingClient.signal, localDesktop, logRevision: url.searchParams.get("revision"), redact: options.token ? [options.token] : [] });
             res.setHeader("Cache-Control", "no-store");
             return send(res, result.status, result.body);
+        }
+        if (path === "/api/canvas-video-batches" || path.startsWith("/api/canvas-video-batches/")) {
+            if (!bearer && (!localAccess || method !== "GET" && (!nativeRequest || !consoleRequest))) throw new HttpError(403, "画布批次日志需要本机或令牌授权");
+            res.setHeader("cache-control","no-store");
+            try {
+                if (path === "/api/canvas-video-batches" && method === "GET") return send(res,200,canvasBatches.list());
+                if (path === "/api/canvas-video-batches" && method === "POST") return send(res,200,canvasBatches.register(await readJsonBody()));
+                const match=/^\/api\/canvas-video-batches\/([^/]+)(?:\/report)?$/.exec(path);
+                if(match&&method==="GET"&&!path.endsWith("/report")) return send(res,200,canvasBatches.details(decodeURIComponent(match[1])));
+                if(match&&method==="POST"&&path.endsWith("/report")) return send(res,200,canvasBatches.report(decodeURIComponent(match[1]),await readJsonBody()));
+            } catch(error) { if(error instanceof CanvasBatchError) throw new HttpError(error.status,error.message);throw error; }
+            throw new HttpError(404,"画布批次日志入口不存在");
         }
         let comfyAdmission: Promise<string> | undefined;
         let admissionFailure: unknown;
@@ -1308,6 +1322,13 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             // Explicit request identity includes the mode and authored input. Strict
             // callers may not borrow an earlier auto-mode receipt under the same ID.
             const strictRequestDigest = executionOnly ? explicitImageIdentity("strict-video",path,parts?{...json,__multipartOrder:parts.map(p=>[p.name,p.filename,p.mimeType,crypto.createHash("sha256").update(p.data).digest("hex")])}:json,uploads).signature : undefined;
+            const batchId = req.headers["x-canvas-batch-id"], batchSegment = req.headers["x-canvas-batch-segment"];
+            if (batchId !== undefined || batchSegment !== undefined) {
+                if (!bearer && (!localAccess || !nativeRequest || !consoleRequest)) throw new HttpError(403,"画布批次归属需要本机或令牌授权");
+                if (dryRun || typeof requestId !== "string" || typeof batchId !== "string" || typeof batchSegment !== "string") throw new HttpError(400,"无效的画布批次请求归属");
+                try { canvasBatches.bind(batchId,batchSegment,requestId); }
+                catch(error) { if(error instanceof CanvasBatchError) throw new HttpError(error.status,error.message);throw error; }
+            }
             const reservation = !dryRun && requestId ? submissions.reserve(requestId, model, expectedRevision, strictRequestDigest) : undefined;
             if (reservation && !reservation.fresh) {
                 const prior = submissions.lookup(reservation.row.request_id);

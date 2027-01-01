@@ -161,7 +161,7 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
     const destinations = route ? executionRouteDestinations(route) : undefined;
     const workflowDisplay = title.source || detail.workflow;
     const routeInputText = route ? routeInputs(route, detail) : "";
-    const continuationSummary = continuationText(detail.continuation);
+    const continuationSummary = continuationText(detail.continuation ? {...detail.continuation,...(detail.status==="succeeded"?{}:{saved:undefined})} : undefined);
     const canvasStreamSummary = canvasStreamText(detail.canvasVideoStream);
     const changeLog = (value: string) => {
         setManualLink("");

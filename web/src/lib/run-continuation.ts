@@ -7,7 +7,7 @@ const modeLabels: Record<string, string> = { video: "视频续接", latent: "潜
 export function canvasStreamText(value: { consecutive?: boolean; mode?: string } | undefined): string {
     if (!value || !["latent", "video"].includes(String(value.mode))) return "";
     const mode = String(value.mode);
-    return `连续提交识别 · ${value.consecutive ? "连续批次" : "单条提交"} → ${mode === "latent" ? "latent 续接" : "video 续接"}`;
+    return `连续提交识别 · ${value.consecutive ? "连续批次" : "单条提交"} → 候选格式 ${mode}`;
 }
 
 export function continuationText(value: Record<string, unknown> | undefined): string {
@@ -27,6 +27,13 @@ export function continuationText(value: Record<string, unknown> | undefined): st
         if (Number.isFinite(generated) && generated > 0) parts.push(`生成 ${generated} 帧`);
         return parts.join(" · ");
     }
+    const mechanism = value.mechanism;
+    if (mechanism === "latent" && value.loaded === true) parts.push("实际加载 latent");
+    else if (mechanism === "video") parts.push("实际视频接续");
+    else if (mechanism === "source") parts.push("未加载前段");
+    else parts.push("接续未核实");
+    if (value.saved === true) parts.push("已验证导出 latent");
+    else if (value.saveRequested === true) parts.push("latent 导出未核实");
     parts.push(modeLabels[mode] || mode || "视频续接");
     if (mode) parts.push(`格式 ${mode}`);
     if (requested === "auto" || value.consecutive === true) parts.push("连续提交自动选择");

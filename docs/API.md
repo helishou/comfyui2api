@@ -500,3 +500,11 @@ JSON 布尔值 `executionOnly: true`。支持图片 generation/edit、视频普�
 - `GET /api/local-engines` 的 `canvasVideoStream` 只读字段返回 `active`、`submissions`、
   `continuationSubmissions`、`gapMs`、`lastSubmissionAt`、`lastContinuationAt`、`holdUntil`；
   不保存提示词、媒体 URL 或凭据。
+
+### 画布多段批次日志
+
+- `POST /api/canvas-video-batches` 登记不可变清单（`id`、有序 `segments[{key,label,model,dependsOn?}]`），同一 ID 同内容可重放。登记本身不启动模型。
+- 视频 POST 支持 `x-canvas-batch-id`、`x-canvas-batch-segment` 与原 `x-canvas-video-request-id` 一起关联到精确单段接单回执，不能将既有独立请求补挂至其他批次。
+- `POST /api/canvas-video-batches/{id}/report` 记录画布侧单段状态；它与引擎真实任务终态分别展示。查询 `GET /api/canvas-video-batches`（最近批次）或指定 ID 详情。
+- 画布批次的清单不代表所有片段已向引擎接单；实际任务、失败、接续机制、已归档及画布回写为不同证据。现有独立任务列表不增加虚构排队任务。
+- ComfyUI 首段可以只导出 latent；末段可以提供已验证的源任务 ID 和归档 SHA-256 而不再次导出。仅有 latent 模式选择不足以证明载入成功。无源 MP4 且 latent 文件不可用时拒绝执行，不静默空接续。Tela 继续使用原生视频接续。

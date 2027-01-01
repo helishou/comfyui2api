@@ -13,8 +13,8 @@ test("continuation summary renders Tela native extend with prefix trim and finge
 });
 
 test("canvas stream text always shows the consecutive-submission format decision", () => {
-    assert.equal(canvasStreamText({ consecutive: false, mode: "video" }), "连续提交识别 · 单条提交 → video 续接");
-    assert.equal(canvasStreamText({ consecutive: true, mode: "latent" }), "连续提交识别 · 连续批次 → latent 续接");
+    assert.equal(canvasStreamText({ consecutive: false, mode: "video" }), "连续提交识别 · 单条提交 → 候选格式 video");
+    assert.equal(canvasStreamText({ consecutive: true, mode: "latent" }), "连续提交识别 · 连续批次 → 候选格式 latent");
     assert.equal(canvasStreamText(undefined), "");
 });
 
@@ -23,4 +23,9 @@ test("continuation summary renders ComfyUI latent and video auto format", () => 
         /潜空间续接 · 格式 latent · 连续提交自动选择 · 来源任务 earlier/);
     assert.match(continuationText({ resolvedMode: "video", consecutive: false }), /视频续接 · 格式 video/);
     assert.equal(continuationText(undefined), "");
+});
+
+test("requested latent alone does not prove actual loading",()=>{
+ assert.match(continuationText({resolvedMode:"latent",mechanism:"source",loaded:false}),/未加载前段/);
+ assert.match(continuationText({resolvedMode:"latent",mechanism:"latent",loaded:true,saved:true}),/实际加载 latent.*已验证导出 latent/);
 });

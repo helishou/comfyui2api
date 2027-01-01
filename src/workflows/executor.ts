@@ -1236,7 +1236,9 @@ export class WorkflowExecutor {
         const latentSave = (engineContinuation ? incomingValues.latent_save : processedValues.latent_save) === true;
         const previousLatent = engineContinuation ? incomingValues.latent_prev_task : processedValues.latent_prev_task;
         const latentPrevTask = typeof previousLatent === "string" ? previousLatent.trim() : "";
-        const continuationActive = latentSave || resumePrev;
+        // A verified latent-only request deliberately omits the predecessor MP4.
+        const wantsLatent = Boolean(engineContinuation?.latentSource && latentPrevTask);
+        const continuationActive = latentSave || resumePrev || wantsLatent;
         const v15 = continuationActive ? findV15Generator(workflowJson) : null;
         const hooks = continuationActive && !v15 ? detectH3AvHooks(workflowJson) : null;
         let latentSummary: LatentContinuationSummary | V15LatentContinuationSummary | undefined;
@@ -1253,7 +1255,7 @@ export class WorkflowExecutor {
             const folder = h3ContinuationFolder(target);
             let loadFile: string | null = null;
             let source: H3ContinuationIdentity | undefined;
-            if (resumePrev) {
+            if (resumePrev || wantsLatent) {
                 source = latentPrevTask ? { ...target, run: latentPrevTask } : undefined;
                 loadFile = source ? await findH3ContinuationLatent(localDirect.rootDir, h3ContinuationFolder(source)) : null;
             }
@@ -1292,6 +1294,7 @@ export class WorkflowExecutor {
                 latentLoaded = Boolean(loadFile);
             }
         }
+        if (wantsLatent && !latentLoaded && !resumePrev) throw new Error("原任务 latent 文件缺失或不可用，未执行本段；请使用已选视频续接");
         // 加载视频续写（非侵入式）：显式 resume_prev + 上一段成片才触发，潜空间载入已生效时跳过。
         // 按图结构选载入点：非循环 H3 AV 图走 MotionContext 像素路径（尾帧/尾音频编码钉帧，可顺带导出）；
         // 循环流走原生循环种子机制；V15 填视频参考槽；其余 H3 参考流填/替换视频加载器。
