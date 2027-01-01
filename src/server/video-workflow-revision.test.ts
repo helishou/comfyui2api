@@ -69,6 +69,11 @@ test("no-provider pin: stale graph/field/model defaults reject before submission
     await engine.workflows.saveConfig(wf, { ...config, runTarget: "cloud" });
     assert.equal(await plan(), null); assert.equal((await submit(d)).status, 409);
     updateModel(engine, model.id, { omni: { enabled: true, indexPrompt: "", routeRule: "ask a routing LLM", candidates: [], defaultByScenario: {} } });
-    assert.equal(await plan(), null); assert.equal((await submit(d)).status, 409);
+    // The execution-only discovery endpoint must reject dynamic LLM routing;
+    // it cannot return an unpinned plan that could later submit a different route.
+    const dynamicPlan = await fetch(base + "/v1/models/alias?video_workflow_plan=1&reference_count=0");
+    assert.equal(dynamicPlan.status, 409);
+    assert.equal((await dynamicPlan.json() as { error: { code: string } }).error.code, "workflow_revision_unavailable");
+    assert.equal((await submit(d)).status, 409);
     assert.equal(calls.length, 1); assert.equal(engine.tasks.list().length, 0);
 });
