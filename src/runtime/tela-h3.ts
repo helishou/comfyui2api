@@ -1,6 +1,7 @@
 import { registerProvision, cancelProvision } from "./provision-admission.js";
 import { readResolution, type RecordedResolution } from "../workflows/recorded-resolution.js";
 import { captureManualStopFence, pinLocalTask } from "./manual-stop-fence.js";
+import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { MediaStore, RuntimeTask, TaskStore } from "../contracts.js";
@@ -274,15 +275,18 @@ export class TelaH3 {
      * Mirrors WorkflowExecutor.provisionSink. */
     provisionSink(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string, requested?: RecordedResolution, route?: ExecutionRoute, strictEvidence?: ExecutionOnlyEvidence) {
         const chosenCheckpoint = this.effectiveCheckpoint(checkpoint);
-        const submitted: Record<string,unknown> = { ...input, ...(chosenCheckpoint ? { model: chosenCheckpoint } : {}) };
+        const continuationSummary = input.__canvasVideoContinuation;
+        const providerInput = { ...input };
+        delete providerInput.__canvasVideoContinuation;
+        const submitted: Record<string,unknown> = { ...providerInput, ...(chosenCheckpoint ? { model: chosenCheckpoint } : {}) };
         if (strictEvidence) {
             const actual=strictTelaEvidence(String(submitted.prompt ?? ""),typeof submitted["prompt-neg"]==="string" ? submitted["prompt-neg"]:undefined,strictEvidence.requestSha256);
             if (JSON.stringify(actual)!==JSON.stringify(strictEvidence)) throw new ExecutionOnlyError(
                 "execution_only_receipt_conflict","Tela 最终请求与创作原文摘要不同","review_original_task");
         }
         // Store the effective bridge request, without inline media or provider credentials.
-        const { size, seconds, prompt, frames, seed, steps, cfg, sampler, knots, audio, options, refs, videos, audios } = input;
-        const schedule = resolveTelaSchedule(input);
+        const { size, seconds, prompt, frames, seed, steps, cfg, sampler, knots, audio, options, refs, videos, audios } = providerInput;
+        const schedule = resolveTelaSchedule(providerInput);
         const settings = safeSettings({
             prompt, negative_prompt: input["prompt-neg"], size,
             ...(typeof size === "string" && /^\d+x\d+$/.test(size) ? {
@@ -298,6 +302,7 @@ export class TelaH3 {
         });
         const { prompt: safePrompt, ...params } = settings;
         params.provisionPhase="waiting";
+        if (continuationSummary && typeof continuationSummary === "object") params.telaVideoContinuation = continuationSummary;
         const executionRoute = readExecutionRoute(route);
         if (executionRoute) params.executionRoute = executionRoute;
         if (strictEvidence) params.executionOnly=strictEvidence;
@@ -638,6 +643,34 @@ export class TelaH3 {
         return body;
     }
 
+    /** Tela caps JSON bodies at 16 MiB (k_default_max_json_bytes), while a full 1088p
+     *  predecessor MP4 inlined into `extend=<data url>:39:tail` easily exceeds that.
+     *  Tela's multipart /v1/videos path accepts upload-only `options` as plain text
+     *  parts (no 16 MiB JSON cap) and preserves the `:39:tail` modifiers. */
+    private multipartBody(input: Record<string, unknown>): { body: Buffer; contentType: string } | null {
+        const options = Array.isArray(input.options) ? input.options.filter((value): value is string => typeof value === "string") : [];
+        if (!options.some(option => /^extend=data:video\/[^;]+;base64,/i.test(option))) return null;
+        const boundary = `----tela-continuation-${randomUUID().replace(/-/g, "")}`;
+        const parts: Buffer[] = [];
+        const push = (name: string, value: string) => {
+            parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`, "utf8"));
+        };
+        for (const [key, value] of Object.entries(input)) {
+            if (value === undefined || value === null) continue;
+            if (key === "options") {
+                // Each option is a separate `key=value` part; `options=<json array>` would
+                // hit the same 16 MiB JSON check in Tela's multipart options parser.
+                for (const option of options) push("options", option);
+            } else if (Array.isArray(value)) {
+                for (const item of value) if (typeof item === "string") push(key, item);
+            } else if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+                push(key, String(value));
+            } else return null;
+        }
+        parts.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
+        return { body: Buffer.concat(parts), contentType: `multipart/form-data; boundary=${boundary}` };
+    }
+
     private start(id: string, input?: Record<string, unknown>) {
         if (this.active.has(id)) return;
         const controller = new AbortController();
@@ -671,9 +704,12 @@ export class TelaH3 {
             }
             this.update(id, { status: "running" });
             const instance = this.managed?.capture();
+            const multipart = input ? this.multipartBody(input) : null;
             const response = await this.request(this.base, { method: "POST", signal,
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify(input),
+                headers: multipart
+                    ? { "content-type": multipart.contentType, "content-length": String(multipart.body.length) }
+                    : { "content-type": "application/json" },
+                body: multipart ? new Uint8Array(multipart.body) : JSON.stringify(input),
             }).catch(() => { throw new Error("Tela 提交结果未知；请先检查 Tela 队列，勿直接重试"); });
             const job = await this.state(response, "提交", Array.isArray(input.options)).catch(error => {
                 // The provider may have accepted the POST even if the response body was truncated

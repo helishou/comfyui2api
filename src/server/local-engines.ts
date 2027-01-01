@@ -12,6 +12,7 @@ import net from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { isExplicitRemoteEngine } from "../runtime/manual-stop-fence.js";
 import { BatchHolds } from "./local-engine-batch-holds.js";
+import { CanvasVideoStream } from "./canvas-video-stream.js";
 import { EngineTurns } from "./local-engine-turns.js";
 import path from "node:path";
 
@@ -37,7 +38,7 @@ const handoffs = new WeakMap<Engine, ReturnType<typeof createCustomCalls>>();
 const pendingReturnKey = "local-engines.tela-pending-return";
 const pendingReturnStartedAtKey = "local-engines.tela-pending-return-at";
 type ReadinessFlight = { promise: Promise<void>; controller: AbortController; subscribers: Set<ProvisionNotify>; waiters: number };
-type Slots = Record<Driver, State> & { flights: Map<string, ReadinessFlight>; admissions: number; unclassified: number; lane: EngineTurns; onDrained: Set<() => void>; batchHolds: BatchHolds };
+type Slots = Record<Driver, State> & { flights: Map<string, ReadinessFlight>; admissions: number; unclassified: number; lane: EngineTurns; onDrained: Set<() => void>; batchHolds: BatchHolds; canvasVideoStream: CanvasVideoStream };
 const engineSlots = new WeakMap<Engine, Slots>();
 // This documented server address is a read-only discovery hint, never a launch or dispatch target.
 const defaultTelaBase = "http://127.0.0.1:8765";
@@ -363,7 +364,7 @@ export function failTasksBoundToEngineCrash(
 
 export function localEngineApi(engine: Engine, env = process.env, updateDependencies?: Partial<UpdateDependencies>) {
     let shared = engineSlots.get(engine);
-    if (!shared) { shared = { comfyui: { uses: 0, waiting: 0 }, tela: { uses: 0, waiting: 0 }, admissions: 0, unclassified: 0, flights: new Map(), lane: new EngineTurns(), onDrained: new Set(), batchHolds: new BatchHolds() }; engineSlots.set(engine, shared); }
+    if (!shared) { const batchHolds = new BatchHolds(); shared = { comfyui: { uses: 0, waiting: 0 }, tela: { uses: 0, waiting: 0 }, admissions: 0, unclassified: 0, flights: new Map(), lane: new EngineTurns(), onDrained: new Set(), batchHolds, canvasVideoStream: new CanvasVideoStream(batchHolds, env) }; engineSlots.set(engine, shared); }
     const slots = shared;
     const manual = { tela: manualStopControl(), comfyui: manualStopControl() };
     const stopInterrupt = () => new LaunchError(409, "本机引擎已手动关闭，本次等待已结束，未重新提交。", "local_engine_manually_stopped");
@@ -553,6 +554,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     // 取代原先按启动时长一刀切禁停的 60s 时间补丁。批次持有标志由外层批量调度器显式登记/释放。
     const settledInstances: Partial<Record<Driver, string>> = {};
     const batchHolds = slots.batchHolds;
+    const canvasVideoStream = slots.canvasVideoStream;
 
     // stop() 对刚启动的进程留一段闸（local_engine_starting，默认 60 s），防止把刚载完权重的
     // 新进程误杀成 exit 15。结算撞上这道闸时，之前只记一行日志就结束：after 再没事件来重试，一直挂着
@@ -698,6 +700,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 if (entityId) lastLocalCallTaskId = entityId;
                 return;
             }
+            canvasVideoStream.noteTerminal();
             armSettlement(driver, entityId || undefined);
         }
         checkSettlement();
@@ -1568,7 +1571,8 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 return { status: 200, body: { data: rows.map(row => ({ ...row, generationEnabled: capabilities?.generationEnabled })),
                     calls: callsOf(), callsHandoff: { state: calls.state,
                         ...(calls.pendingReturnId ? { pendingReturnId: calls.pendingReturnId } : {}),
-                        ...(calls.autoVerifying ? { autoVerifying: true } : {}) } } };
+                        ...(calls.autoVerifying ? { autoVerifying: true } : {}) },
+                    canvasVideoStream: canvasVideoStream.status() } };
             }
             if (pathname === "/api/local-engines/calls" && method === "PUT") {
                 const configured = parseCalls(await body());
@@ -1688,6 +1692,9 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         }
     }
     return Object.assign(handle, { ensureReady, beginUse, acquire, prepareGeneration, beginMediaSubmission, preparingMedia: () => slots.admissions > 0, stopEpoch, fireCustomBefore,
+        noteCanvasVideoSubmission: (requestId: string, telaContinuation?: boolean) => canvasVideoStream.noteSubmission(requestId, telaContinuation ? { telaContinuation: true } : undefined),
+        canvasVideoStreamContinuationMode: () => canvasVideoStream.status().continuationMode,
+        canvasVideoStreamStatus: () => canvasVideoStream.status(),
         attachCustomCallRecords: (target: string | ProvisionNotify) => typeof target === "string" ? attachCallRecords(target) : attachCallRecords(undefined, target),
         disposeCustomCalls: () => { disposed = true; calls.close(); unsubscribeBatchHolds(); for (const timer of Object.values(settleRetryTimers)) if (timer) clearTimeout(timer); slots.onDrained.delete(recheckAfterAdmissions); unsubscribeCalls(); } });
 }

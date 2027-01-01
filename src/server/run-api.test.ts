@@ -215,6 +215,35 @@ test("run detail returns separate resolution evidence from this exact log, outpu
     assert.deepEqual((await json("/api/runs/task:size-tela")).taskResolution,{requestedTier:"900P",submittedSize:"720x1280"});
 });
 
+test("run detail exposes an allowlisted continuation summary without media or credentials",async t=>{
+    const {engine:e,json}=await boot(t);
+    const data="data:video/mp4;base64,"+"A".repeat(400);
+    e.tasks.create("tela-continuation","tela:video",{requestParameters:{options:[`extend=${data}:39:tail`]},resolutionSnapshot:{}},{
+        telaVideoContinuation:{mode:"video",requestedMode:"auto",sourceSha256:"309eba88fe2c4e75d04add7b560efd605027b9eebacae77600a6912f7f5c60a0",
+            prefixFrames:39,generatedFrames:119,audio:"generate",token:"hidden",source_video:data},
+        token:"hidden",
+    });
+    const tela=await json("/api/runs/task:tela-continuation");
+    assert.equal(tela.continuation.mode,"video");
+    assert.equal(tela.continuation.requestedMode,"auto");
+    assert.equal(tela.continuation.prefixFrames,39);
+    assert.equal(tela.continuation.generatedFrames,119);
+    assert.equal(tela.continuation.source_video,undefined);
+    assert.doesNotMatch(JSON.stringify(tela),/hidden|AAAA/);
+    e.tasks.create("comfyui-continuation","workflow",{},{engineContinuation:{workflow:"fixture",revision:"v1:"+"a".repeat(64),
+        resolvedMode:"latent",requestedMode:"auto",consecutive:true,latentSource:"earlier",sourceTaskId:"earlier",loaded:true,saved:true,token:"hidden"}});
+    const comfy=await json("/api/runs/task:comfyui-continuation");
+    assert.equal(comfy.continuation.resolvedMode,"latent");
+    assert.equal(comfy.continuation.consecutive,true);
+    assert.equal(comfy.continuation.latentSource,"earlier");
+    assert.doesNotMatch(JSON.stringify(comfy),/hidden/);
+    assert.equal((await json("/api/runs")).data.some((row: object) => Object.hasOwn(row,"continuation")),false);
+    e.tasks.create("stream-evidence","tela:video",{},{canvasVideoStream:{consecutive:false,mode:"video"},token:"hidden"});
+    const stream=await json("/api/runs/task:stream-evidence");
+    assert.deepEqual(stream.canvasVideoStream,{consecutive:false,mode:"video"});
+    assert.doesNotMatch(JSON.stringify(stream),/hidden/);
+});
+
 test("one persisted lifecycle projection across list and detail; cancelled/never submitted tasks are not recoverable",async t=>{
     const {engine:e,json,call}=await boot(t);
     const row=(id:string)=>json("/api/runs/task:"+id);

@@ -1,5 +1,5 @@
 import { historicalResolution, readResolution } from "../workflows/recorded-resolution.js";
-import { parseRecord, safeSettings } from "../runtime/generation-settings.js";
+import { cleanText, parseRecord, safeSettings } from "../runtime/generation-settings.js";
 import { readTelaInputSnapshot, telaPreviewEnabled, TELA_TASK_KIND } from "../runtime/tela-h3.js";
 import { telaRequestParameters } from "../runtime/tela-request-parameters.js";
 import { historicalInputRefs } from "../workflows/input-references.js";
@@ -11,6 +11,21 @@ import { standardParamsOfLog } from "./log-stats.js";
 import { taskSummary, type ApiResult } from "./workflow-api.js";
 
 const error = (status: number, message: string): ApiResult => ({ status, body: { error: { message } } });
+/** Read-only continuation summary allowlist for the run detail drawer. Never expose inline media, paths or credentials. */
+const CONTINUATION_KEYS = ["mode", "requestedMode", "resolvedMode", "sourceSha256", "sourceTaskId", "prefixFrames", "prefixSeconds",
+    "requestedFrames", "outputFrames", "generatedFrames", "audio", "consecutive", "latentSource", "loaded", "saved", "mechanism", "saveRequested"] as const;
+function readContinuation(params: Record<string, unknown> | null): Record<string, unknown> | undefined {
+    const raw = params?.telaVideoContinuation ?? params?.engineContinuation;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const source = raw as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of CONTINUATION_KEYS) {
+        const value = source[key];
+        if (typeof value === "boolean" || typeof value === "number" && Number.isFinite(value)) out[key] = value;
+        else if (typeof value === "string" && value.length <= 256) out[key] = cleanText(value);
+    }
+    return Object.keys(out).length ? out : undefined;
+}
 const statuses = new Set(["active","queued","running","awaiting_confirmation","succeeded","success","failed","cancelled"]);
 function pageNumber(raw: string | null, fallback: number, min: number, max: number) {
     if (raw === null) return fallback;
@@ -53,10 +68,16 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
     const task = run.taskId ? engine.tasks.getSummary(run.taskId, run.kind === TELA_TASK_KIND) : undefined;
     const preview = run.taskId && (engine.bridge.getLivePreview(run.taskId) || readWorkflowLivePreview(run.taskId));
     // Tela persists its actual submission settings on the task, independently of generation logs.
-    const settings = task?.kind === TELA_TASK_KIND
+    const settings = task
         ? engine.db.prepare("SELECT params_json FROM tasks WHERE id=? AND length(params_json) <= 131072").get(task.id)
         : undefined;
-    const taskParameters = settings ? safeSettings(parseRecord(String(settings.params_json))) : null;
+    const taskParams = settings ? parseRecord(String(settings.params_json)) : null;
+    const taskParameters = taskParams ? safeSettings(taskParams) : null;
+    const continuation = readContinuation(taskParams);
+    const rawStream = taskParams?.canvasVideoStream;
+    const streamMode = rawStream && typeof rawStream === "object" && !Array.isArray(rawStream) ? (rawStream as Record<string, unknown>) : undefined;
+    const canvasVideoStream = streamMode && ["latent", "video"].includes(String(streamMode.mode))
+        ? { consecutive: streamMode.consecutive === true, mode: String(streamMode.mode) } : undefined;
     // Extract individual bounded, correctly typed values; a malformed legacy string must
     // not be parsed as JSON or hide the rest of the detail. Never load the whole input.
     const input = task?.kind === TELA_TASK_KIND
@@ -103,7 +124,7 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
             ? { telaPreviewMode: telaPreviewEnabled(task) ? "enabled" : task.params.preview === undefined || task.params.preview === null ? "inherited" : "disabled",
                 ...(telaPreviewEnabled(task) ? { telaPreviewAvailable: true } : {}) } : {}),
         ...(task?.kind === TELA_TASK_KIND ? { taskPrompt: typeof input?.prompt === "string" ? safeSettings({ prompt: input.prompt }).prompt : null } : {}),
-        ...(wire ? { requestParameters: wire } : {}), ...(taskParameters ? { taskParameters } : {}), ...(snapshot ? { submittedReferences: snapshot } : {}), task: task ? { ...taskSummary(task), events: engine.tasks.events(task.id), ...(preview ? { preview } : {}),
+        ...(wire ? { requestParameters: wire } : {}), ...(taskParameters ? { taskParameters } : {}), ...(continuation ? { continuation } : {}), ...(canvasVideoStream ? { canvasVideoStream } : {}), ...(snapshot ? { submittedReferences: snapshot } : {}), task: task ? { ...taskSummary(task), events: engine.tasks.events(task.id), ...(preview ? { preview } : {}),
             ...(task.result?.longVideoRecovery ? { longVideoRecovery: task.result.longVideoRecovery } : {}) } : null,
         logs: run.logs.map(log => {
             const wf = log.workflow || "";

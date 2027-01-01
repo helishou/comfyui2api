@@ -516,6 +516,10 @@ export type RunDetail = RunSummary & {
     telaPreviewMode?: "enabled" | "disabled" | "inherited";
     /** Allowlisted final bridge JSON fields, with media payloads and secrets omitted. */
     requestParameters?: Record<string, unknown>;
+    /** Read-only continuation summary (auto format, latent/video, Tela prefix trim) from this task's saved parameters. */
+    continuation?: Record<string, unknown>;
+    /** Consecutive-submission decision captured when this task was accepted. */
+    canvasVideoStream?: { consecutive?: boolean; mode?: string };
     taskParameters?: Record<string, unknown>;
     submittedReferences?: GenerationLog["references"];
     task: TaskDetail | null;

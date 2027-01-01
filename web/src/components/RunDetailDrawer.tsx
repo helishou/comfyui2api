@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { resolutionRows } from "../lib/run-resolution";
 import { executionRouteDestinations } from "../lib/execution-route-location";
 import { outputsForLog } from "../lib/run-history";
+import { canvasStreamText, continuationText } from "../lib/run-continuation";
 import { Alert, App as AntApp, Button, Drawer, Empty, Progress, Select, Spin, Tabs, Tag, Typography } from "antd";
 import { CopyOutlined, LinkOutlined, ReloadOutlined } from "@ant-design/icons";
 import { Link, useSearchParams } from "react-router-dom";
@@ -160,6 +161,8 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
     const destinations = route ? executionRouteDestinations(route) : undefined;
     const workflowDisplay = title.source || detail.workflow;
     const routeInputText = route ? routeInputs(route, detail) : "";
+    const continuationSummary = continuationText(detail.continuation);
+    const canvasStreamSummary = canvasStreamText(detail.canvasVideoStream);
     const changeLog = (value: string) => {
         setManualLink("");
         setParams(old => { const next = new URLSearchParams(old); if (value === "task") next.delete("log"); else next.set("log", value.slice(4)); return next; }, { replace: true });
@@ -207,6 +210,8 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
                 {route.observedModel && route.observedModel !== route.nativeModel && <><dt>实际模型</dt><dd>{route.observedModel}</dd></>}
                 <dt>本次输入</dt><dd>{routeInputText}</dd>
                 {route.requestedScenario !== route.scenario && !routeInputText.includes("不一致") && <><dt>场景回执</dt><dd>{scenarioLabels[route.requestedScenario]} → {scenarioLabels[route.scenario]}</dd></>}
+                {canvasStreamSummary && <><dt>连续提交</dt><dd>{canvasStreamSummary}</dd></>}
+                {continuationSummary && <><dt>视频续接</dt><dd>{continuationSummary}</dd></>}
                 <dt>选路依据</dt><dd>{matchLabels[route.match] || "未记录"}{route.confidence ? ` · 置信度${confidenceLabels[route.confidence]}` : ""}{route.matchedTriggers?.length ? ` · ${route.matchedTriggers.join("、")}` : ""}</dd>
                 {route.reason && <><dt>说明</dt><dd>{route.reason}</dd></>}
             </dl>
@@ -262,6 +267,7 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
                         <><dt>来源</dt><dd>历史生成日志</dd></>}
                 </dl>
             </details>
+                {detail.continuation && <DiagnosticDisclosure title="视频续接信息" value={detail.continuation} />}
                 {detail.task?.longVideoRecovery && <DiagnosticDisclosure title="长视频接续信息" value={detail.task.longVideoRecovery} />}
                 {log && <RunLogDiagnostics key={log.id} opened={log} detail={detail} />}
                 <ExecutionTimeline events={events} clock={{ createdAt: detail.task?.createdAt ?? detail.createdAt,

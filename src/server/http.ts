@@ -6,6 +6,7 @@ import { emptyMedia, sceneCount, type InputMedia } from "../runtime/input-media.
 import { mapVideoWorkflow, nativeVideoSize } from "./h3-video-size.js";
 import { requestedResolution } from "../workflows/recorded-resolution.js";
 import { continuationValues, ContinuationRequestError } from "./video-continuation-contract.js";
+import { applyTelaVideoContinuation, parseTelaVideoContinuation, TelaVideoContinuationError, type TelaVideoContinuationSummary } from "../runtime/tela-video-continuation.js";
 import { videoSubmissions } from "./video-submissions.js";
 import { imageBatches, imageRequestFingerprint, imageIdempotencyKey, explicitImageIdentity, ImageKeyConflict, imagePlans, imagePlanDigest, singleFlight, LegacyImageBatchUnknown, type ImageBatch } from "./image-batches.js";
 export { imageRequestFingerprint, imageIdempotencyKey } from "./image-batches.js";
@@ -518,11 +519,14 @@ function contentToText(content: unknown): string {
 
 function mediaOf(task: RuntimeTask, baseUrl: string) {
     const result = task.result as { media?: Array<{ url?: string; storageKey?: string; mimeType?: string; filename?: string }> } | null;
+    const telaFrames = task.executor === "tela" ? Number(task.params?.frames) : NaN;
+    const durationMs = Number.isInteger(telaFrames) && telaFrames > 0 && telaFrames <= 1024 ? Math.round(telaFrames / 24 * 1000) : undefined;
     return (result?.media ?? []).map((item) => ({
         url: item.url ? absoluteMediaUrl(baseUrl, item.url) : "",
         storage_key: item.storageKey,
         mime_type: item.mimeType,
         filename: item.filename,
+        ...(durationMs ? { duration_ms: durationMs } : {}),
     }));
 }
 
@@ -1248,6 +1252,11 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             });
         }
 
+        if (path === "/v1/canvas-video-stream" && method === "GET") {
+            res.setHeader("cache-control", "no-store");
+            return send(res, 200, localEngines.canvasVideoStreamStatus());
+        }
+
         const videoSubmission = /^\/v1\/video-submissions\/([a-f0-9-]{36})$/.exec(path);
         if (videoSubmission && method === "GET") {
             res.setHeader("cache-control", "no-store");
@@ -1271,6 +1280,15 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-f0-9-]{36}$/.test(requestId))) {
                 throw new HttpError(400, "无效的视频请求 ID", { code: "invalid_video_request_id" });
             }
+            // Snapshot the consecutive-submission decision for this exact task before it
+            // joins the stream, so task detail can show the auto format even on plain videos.
+            const canvasVideoStreamEvidence = () => {
+                if (!requestId || dryRun) return undefined;
+                const stream = localEngines.canvasVideoStreamStatus();
+                return { consecutive: stream.continuationMode === "latent", mode: stream.continuationMode, submissions: stream.submissions };
+            };
+            const streamEvidence = canvasVideoStreamEvidence();
+            const noteCanvasSubmission = (telaContinuation = false) => { if (requestId && !dryRun) localEngines.noteCanvasVideoSubmission(requestId, telaContinuation); };
             const expectedRevision = pinned && typeof json.expected_workflow_revision === "string" ? json.expected_workflow_revision : null;
             // Explicit request identity includes the mode and authored input. Strict
             // callers may not borrow an earlier auto-mode receipt under the same ID.
@@ -1310,11 +1328,20 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     ? listTelaPresets(engine.settings).find(row => row.id === telaTarget)
                     : undefined;
                 if (telaTarget) {
-                    if (continuation) throw new HttpError(400, "Tela 不支持 ComfyUI 视频/latent 续接");
+                    let telaContinuation: ReturnType<typeof parseTelaVideoContinuation> | undefined;
+                    if (continuation) {
+                        try { telaContinuation = parseTelaVideoContinuation(json.continuation); }
+                        catch (error) {
+                            if (error instanceof TelaVideoContinuationError) throw new HttpError(400, error.message, { code: "invalid_tela_video_continuation" });
+                            throw error;
+                        }
+                    }
                     if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
                     // Freeze the exact resolved preset before provider admission.
                     const revision = pinned && executionOnly ? telaWorkflowRevision(preset, engine.tela.serviceUrl(), isMocked(engine)) : null;
                     if (pinned && !revision) throw new HttpError(409, "Tela 固定版本要求纯执行、本地服务及完整预设", { code: "workflow_revision_unavailable" });
+                    if (telaContinuation && (!pinned || !executionOnly || !preset)) throw new HttpError(409,
+                        "Tela 原生视频续接要求已固定版本的本机完整预设与纯执行请求", { code: "workflow_revision_unavailable" });
                     if (pinned && (typeof json.expected_workflow_revision !== "string" || !/^v1:[a-f0-9]{64}$/.test(json.expected_workflow_revision)))
                         throw new HttpError(400, "缺少有效的 expected_workflow_revision", { code: "invalid_workflow_revision" });
                     if (pinned && revision !== json.expected_workflow_revision)
@@ -1328,9 +1355,19 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     let input: ReturnType<typeof telaH3Input>;
                     try { input = telaH3Input(withTelaPresetDefaults(json, preset?.defaults), uploads, preset?.frameSlots, parts, mediaCheck.tela(preset?.frameSlots)); }
                     catch (error) { if(error instanceof ExecutionOnlyError) throw error; throw new HttpError(400, error instanceof Error ? error.message : String(error)); }
+                    let continuationSummary: TelaVideoContinuationSummary | undefined;
                     if (preset && !preset.checkpoint) throw new HttpError(409,
                         "此 Tela 工作流未绑定视频模型，请从原工作流重新转换并选择模型", { code: "tela_checkpoint_required" });
                     if (preset?.loras) input.options = telaLoraOptions(preset.loras);
+                    if (telaContinuation) {
+                        try {
+                            input = applyTelaVideoContinuation(input as Record<string, unknown>, telaContinuation) as typeof input;
+                            continuationSummary = (input as Record<string, unknown>).__canvasVideoContinuation as TelaVideoContinuationSummary;
+                        } catch (error) {
+                            if (error instanceof TelaVideoContinuationError) throw new HttpError(400, error.message, { code: "invalid_tela_video_continuation" });
+                            throw error;
+                        }
+                    }
                     if (executionOnly && (typeof json.prompt!=="string" || input.prompt!==json.prompt))
                         throw new ExecutionOnlyError("execution_only_prompt_missing","缺少原样提交的创作提示词","author_prompt",{},422);
                     const strictEvidence = executionOnly
@@ -1349,6 +1386,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                             ...(Array.isArray(refs) && refs.some(ref => typeof ref === "object" && ref?.size !== undefined) ? { reference_image_sizes: refs.map(ref => typeof ref === "object" ? ref?.size ?? null : null) } : {}),
                             videos: Array.isArray(videos) ? videos.length : 0,
                             audios: Array.isArray(audios) ? audios.length : 0, first_frame: !!input["first-frame"], last_frame: !!input["last-frame"],
+                            ...(continuationSummary ? { continuation: continuationSummary } : {}),
                         } });
                     }
                     const target = engine.tela.serviceUrl();
@@ -1356,7 +1394,12 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     if (isMocked(engine)) {
                         const mockInput = { prompt: typeof json.prompt === "string" ? (strictEvidence ? cleanText(json.prompt) : json.prompt) : null, mock: true };
                         const mockSpec = mockVideoSpec(input as Record<string, unknown>);
-                        const mockParams = { ...(strictEvidence ? { size:input.size, seconds:input.seconds,frames:input.frames,seed:input.seed,checkpoint:engine.tela.effectiveCheckpoint(preset?.checkpoint),refs:boundMedia.images,videos:boundMedia.videos,audios:boundMedia.audios } : input), size: `${mockSpec.width}x${mockSpec.height}`, seconds: String(mockSpec.seconds), executionRoute,
+                        const mockInputParams = { ...(input as Record<string, unknown>) };
+                        delete mockInputParams.options;
+                        delete mockInputParams.__canvasVideoContinuation;
+                        const mockParams = { ...(strictEvidence ? { size:input.size, seconds:input.seconds,frames:input.frames,seed:input.seed,checkpoint:engine.tela.effectiveCheckpoint(preset?.checkpoint),refs:boundMedia.images,videos:boundMedia.videos,audios:boundMedia.audios } : mockInputParams), size: `${mockSpec.width}x${mockSpec.height}`, seconds: String(mockSpec.seconds), executionRoute,
+                            ...(streamEvidence ? { canvasVideoStream: streamEvidence } : {}),
+                            ...(continuationSummary ? { telaVideoContinuation: continuationSummary } : {}),
                             ...(strictEvidence ? {executionOnly:strictEvidence} : {}) };
                         invokingExecutor = true;
                         const mockTask = reservation ? engine.tasks.create(reservation.row.task_id, TELA_TASK_KIND, mockInput, mockParams)
@@ -1370,6 +1413,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                             result: { media: [{ url: absoluteMediaUrl(baseUrlOf(req), engine.media.url(file)), storageKey: file.storageKey, mimeType: file.mimeType, filename: `mock-video${file.mimeType === "video/mp4" ? ".mp4" : ".png"}`, width: file.width, height: file.height, durationMs: file.durationMs }], mock: true },
                         });
                         recordMock(engine, { kind: "video", path, model: telaTarget, taskId: mockTask.id, bytes: file.bytes, prompt: typeof json.prompt === "string" ? json.prompt : null }, `size=${mockSpec.width}x${mockSpec.height} seconds=${mockSpec.seconds}`);
+                        noteCanvasSubmission(Boolean(telaContinuation));
                         return send(res, 200, { id: mockTask.id, object: "video", status: "queued", model, execution_route: executionRoute,
                             ...(strictEvidence ? {execution_only:strictEvidence} : {}),
                             seconds: String(mockSpec.seconds), size: `${mockSpec.width}x${mockSpec.height}`,
@@ -1396,6 +1440,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         admissionFailure = error;
                         throw error;
                     }
+                    if (streamEvidence) engine.tasks.update(task.id, { params: { canvasVideoStream: streamEvidence } });
+                    noteCanvasSubmission(Boolean(telaContinuation));
                     return send(res, 200, { id: task.id, object: "video", status: "queued", model, execution_route: executionRoute,
                         ...(revision ? { workflow_revision:revision } : {}),
                         ...(strictEvidence ? {execution_only:strictEvidence} : {}),
@@ -1418,7 +1464,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 let continuationFields: Record<string, unknown> = {};
                 if (continuation) {
                     if (mock && !dryRun) throw new HttpError(400, "模拟模式不能证明真实续接");
-                    try { continuationFields = continuationValues(engine, resolved.detail, json.continuation, videoWorkflowRevision(resolved, mock, executionOnly)); }
+                    try { continuationFields = continuationValues(engine, resolved.detail, json.continuation, videoWorkflowRevision(resolved, mock, executionOnly), { consecutive: localEngines.canvasVideoStreamContinuationMode() === "latent" }); }
                     catch (error) { if (error instanceof ContinuationRequestError) throw new HttpError(400, error.message, { code: "invalid_video_continuation" }); throw error; }
                 }
                 if (executionOnly) await assertStrictMedia(engine,resolved.detail,media,mediaCheck);
@@ -1529,6 +1575,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         } catch { /* 日志失败不掩盖产物 */ }
                     }
                     recordMock(engine, { kind: "video", path, model: detail.name, taskId: mockTask.id, bytes: file.bytes, prompt: typeof json.prompt === "string" ? json.prompt : null }, `size=${mockSpec.width}x${mockSpec.height} seconds=${mockSpec.seconds}`);
+                    if (streamEvidence) engine.tasks.update(mockTask.id, { params: { canvasVideoStream: streamEvidence } });
+                    noteCanvasSubmission();
                     return send(res, 202, {
                         id: mockTask.id, object: "video", status: "queued", model: detail.name, execution_route: executionRoute,
                         ...(strictEvidence ? {execution_only:strictEvidence} : {}),
@@ -1553,6 +1601,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 releases.push(bindAdmissionWait(admissionId));
                 const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
                     { ...prefetch.values, ...continuationFields, __executionRoute: executionRoute, __requestedResolution: requestedResolution(json) }, clientId, prepareComfy, detail.name, admissionId);
+                if (streamEvidence) { try { engine.tasks.update(taskId, { params: { canvasVideoStream: streamEvidence } }); } catch { /* 任务已归档或存根；证据缺失不阻断提交 */ } }
+                noteCanvasSubmission();
                 return send(res, 202, {
                     id: taskId, object: "video", status: "queued", model: detail.name, execution_route: executionRoute,
                     ...(strictEvidence ? {execution_only:strictEvidence} : {}),

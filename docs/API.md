@@ -472,3 +472,31 @@ JSON 布尔值 `executionOnly: true`。支持图片 generation/edit、视频普�
 - 同一视频请求 ID、图片显式 Idempotency-Key 不允许在纯执行／自动模式间混用或
   改变输入后接回旧任务。历史模式不明的回执不能作为本次纯执行证据。
   已接受任务只接回原编号；纯执行不自行触发自动长片拆分或 OOM 后重复推理。
+
+## 14. 画布连续视频提交感知
+
+画布提交的视频请求可带 `x-canvas-video-request-id`（UUID，用于精确回执与幂等）。
+网关据此识别连续视频提交，避免段与段之间的短暂空闲触发本机引擎资源归还（停引擎 / `after`）。
+
+- `dry_run`、被拒绝的提交、同请求 ID 的回执重放均不计数；非画布来源不受影响。
+- 在静默窗口内出现第二条不同的画布视频请求时，判定为连续批次并登记一个短时隐式批次持有；
+  之后的每条提交与本地任务终态都会续期。最后一条提交／终态后静默窗口结束，
+  持有到期自动唤醒常规资源归还，不永久锁住引擎。
+- 默认静默窗口为 120 秒，可由 `COMFYUI2API_CANVAS_VIDEO_STREAM_GAP_MS` 调整（10000–600000 毫秒）。
+  画布显式登记的 `/api/local-engines/calls/batch-hold` 与隐式持有共用同一归还闸门，互不覆盖。
+- `continuation.mode` 支持 `auto`（默认）：由网关依据连续提交识别自动选择续接格式。不连续的单条提交选择
+  `video`（`resume_prev` + `prev_video`，须传 `source_video`），静默窗口内的连续提交选择 `latent`
+  （`latent_prev_task` + `latent_save`，可不传 `source_video`，由网关以 `source_task_id` 与本库归档媒体
+  SHA-256 核验来源任务及已保存 latent）；无法核验时拒绝并返回 `invalid_video_continuation`，不静默退化。
+  显式 `mode:"latent"`/`"video"` 仍按原语义执行。Tela 原生 `extend` 经 HTTP 只有视频锚点格式，`auto`
+  解析为 `video` 并保留 39 帧前缀裁切与连续提交识别。Tela 的 JSON 请求体上限为 16 MiB，
+  因此当 `extend` 内嵌的上一段视频使 JSON 超限时，网关自动改用 Tela 原生 multipart 的
+  `options=extend=...:39:tail` 文本分块上传（保留 `:39:tail` 修饰与源指纹核验，不受 JSON 上限约束）。
+- `GET /v1/canvas-video-stream` 只读返回 `canvasVideoStream` 状态（含 `continuationMode`），供画布在提交前
+  决定是否上传前驱视频；最终格式仍由网关在接单时按连续提交状态裁定。
+- 走 `/v1/videos/pinned-continuation` 或 `/v1/videos/continuation` 的 Tela 原生 `extend` 视频续接同样按
+  `x-canvas-video-request-id` 计入连续提交流，并在 `canvasVideoStream` 中单列 `continuationSubmissions`
+  与 `lastContinuationAt`；`dry_run`、409/400 拒绝与同 ID 回执重放不计数。
+- `GET /api/local-engines` 的 `canvasVideoStream` 只读字段返回 `active`、`submissions`、
+  `continuationSubmissions`、`gapMs`、`lastSubmissionAt`、`lastContinuationAt`、`holdUntil`；
+  不保存提示词、媒体 URL 或凭据。
