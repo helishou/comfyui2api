@@ -38,7 +38,7 @@ test("Tela continuation multipart keeps ordered refs parts alongside extend", as
     });
 
     const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
-    const refs = [png, { data: png, size: "max" }, png];
+    const refs = [png, { data: png }, png];
     const extend = "data:video/mp4;base64,AAAA:39:tail";
     const provision = tela.provisionSink({ prompt: "next shot", size: "864x480", frames: 311, audio: "generate",
         options: ["lora=none", `extend=${extend}`], refs }, "tela-h3-preset-fixture", "checkpoint.safetensors", "continuation-refs-task");
@@ -57,12 +57,15 @@ test("Tela continuation multipart keeps ordered refs parts alongside extend", as
 
     const values = refsParts.map(part => part.split("\r\n\r\n")[1]?.replace(/\r\n$/, "") ?? "");
     assert.equal(values[0], png, "plain data URI ref passes through verbatim");
+    assert.equal(values[1], png, "object ref is unwrapped to the raw data URI Tela multipart accepts");
     assert.equal(values[2], png, "third ref keeps its order position");
-    const second = JSON.parse(values[1]) as { data: string; size?: string };
-    assert.equal(second.data, png);
-    assert.equal(second.size, "max", "per-ref options survive JSON encoding");
 
     const options = parts.filter(part => part.includes('name="options"')).map(part => part.split("\r\n\r\n")[1]?.trim() ?? "");
     assert.ok(options.includes(`extend=${extend}`), "extend option is still present");
     assert.ok(options.includes("audio=generate"), "audio mode still travels as an option");
+
+    assert.throws(() => (tela as unknown as {
+        multipartBody: (input: Record<string, unknown>) => unknown;
+    }).multipartBody({ options: [`extend=${extend}`], refs: [{ data: png, size: "max" }] }),
+        /逐素材修饰参数/, "unsupported per-ref modifiers must not be encoded as a JSON text part");
 });

@@ -666,9 +666,28 @@ export class TelaH3 {
         // all character/scene references.
         const orderedMediaFields = new Set(["refs", "videos", "audios"]);
         const pushMediaItem = (name: string, item: unknown) => {
-            if (typeof item === "string") push(name, item);
-            else if (item && typeof item === "object") push(name, JSON.stringify(item));
-            else throw new Error(`Tela multipart ${name} 包含无法编码的素材项`);
+            if (typeof item === "string") {
+                push(name, item);
+                return;
+            }
+            if (item && typeof item === "object") {
+                const ref = item as { data?: unknown; size?: unknown; window?: unknown; prompt_only?: unknown };
+                if (typeof ref.data !== "string" || !ref.data) {
+                    throw new Error(`Tela multipart ${name} 素材缺少 data URI`);
+                }
+                // Multipart text refs are resolved as raw media references, not JSON
+                // objects. JSON.stringify({ data }) is rejected by Tela as a local path.
+                // The size/window/prompt_only modifiers are JSON-body ref-object fields;
+                // appending their CLI suffix to a data URI also breaks base64 decoding.
+                const modifiers = (["size", "window", "prompt_only"] as const)
+                    .filter(key => ref[key] !== undefined);
+                if (modifiers.length) {
+                    throw new Error(`Tela 视频续写 multipart 暂不支持逐素材修饰参数：${modifiers.join(", ")}`);
+                }
+                push(name, ref.data);
+                return;
+            }
+            throw new Error(`Tela multipart ${name} 包含无法编码的素材项`);
         };
         const wireOptions = [...options];
         if (typeof input.audio === "string" && !wireOptions.some(option => /^audio=/i.test(option))) wireOptions.push(`audio=${input.audio}`);
