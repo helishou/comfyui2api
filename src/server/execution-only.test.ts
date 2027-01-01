@@ -71,6 +71,7 @@ async function boot(t:TestContext, driver:"both"|"comfyui"|"tela"="both", comple
     const install=async(name:string,graph:Record<string,unknown>=GRAPH,patch={})=>{
         const {name:wf}=await engine.workflows.upload(name,graph);
         await engine.workflows.saveConfig(wf,{...(await engine.workflows.get(wf)).config,fields:FIELDS,outputNodes:["4"],llm:{enabled:true,model:"mock-llm"},...patch});
+        createModel(engine,{name:wf,workflows:[wf],capability:"video"});
         return wf;
     };
     const setup=await call("/api/text-channels",{name:"Test LLM",baseUrl:url,apiKey:"fake-key",models:["mock-llm"]});
@@ -91,6 +92,13 @@ test("strict route discovery and actual HTTP dry runs never call text upstream; 
     const cap=await expect(await call("/v1/models/"+model+"?executionOnly=1&reference_count=0"),200);
     assert.equal(cap.execution_only.allowed,true);assert.equal(cap.execution_only.textCalls,0);
     assert.match(cap.workflow_revision,/^v1:[0-9a-f]{64}$/);
+    assert.match(cap.fixed_local_prompt_queue,/^v1:[0-9a-f]{64}$/);
+    const queueBatch="fixed-local-queue-test";
+    await expect(await call("/api/canvas-video-batches",{id:queueBatch,segments:[{key:"a",label:"A",model}]}),200);
+    const staleQueue=await call("/v1/videos/pinned",{model,prompt:PROMPT,executionOnly:true,expected_workflow_revision:cap.workflow_revision},{
+        "x-canvas-video-request-id":"00000000-0000-4000-8000-000000000001","x-canvas-batch-id":queueBatch,"x-canvas-batch-segment":"a","x-canvas-fixed-local-queue":"v1:"+"0".repeat(64)});
+    await expect(staleQueue,409,"fixed_local_queue_changed");
+    assert.equal(comfyCalls.length,0);assert.equal(telaCalls.length,0);
     const authored={model,prompt:PROMPT,negative_prompt:NEGATIVE,executionOnly:true,dry_run:true};
     for(const endpoint of ["/v1/videos","/v1/images/generations","/v1/images/edits","/v1/audio/speech"]){
         const result=await expect(await call(endpoint,authored),200);
@@ -232,4 +240,28 @@ test("fixed local Tela preset: exact plan, stale rejection, one admission and du
     assert.equal(textCalls.length,0);assert.equal(telaCalls.length,1);
     updateModel(engine,model.id,{omni:{enabled:true,indexPrompt:"",routeRule:"choose",candidates:[{workflow:presetId,enabled:true,triggers:[]}],defaultByScenario:{text:presetId}}});
     await expect(await call("/v1/models/strict-tela?executionOnly=1"),409,"execution_only_llm_route_required");
+});
+
+test("fixed local queue admits two original requests before either result, with no cross-workflow switch",async t=>{
+    const {engine,install,call,comfyCalls,textCalls}=await boot(t,"comfyui");
+    const model=await install("queue-literal.json");
+    const cap=await expect(await call("/v1/models/"+model+"?executionOnly=1&reference_count=0"),200);
+    assert.match(cap.fixed_local_prompt_queue,/^v1:[a-f0-9]{64}$/);
+    const id="fixed-local-batch";
+    await expect(await call("/api/canvas-video-batches",{id,segments:[{key:"a",label:"A",model},{key:"b",label:"B",model}]}),200);
+    const submit=async(key:string,requestId:string)=>expect(await call("/v1/videos/pinned",{
+        model,prompt:PROMPT,negative_prompt:NEGATIVE,executionOnly:true,expected_workflow_revision:cap.workflow_revision
+    },{"x-canvas-batch-id":id,"x-canvas-batch-segment":key,"x-canvas-fixed-local-queue":cap.fixed_local_prompt_queue,"x-canvas-video-request-id":requestId}),202);
+    const aId=crypto.randomUUID(),bId=crypto.randomUUID();
+    const a=await submit("a",aId);
+    await eventually(()=>comfyCalls.length===1);
+    const b=await submit("b",bId);
+    await eventually(()=>comfyCalls.length===2);
+    assert.notEqual(a.id,b.id);
+    assert.ok([a.id,b.id].every(taskId=>["queued","running"].includes(engine.tasks.get(taskId)?.status??"")));
+    assert.equal((await submit("a",aId)).id,a.id);
+    assert.equal(comfyCalls.length,2);assert.equal(textCalls.length,0);
+    const journal=await expect(await call("/api/canvas-video-batches/"+id),200);
+    assert.deepEqual(journal.segments.map((r:any)=>r.attempts.map((x:any)=>x.taskId)),[[a.id],[b.id]]);
+    engine.cancelTask(a.id);engine.cancelTask(b.id);
 });

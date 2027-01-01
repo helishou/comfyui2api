@@ -46,7 +46,7 @@ import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveMo
 import { readExecutionRoute, type ExecutionRoute } from "../runtime/execution-route.js";
 import { publicCatalogExtras, publicTelaModel, telaCatalogItem } from "../models/catalog-extras.js";
 import { bindStyleRecipeStore } from "../models/style-recipe.js";
-import { telaWorkflowRevision, videoWorkflowRevision } from "./video-workflow-revision.js";
+import { fixedLocalPromptQueue, telaWorkflowRevision, videoWorkflowRevision } from "./video-workflow-revision.js";
 import { CONSOLE_HTML } from "./console.js";
 import { ExecutionOnlyError, executionOnlyRequested, assertNoClientExecutionMetadata, qualifyExecutionOnlyWorkflow, strictWorkflowValues, strictTelaEvidence, readExecutionOnlyEvidence } from "../workflows/execution-only.js";
 
@@ -1010,7 +1010,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         workflow_revision:telaWorkflowRevision(targetPreset,engine.tela?.serviceUrl(),isMocked(engine)),execution_only});
                 }
                 qualifyExecutionOnlyWorkflow(resolved!.detail.workflow,resolved!.detail.config);
-                return send(res,200,{...modelDetailOf(resolved!.detail),workflow_revision:videoWorkflowRevision(resolved!,isMocked(engine),true),execution_only});
+                const revision=videoWorkflowRevision(resolved!,isMocked(engine),true);
+                const queue=fixedLocalPromptQueue(revision,engine.bridge.getUrl(),resolved!.detail.name);
+                return send(res,200,{...modelDetailOf(resolved!.detail),workflow_revision:revision,execution_only,...(queue?{fixed_local_prompt_queue:queue}:{})});
             }
             if (preset || id === TELA_H3_MODEL && engine.tela) {
                 if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
@@ -1323,6 +1325,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             // callers may not borrow an earlier auto-mode receipt under the same ID.
             const strictRequestDigest = executionOnly ? explicitImageIdentity("strict-video",path,parts?{...json,__multipartOrder:parts.map(p=>[p.name,p.filename,p.mimeType,crypto.createHash("sha256").update(p.data).digest("hex")])}:json,uploads).signature : undefined;
             const batchId = req.headers["x-canvas-batch-id"], batchSegment = req.headers["x-canvas-batch-segment"];
+            const queuePin=req.headers["x-canvas-fixed-local-queue"];
+            if(queuePin!==undefined&&(typeof queuePin!=="string"||!/^v1:[a-f0-9]{64}$/.test(queuePin)||!pinned||!executionOnly||typeof requestId!=="string"||typeof batchId!=="string"))
+                throw new HttpError(400,"固定本机队列预提交需要明确批次及纯执行版本");
             if (batchId !== undefined || batchSegment !== undefined) {
                 if (!bearer && (!localAccess || !nativeRequest || !consoleRequest)) throw new HttpError(403,"画布批次归属需要本机或令牌授权");
                 if (dryRun || typeof requestId !== "string" || typeof batchId !== "string" || typeof batchSegment !== "string") throw new HttpError(400,"无效的画布批次请求归属");
@@ -1363,6 +1368,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 const preset = telaTarget && isTelaPresetId(telaTarget)
                     ? listTelaPresets(engine.settings).find(row => row.id === telaTarget)
                     : undefined;
+                if(queuePin!==undefined&&(telaTarget||queuePin!==fixedLocalPromptQueue(videoWorkflowRevision(selection.resolved!,isMocked(engine),true),engine.bridge.getUrl(),selection.resolved!.detail.name)))
+                    throw new HttpError(409,"原固定本机队列已变化，未提交",{code:"fixed_local_queue_changed"});
                 if (telaTarget) {
                     let telaContinuation: ReturnType<typeof parseTelaVideoContinuation> | undefined;
                     if (continuation) {
@@ -1635,8 +1642,17 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 invokingExecutor = true;
                 const admissionId = reservation?.row.task_id ?? crypto.randomUUID();
                 releases.push(bindAdmissionWait(admissionId));
+                // The exact endpoint is rechecked immediately before resource
+                // preparation as well. A settings edit cannot redirect lookahead.
+                const preparePinnedQueue=queuePin===undefined?prepareComfy:(notify?:ProvisionNotify)=>{
+                    if(queuePin!==fixedLocalPromptQueue(revision,engine.bridge.getUrl(),detail.name)){
+                        admissionFailure=new HttpError(409,"原固定本机队列已变化，未提交",{code:"fixed_local_queue_changed"});
+                        throw admissionFailure;
+                    }
+                    return prepareComfy(notify);
+                };
                 const { taskId } = await engine.executor.runBackground(detail.workflow, detail.config,
-                    { ...prefetch.values, ...continuationFields, __executionRoute: executionRoute, __requestedResolution: requestedResolution(json) }, clientId, prepareComfy, detail.name, admissionId);
+                    { ...prefetch.values, ...continuationFields, __executionRoute: executionRoute, __requestedResolution: requestedResolution(json) }, clientId, preparePinnedQueue, detail.name, admissionId);
                 if (streamEvidence) { try { engine.tasks.update(taskId, { params: { canvasVideoStream: streamEvidence } }); } catch { /* 任务已归档或存根；证据缺失不阻断提交 */ } }
                 noteCanvasSubmission();
                 return send(res, 202, {

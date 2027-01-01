@@ -30,3 +30,15 @@ export function telaWorkflowRevision(preset: import("../workflows/tela-preset.js
             : value);
     return "v1:" + createHash("sha256").update(canonical).digest("hex");
 }
+
+
+/** A native ComfyUI endpoint owns one prompt queue. Same-workflow lookahead
+ * must not force a cross-workflow /free or bypass the local resource lane. */
+export function fixedLocalPromptQueue(revision:string|null,comfyUrl:string,workflowName:string){
+    if(!revision||!workflowName)return undefined;
+    try{
+        const url=new URL(comfyUrl);
+        if(url.protocol!=="http:"||!["127.0.0.1","localhost"].includes(url.hostname)||url.username||url.password||url.search||url.hash||url.pathname!=="/")return undefined;
+        return "v1:"+createHash("sha256").update(JSON.stringify(["comfyui-prompt-queue",url.origin,workflowName,revision])).digest("hex");
+    }catch{return undefined;}
+}
