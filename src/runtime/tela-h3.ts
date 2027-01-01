@@ -659,6 +659,17 @@ export class TelaH3 {
         // path and get rejected ("local file paths are not allowed over HTTP for 'audio'");
         // multipart carries the mode as an `options` part instead.
         const mediaFields = /^(?:audio|audios|refs|images|videos|input_reference|mask|inpaint_mask)$/i;
+        // Ordered media arrays must survive the multipart switch: the generic loop below
+        // skips every media key, but Tela reads repeated `refs`/`videos`/`audios` text
+        // parts (data URI or JSON object with per-ref options). Dropping them made every
+        // video-continuation submission upload the extend video while silently omitting
+        // all character/scene references.
+        const orderedMediaFields = new Set(["refs", "videos", "audios"]);
+        const pushMediaItem = (name: string, item: unknown) => {
+            if (typeof item === "string") push(name, item);
+            else if (item && typeof item === "object") push(name, JSON.stringify(item));
+            else throw new Error(`Tela multipart ${name} 包含无法编码的素材项`);
+        };
         const wireOptions = [...options];
         if (typeof input.audio === "string" && !wireOptions.some(option => /^audio=/i.test(option))) wireOptions.push(`audio=${input.audio}`);
         const boundary = `----tela-continuation-${randomUUID().replace(/-/g, "")}`;
@@ -667,7 +678,13 @@ export class TelaH3 {
             parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`, "utf8"));
         };
         for (const [key, value] of Object.entries(input)) {
-            if (value === undefined || value === null || mediaFields.test(key)) continue;
+            if (value === undefined || value === null) continue;
+            if (orderedMediaFields.has(key)) {
+                const items = Array.isArray(value) ? value : [value];
+                for (const item of items) pushMediaItem(key, item);
+                continue;
+            }
+            if (mediaFields.test(key)) continue;
             if (key === "options") {
                 // Each option is a separate `key=value` part; `options=<json array>` would
                 // hit the same 16 MiB JSON check in Tela's multipart options parser.
