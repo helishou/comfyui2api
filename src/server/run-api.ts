@@ -13,7 +13,7 @@ import { taskSummary, type ApiResult } from "./workflow-api.js";
 const error = (status: number, message: string): ApiResult => ({ status, body: { error: { message } } });
 /** Read-only continuation summary allowlist for the run detail drawer. Never expose inline media, paths or credentials. */
 const CONTINUATION_KEYS = ["mode", "requestedMode", "resolvedMode", "sourceSha256", "sourceTaskId", "prefixFrames", "prefixSeconds",
-    "requestedFrames", "outputFrames", "generatedFrames", "audio", "consecutive", "latentSource", "loaded", "saved", "mechanism", "saveRequested"] as const;
+    "requestedFrames", "outputFrames", "generatedFrames", "audio", "consecutive", "latentSource", "loaded", "saved", "mechanism", "saveRequested","latentCapability"] as const;
 function readContinuation(params: Record<string, unknown> | null): Record<string, unknown> | undefined {
     const raw = params?.telaVideoContinuation ?? params?.engineContinuation;
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;

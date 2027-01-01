@@ -2,6 +2,7 @@ import type { Engine } from "./engine.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
 import { detectH3AvHooks, findV15Generator } from "../workflows/latent-continuation.js";
+import {findV17VideoGenerator} from "../workflows/video-fallback.js";
 import { createHash } from "node:crypto";
 
 export class ContinuationRequestError extends Error {}
@@ -40,6 +41,9 @@ export function continuationValues(
     if ((detail.config.runTarget ?? "local") !== "local") throw new ContinuationRequestError("当前只支持本机 ComfyUI 续接");
     const graph = Array.isArray(detail.workflow.nodes) ? convertComfyWorkflowToApi(detail.workflow) : detail.workflow;
     const latentCapable = Boolean(findV15Generator(graph) || detectH3AvHooks(graph));
+    const latentCapability=latentCapable?"supported":findV17VideoGenerator(graph)?"v17_unverified":"unsupported";
+    if(!exportOnly&&mode==="latent"&&!video&&!latentCapable)
+        throw new ContinuationRequestError("当前工作流的原生 latent 目录或节点契约未验证，不能载入潜变量；请提供上一段已归档视频");
     // The workflow revision covers configuration and graph, but not checkpoint contents.
     // A missing or changed revision must never reuse an unverified latent.
     let latentSource: string | undefined;
@@ -64,6 +68,6 @@ export function continuationValues(
         latent_save: value.save_latent === true && latentCapable,
         latent_prev_task: latentSource ?? "",
         __engineContinuation: { workflow: detail.name, revision, saveRequested: value.save_latent, sourceTaskId: sourceId, latentSource,
-            requestedMode, resolvedMode: mode, consecutive: options.consecutive === true },
+            requestedMode, resolvedMode: mode, latentCapability, consecutive: options.consecutive === true },
     };
 }

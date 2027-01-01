@@ -36,7 +36,7 @@ import {
     applyLatentContinuation, applyV15LatentContinuation, detectH3AvHooks, findV15Generator,
     type LatentContinuationSummary, type V15LatentContinuationSummary,
 } from "./latent-continuation.js";
-import { applyV15VideoReference, applyVideoReferenceFallback, type VideoReferenceFallbackSummary } from "./video-fallback.js";
+import { applyV15VideoReference, applyVideoReferenceFallback, findV17VideoGenerator, type VideoReferenceFallbackSummary } from "./video-fallback.js";
 import {
     applySegmentWindow, isRemakeConditioningGraph, planRemakeSegments, probeSourceFrames,
     type LongVideoPlan,
@@ -1170,7 +1170,7 @@ export class WorkflowExecutor {
         // Validate the native executable graph, not UI-only or inferred bindings.
         const strictEvidence=assertStrictValues(workflowJson,config,incomingValues);
         delete incomingValues.__executionOnly;
-        const engineContinuation = incomingValues.__engineContinuation as { workflow: string; revision: string | null; saveRequested: boolean; sourceTaskId?: string; latentSource?: string; requestedMode: string } | undefined;
+        const engineContinuation = incomingValues.__engineContinuation as { workflow: string; revision: string | null; saveRequested: boolean; sourceTaskId?: string; latentSource?: string; requestedMode: string; latentCapability?:string } | undefined;
         delete incomingValues.__engineContinuation;
         const llmReport = incomingValues.__llm as Record<string, unknown> | undefined;
         delete incomingValues.__llm;
@@ -1318,7 +1318,7 @@ export class WorkflowExecutor {
                 const continuation = applyVideoContinuation(workflowJson, prevVideoFile);
                 workflowJson = continuation.workflow;
                 continuationSummary = continuation.summary;
-            } else if (v15) {
+            } else if (v15 || (engineContinuation && findV17VideoGenerator(workflowJson))) {
                 if (engineContinuation) {
                     workflowJson = injectParams(workflowJson, buildParams(config.fields, processedValues, workflowJson));
                 }
@@ -1335,9 +1335,9 @@ export class WorkflowExecutor {
         }
         if (engineContinuation && continuationSummary) {
             const selected = continuationSummary as VideoReferenceFallbackSummary;
-            if (selected.mode === "reference-slot" || selected.mode === "v15-reference") {
+            if (selected.mode === "reference-slot" || selected.mode === "v15-reference" || selected.mode === "v17-reference") {
                 const node = workflowJson[selected.targetNode] as WfNode;
-                const input = selected.mode === "v15-reference" ? selected.slot : node?.class_type === "VHS_LoadVideo" ? "video" : "file";
+                const input = selected.mode !== "reference-slot" ? selected.slot : node?.class_type === "VHS_LoadVideo" ? "video" : "file";
                 for (const field of config.fields || []) {
                     if (field.input === input && field.node.split(",").map(id=>id.trim()).includes(selected.targetNode)) {
                         processedValues[field.id] = selected.prevVideoFile;
@@ -1425,6 +1425,13 @@ export class WorkflowExecutor {
             if (node?.inputs && original?.inputs) {
                 node.inputs["启用潜空间续写"] = true;
                 node.inputs["潜空间续写任务"] = original.inputs["潜空间续写任务"];
+            }
+        }
+        if(engineContinuation?.latentCapability==="v17_unverified"){
+            const node=findV17VideoGenerator(full)?.node;
+            if(node?.inputs&&Object.hasOwn(node.inputs,"启用潜空间续写")){
+                node.inputs["启用潜空间续写"]=false;
+                if(Object.hasOwn(node.inputs,"潜空间续写任务"))node.inputs["潜空间续写任务"]="";
             }
         }
         // 展开流可选自定义 Sigma：空序列回退默认调度器，填写则校验后生效（不改其它工作流）

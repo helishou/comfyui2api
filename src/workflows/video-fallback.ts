@@ -18,7 +18,7 @@ type ApiNode = { class_type?: string; inputs?: Record<string, unknown> };
 type Link = [string, number];
 
 export type VideoReferenceFallbackSummary = {
-    mode: "v15-reference" | "reference-slot";
+    mode: "v15-reference" | "v17-reference" | "reference-slot";
     prevVideoFile: string;
     /** 被填入/替换的节点：V15 主节点 ID 或视频加载器 ID。 */
     targetNode: string;
@@ -46,20 +46,29 @@ function isEmptySelection(value: unknown): boolean {
     return value === undefined || value === null || (typeof value === "string" && (!value.trim() || value === "未选择" || value === "None"));
 }
 
-/** V15 主节点：填第一个空「视频N」参考槽。槽位全占满时抛错（不覆盖用户已有参考）。 */
+/** V17's checked-in native graph declares three ordinary video slots. This
+ * proves only the reference-slot contract, NOT V15's latent directory format. */
+export function findV17VideoGenerator(workflow:Record<string,unknown>){
+    const matches=entriesOf(workflow).filter(([,node])=>node.class_type==="NanFengH3MultiReferenceGeneratorV17"
+        &&["视频1","视频2","视频3"].every(key=>Object.hasOwn(inputsOf(node),key)));
+    return matches.length===1?{id:matches[0][0],node:matches[0][1]}:null;
+}
+
+/** V15/V17 主节点：填第一个空「视频N」参考槽。槽位全占满时抛错（不覆盖用户已有参考）。 */
 export function applyV15VideoReference(
     workflow: Record<string, unknown>,
     videoFile: string,
 ): { workflow: Record<string, unknown>; summary: VideoReferenceFallbackSummary } {
     if (!videoFile || !videoFile.trim()) throw new Error("视频续写缺少上一段成片文件名");
     const result: Record<string, unknown> = JSON.parse(JSON.stringify(workflow));
-    const found = findV15Generator(result);
-    if (!found) throw new Error("视频续写需要工作流恰好有一个 NanFeng V15 主节点");
+    const v15=findV15Generator(result),v17=findV17VideoGenerator(result);
+    const found=v15&&v17?null:v15||v17;
+    if (!found) throw new Error("视频续写需要工作流恰好有一个已核实的 NanFeng 主节点");
     const inputs = inputsOf(found.node);
     const slot = ["视频1", "视频2", "视频3"].find((name) => isEmptySelection(inputs[name]));
-    if (!slot) throw new Error("V15 视频参考槽位已满，无法载入上一段成片续写");
+    if (!slot) throw new Error("南风视频参考槽位已满，无法载入上一段成片续写");
     inputs[slot] = videoFile;
-    return { workflow: result, summary: { mode: "v15-reference", prevVideoFile: videoFile, targetNode: found.id, slot } };
+    return { workflow: result, summary: { mode: v15?"v15-reference":"v17-reference", prevVideoFile: videoFile, targetNode: found.id, slot } };
 }
 
 const VIDEO_LOADER_INPUT: Record<string, string> = { VHS_LoadVideo: "video", LoadVideo: "file" };

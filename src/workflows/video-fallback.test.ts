@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
 
 import { applyV15VideoReference, applyVideoReferenceFallback } from "./video-fallback.js";
 
@@ -88,4 +89,15 @@ test("参考槽回退：H3 参考节点没有任何视频加载器时拒绝", ()
         out: { class_type: "SaveVideo", inputs: { video: ["136", 0] } },
     };
     assert.throws(() => applyVideoReferenceFallback(graph, "prev.mp4"), /没有可载入的视频输入/);
+});
+test("checked-in V17 graph uses only its explicit empty video slot; no latent ID or other input changes",()=>{
+    const graph=JSON.parse(fs.readFileSync(new URL("../../workflows/custom/南风V17.json",import.meta.url),"utf8"));
+    graph.nf_v17.inputs.视频1="existing.mp4";
+    const before=JSON.stringify(graph);
+    const applied=applyV15VideoReference(graph,"previous.mp4");
+    assert.deepEqual(applied.summary,{mode:"v17-reference",prevVideoFile:"previous.mp4",targetNode:"nf_v17",slot:"视频2"});
+    assert.equal(JSON.stringify(graph),before);
+    assert.deepEqual(applied.workflow,{...graph,nf_v17:{...graph.nf_v17,inputs:{...graph.nf_v17.inputs,视频2:"previous.mp4"}}});
+    graph.nf_v17.inputs.视频2="second.mp4";graph.nf_v17.inputs.视频3="third.mp4";
+    assert.throws(()=>applyV15VideoReference(graph,"previous.mp4"),/参考槽位已满/);
 });

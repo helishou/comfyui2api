@@ -64,7 +64,7 @@ export function canvasBatchJournal(db: EngineDatabase) {
         let v: Record<string,unknown>;
         try { v=JSON.parse(raw); } catch { return undefined; }
         if (!v || typeof v!=="object" || Array.isArray(v)) return undefined;
-        return Object.fromEntries(["requestedMode","resolvedMode","mode","mechanism","loaded","saved","sourceTaskId","latentSource","prefixFrames","generatedFrames","saveRequested"]
+        return Object.fromEntries(["requestedMode","resolvedMode","mode","mechanism","loaded","saved","sourceTaskId","latentSource","prefixFrames","generatedFrames","saveRequested","latentCapability"]
             .filter(k=>typeof v[k]==="boolean" || typeof v[k]==="number" || typeof v[k]==="string" && String(v[k]).length<=256)
             .map(k=>[k,typeof v[k]==="string"?cleanText(String(v[k])):v[k]]));
     };

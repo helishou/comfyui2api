@@ -29,3 +29,9 @@ test("requested latent alone does not prove actual loading",()=>{
  assert.match(continuationText({resolvedMode:"latent",mechanism:"source",loaded:false}),/未加载前段/);
  assert.match(continuationText({resolvedMode:"latent",mechanism:"latent",loaded:true,saved:true}),/实际加载 latent.*已验证导出 latent/);
 });
+
+test("V17 fallback is labeled accurately and cannot be mistaken for latent export",()=>{
+    const text=continuationText({resolvedMode:"video",mechanism:"video",loaded:false,saved:false,saveRequested:true,latentCapability:"v17_unverified"});
+    assert.match(text,/实际视频接续.*V17 latent 契约未验证，未导出/);
+    assert.doesNotMatch(text,/实际加载 latent|已验证导出 latent/);
+});

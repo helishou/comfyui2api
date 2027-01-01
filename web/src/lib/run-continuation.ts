@@ -33,7 +33,8 @@ export function continuationText(value: Record<string, unknown> | undefined): st
     else if (mechanism === "source") parts.push("未加载前段");
     else parts.push("接续未核实");
     if (value.saved === true) parts.push("已验证导出 latent");
-    else if (value.saveRequested === true) parts.push("latent 导出未核实");
+    else if (value.saveRequested === true) parts.push(value.latentCapability==="v17_unverified"
+        ?"V17 latent 契约未验证，未导出":value.latentCapability==="unsupported"?"工作流不支持已核实的 latent 导出":"latent 导出未核实");
     parts.push(modeLabels[mode] || mode || "视频续接");
     if (mode) parts.push(`格式 ${mode}`);
     if (requested === "auto" || value.consecutive === true) parts.push("连续提交自动选择");

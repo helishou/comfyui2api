@@ -181,3 +181,67 @@ test("pinned Tela continuation preview resolves native extend without leaking or
     assert.equal(unpinned.status,409,"native continuation requires fixed local preset proof");
     assert.equal(received.length,0);
 });
+
+test("V17 typed continuation never claims V15 latent compatibility; exact reference fallback has no side effects until execution",async t=>{
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),"video-v17-contract-"));
+    const engine=createEngine({dirs:{dataDir:root,mediaDir:path.join(root,"media")}});
+    const server=createEngineServer(engine);
+    await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+    t.after(async()=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));engine.close();fs.rmSync(root,{recursive:true,force:true});});
+    const base="http://127.0.0.1:"+(server.address() as {port:number}).port;
+    const graph=JSON.parse(fs.readFileSync(new URL("../../workflows/custom/南风V17.json",import.meta.url),"utf8"));
+    const {name:wf}=await engine.workflows.upload("v17-fixture.json",graph);
+    await engine.workflows.saveConfig(wf,{...(await engine.workflows.get(wf)).config,fields:[]});
+    createModel(engine,{name:"v17",workflows:[wf]});
+    const model=await (await fetch(base+"/v1/models/v17?video_workflow_plan=1&reference_count=0")).json() as {workflow_revision:string};
+    assert.ok(model.workflow_revision);
+    const calls:unknown[][]=[];
+    t.mock.method(engine.executor,"runBackground",async(...args:unknown[])=>{calls.push(args);return {taskId:"safe-v17"};});
+    const submit=(continuation:unknown)=>fetch(base+"/v1/videos/pinned-continuation",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({model:"v17",prompt:"shot",expected_workflow_revision:model.workflow_revision,continuation})});
+    const source=await submit({mode:"latent",save_latent:true});
+    assert.equal(source.status,202,await source.clone().text());
+    const values=calls[0][2] as any;
+    assert.equal(values.latent_save,false);
+    assert.equal(values.__engineContinuation.latentCapability,"v17_unverified");
+    const raw=await submit({mode:"latent",save_latent:false,source_task_id:"earlier",source_sha256:"a".repeat(64)});
+    assert.equal(raw.status,400);assert.match(await raw.text(),/latent.*未验证/);
+    assert.equal(calls.length,1);
+    const video="data:video/mp4;base64,"+Buffer.from("fixture").toString("base64");
+    const fallback=await submit({mode:"video",save_latent:true,source_video:video});
+    assert.equal(fallback.status,202,await fallback.clone().text());
+    assert.equal((calls[1][2] as any).prev_video,video);
+    assert.equal((calls[1][2] as any).latent_prev_task,"");
+    assert.equal((calls[1][2] as any).latent_save,false);
+});
+
+test("V17 actual preparation preserves user video refs and disables only the unverified typed latent descriptor",async t=>{
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),"video-v17-prep-"));
+    const engine=createEngine({dirs:{dataDir:root,mediaDir:path.join(root,"media")}});
+    t.after(()=>{engine.close();fs.rmSync(root,{recursive:true,force:true});});
+    t.mock.method(engine.bridge,"stageLocalInput",(_data:Uint8Array,label:string)=>label);
+    t.mock.method(engine.bridge,"localH3DirectConfig",()=>({ready:true,rootDir:root,inputDir:root,cacheDir:root,mediaDir:root}));
+    const graph=JSON.parse(fs.readFileSync(new URL("../../workflows/custom/南风V17.json",import.meta.url),"utf8"));
+    // User-provided stale descriptor must not be accidentally used as the
+    // gateway's exact source, and other explicit reference slots remain untouched.
+    graph.nf_v17.inputs["启用潜空间续写"]=true;
+    graph.nf_v17.inputs["潜空间续写任务"]="old descriptor";
+    const config={title:"V17 fixture",outputNodes:["nf_output"],fields:[
+        {id:"prompt",node:"nf_v17",input:"提示词",name:"Prompt",type:"text"},
+        {id:"video1",node:"nf_v17",input:"视频1",name:"Video1",type:"video"},
+        {id:"video2",node:"nf_v17",input:"视频2",name:"Video2",type:"video"}
+    ]};
+    const reference="data:video/mp4;base64,"+Buffer.from("original user reference").toString("base64");
+    const prev="data:video/mp4;base64,"+Buffer.from("previous selected video").toString("base64");
+    let staged=0;
+    t.mock.method(engine.bridge,"stageLocalInput",(_data:Uint8Array,_label:string)=>"input-"+(++staged)+".mp4");
+    const exec=engine.executor as unknown as {prepareRun:(...args:unknown[])=>Promise<{prepared:Record<string,{inputs:Record<string,unknown>}>,task:{params:Record<string,unknown>}}>};
+    const result=await exec.prepareRun(graph,config,{prompt:"authored",video1:reference,resume_prev:true,prev_video:prev,latent_save:false,
+        __engineContinuation:{workflow:"fixture",revision:"v1:"+"a".repeat(64),saveRequested:true,requestedMode:"video",latentCapability:"v17_unverified"}},"test","http://127.0.0.1:8188","fixture","v17-typed",undefined,undefined,undefined);
+    const actual=result.prepared.nf_v17.inputs;
+    assert.equal(actual.视频1,"input-1.mp4");assert.equal(actual.视频2,"input-2.mp4");assert.equal(actual.视频3,"未选择");
+    assert.equal(actual.提示词,"authored");assert.equal(actual["启用潜空间续写"],false);assert.equal(actual["潜空间续写任务"],"");
+    assert.equal((result.task.params.engineContinuation as any).mechanism,"video");
+    assert.equal((result.task.params.engineContinuation as any).saved,false);
+    assert.equal((result.task.params.engineContinuation as any).latentCapability,"v17_unverified");
+    assert.equal(graph.nf_v17.inputs["潜空间续写任务"],"old descriptor");
+});
