@@ -319,6 +319,7 @@ async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia
 }> {
     const raw = String(model ?? "").trim();
     if (!raw) throw new HttpError(400, "缺少 model");
+    assertPublicModel(engine, raw);
     const name = raw.includes("::") ? raw.split("::").slice(1).join("::") : raw;
 
     const count = sceneCount(media);
@@ -388,9 +389,8 @@ async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia
     if (resolved.reason === "unsupported") {
         throw new HttpError(400, `模型「${name}」是图生图模型：这次请求没有带输入素材（${resolved.scenario} 场景），请提供参考图后再提交`, { code: "route_unsupported" });
     }
-    for (const candidate of [name, `${name}.json`]) {
-        try { return { detail: await engine.workflows.get(candidate), params: {} }; } catch { /* 继续尝试下一个候选 */ }
-    }
+    // /v1/* 只接受已登记且对外暴露的模型，禁止按工作流文件名直调绕过目录与隐藏状态。
+    // 工作流管理/直跑请走控制台 /api/workflows/:name/run，不作为模型名暴露。
     throw new HttpError(404, `模型不存在：${name}`, { code: "model_not_found" });
 }
 
@@ -413,10 +413,18 @@ async function resolveWorkflowForRequest(engine: Engine, model: unknown, media: 
  * 模型名 + 参考图张数 → 实际执行目标（ComfyUI 工作流名或 Tela 模型/预设 ID）。
  * 让同一个模型可以按场景在 ComfyUI 版和 Tela 版之间切换，而不用改调用方的 model。
  */
+/** /v1/* 只认对外暴露的登记模型；隐藏模型不得以 name/alias/工作流文件名被查到或执行。 */
+function assertPublicModel(engine: Engine, raw: string) {
+    const name = raw.includes("::") ? raw.split("::").slice(1).join("::") : raw;
+    const entry = readRegistry(engine.settings).find(item => item.name === name || item.alias === name);
+    if (entry && entry.exposed === false) throw new HttpError(404, `模型不存在：${raw}`, { code: "model_not_found" });
+}
+
 function telaTargetFromModelRoute(engine: Engine, model: unknown, referenceCount: number): string | null {
     const raw = String(model ?? "").trim();
     if (!raw) return null;
     if (isTelaPresetId(raw) || raw === TELA_H3_MODEL) return raw;
+    assertPublicModel(engine, raw);
     const name = raw.includes("::") ? raw.split("::").slice(1).join("::") : raw;
     const resolved = resolveModel(engine, name, referenceCount);
     if (!resolved.ok) return null;
@@ -962,6 +970,13 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const registeredEntry = readRegistry(engine.settings).find(item => item.name === bareId || item.alias === bareId);
             const dynamicEntry = registeredEntry?.omni?.enabled ? registeredEntry : undefined;
             const preset = isTelaPresetId(id) ? listTelaPresets(engine.settings).find(row => row.id === id) : undefined;
+            // 模型详情只认对外暴露的登记模型、Tela 预设与已暴露文本模型；
+            // 不再按工作流文件名回落，隐藏的 ComfyUI H3 也不能借详情/计划接口绕过目录。
+            const exposedModel = Boolean(registeredEntry && registeredEntry.exposed !== false);
+            if (!exposedModel && !preset && !(id === TELA_H3_MODEL && engine.tela)
+                && !(registeredEntry && dynamicEntry) && !(textModelsExposed(engine) && resolveTextModel(engine, id))) {
+                throw new HttpError(404, `模型不存在：${id}`, { code: "model_not_found" });
+            }
             if (url.searchParams.get("executionOnly") === "1") {
                 res.setHeader("cache-control","no-store");
                 const rawCount = url.searchParams.get("reference_count") ?? "0";
