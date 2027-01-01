@@ -42,7 +42,11 @@ test("batch registration is distinct from queued engine tasks, preserves exact a
     const independent=randomUUID();receipts.reserve(independent,"m",null);
     assert.throws(()=>j.bind(batch.id,"c",independent),/独立提交/);
     assert.throws(()=>j.bind(batch.id,"c",request2),/另一个批次/);
+    j.report(batch.id,{key:"c",state:"archived"});
+    assert.equal((await get(route+"/batch-a")).segments[2].canvasState,"archived");
+    j.report(batch.id,{key:"c",state:"selection_skipped",error:"selection changed"});
     const before=await get(route+"/batch-a");
+    assert.equal(before.segments[2].canvasState,"selection_skipped");
     assert.equal(before.segments[0].attempts[0].continuation.loaded,true);
     assert.equal(before.segments[0].attempts[0].taskId,id);
     assert.equal(before.segments[1].attempts[0].error,"model failed");

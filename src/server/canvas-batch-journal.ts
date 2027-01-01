@@ -16,7 +16,7 @@ const manifest = z.object({ id: identity, segments: z.array(segment).min(1).max(
     });
 });
 const report = z.object({
-    key: identity, state: z.enum(["waiting","blocked","reused","written_back","failed","cancelled","reconciling","awaiting_confirmation"]),
+    key: identity, state: z.enum(["waiting","blocked","reused","written_back","archived","selection_skipped","failed","cancelled","reconciling","awaiting_confirmation"]),
     error: z.string().max(12000).optional(),
 }).strict();
 export class CanvasBatchError extends Error {

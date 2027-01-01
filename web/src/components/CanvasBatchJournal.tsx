@@ -6,7 +6,7 @@ import { formatLocalTime } from "../lib/local-time";
 import { continuationText } from "../lib/run-continuation";
 
 const states: Record<string,string> = {
-    waiting:"未提交", blocked:"依赖阻塞", reused:"复用原选片", written_back:"已分段回写", failed:"失败",
+    waiting:"未提交", blocked:"依赖阻塞", reused:"复用原选片", written_back:"已分段回写", archived:"已归档候选", selection_skipped:"已归档 · 保留当前选片", failed:"失败",
     cancelled:"已取消", reconciling:"待核对", awaiting_confirmation:"待确认", 
     queued:"引擎排队", running:"引擎运行", succeeded:"引擎成功", not_submitted:"未接单", unverified:"接单待核对",
 };
@@ -22,14 +22,15 @@ export function CanvasBatchJournal({auto,revision,open}:{auto:boolean;revision:n
             <Collapse items={(resource.data?.data??[]).map(batch=>({key:batch.id,label:<Space wrap>
                 <Typography.Text>{batch.segments.length} 段 · {formatLocalTime(batch.createdAt)}</Typography.Text>
                 <Tag color="green">已回写 {batch.segments.filter(s=>["written_back","reused"].includes(s.canvasState)).length}</Tag>
-                <Tag>未回写 {batch.segments.filter(s=>!["written_back","reused"].includes(s.canvasState)).length}</Tag>
+                {batch.segments.some(s=>["archived","selection_skipped"].includes(s.canvasState))&&<Tag>候选已归档 {batch.segments.filter(s=>["archived","selection_skipped"].includes(s.canvasState)).length}</Tag>}
+                <Tag>待处理 {batch.segments.filter(s=>!["written_back","reused","archived","selection_skipped"].includes(s.canvasState)).length}</Tag>
             </Space>,children:<div style={{maxHeight:420,overflow:"auto"}}>
                 {batch.segments.map(s=><div key={s.key} style={{padding:"8px 0",borderBottom:"1px solid var(--ant-color-border-secondary)"}}>
                     <Space wrap><Typography.Text strong>{s.label}</Typography.Text><Tag>{s.canvasState==="waiting"&&s.attempts.length?"待分段回写":states[s.canvasState]??s.canvasState}</Tag>
                     <Typography.Text type="secondary">{s.model}</Typography.Text>
                     {s.dependsOn&&<Typography.Text type="secondary">依赖：{batch.segments.find(p=>p.key===s.dependsOn)?.label??s.dependsOn}</Typography.Text>}
                     {s.externalDependency&&<Typography.Text type="secondary">批次外接续：{s.externalDependency.label}（由画布核验）</Typography.Text>}</Space>
-                    {s.canvasState==="written_back"&&s.attempts.length===0&&<div><Typography.Text type="secondary">画布已回写；网关原接单记录未关联</Typography.Text></div>}
+                    {["written_back","archived","selection_skipped"].includes(s.canvasState)&&s.attempts.length===0&&<div><Typography.Text type="secondary">画布已回写；网关原接单记录未关联</Typography.Text></div>}
                     {s.canvasError&&<div><Typography.Text type="danger" copyable>{s.canvasError}</Typography.Text></div>}
                     {s.attempts.map(a=><div key={a.requestId} style={{marginInlineStart:16}}>
                         <Space wrap><Tag>{states[a.status]??a.status}</Tag>{a.taskId&&a.hasTask&&<Button size="small" type="link" onClick={()=>open("task:"+a.taskId)}>原任务详情</Button>}
