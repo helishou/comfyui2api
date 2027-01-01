@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { findH3ContinuationLatent, h3ContinuationFolder, normalizeH3ContinuationSlot, stageH3ContinuationSeed } from "./continuation-seed.js";
+import { findH3ContinuationLatent, h3ContinuationFolder, normalizeH3ContinuationSlot, stageH3ContinuationSeed, verifyCompletedH3Export } from "./continuation-seed.js";
 
 const workflow = "JQrB0Mx2q0_XOfOY6ufm4";
 const group = "phoebe-date-pov-60s:S01";
@@ -89,4 +89,24 @@ test("V15 二槽输出归一到 clip_00001，校验失败不落半成品", async
     await normalizeH3ContinuationSlot(root, folder);
     assert.deepEqual(await readFile(path.join(dir, "clip_00001.safetensors")), output);
     assert.deepEqual(await readFile(path.join(dir, "clip_00002.safetensors")), output, "归一不删 2 号槽原件");
+});
+
+test("recovery verifies a source's own output, never the staged input of an interrupted consumer",async t=>{
+    const root=await mkdtemp(path.join(os.tmpdir(),"h3-recovered-export-"));
+    t.after(()=>rm(root,{recursive:true,force:true}));
+    const taskId="consumer";
+    const folder=h3ContinuationFolder({workflow,group:"media2api-video",run:taskId});
+    const dir=path.join(root,"output",folder);
+    await mkdir(dir,{recursive:true});
+    const staged=latent("stage-input-av"),result=latent("actual-output-av");
+    await writeFile(path.join(dir,"clip_00001.safetensors"),staged);
+    const continuation={workflow,saveRequested:true,loaded:true,saved:false,latent:{family:"v15",index:2,folder}};
+    await assert.rejects(verifyCompletedH3Export(root,taskId,continuation),/不存在或不完整/);
+    assert.deepEqual(await readFile(path.join(dir,"clip_00001.safetensors")),staged);
+    assert.equal(await verifyCompletedH3Export(root,taskId,{...continuation,saveRequested:false}),false);
+    assert.equal(await verifyCompletedH3Export(root,"wrong-task",continuation),false);
+    await writeFile(path.join(dir,"clip_00002.safetensors"),result);
+    assert.equal(await verifyCompletedH3Export(root,taskId,continuation),true);
+    assert.deepEqual(await readFile(path.join(dir,"clip_00001.safetensors")),result);
+    assert.equal(await verifyCompletedH3Export(root,taskId,continuation),true);
 });

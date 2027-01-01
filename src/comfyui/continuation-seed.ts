@@ -111,3 +111,20 @@ async function sameFileContent(left: string, right: string) {
     const [a, b] = await Promise.all([hash(left), hash(right)]);
     return a === b;
 }
+
+/** Only call after the exact engine output completed. A staged input slot is
+ * never export evidence: V15 consumers must prove their own index-2 output.
+ * Re-running after a restart is safe and does not modify the source run. */
+export async function verifyCompletedH3Export(rootDir:string,taskId:string,continuation:Record<string,unknown>) {
+    if(continuation.saveRequested!==true || !/^[a-zA-Z0-9_-]{1,128}$/.test(taskId) || typeof continuation.workflow!=="string")return false;
+    const latent=continuation.latent as {family?:unknown;index?:unknown;folder?:unknown;saved?:unknown}|undefined;
+    if(!latent || !rootDir)return false;
+    const folder=h3ContinuationFolder({workflow:continuation.workflow,group:"media2api-video",run:taskId});
+    if(latent.folder!==folder)return false;
+    if(latent.family==="v15"){
+        if(latent.index===2){
+            await normalizeH3ContinuationSlot(rootDir,folder);
+        }else if(latent.index!==1)return false;
+    }else if(latent.family!=="h3-av"||latent.saved!==true)return false;
+    return Boolean(await findH3ContinuationLatent(rootDir,folder));
+}

@@ -31,7 +31,7 @@ import { applyWorkflowDuration } from "./duration.js";
 import { applyDynamicLoras, parseDynamicLoras, type DynamicLora } from "./dynamic-lora.js";
 import { isLoraStrengthField, normalizeLoraStrength } from "./lora-fields.js";
 import { applyVideoContinuation, type VideoContinuationSummary } from "./video-continuation.js";
-import { findH3ContinuationLatent, h3ContinuationFolder, normalizeH3ContinuationSlot, type H3ContinuationIdentity } from "../comfyui/continuation-seed.js";
+import { findH3ContinuationLatent, h3ContinuationFolder, verifyCompletedH3Export, normalizeH3ContinuationSlot, type H3ContinuationIdentity } from "../comfyui/continuation-seed.js";
 import {
     applyLatentContinuation, applyV15LatentContinuation, detectH3AvHooks, findV15Generator,
     type LatentContinuationSummary, type V15LatentContinuationSummary,
@@ -1151,8 +1151,7 @@ export class WorkflowExecutor {
         /** 预览桥节点；空串表示该节点已被裁剪或从未选择，本次运行不采集预览。 */
         previewNodeId: string;
         parentTaskId: string | undefined;
-        /** V15 续写运行以 2 号槽保存；成功后需归一到 1 号槽供下一段取种子。 */
-        latentV15SlotFolder?: string;
+        legacyV15SlotFolder?: string;
         /** 前置 LLM 解析报告（提示词原文/结果/参数/耗时），写进任务事件与生成日志。 */
         llmReport?: Record<string, unknown>;
         /** 全能模型路由信息：原始请求模型名 + omni 路由详情，写进生成日志。 */
@@ -1243,7 +1242,7 @@ export class WorkflowExecutor {
         const hooks = continuationActive && !v15 ? detectH3AvHooks(workflowJson) : null;
         let latentSummary: LatentContinuationSummary | V15LatentContinuationSummary | undefined;
         let latentLoaded = false;
-        let latentV15SlotFolder: string | undefined;
+        let legacyV15SlotFolder: string | undefined;
         const localDirect = this.bridge.localH3DirectConfig();
         const gatewayRun = engineContinuation ? existingTask?.id || clientTaskId : undefined;
         const continuationIdentity = gatewayRun && engineContinuation
@@ -1281,7 +1280,7 @@ export class WorkflowExecutor {
                     };
                 }
                 latentLoaded = Boolean(loadFile);
-                if (loadFile) latentV15SlotFolder = folder;
+                if(loadFile&&!engineContinuation)legacyV15SlotFolder=folder;
             } else if (hooks && (loadFile || (latentSave && (!resumePrev || Boolean(hooks.loopId))))) {
                 // 非循环流缺种子的续写不在此单独导出：下方像素回退会把导出与加载视频续写一次性接好，避免 lc_save 重复。
                 // 循环流缺种子时仍挂导出侧支（采样器尾帧干净），续写交给下方原生循环种子机制。
@@ -1493,7 +1492,7 @@ export class WorkflowExecutor {
         if (parentTaskId && readTaskState(this.tasks, parentTaskId)?.status === "cancelled") throw new Error("父任务已取消");
         checkStop();
         const gatewayContinuation = engineContinuation ? {
-            ...engineContinuation, loaded: latentLoaded, saved: latentSave && Boolean(latentSummary) && latentLocal,
+            ...engineContinuation, loaded: latentLoaded, saved: false,
             mechanism: latentLoaded ? "latent" : resumePrev ? "video" : "source",
             ...(latentSummary ? { latent: latentSummary } : {}), ...(continuationSummary ? { video: continuationSummary } : {}),
         } : undefined;
@@ -1541,7 +1540,7 @@ export class WorkflowExecutor {
         const execution = new ComfyExecution(url, controller, target => this.bridge.cancelPromptExecution(url, target, task.id));
         this.comfyExecutions.set(task.id, execution);
         this.events?.publish({ type: "task.updated", entityId: task.id, payload: task });
-        return { task: actualTask, prepared, execution, promptText, persistedFieldValues, inputRefs, projectId, nodeId, name, configTitle: config.title, outputNodes: Array.isArray(config.outputNodes) ? config.outputNodes : [], previewNodeId, parentTaskId, ...(latentV15SlotFolder ? { latentV15SlotFolder } : {}), llmReport, routeInfo, dynamicLora, seed: actualSeed };
+        return { task: actualTask, prepared, execution, promptText, persistedFieldValues, inputRefs, projectId, nodeId, name, configTitle: config.title, outputNodes: Array.isArray(config.outputNodes) ? config.outputNodes : [], previewNodeId, parentTaskId, ...(legacyV15SlotFolder?{legacyV15SlotFolder}:{}), llmReport, routeInfo, dynamicLora, seed: actualSeed };
     }
 
     /**
@@ -1567,8 +1566,7 @@ export class WorkflowExecutor {
         previewNodeId: string;
         /** 画布父任务已自行写过生成日志时，内层不再重复写。 */
         parentTaskId: string | undefined;
-        /** V15 续写运行以 2 号槽保存；成功后需归一到 1 号槽供下一段取种子。 */
-        latentV15SlotFolder?: string;
+        legacyV15SlotFolder?: string;
         /** 前置 LLM 解析报告，写进任务事件与生成日志。 */
         llmReport?: Record<string, unknown>;
         /** 全能模型路由信息：原始请求模型名 + omni 路由详情，写进生成日志。 */
@@ -1578,7 +1576,7 @@ export class WorkflowExecutor {
         /** 本次实际落图 seed，写进 RunResult / task.result 供网关与画布日志读取。 */
         seed?: number;
     }): Promise<RunResult> {
-        const { task, prepared, execution, promptText, persistedFieldValues, inputRefs, projectId, nodeId, name, configTitle, outputNodes, previewNodeId, parentTaskId, latentV15SlotFolder, llmReport, routeInfo, dynamicLora, seed } = ctx;
+        const { task, prepared, execution, promptText, persistedFieldValues, inputRefs, projectId, nodeId, name, configTitle, outputNodes, previewNodeId, parentTaskId, legacyV15SlotFolder, llmReport, routeInfo, dynamicLora, seed } = ctx;
         const { controller, url } = execution;
         const runStartedAt = Date.now();
         // 画布任务（image/video/audio）已经写过一条更完整的生成日志时，这里不再重复写。
@@ -1657,22 +1655,20 @@ export class WorkflowExecutor {
             if (seed !== undefined) finalResult = { ...finalResult, seed };
             // 必须在标记成功之前归一槽位：父任务一旦成功，下一段立刻按 clip_00001 取种子。
             // 归一失败不判任务失败（视频已产出），留事件并让下一段取种时给出明确报错。
-            if (latentV15SlotFolder) {
-                try {
-                    await normalizeH3ContinuationSlot(this.bridge.localH3DirectConfig().rootDir, latentV15SlotFolder);
-                } catch (error) {
-                    const message = error instanceof Error ? error.message : String(error);
-                    console.warn(`[workflows:run] latent slot normalize failed: ${message}`);
-                    this.tasks.addEvent(task.id, "latent_slot_normalize_failed", { folder: latentV15SlotFolder, error: message });
-                }
+            if(legacyV15SlotFolder){
+                try{await normalizeH3ContinuationSlot(this.bridge.localH3DirectConfig().rootDir,legacyV15SlotFolder);}
+                catch(error){this.tasks.addEvent(task.id,"latent_slot_normalize_failed",{error:error instanceof Error?error.message:String(error)});}
             }
-            const continuation = task.params.engineContinuation as { workflow: string; saved: boolean } | undefined;
-            if (continuation?.saved) {
-                const folder = h3ContinuationFolder({ workflow: continuation.workflow, group: "media2api-video", run: task.id });
-                const saved = !this.tasks.events(task.id).some(event => event.type === "latent_slot_normalize_failed")
-                    && Boolean(await findH3ContinuationLatent(this.bridge.localH3DirectConfig().rootDir, folder));
-                this.tasks.update(task.id, { params: { engineContinuation: { ...continuation, saved } } });
-                baseParams.engineContinuation = { ...continuation, saved };
+            const continuation = task.params.engineContinuation as Record<string,unknown> | undefined;
+            if (continuation?.saveRequested===true) {
+                let saved=false;
+                try{const direct=this.bridge.localH3DirectConfig();if(direct.ready&&this.bridge.isLocalUrl(url))saved=await verifyCompletedH3Export(direct.rootDir,task.id,continuation);}
+                catch(error){
+                    const message=error instanceof Error?error.message:String(error);
+                    this.tasks.addEvent(task.id,"latent_slot_normalize_failed",{error:message});
+                }
+                this.tasks.update(task.id,{params:{engineContinuation:{...continuation,saved}}});
+                baseParams.engineContinuation={...continuation,saved};
             }
             if (controller.signal.reason !== MANUAL_STOP_REASON) await this.releaseAfterRun(url);
             released = true;

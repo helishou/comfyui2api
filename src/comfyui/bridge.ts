@@ -22,7 +22,7 @@ import { assertIndependentMediaRoot, comfyInputName, copyComfyInput, resolveComf
 import { normalizeH3Params, resolveH3Seed, clampH3LoraStrength, estimateH3Dimensions } from "../vendor/h3/runtime-params.js";
 import { H3_VIDEO_RATIOS } from "../vendor/h3/node-factory.js";
 import { assertH3LatentUpscalerReady } from "./h3-latent-upscaler-preflight.js";
-import { H3_CONTINUATION_NODE_ID, h3ContinuationFolder, stageH3ContinuationSeed, type H3ContinuationIdentity } from "./continuation-seed.js";
+import { H3_CONTINUATION_NODE_ID, h3ContinuationFolder, stageH3ContinuationSeed, verifyCompletedH3Export, type H3ContinuationIdentity } from "./continuation-seed.js";
 import { listLocalLoras } from "./local-lora-catalog.js";
 import { durationToFrames } from "../workflows/duration.js";
 import { sharedLogger } from "../logger.js";
@@ -754,6 +754,15 @@ export class ComfyUiBackend {
         const result = await inspectH3Result(output, task.params, this.deps.media);
         if (signal.aborted || !isActiveTask(this.deps.tasks.get(task.id))) return false;
         const mismatch = result.specification?.status === "mismatch";
+        const latest=this.deps.tasks.get(task.id);
+        const continuation=latest?.params.engineContinuation as Record<string,unknown>|undefined;
+        if(continuation?.saveRequested===true){
+            let saved=false;
+            try{const direct=this.localH3DirectConfig();if(!mismatch&&direct.ready)saved=await verifyCompletedH3Export(direct.rootDir,task.id,continuation);}
+            catch(error){this.deps.tasks.addEvent(task.id,"latent_slot_normalize_failed",{error:error instanceof Error?error.message:String(error)});}
+            if(signal.aborted||!isActiveTask(this.deps.tasks.get(task.id)))return false;
+            this.deps.tasks.update(task.id,{params:{engineContinuation:{...continuation,saved}}});
+        }
         this.updateTask(task.id, {
             status: mismatch ? "failed" : "succeeded", progress: 1, result,
             error: mismatch ? result.specification.issues.join("；") : null,

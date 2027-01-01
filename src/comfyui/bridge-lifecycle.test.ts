@@ -7,6 +7,7 @@ import { setImmediate as tick } from "node:timers/promises";
 
 import { createEngine } from "../server/engine.js";
 import { handleWorkflowApi } from "../server/workflow-api.js";
+import {h3ContinuationFolder} from "./continuation-seed.js";
 import { writeSubmission } from "../runtime/submission-outcome.js";
 
 const endpoint = "http://comfy.test";
@@ -412,4 +413,34 @@ for (const manual of [false, true]) test(`a stale ${manual ? "manual recovery" :
     assert.deepEqual(app.requests, ["GET /queue", "GET /history/" + promptId]);
     assert.equal(app.tasks.events(taskId).filter(e => e.type === "submitted").length, 2);
     assert.deepEqual(app.events, []);
+});
+
+test("recovered completed workflow does not certify the previously staged V15 input as its own output", {timeout:10000},async t=>{
+    for(const hasOutput of [false,true]){
+        const app=fixture(t,success);
+        const workflow="fixture",folder=h3ContinuationFolder({workflow,group:"media2api-video",run:taskId});
+        const directory=path.join(app.dirs.dataDir,"output",folder);fs.mkdirSync(directory,{recursive:true});
+        const latent=(payload:string)=>{
+            const data=Buffer.from(payload),header=Buffer.from(JSON.stringify({__metadata__:{format:"h3_motion_context_av_v1"},audio:{shape:[1],data_offsets:[0,2]},video:{shape:[1],data_offsets:[2,data.length]}}));
+            const size=Buffer.alloc(8);size.writeBigUInt64LE(BigInt(header.length));return Buffer.concat([size,header,data]);
+        };
+        const staged=latent("staged-seed"),output=latent("generated-output");
+        fs.writeFileSync(path.join(directory,"clip_00001.safetensors"),staged);
+        if(hasOutput)fs.writeFileSync(path.join(directory,"clip_00002.safetensors"),output);
+        t.mock.method(app.bridge,"localH3DirectConfig",()=>({rootDir:app.dirs.dataDir,ready:true,inputDir:app.dirs.dataDir,cacheDir:app.dirs.dataDir,mediaDir:app.dirs.mediaDir}));
+        app.tasks.create(taskId,"workflow",{},{engineContinuation:{workflow,saveRequested:true,loaded:true,saved:true,latent:{family:"v15",index:2,folder}}});
+        app.tasks.update(taskId,{status:"running",executor:"comfyui"});
+        // Invoke the real shared terminal-recovery path with exact archived output
+        // receipt, not a new generation or invented task identity.
+        const archive=app.media.store(png,{mimeType:"image/png",category:"output"});
+        const current=app.tasks.get(taskId)!;
+        const complete=(app.bridge as unknown as {complete:(task:typeof current,result:Record<string,unknown>,signal:AbortSignal)=>Promise<boolean>}).complete.bind(app.bridge);
+        assert.equal(await complete(current,{media:[{storageKey:archive.storageKey,mimeType:"image/png"}]},new AbortController().signal),true);
+        const completed=app.tasks.get(taskId)!;
+        assert.equal(completed.status,"succeeded");
+        assert.equal((completed.params.engineContinuation as any).saved,hasOutput);
+        assert.deepEqual(fs.readFileSync(path.join(directory,"clip_00001.safetensors")),hasOutput?output:staged);
+        assert.equal(app.tasks.events(taskId).some(e=>e.type==="latent_slot_normalize_failed"),!hasOutput);
+        t.mock.restoreAll();
+    }
 });
