@@ -11,6 +11,7 @@ import {createEngineServer} from "./http.js";
 import {createModel,updateModel} from "../models/registry.js";
 import {telaPresetId} from "../workflows/tela-preset.js";
 import {telaWorkflowRevision} from "./video-workflow-revision.js";
+import {h3ContinuationFolder,stageH3ContinuationSeed} from "../comfyui/continuation-seed.js";
 import {strictWorkflowValues,proveStrictGraph,validateStrictSubmittedGraph} from "../workflows/execution-only.js";
 
 const GRAPH = {
@@ -34,6 +35,7 @@ async function listen(server:http.Server){
 async function boot(t:TestContext, driver:"both"|"comfyui"|"tela"="both", completeComfy=false){
     const dir=fs.mkdtempSync(path.join(os.tmpdir(),"exec-only-"));
     const textCalls:unknown[]=[],comfyCalls:Record<string,any>[]=[],telaCalls:Record<string,any>[]=[];
+    const videoReady=new Set<string>();
     const upstream=http.createServer(async(req,res)=>{
         const json=(data:unknown,status=200)=>res.writeHead(status,{"content-type":"application/json"}).end(JSON.stringify(data));
         const post=async()=>{const chunks:Buffer[]=[];for await(const c of req)chunks.push(c);return JSON.parse(Buffer.concat(chunks).toString());};
@@ -51,8 +53,10 @@ async function boot(t:TestContext, driver:"both"|"comfyui"|"tela"="both", comple
         if(pathname==="/queue")return json({queue_running:[],queue_pending:[]});
         if(pathname.startsWith("/history")){
             const id=pathname.split("/").pop();
+            if(videoReady.has(id!))return json({[id!]:{outputs:{"4":{videos:[{filename:id+".mp4",type:"output",subfolder:""}]}},status:{status_str:"success",completed:true}}});
             return completeComfy?json({[id!]:{outputs:{"4":{images:[{filename:"o.png",type:"output",subfolder:""}]}},status:{status_str:"success",completed:true}}}):json({});
         }
+        if(pathname==="/view"&&new URL(req.url??"/","http://fixture").searchParams.get("filename")?.endsWith(".mp4"))return res.writeHead(200,{"content-type":"video/mp4"}).end(Buffer.concat([Buffer.from("00000018667479706d703432000000006d70343269736f6d","hex"),Buffer.from(req.url!)]));
         if(pathname==="/view")return res.writeHead(200,{"content-type":"image/png"}).end(Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489","hex"));
         return json({});
     });
@@ -76,7 +80,7 @@ async function boot(t:TestContext, driver:"both"|"comfyui"|"tela"="both", comple
     };
     const setup=await call("/api/text-channels",{name:"Test LLM",baseUrl:url,apiKey:"fake-key",models:["mock-llm"]});
     assert.equal(setup.status,201,await setup.clone().text());
-    return {engine,call,install,textCalls,comfyCalls,telaCalls};
+    return {engine,call,install,textCalls,comfyCalls,telaCalls,videoReady,dir};
 }
 async function expect(r:Response,status:number,code?:string){
     const body=await r.json() as any;
@@ -264,4 +268,84 @@ test("fixed local queue admits two original requests before either result, with 
     const journal=await expect(await call("/api/canvas-video-batches/"+id),200);
     assert.deepEqual(journal.segments.map((r:any)=>r.attempts.map((x:any)=>x.taskId)),[[a.id],[b.id]]);
     engine.cancelTask(a.id);engine.cancelTask(b.id);
+});
+
+test("fixed local native H3 queue sends independent prompts first then exact AV source/load/export/load-only, with distinct archived outputs",async t=>{
+    const {engine,install,call,comfyCalls,textCalls,videoReady,dir}=await boot(t,"comfyui");
+    const comfyRoot=path.join(dir,"comfy-fixture");fs.mkdirSync(comfyRoot);
+    t.mock.method(engine.bridge,"localH3DirectConfig",()=>({ready:true,rootDir:comfyRoot,inputDir:comfyRoot,cacheDir:comfyRoot,mediaDir:dir}));
+    t.mock.method(engine.bridge,"prepareH3ContinuationSeed",(source:any,target:any,index:number)=>stageH3ContinuationSeed(comfyRoot,source,target,index));
+    const model=await install("fixed-native-h3-chain.json",{
+        "1":{class_type:"NanFengH3MultiReferenceGeneratorV15",inputs:{提示词:"old",启用潜空间续写:false,潜空间续写任务:""}},
+        "4":{class_type:"VHS_VideoCombine",inputs:{images:["1",0],audio:["1",1]}}
+    },{fields:[{id:"prompt",node:"1",input:"提示词",name:"Prompt",type:"text",isPrompt:true,role:"prompt"}],llm:{enabled:false}});
+    const cap=await expect(await call("/v1/models/"+model+"?executionOnly=1&reference_count=0"),200);
+    assert.match(cap.fixed_local_prompt_queue,/^v1:[a-f0-9]{64}$/);
+    const id="native-fixed-local-chain";
+    await expect(await call("/api/canvas-video-batches",{id,segments:[
+        {key:"a",label:"A",model},{key:"b",label:"B",model,dependsOn:"a"},
+        {key:"c",label:"C",model,dependsOn:"b"},{key:"d",label:"D",model}
+    ]}),200);
+    const requestIds=new Map<string,string>();
+    const submit=async(key:string,continuation?:any)=> {
+        const requestId=requestIds.get(key)??crypto.randomUUID();requestIds.set(key,requestId);
+        return expect(await call("/v1/videos/"+(continuation?"pinned-continuation":"pinned"),{
+            model,prompt:PROMPT,executionOnly:true,expected_workflow_revision:cap.workflow_revision,...(continuation?{continuation}:{})
+        },{"x-canvas-batch-id":id,"x-canvas-batch-segment":key,"x-canvas-fixed-local-queue":cap.fixed_local_prompt_queue,"x-canvas-video-request-id":requestId}),202);
+    };
+    // Fake upstream supplies syntactically valid AV container slots and distinct
+    // archive bytes, never a GPU/model invocation. Inspect actual /prompt graph.
+    function writeSeed(taskId:string,index:number){
+        const folder=path.join(comfyRoot,"output",h3ContinuationFolder({workflow:model,group:"media2api-video",run:taskId}));
+        fs.mkdirSync(folder,{recursive:true});
+        const data=Buffer.from("fixture-av-"+taskId);
+        const header=Buffer.from(JSON.stringify({__metadata__:{format:"h3_motion_context_av_v1"},audio:{shape:[1],data_offsets:[0,2]},video:{shape:[1],data_offsets:[2,data.length]}}));
+        const size=Buffer.alloc(8);size.writeBigUInt64LE(BigInt(header.length));
+        const bytes=Buffer.concat([size,header,data]);fs.writeFileSync(path.join(folder,"clip_"+String(index).padStart(5,"0")+".safetensors"),bytes);return bytes;
+    }
+    const descriptor=(index:number)=>JSON.parse(comfyCalls[index].prompt.nf_v15.inputs["潜空间续写任务"]);
+    const done=async(taskId:string,promptId:string)=>{
+        videoReady.add(promptId);
+        for(let i=0;i<400;i++){const task=engine.tasks.get(taskId);if(task?.status==="succeeded"){
+            const media=(task.result?.media as Array<{storageKey:string}>)[0];
+            assert.ok(engine.media.meta(media.storageKey)?.sha256);return media.storageKey;
+        }if(task?.status==="failed")throw Error(task.error??"failed");await sleep(20);}
+        throw Error("original task did not finish: "+JSON.stringify(engine.tasks.get(taskId)));
+    };
+    const a=await submit("a",{mode:"latent",save_latent:true});
+    await eventually(()=>comfyCalls.length===1);
+    assert.equal(descriptor(0).run,a.id);assert.equal(descriptor(0).index,1);
+    const d=await submit("d");await eventually(()=>comfyCalls.length===2);
+    assert.ok(!comfyCalls[1].prompt.nf_v15);
+    assert.ok(videoReady.size===0);
+    const aSeed=writeSeed(a.id,1);
+    const dKey=await done(d.id,"p-2");
+    const aKey=await done(a.id,"p-1");
+    const aSha=engine.media.meta(aKey)!.sha256;
+    const bReq={mode:"latent",save_latent:true,source_task_id:a.id,source_sha256:aSha};
+    const b=await submit("b",bReq);await eventually(()=>comfyCalls.length===3);
+    assert.equal(descriptor(2).index,2);
+    const bFolder=path.join(comfyRoot,"output",h3ContinuationFolder({workflow:model,group:"media2api-video",run:b.id}));
+    assert.deepEqual(fs.readFileSync(path.join(bFolder,"clip_00001.safetensors")),aSeed);
+    const bSeed=writeSeed(b.id,2);
+    const bKey=await done(b.id,"p-3");
+    assert.deepEqual(fs.readFileSync(path.join(bFolder,"clip_00001.safetensors")),bSeed);
+    const c=await submit("c",{mode:"latent",save_latent:false,source_task_id:b.id,source_sha256:engine.media.meta(bKey)!.sha256});
+    await eventually(()=>comfyCalls.length===4);assert.equal(descriptor(3).index,2);
+    const cFolder=path.join(comfyRoot,"output",h3ContinuationFolder({workflow:model,group:"media2api-video",run:c.id}));
+    assert.deepEqual(fs.readFileSync(path.join(cFolder,"clip_00001.safetensors")),bSeed);
+    // The V15 node may still emit a slot while loading; save_latent:false
+    // must remain unadvertised in the gateway, even when the slot exists.
+    writeSeed(c.id,2);
+    const cKey=await done(c.id,"p-4");
+    assert.equal(new Set([aKey,bKey,cKey,dKey]).size,4);
+    for(const [task,loaded,saved] of [[a,false,true],[b,true,true],[c,true,false]] as const){
+        const detail=await expect(await call("/api/runs/"+encodeURIComponent("task:"+task.id)),200);
+        assert.equal(detail.continuation.loaded,loaded);
+        assert.equal(detail.continuation.saved,saved);
+    }
+    const journal=await expect(await call("/api/canvas-video-batches/"+id),200);
+    assert.deepEqual(journal.segments.map((r:any)=>r.attempts.map((x:any)=>x.taskId)),[[a.id],[b.id],[c.id],[d.id]]);
+    assert.equal((await submit("b",bReq)).id,b.id);
+    assert.equal(comfyCalls.length,4);assert.equal(textCalls.length,0);
 });
