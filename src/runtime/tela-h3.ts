@@ -654,10 +654,10 @@ export class TelaH3 {
     private multipartBody(input: Record<string, unknown>): { body: Buffer; contentType: string } | null {
         const options = Array.isArray(input.options) ? input.options.filter((value): value is string => typeof value === "string") : [];
         if (!options.some(option => /^extend=data:video\/[^;]+;base64,/i.test(option))) return null;
-        // Prefer the ordinary JSON path whenever it fits Tela's JSON cap, so its
-        // semantics stay identical (audio mode, scalar fields, no multipart quirks).
-        const jsonBytes = Buffer.byteLength(JSON.stringify(input), "utf8");
-        if (jsonBytes <= 12 * 1024 * 1024) return null;
+        // A continuation always goes multipart. Over HTTP Tela reads the top-level `audio`
+        // field as a media path, so a small JSON body would send `audio: "generate"` as a
+        // path and get rejected ("local file paths are not allowed over HTTP for 'audio'");
+        // multipart carries the mode as an `options` part instead.
         const mediaFields = /^(?:audio|audios|refs|images|videos|input_reference|mask|inpaint_mask)$/i;
         const wireOptions = [...options];
         if (typeof input.audio === "string" && !wireOptions.some(option => /^audio=/i.test(option))) wireOptions.push(`audio=${input.audio}`);
