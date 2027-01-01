@@ -20,7 +20,7 @@ test("batch registration is distinct from queued engine tasks, preserves exact a
     t.after(async()=>{await close();fs.rmSync(root,{recursive:true,force:true});});
     const call=(p:string,body?:unknown)=>fetch(base+p,{method:body===undefined?"GET":"POST",headers:{authorization:"Bearer fixture","content-type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});
     const get=async(p:string)=>{const r=await call(p);assert.equal(r.status,200);return r.json() as Promise<any>;};
-    const route="/api/canvas-video-batches",batch={id:"batch-a",segments:[{key:"a",label:"第 1 段",model:"m"},{key:"b",label:"第 2 段",model:"m",dependsOn:"a"},{key:"c",label:"第 3 段",model:"m"}]};
+    const route="/api/canvas-video-batches",batch={id:"batch-a",segments:[{key:"a",label:"第 1 段",model:"m"},{key:"b",label:"第 2 段",model:"m",dependsOn:"a"},{key:"c",label:"第 3 段",model:"m",externalDependency:{key:"external-a",kind:"video",label:"外部第 5 段"}}]};
     assert.equal((await call(route,batch)).status,200);
     assert.equal((await call(route,batch)).status,200);
     assert.equal((await call(route,{...batch,segments:batch.segments.slice(0,2)})).status,409);
@@ -48,6 +48,8 @@ test("batch registration is distinct from queued engine tasks, preserves exact a
     assert.equal(before.segments[1].attempts[0].error,"model failed");
     assert.equal(before.segments[1].canvasError,"archive mismatch");
     assert.equal(before.segments[2].attempts.length,0);
+    assert.deepEqual(before.segments[2].externalDependency,batch.segments[2].externalDependency);
+    assert.equal(before.segments[2].dependsOn,undefined);
     assert.doesNotMatch(JSON.stringify(before),/ignored/);
     await close();
     engine=createEngine({dirs});server=createEngineServer(engine,{token:"fixture"});base=await listen();

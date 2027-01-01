@@ -27,7 +27,9 @@ export function CanvasBatchJournal({auto,revision,open}:{auto:boolean;revision:n
                 {batch.segments.map(s=><div key={s.key} style={{padding:"8px 0",borderBottom:"1px solid var(--ant-color-border-secondary)"}}>
                     <Space wrap><Typography.Text strong>{s.label}</Typography.Text><Tag>{s.canvasState==="waiting"&&s.attempts.length?"待分段回写":states[s.canvasState]??s.canvasState}</Tag>
                     <Typography.Text type="secondary">{s.model}</Typography.Text>
-                    {s.dependsOn&&<Typography.Text type="secondary">依赖：{batch.segments.find(p=>p.key===s.dependsOn)?.label??s.dependsOn}</Typography.Text>}</Space>
+                    {s.dependsOn&&<Typography.Text type="secondary">依赖：{batch.segments.find(p=>p.key===s.dependsOn)?.label??s.dependsOn}</Typography.Text>}
+                    {s.externalDependency&&<Typography.Text type="secondary">批次外接续：{s.externalDependency.label}（由画布核验）</Typography.Text>}</Space>
+                    {s.canvasState==="written_back"&&s.attempts.length===0&&<div><Typography.Text type="secondary">画布已回写；网关原接单记录未关联</Typography.Text></div>}
                     {s.canvasError&&<div><Typography.Text type="danger" copyable>{s.canvasError}</Typography.Text></div>}
                     {s.attempts.map(a=><div key={a.requestId} style={{marginInlineStart:16}}>
                         <Space wrap><Tag>{states[a.status]??a.status}</Tag>{a.taskId&&a.hasTask&&<Button size="small" type="link" onClick={()=>open("task:"+a.taskId)}>原任务详情</Button>}

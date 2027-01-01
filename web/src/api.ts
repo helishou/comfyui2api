@@ -492,7 +492,7 @@ export type ExecutionRoute = {
 /** id is the opaque identity of an execution, not necessarily a task or a log ID. */
 export type CanvasBatch = {
     id: string; createdAt: string;
-    segments: { key: string; label: string; model: string; dependsOn?: string; canvasState: string; canvasError?: string | null;
+    segments: { key: string; label: string; model: string; dependsOn?: string; externalDependency?: {key:string;kind:"tail_frame"|"video"|"motion_context";label:string}; canvasState: string; canvasError?: string | null;
         attempts: {requestId:string;taskId?:string|null;hasTask?:boolean;status:string;progress?:number;error?:string|null;executor?:string;continuation?:Record<string,unknown>}[] }[];
 };
 export type RunSummary = {

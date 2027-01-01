@@ -6,11 +6,12 @@ const identity = z.string().regex(/^[A-Za-z0-9_.:-]{1,200}$/);
 const segment = z.object({
     key: identity, label: z.string().min(1).max(120), model: z.string().min(1).max(256),
     dependsOn: identity.optional(),
+    externalDependency: z.object({key:identity,kind:z.enum(["tail_frame","video","motion_context"]),label:z.string().min(1).max(120)}).strict().optional(),
 }).strict();
 const manifest = z.object({ id: identity, segments: z.array(segment).min(1).max(2000) }).strict().superRefine((value, ctx) => {
     const seen = new Set<string>();
     value.segments.forEach(s => {
-        if (seen.has(s.key) || s.dependsOn && !seen.has(s.dependsOn)) ctx.addIssue({ code:"custom", message:"批次片段重复或依赖顺序无效" });
+        if (seen.has(s.key) || s.dependsOn && (!seen.has(s.dependsOn) || s.externalDependency)) ctx.addIssue({ code:"custom", message:"批次片段重复或依赖顺序无效" });
         seen.add(s.key);
     });
 });
@@ -79,7 +80,7 @@ export function canvasBatchJournal(db: EngineDatabase) {
         }
         return {id,createdAt:String(row.created_at),segments:value.segments.map(s=>{
             const r=reports.get(s.key);
-            return {...s,label:cleanText(s.label),model:cleanText(s.model),canvasState:String(r?.state??"waiting"),canvasError:r?.error??null,attempts:byKey.get(s.key)??[]};
+            return {...s,label:cleanText(s.label),model:cleanText(s.model),...(s.externalDependency?{externalDependency:{...s.externalDependency,label:cleanText(s.externalDependency.label)}}:{}),canvasState:String(r?.state??"waiting"),canvasError:r?.error??null,attempts:byKey.get(s.key)??[]};
         })};
     };
     return {
