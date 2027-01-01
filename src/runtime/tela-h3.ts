@@ -643,30 +643,42 @@ export class TelaH3 {
         return body;
     }
 
-    /** Tela caps JSON bodies at 16 MiB (k_default_max_json_bytes), while a full 1088p
-     *  predecessor MP4 inlined into `extend=<data url>:39:tail` easily exceeds that.
-     *  Tela's multipart /v1/videos path accepts upload-only `options` as plain text
-     *  parts (no 16 MiB JSON cap) and preserves the `:39:tail` modifiers. */
+    /** Tela caps JSON bodies at 16 MiB (k_default_max_json_bytes). A large `extend`
+     *  data URL can exceed that, so only then switch to multipart /v1/videos: each
+     *  upload-only `options` entry is a separate `key=value` text part (no 16 MiB JSON
+     *  cap) and preserves the `:39:tail` modifiers.
+     *
+     *  Tela's multipart parser treats top-level `audio` / `refs` / `videos` / `audios`
+     *  parts as media uploads (resolve_media rejects plain mode words like "generate"
+     *  as local file paths), so audio mode must travel as an `options` part instead. */
     private multipartBody(input: Record<string, unknown>): { body: Buffer; contentType: string } | null {
         const options = Array.isArray(input.options) ? input.options.filter((value): value is string => typeof value === "string") : [];
         if (!options.some(option => /^extend=data:video\/[^;]+;base64,/i.test(option))) return null;
+        // Prefer the ordinary JSON path whenever it fits Tela's JSON cap, so its
+        // semantics stay identical (audio mode, scalar fields, no multipart quirks).
+        const jsonBytes = Buffer.byteLength(JSON.stringify(input), "utf8");
+        if (jsonBytes <= 12 * 1024 * 1024) return null;
+        const mediaFields = /^(?:audio|audios|refs|images|videos|input_reference|mask|inpaint_mask)$/i;
+        const wireOptions = [...options];
+        if (typeof input.audio === "string" && !wireOptions.some(option => /^audio=/i.test(option))) wireOptions.push(`audio=${input.audio}`);
         const boundary = `----tela-continuation-${randomUUID().replace(/-/g, "")}`;
         const parts: Buffer[] = [];
         const push = (name: string, value: string) => {
             parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`, "utf8"));
         };
         for (const [key, value] of Object.entries(input)) {
-            if (value === undefined || value === null) continue;
+            if (value === undefined || value === null || mediaFields.test(key)) continue;
             if (key === "options") {
                 // Each option is a separate `key=value` part; `options=<json array>` would
                 // hit the same 16 MiB JSON check in Tela's multipart options parser.
-                for (const option of options) push("options", option);
+                for (const option of wireOptions) push("options", option);
             } else if (Array.isArray(value)) {
                 for (const item of value) if (typeof item === "string") push(key, item);
             } else if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
                 push(key, String(value));
             } else return null;
         }
+        if (!("options" in input)) for (const option of wireOptions) push("options", option);
         parts.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
         return { body: Buffer.concat(parts), contentType: `multipart/form-data; boundary=${boundary}` };
     }

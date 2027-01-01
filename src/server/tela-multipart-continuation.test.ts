@@ -46,6 +46,8 @@ test("large Tela native continuation uploads via multipart options, avoiding the
     const parts = bodies[0].toString("utf8").split("--" + boundary);
     const options = parts.filter(part => part.includes('name="options"')).map(part => part.split("\r\n\r\n")[1]?.trim() ?? "");
     assert.ok(options.includes("lora=none"));
+    assert.ok(options.includes("audio=generate"), "audio mode travels as an option, not a top-level media part");
+    assert.equal(parts.some(part => part.includes('name="audio"')), false, "Tela multipart treats top-level audio as a media upload");
     assert.ok(options.includes(`extend=${video}:39:tail`), "extend option and :39:tail modifiers are preserved");
     assert.ok(parts.some(part => part.includes('name="prompt"') && part.includes("next shot")));
     assert.ok(parts.some(part => part.includes('name="frames"') && part.includes("311")));
