@@ -69,6 +69,11 @@ export class CanvasBatchAdmission {
     }
     async take(group:string|undefined,signal:AbortSignal,onWait?:()=>void){
         signal.throwIfAborted();
+        // On-demand/direct requests (no canvas batch in progress) do not participate
+        // in the canvas batch dispatch gate: serializing them there would starve a
+        // Tela handoff behind a ComfyUI startup hold. When an active canvas batch
+        // owns the gate, unrelated requests still queue behind it as before.
+        if (group === undefined && !this.owner()) return () => {};
         this.expire();
         if(group&&!["ready","active"].includes(String(this.row(group)?.state)))throw new CanvasBatchError(409,"批次未持有有效排队租约，未提交本段");
         await new Promise<void>((resolve,reject)=>{

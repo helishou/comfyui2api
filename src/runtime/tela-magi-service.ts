@@ -1,23 +1,26 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
 /**
- * On-demand launcher for the AIwood MAGI-2 Tela endpoint (tela-next.exe).
+ * On-demand launcher for the MAGI-2 Tela endpoint (:8768) used by Media2API.
+ *
+ * Both H3 (:8765) and MAGI-2 (:8768) now run the official sfumato tela 0.6.4
+ * binary. They stay as two resident endpoints because `--text-encoder` is a
+ * single global CLI option while the two families require different encoders.
+ * A shared FIFO gate in local-engines serializes their whole submission
+ * lifetime so they never compete for the same GPU.
  *
  * The MAGI-2 INT4 ConvRot checkpoint is ~245 GB and streams from disk, so the
- * service is started with `--start-free` and explicit budgets; `auto` is read
- * as zero by this build and eager residency OOMs on a 32 GB card. The process
- * is detached and outlives the gateway, so later calls just reuse a healthy
- * listener.
+ * service is started with `--start-free` and explicit budgets; eager residency
+ * OOMs on a 32 GB card. The process is started hidden (windowsHide) and unref'd
+ * so it outlives the gateway and later calls just reuse a healthy listener.
  *
- * Wan2.2_VAE.pth and ear_vae.pyt are PyTorch ZIP archives, not safetensors.
- * The AIwood build reads them through Studio tensor maps (`wan.tmap` /
- * `ear.tmap`) plus the TELA_STUDIO_WAN / TELA_STUDIO_EAR environment variables.
- * Passing the raw archive to --video-vae / --audio-vae makes the safetensors
- * loader read the ZIP header as an 8-byte header length and fail every i2v/r2v
- * request. We generate/verify the maps with the bundled tools/map_vae.py before
- * launching the server.
+ * Wan2.2_VAE.pth and ear_vae.pyt are kept in official safetensors format inside
+ * their original .pth/.pyt filenames (converted from the legacy AIwood PyTorch
+ * ZIP archives with scripts/convert-tela-vae.py). Upstream tela 0.6.4 has no
+ * .tmap / TELA_STUDIO_* support, so a ZIP archive is rejected with a clear
+ * conversion hint.
  */
 export type TelaMagiServiceConfig = {
     exe: string;
@@ -52,7 +55,7 @@ export function defaultTelaMagiServiceConfig(env: NodeJS.ProcessEnv = process.en
     const modelsRoot = env.COMFYUI2API_TELA_MAGI_MODELS?.trim() || path.join(root, "models");
     const workDir = env.COMFYUI2API_TELA_MAGI_WORK?.trim() || path.join(root, "work-serve");
     return {
-        exe: env.COMFYUI2API_TELA_MAGI_EXE?.trim() || path.join(studioRoot, "bin", "tela-next.exe"),
+        exe: env.COMFYUI2API_TELA_MAGI_EXE?.trim() || "D:\\Tela\\bin\\tela.exe",
         studioRoot,
         modelsRoot,
         wanArchive: env.COMFYUI2API_TELA_MAGI_WAN?.trim() || path.join(modelsRoot, "vae", "Wan2.2_VAE.pth"),
@@ -60,17 +63,14 @@ export function defaultTelaMagiServiceConfig(env: NodeJS.ProcessEnv = process.en
         tmapDir: path.join(studioRoot, "cache"),
         workDir,
         logFile: env.COMFYUI2API_TELA_MAGI_LOG?.trim() || path.join(root, "tela-magi-serve.log"),
-        vramBudget: env.COMFYUI2API_TELA_MAGI_VRAM?.trim() || "12gb",
+        vramBudget: env.COMFYUI2API_TELA_MAGI_VRAM?.trim() || "24gb",
         ramBudget: env.COMFYUI2API_TELA_MAGI_RAM?.trim() || "40gb",
         startupTimeoutMs: 120_000,
     };
 }
 
 export function telaMagiServeEnv(config: TelaMagiServiceConfig, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-    return {
-        ...base,
-        ...telaMagiVaeBindings(config).env,
-    };
+    return { ...base };
 }
 
 /** Safetensors has an 8-byte little-endian header length followed by a JSON header.
@@ -105,16 +105,16 @@ export type TelaMagiVaeBindings = {
 };
 
 export function telaMagiVaeBindings(config: TelaMagiServiceConfig): TelaMagiVaeBindings {
-    const wanNative = isSafetensors(config.wanArchive);
-    const earNative = isSafetensors(config.earArchive);
+    for (const [role, file] of [["video", config.wanArchive], ["audio", config.earArchive]] as const) {
+        if (!isSafetensors(file)) throw new Error(
+            `官方 Tela 0.6.4 需要 safetensors 格式的 ${role} VAE：${file}；` +
+            "请用 scripts/convert-tela-vae.py 从 PyTorch ZIP 转换后再启动。");
+    }
     return {
-        audioVae: earNative ? config.earArchive : path.join(config.tmapDir, "ear.tmap"),
-        videoVae: wanNative ? config.wanArchive : path.join(config.tmapDir, "wan.tmap"),
-        tensorMapsNeeded: !wanNative || !earNative,
-        env: {
-            ...(!wanNative ? { TELA_STUDIO_WAN: config.wanArchive } : {}),
-            ...(!earNative ? { TELA_STUDIO_EAR: config.earArchive } : {}),
-        },
+        audioVae: config.earArchive,
+        videoVae: config.wanArchive,
+        tensorMapsNeeded: false,
+        env: {},
     };
 }
 
@@ -140,28 +140,9 @@ export function telaMagiServeArgs(config: TelaMagiServiceConfig, port: number): 
     ];
 }
 
-/** The bundled Studio indexer verifies archive metadata (size, mtime, file id)
- * and only rewrites a .tmap when the source PyTorch ZIP changed; no tensor data is copied.
- * Safetensors archives are passed directly and need no index. */
-export function ensureTelaMagiTensorMaps(config: TelaMagiServiceConfig, env: NodeJS.ProcessEnv = process.env): void {
-    const bindings = telaMagiVaeBindings(config);
-    if (!bindings.tensorMapsNeeded) return;
-    const script = path.join(config.studioRoot, "tools", "map_vae.py");
-    if (!fs.existsSync(script)) throw new Error(`MAGI-2 Studio 张量映射脚本不存在：${script}`);
-    const roles: Array<["wan" | "ear", string]> = [];
-    if (bindings.env.TELA_STUDIO_WAN) roles.push(["wan", config.wanArchive]);
-    if (bindings.env.TELA_STUDIO_EAR) roles.push(["ear", config.earArchive]);
-    const python = env.COMFYUI2API_TELA_MAGI_PYTHON?.trim() || "python";
-    for (const [role, archive] of roles) {
-        if (!fs.existsSync(archive)) throw new Error(`MAGI-2 VAE 归档不存在：${archive}`);
-        execFileSync(python, [script, role, `--${role}-file`, archive], {
-            windowsHide: true,
-            stdio: ["ignore", "pipe", "pipe"],
-            timeout: 120_000,
-        });
-        const target = path.join(config.tmapDir, `${role}.tmap`);
-        if (!fs.existsSync(target)) throw new Error(`MAGI-2 张量映射未生成：${target}`);
-    }
+/** Official tela 0.6.4 reads VAEs as safetensors directly; legacy Studio .tmap files are no longer used. */
+export function ensureTelaMagiTensorMaps(config: TelaMagiServiceConfig): void {
+    telaMagiVaeBindings(config);
 }
 
 async function healthy(base: string, signal?: AbortSignal): Promise<boolean> {
@@ -226,7 +207,7 @@ async function launch(base: string, options: EnsureTelaMagiOptions): Promise<voi
     let child: ReturnType<typeof spawn>;
     try {
         child = spawn(config.exe, telaMagiServeArgs(config, port), {
-            detached: true, windowsHide: true, stdio: ["ignore", log, log],
+            windowsHide: true, stdio: ["ignore", log, log],
             env: telaMagiServeEnv(config),
         });
     } finally {

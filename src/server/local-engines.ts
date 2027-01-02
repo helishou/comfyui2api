@@ -32,14 +32,14 @@ type Attention = "auto" | "sage" | "pytorch";
 type Profile = { attention?: Attention; reserveVramGb?: number | null; device: number | null; vram: "auto" | "low" | "high" | "none"; idleUnload: number | null; calls?: CustomCalls };
 type Phase = "disabled" | "offline" | "starting" | "online" | "stopping" | "unreachable" | "failed";
 type Destination = { base: string; port: number };
-type State = { launchPlan?: ModelLaunchPlan; port?: number; base?: string; instanceId?: string; child?: ChildProcess; pending?: Promise<void>;
+type State = { launchPlan?: ModelLaunchPlan; launchFamily?: "h3" | "magi2"; port?: number; base?: string; instanceId?: string; child?: ChildProcess; pending?: Promise<void>;
     startedAt?: number; error?: string; uses: number; waiting: number; evicted?: boolean; stopping?: boolean; stopLock?: "manual" | "coordination" | "handoff" | "cancel"; stopRequestedBy?: "manual" | "coordination" | "handoff" | "cancel"; privateInstance?: string; exitUnproven?: boolean; seenOnline?: boolean; cancelled?: boolean; stoppingSince?: number; updating?: boolean; updatePort?: number; manualStopActive?: boolean; stopEpoch?: AbortController };
 const handoffs = new WeakMap<Engine, ReturnType<typeof createCustomCalls>>();
 const pendingReturnKey = "local-engines.tela-pending-return";
 const pendingReturnStartedAtKey = "local-engines.tela-pending-return-at";
 type ReadinessFlight = { promise: Promise<void>; controller: AbortController; subscribers: Set<ProvisionNotify>; waiters: number };
 type UpdateProgressSnapshot = { driver: Driver; active: boolean; phase: UpdateProgressPhase | "idle"; label: string; percent?: number; receivedBytes?: number; totalBytes?: number; startedAt?: string; updatedAt?: string; history?: UpdateProgressEvent[] };
-type Slots = Record<Driver, State> & { flights: Map<string, ReadinessFlight>; admissions: number; unclassified: number; lane: EngineTurns; onDrained: Set<() => void>; batchHolds: BatchHolds; canvasVideoStream: CanvasVideoStream; updateProgress: Record<Driver, UpdateProgressSnapshot> };
+type Slots = Record<Driver, State> & { flights: Map<string, ReadinessFlight>; admissions: number; unclassified: number; lane: EngineTurns; telaSubmissionTurn: EngineTurns; onDrained: Set<() => void>; batchHolds: BatchHolds; canvasVideoStream: CanvasVideoStream; updateProgress: Record<Driver, UpdateProgressSnapshot> };
 const engineSlots = new WeakMap<Engine, Slots>();
 // This documented server address is a read-only discovery hint, never a launch or dispatch target.
 const defaultTelaBase = "http://127.0.0.1:8765";
@@ -221,7 +221,7 @@ function launchPortOccupied(destination: Destination) {
     return occupied(destination.port).then(inUse => inUse || (new URL(destination.base).hostname === "localhost" && occupied(destination.port, "::1")));
 }
 
-export function configuredCommand(driver: Driver, profile: Profile, port: number, env: NodeJS.ProcessEnv, plan?: ModelLaunchPlan) {
+export function configuredCommand(driver: Driver, profile: Profile, port: number, env: NodeJS.ProcessEnv, plan?: ModelLaunchPlan, launchFamily?: "h3" | "magi2") {
     const effective = { ...profile, ...(driver === "comfyui" && plan && profile.vram === "auto" ? {vram: plan.vram ?? "auto", reserveVramGb: profile.reserveVramGb ?? plan.reserveVramGb} : {}) };
     const prefix = `COMFYUI2API_LAUNCH_${driver.toUpperCase()}`;
     const executable = env[prefix + "_EXE"]?.trim();
@@ -234,8 +234,13 @@ export function configuredCommand(driver: Driver, profile: Profile, port: number
     if (process.platform === "win32" && path.extname(executable).toLowerCase() !== ".exe") {
         throw new LaunchError(409, "Windows 只支持直接启动 .exe，不运行批处理或脚本外壳");
     }
+    // A single Tela endpoint can serve both H3 and MAGI-2 by restarting with the
+    // family-specific launch arguments; fall back to the generic args when unset.
+    const familyArgsKey = driver === "tela" && launchFamily
+        ? `COMFYUI2API_LAUNCH_TELA_${launchFamily === "magi2" ? "MAGI2" : "H3"}_ARGS` : "";
+    const argsEnv = (familyArgsKey && env[familyArgsKey] !== undefined ? env[familyArgsKey] : env[prefix + "_ARGS"]) || "[]";
     let extra: unknown;
-    try { extra = JSON.parse(env[prefix + "_ARGS"] || "[]"); } catch { throw new LaunchError(409, "服务端附加参数必须是 JSON 字符串数组"); }
+    try { extra = JSON.parse(argsEnv); } catch { throw new LaunchError(409, "服务端附加参数必须是 JSON 字符串数组"); }
     if (!Array.isArray(extra) || extra.some((v) => typeof v !== "string" || v.includes("\0") || v === "--" || /^--(?:listen|port|cuda-device|device|idle-unload-seconds|lowvram|normalvram|highvram|novram|gpu-only|cpu)(?:=|$)/.test(v))) {
         throw new LaunchError(409, "服务端附加参数无效；监听地址、端口和可在页面设置的参数不能在这里覆盖");
     }
@@ -257,7 +262,7 @@ export function configuredCommand(driver: Driver, profile: Profile, port: number
             "--disable-auto-launch", "--listen", "127.0.0.1", "--port", String(port),
             ...(profile.device === null ? [] : ["--cuda-device", String(profile.device)]),
             ...(effective.vram === "auto" ? [] : [effective.vram === "none" ? "--novram" : `--${effective.vram}vram`])]
-        : ["serve", ...extra, ...(telaCheckpoint ? ["--checkpoint",telaCheckpoint] : []), "--listen", `127.0.0.1:${port}`,
+        : ["serve", ...extraArgs, ...(telaCheckpoint ? ["--checkpoint",telaCheckpoint] : []), "--listen", `127.0.0.1:${port}`,
             ...(profile.device === null ? [] : ["--device", String(profile.device)]),
             ...(profile.idleUnload === null ? [] : ["--idle-unload-seconds", String(profile.idleUnload)])];
     // Do not inherit the gateway's bearer credentials or unrelated service secrets.
@@ -365,7 +370,7 @@ export function failTasksBoundToEngineCrash(
 
 export function localEngineApi(engine: Engine, env = process.env, updateDependencies?: Partial<UpdateDependencies>) {
     let shared = engineSlots.get(engine);
-    if (!shared) { const batchHolds = new BatchHolds(); shared = { comfyui: { uses: 0, waiting: 0 }, tela: { uses: 0, waiting: 0 }, admissions: 0, unclassified: 0, flights: new Map(), lane: new EngineTurns(), onDrained: new Set(), batchHolds, canvasVideoStream: new CanvasVideoStream(batchHolds, env),
+    if (!shared) { const batchHolds = new BatchHolds(); shared = { comfyui: { uses: 0, waiting: 0 }, tela: { uses: 0, waiting: 0 }, admissions: 0, unclassified: 0, flights: new Map(), lane: new EngineTurns(), telaSubmissionTurn: new EngineTurns(), onDrained: new Set(), batchHolds, canvasVideoStream: new CanvasVideoStream(batchHolds, env),
         updateProgress: { comfyui: { driver: "comfyui", active: false, phase: "idle", label: "" }, tela: { driver: "tela", active: false, phase: "idle", label: "" } } }; engineSlots.set(engine, shared); }
     const slots = shared;
     const manual = { tela: manualStopControl(), comfyui: manualStopControl() };
@@ -388,12 +393,12 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         const global = engine.settings.get(callsKey);
         return global === undefined ? profileOf("tela").calls ?? defaultCustomCalls : parseCalls(global);
     };
-    async function config(driver: Driver, destination = target(driver), plan?:ModelLaunchPlan) {
+    async function config(driver: Driver, destination = target(driver), plan?:ModelLaunchPlan, launchFamily?: "h3" | "magi2") {
         if (!destination) return { destination, reason: driver === "tela"
             ? "请为服务端 COMFYUI2API_TELA_URL 设置同机回环 HTTP 地址（可带 /v1）"
             : "当前 ComfyUI 默认实例不是同机回环 HTTP 地址；远程实例需独立启动" };
         try {
-            const command = configuredCommand(driver, profileOf(driver), destination.port, env, plan);
+            const command = configuredCommand(driver, profileOf(driver), destination.port, env, plan, launchFamily);
             const key = `COMFYUI2API_LAUNCH_${driver.toUpperCase()}_EXE`;
             await requireFile(command.executable, constants.X_OK, `${key} 未指向当前服务账户可执行的文件，请核对路径和运行权限`);
             if (driver === "comfyui") await requireFile(path.join(command.cwd!, "main.py"), constants.R_OK,
@@ -834,7 +839,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         throw handoffError(driver);
     }
 
-    function start(driver: Driver, destination: Destination | null, signal?: AbortSignal, notify?: ProvisionNotify, options?: { allowUpdating?: boolean; launchPlan?:ModelLaunchPlan }): Promise<void> {
+    function start(driver: Driver, destination: Destination | null, signal?: AbortSignal, notify?: ProvisionNotify, options?: { allowUpdating?: boolean; launchPlan?:ModelLaunchPlan; launchFamily?: "h3" | "magi2" }): Promise<void> {
         if (!destination) throw new LaunchError(409, "只能启动已配置的同机回环 HTTP 引擎");
         checkTarget(driver, destination);
         const slot = slots[driver];
@@ -848,6 +853,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         if (other.updatePort === destination.port || ((other.pending || other.child) && other.port === destination.port)) throw new LaunchError(409, "另一个引擎正在使用该端口");
         // Reserve before the first await, including against the other driver and manual starts.
         slot.launchPlan = options?.launchPlan;
+        slot.launchFamily = options?.launchFamily;
         slot.port = destination.port;
         slot.base = destination.base;
         slot.instanceId = randomUUID();
@@ -858,7 +864,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         try { engine.settings.delete(bootFailureKey(driver)); } catch { /* 清理旧诊断失败不影响启动 */ }
         let coordinated = false;
         const launching = Promise.resolve().then(async () => {
-            const { command, reason } = await config(driver, destination, options?.launchPlan);
+            const { command, reason } = await config(driver, destination, options?.launchPlan, options?.launchFamily);
             if (!command) throw new LaunchError(409, reason ?? "引擎未配置", "local_engine_not_configured");
             if (rejectDraining(await probeTarget(destination.base, driver, { signal }))) return;
             // The launcher binds v4; localhost clients may prefer ::1. Neither may have a foreign listener.
@@ -886,14 +892,15 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     signal?.throwIfAborted();
                     checkTarget(driver, destination);
                 }
-                if (driver==="tela" && engine.tela) {
-                    const dedicated=env.COMFYUI2API_TELA_SHARED!=="1" && !engine.tela.hasConfiguredKey() &&
+                if (driver==="tela" && (engine.tela || engine.telaMagi)) {
+                    const dedicated=env.COMFYUI2API_TELA_SHARED!=="1" && !engine.tela?.hasConfiguredKey() && !engine.telaMagi?.hasConfiguredKey() &&
                         !command.env.TELA_API_KEY && !command.args.some(a=>/^--api-key(?:=|$)/.test(a));
                     const id=slot.instanceId!;
                     const key=dedicated?issuePrivateTelaKey(engine.dirs.dataDir,id):undefined;
                     slot.privateInstance=dedicated?id:undefined;
                     if(key) command.env.TELA_API_KEY=key;
-                    engine.tela.managedKey(key);
+                    engine.tela?.managedKey(key);
+                    engine.telaMagi?.managedKey(key);
                 }
                 // Windows 上不能 detached：detached 子进程没有控制台，引擎/自定义节点再启动
                 // 任何控制台子进程（nvidia-smi、powershell、ffmpeg 等）都会新开可见窗口弹窗。
@@ -1203,7 +1210,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     const flights = slots.flights;
     const timeout = Number(env.COMFYUI2API_LAUNCH_TIMEOUT_MS);
     const timeoutMs = Number.isSafeInteger(timeout) && timeout >= 100 && timeout <= 600_000 ? timeout : 120_000;
-    async function ensureReady(driver: Driver, url: string, canStart: boolean, notify?: ProvisionNotify, waiterSignal?: AbortSignal, launchPlan?:ModelLaunchPlan, allowUpdating = false) {
+    async function ensureReady(driver: Driver, url: string, canStart: boolean, notify?: ProvisionNotify, waiterSignal?: AbortSignal, launchPlan?:ModelLaunchPlan, allowUpdating = false, launchFamily?: "h3" | "magi2") {
         waiterSignal?.throwIfAborted();
         const destination = targetOf(url, driver);
         if (!destination) return; // Remote and non-launchable endpoints retain normal execution.
@@ -1244,7 +1251,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 // 日志优先：触发启动前先把这条写进任务事件，再开始拉进程。
                 broadcast("engine_autostart", { driver, base: destination.base, phase: state ?? "offline", timeoutMs });
                 launched = true;
-                if (!state) await start(driver, destination, signal, broadcast, {launchPlan, allowUpdating});
+                if (!state) await start(driver, destination, signal, broadcast, {launchPlan, allowUpdating, launchFamily});
                 // Tela may already be listening while loading; never start another process.
                 while (true) {
                     signal.throwIfAborted();
@@ -1316,7 +1323,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     // Never adopt a listener, infer memory release from health, or issue /free to
     // a process whose host memory/exit cannot be verified.
     async function acquire(driver: Driver, url: string, canControl: boolean, opts: {
-        signal?: AbortSignal; manual?: boolean; onDemand?: boolean; allowUpdating?: boolean;
+        signal?: AbortSignal; manual?: boolean; onDemand?: boolean; allowUpdating?: boolean; launchFamily?: "h3" | "magi2";
     } = {}, notify?: ProvisionNotify): Promise<() => void> {
         opts.signal?.throwIfAborted();
         const dest = targetOf(url, driver);
@@ -1363,7 +1370,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             if (!rejectDraining(await probeTarget(dest.base, driver, { signal }))) {
                 if (!opts.manual && !opts.onDemand && !slot.evicted)
                     throw new LaunchError(409, "目标引擎离线；请先在本机引擎面板启动，或启用按需启动后再试。", "local_engine_handoff_start_disabled");
-                const preflight = await config(driver, dest);
+                const preflight = await config(driver, dest, undefined, opts.launchFamily);
                 if (!preflight.command) throw new LaunchError(409, preflight.reason ?? "请配置本机引擎启动器。", "local_engine_not_configured");
                 if (await launchPortOccupied(dest)) throw new LaunchError(409, "目标端口已被占用；未停止另一个引擎。", "local_engine_handoff_identity");
             }
@@ -1384,6 +1391,21 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 if (slot.manualStopActive) throw stopInterrupt();
                 if (other.manualStopActive || other.stopLock || other.stopping || slot.stopping && (slot.stopRequestedBy === "handoff" || slot.stopRequestedBy === "coordination")) { await wait("engine_stopping"); continue; }
                 if (other.pending) { await wait("peer_starting"); continue; }
+                // One Tela endpoint serves both families by restarting with the family's
+                // launch arguments. Only do so when the queue is empty and no work is active.
+                if (driver === "tela" && opts.launchFamily && slot.child && slot.launchFamily && slot.launchFamily !== opts.launchFamily) {
+                    if (!canControl) throw new LaunchError(403, "切换 Tela 模型家族需要关闭并重启当前引擎；请从本机控制台使用网关 Bearer 授权提交。", "local_engine_handoff_unauthorized");
+                    const currentId = slot.instanceId;
+                    if (currentId) {
+                        try { await stop(driver, currentId, "handoff", signal); }
+                        catch (err) {
+                            if (err instanceof LaunchError && err.code === "local_engine_starting") { await wait("startup_protection"); continue; }
+                            if (!(err instanceof LaunchError) || !["local_engine_stop_busy", "local_engine_stopping", "local_engine_stop_unknown"].includes(err.code)) throw err;
+                        }
+                    }
+                    await wait("family_restart");
+                    continue;
+                }
                 // Protect the gap before a local task row exists and the entire
                 // lifetime of accepted/long-video jobs after this HTTP request.
                 if (other.uses || hasWork(peer)) { await wait("peer_work"); continue; }
@@ -1421,9 +1443,13 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
         } finally { turn?.(); clearTimeout(timer); slot.waiting--; checkSettlement(); }
     }
 
-    async function prepareGeneration(driver: Driver, url: string, canControl: boolean, onDemand: boolean, signal: AbortSignal, notify?: ProvisionNotify) {
+    async function prepareGeneration(driver: Driver, url: string, canControl: boolean, onDemand: boolean, signal: AbortSignal, notify?: ProvisionNotify, launchFamily?: "h3" | "magi2") {
         signal.throwIfAborted();
-        if (!targetOf(url, driver)) return () => {};
+        const destination = targetOf(url, driver);
+        const configured = target(driver);
+        // Only the configured local engine is managed here; a separate/remote endpoint
+        // (e.g. a legacy second Tela address or a test stub) has no local handoff.
+        if (!destination || !configured || destination.base !== configured.base) return () => {};
         signal=AbortSignal.any([signal,stopEpoch(driver),...(notify?.signal ? [notify.signal] : [])]);
 
         let release: (() => void) | undefined;
@@ -1451,13 +1477,13 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 }
             }
             signal.throwIfAborted();
-            release = await acquire(driver, url, canControl, { onDemand, signal }, notify);
+            release = await acquire(driver, url, canControl, { onDemand, signal, launchFamily }, notify);
             if(launchPlan) notify?.("engine_model_profile",{driver,...launchPlan,applied:"next_managed_start_only",explicitProfile:profileOf(driver).vram!=="auto"});
             signal.throwIfAborted();
             await fireCustomBefore();
             if (notify) attachCallRecords(undefined, notify);
             signal.throwIfAborted();
-            if (onDemand || targetOf(url, driver) && slots[driver].evicted) await ensureReady(driver, url, canControl, notify, signal, launchPlan);
+            if (onDemand || targetOf(url, driver) && slots[driver].evicted) await ensureReady(driver, url, canControl, notify, signal, launchPlan, false, launchFamily);
             signal.throwIfAborted();
             return release;
         } catch (err) {
@@ -1467,6 +1493,39 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             if (release && calls.state === "active") armSettlement(driver);
             release?.();
             if (notify?.signal?.aborted) throw new LaunchError(499, "本机资源等待已取消，未提交生成", "local_engine_handoff_cancelled"); throw err; }
+    }
+
+    /** H3 (:8765) and MAGI-2 (:8768) are separate Tela processes on the same GPU.
+     * Serialize their whole submission lifetime against persisted tela:video work,
+     * so one family never runs while the other is still generating. */
+    async function takeTelaSubmissionTurn(signal: AbortSignal, notify?: ProvisionNotify): Promise<() => void> {
+        signal.throwIfAborted();
+        const controller = new AbortController();
+        const waitMs = Number(env.COMFYUI2API_HANDOFF_TIMEOUT_MS);
+        const limit = Number.isSafeInteger(waitMs) && waitMs >= 100 && waitMs <= 3_600_000 ? waitMs : 600_000;
+        const timer = setTimeout(() => controller.abort(new LaunchError(504,
+            "等待其他 Tela 任务完成超时；未提交新任务。请查看引擎任务和日志。", "local_engine_handoff_timeout")), limit);
+        const combined = AbortSignal.any([controller.signal, stopEpoch("tela"), signal, ...(notify?.signal ? [notify.signal] : [])]);
+        let turn: (() => void) | undefined;
+        slots.tela.waiting++;
+        try {
+            turn = await slots.telaSubmissionTurn.take(combined);
+            let noted = false;
+            for (;;) {
+                combined.throwIfAborted();
+                if (!hasWork("tela")) return () => { clearTimeout(timer); turn?.(); };
+                if (!noted) { notify?.("engine_handoff_wait", { driver: "tela", reason: "tela_gpu_serial" }); noted = true; }
+                await delay(180, undefined, { signal: combined });
+            }
+        } catch (err) {
+            clearTimeout(timer);
+            turn?.();
+            if (notify?.signal?.aborted) throw new LaunchError(499, "本机资源等待已取消，未提交生成", "local_engine_handoff_cancelled");
+            throw err;
+        } finally {
+            slots.tela.waiting--;
+            checkSettlement();
+        }
     }
 
     const reportProgress = (driver: Driver, phase: UpdateProgressPhase, label: string, extra: { percent?: number; receivedBytes?: number; totalBytes?: number } = {}) => {
@@ -1552,9 +1611,9 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     try {
                         const release = await acquire("tela", destination.base, true, { manual: true, allowUpdating: true });
                         let launched;
-                        try { launched = start("tela", destination, undefined, undefined, { allowUpdating: true }); } finally { release(); }
+                        try { launched = start("tela", destination, undefined, undefined, { allowUpdating: true, launchFamily: slots.tela.launchFamily }); } finally { release(); }
                         await launched;
-                        await ensureReady("tela", destination.base, true, undefined, undefined, undefined, true);
+                        await ensureReady("tela", destination.base, true, undefined, undefined, undefined, true, slots.tela.launchFamily);
                         result.message += " 已尝试重新启动更新前的 Tela。";
                     } catch {
                         result.message += " 更新失败后自动重启也未成功；请在本机引擎面板检查。";
@@ -1566,9 +1625,9 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 reportProgress("tela", "restarting", "启动并验证更新后的 Tela");
                 const release = await acquire("tela", destination.base, true, { manual: true, allowUpdating: true });
                 let launched;
-                try { launched = start("tela", destination, undefined, undefined, { allowUpdating: true }); } finally { release(); }
+                try { launched = start("tela", destination, undefined, undefined, { allowUpdating: true, launchFamily: slots.tela.launchFamily }); } finally { release(); }
                 await launched;
-                await ensureReady("tela", destination.base, true, undefined, undefined, undefined, true);
+                await ensureReady("tela", destination.base, true, undefined, undefined, undefined, true, slots.tela.launchFamily);
                 result.message = "Tela 已更新并重启验证通过。";
                 reportProgress("tela", "done", "Tela 已更新并重启验证通过");
                 return result;
@@ -1718,7 +1777,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             throw error;
         }
     }
-    return Object.assign(handle, { ensureReady, beginUse, acquire, prepareGeneration, beginMediaSubmission, preparingMedia: () => slots.admissions > 0, stopEpoch, fireCustomBefore,
+    return Object.assign(handle, { ensureReady, beginUse, acquire, prepareGeneration, takeTelaSubmissionTurn, beginMediaSubmission, preparingMedia: () => slots.admissions > 0, stopEpoch, fireCustomBefore,
         noteCanvasVideoSubmission: (requestId: string, telaContinuation?: boolean) => canvasVideoStream.noteSubmission(requestId, telaContinuation ? { telaContinuation: true } : undefined),
         canvasVideoStreamContinuationMode: () => canvasVideoStream.status().continuationMode,
         canvasVideoStreamStatus: () => canvasVideoStream.status(),

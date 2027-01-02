@@ -90,6 +90,9 @@ export function createEngine(options: EngineBuildOptions = {}) {
         && settings.get("tela.magi.autostart") !== false;
     const magiEnsureService = options.telaMagi?.ensureService
         ?? (magiBaseUrl && magiAutostart && (!options.telaMagi || options.telaMagi.autostart === true)
+            // When MAGI-2 shares the single official Tela endpoint, its managed process
+            // is prepared through local-engines like H3; never launch the legacy tela-next.exe.
+            && (!tela || magiBaseUrl !== tela.serviceUrl())
             ? (signal?: AbortSignal) => ensureTelaMagiService(magiBaseUrl, { signal })
             : undefined);
     const telaMagi = magiBaseUrl ? new TelaH3({ url: magiBaseUrl, model: magiModel, key: options.telaMagi?.key, family: "magi2", ensureService: magiEnsureService }, tasks, media, publishTelaTask) : undefined;

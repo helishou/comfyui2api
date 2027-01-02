@@ -46,9 +46,10 @@ export function resolveTelaPromptFormat(preset: TelaPreset, media: InputMedia) {
 
 export async function applyTelaLlm(engine: Engine, preset: TelaPreset | undefined, body: Record<string, unknown>,
     options: { input?: Record<string, unknown>; media?: InputMedia; noCache?: boolean } = {}) {
-    if (!preset?.llm?.enabled || executionOnlyRequested(body.executionOnly) || isMocked(engine))
+    const family = preset ? (preset.family ?? telaPresetFamily(preset.id) ?? "h3") : "h3";
+    // MAGI-2 工作流不做纯执行跳过：无论是否带 executionOnly，都执行官方格式前置解析并留回执。
+    if (!preset?.llm?.enabled || (family !== "magi2" && executionOnlyRequested(body.executionOnly)) || isMocked(engine))
         return { body, report: null };
-    const family: TelaFamily = preset.family ?? telaPresetFamily(preset.id) ?? "h3";
     const validated = options.input ?? telaInput(withTelaPresetDefaults(body, preset.defaults), [], [], undefined, {}, family);
     const media = options.media ?? (options.input ? telaLlmMedia(validated) : emptyMedia());
     const promptFormat = resolveTelaPromptFormat(preset, media);

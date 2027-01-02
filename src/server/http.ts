@@ -1465,7 +1465,15 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     let continuationSummary: TelaVideoContinuationSummary | undefined;
                     if (preset && !preset.checkpoint) throw new HttpError(409,
                         "此 Tela 工作流未绑定视频模型，请从原工作流重新转换并选择模型", { code: "tela_checkpoint_required" });
-                    const prefetch = pinned || executionOnly ? { body: telaBody, report: null } : await applyTelaLlm(engine, preset, telaBody, { input });
+                    const boundMedia: InputMedia = { images: Array.isArray(input.refs) ? input.refs.length : 0,
+                        videos: Array.isArray(input.videos) ? input.videos.length : 0,
+                        audios: Array.isArray(input.audios) ? input.audios.length : 0,
+                        firstFrame: input["first-frame"] ? 1 : 0, lastFrame: input["last-frame"] ? 1 : 0 };
+                    // MAGI-2 前置解析不因 pinned / executionOnly 跳过：固定版本只锁 preset 配置，
+                    // 不锁提示词编译；H3 保持原有纯执行原样提示词约束。
+                    const prefetch = executionOnly && family !== "magi2"
+                        ? { body: telaBody, report: null }
+                        : await applyTelaLlm(engine, preset, telaBody, { input });
                     if (prefetch.report) {
                         // 与上方首次构建同参：预解析重写 body 后仍须保留 family（magi2 默认尺寸/报错文案依赖它）。
                         input = telaInput(withTelaPresetDefaults(prefetch.body, preset?.defaults), uploads, preset?.frameSlots, parts, mediaCheck.tela(preset?.frameSlots), family);
@@ -1480,14 +1488,13 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                             throw error;
                         }
                     }
-                    if (executionOnly && (typeof json.prompt!=="string" || input.prompt!==json.prompt))
+                    if (executionOnly && (typeof json.prompt!=="string" || (family !== "magi2" && input.prompt!==json.prompt)))
                         throw new ExecutionOnlyError("execution_only_prompt_missing","缺少原样提交的创作提示词","author_prompt",{},422);
                     const strictEvidence = executionOnly
-                        ? strictTelaEvidence(json.prompt as string, typeof input["prompt-neg"]==="string" ? input["prompt-neg"]:undefined,strictRequestDigest)
+                        ? strictTelaEvidence(family === "magi2" ? String(input.prompt) : json.prompt as string, typeof input["prompt-neg"]==="string" ? input["prompt-neg"]:undefined,strictRequestDigest)
                         : undefined;
                     const { refs, videos, audios } = input;
                     // Tela can map ordinary pictures onto first/last-frame anchors. Record the validated provider payload.
-                    const boundMedia:InputMedia={images:Array.isArray(refs)?refs.length:0,videos:Array.isArray(videos)?videos.length:0,audios:Array.isArray(audios)?audios.length:0,firstFrame:input["first-frame"]?1:0,lastFrame:input["last-frame"]?1:0};
                     const executionRoute = routeSnapshot(engine, model, boundMedia, telaTarget, undefined, preset, selection.resolved, selection.directModel);
                     if (json.dry_run === true || json.dry_run === "true") {
                     return send(res, 200, { object: "params_preview", model, workflow: null, execution_route: executionRoute,
@@ -1540,21 +1547,28 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     const launchCheckpoint = tela.effectiveCheckpoint(preset?.checkpoint);
                     if (launchCheckpoint) notify.launchModel = {checkpoints:[launchCheckpoint]};
                     let task: RuntimeTask;
+                    let telaTurn: (() => void) | undefined;
                     try {
-                        // MAGI-2 是独立常驻端点，不走 H3 的受管进程/显存交接（local-engines 只有 tela 一个槽位）。
-                        if(localTarget(target))await joinBatchAdmission(AbortSignal.any([leaseSignal("tela",target),...(notify.signal?[notify.signal]:[])]),notify);
-                        if (family !== "magi2") {
-                            const signal = leaseSignal("tela", target);
-                            signal.throwIfAborted();
-                            releases.push(await localEngines.prepareGeneration("tela", target, canStart, onDemand, signal, notify));
-                            signal.throwIfAborted();
-                        }
+                        if (localTarget(target)) await joinBatchAdmission(AbortSignal.any([leaseSignal("tela",target),...(notify.signal?[notify.signal]:[])]),notify);
+                        const signal = leaseSignal("tela", target);
+                        signal.throwIfAborted();
+                        if (canStart) notify?.("engine_handoff_wait", { driver: "tela", reason: "tela_gpu_serial" });
+                        // 同一 GPU 上所有 Tela 家族按持久化任务 FIFO 串行，切换参数时不打断在途任务。
+                        telaTurn = await localEngines.takeTelaSubmissionTurn(signal, notify);
+                        // Both H3 and MAGI-2 share one Tela endpoint (:8765). local-engines
+                        // restarts the managed process with the family's launch arguments
+                        // when switching families; takeTelaSubmissionTurn already serialized
+                        // the queue so no job is running during the switch.
+                        releases.push(await localEngines.prepareGeneration("tela", target, canStart, onDemand, signal, notify, family));
+                        signal.throwIfAborted();
                         invokingExecutor = true;
                         task = provision.submit();
                     } catch (error) {
                         provision.fail(error);
                         admissionFailure = error;
                         throw error;
+                    } finally {
+                        telaTurn?.();
                     }
                     if (streamEvidence) engine.tasks.update(task.id, { params: { canvasVideoStream: streamEvidence } });
                     noteCanvasSubmission(Boolean(telaContinuation));

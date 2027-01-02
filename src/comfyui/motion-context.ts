@@ -160,7 +160,7 @@ export async function buildMotionContextClip(
 
 function run(cmd: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
-        const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+        const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
         let stdout = "";
         let stderr = "";
         child.stdout.on("data", (c) => { stdout += String(c); });

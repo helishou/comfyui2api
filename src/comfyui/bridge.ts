@@ -1081,7 +1081,7 @@ async function concatLocalVideos(files: string[]) {
 
 function runProcess(command: string, args: string[]) {
     return new Promise<void>((resolve, reject) => {
-        const child = spawn(command, args, { stdio: ["ignore", "ignore", "pipe"] });
+        const child = spawn(command, args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
         let stderr = "";
         child.stderr.on("data", (chunk) => { stderr += String(chunk); });
         child.once("error", (error) => reject(new Error(`${command} 启动失败：${error.message}`)));

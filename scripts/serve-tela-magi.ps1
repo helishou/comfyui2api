@@ -1,5 +1,10 @@
-# Starts the AIwood Tela (tela-next.exe) MAGI-2 server endpoint used by Media2API
+# Starts the official Tela 0.6.4 (tela.exe) MAGI-2 server endpoint used by Media2API
 # as the second Tela family (COMFYUI2API_TELA_MAGI_URL=http://127.0.0.1:8768).
+#
+# Both H3 (:8765) and MAGI-2 (:8768) run the official sfumato tela 0.6.4 binary.
+# They stay as two resident endpoints because `--text-encoder` is a single global
+# CLI option while the two families require different encoders. Media2API's
+# takeTelaSubmissionTurn serializes their whole submission lifetime on the shared GPU.
 #
 # The MAGI-2 INT4 ConvRot checkpoint is ~245 GB and streams from disk:
 #   * always pass explicit --vram-budget / --ram-budget (this build treats "auto" as zero)
@@ -7,9 +12,9 @@
 #   * leave headroom for desktop/other GPU apps; 12gb VRAM fits when free VRAM is ~18 GB,
 #     raise it (e.g. 20gb) when the GPU is otherwise idle.
 #
-# Wan2.2_VAE.pth / ear_vae.pyt may be either safetensors (passed directly) or
-# PyTorch ZIP archives (read through Studio tensor maps wan.tmap / ear.tmap plus
-# TELA_STUDIO_WAN / TELA_STUDIO_EAR). Auto-detect before serving.
+# Wan2.2_VAE.pth / ear_vae.pyt keep their original extensions but MUST contain
+# official safetensors (converted once from the legacy AIwood PyTorch ZIP archives
+# with scripts\convert-tela-vae.py). Upstream tela 0.6.4 has no .tmap support.
 #
 # Usage (from any PowerShell window):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\serve-tela-magi.ps1
@@ -19,14 +24,12 @@ param(
     [int] $Port = 8768,
     [string] $VramBudget = $(if ($env:COMFYUI2API_TELA_MAGI_VRAM) { $env:COMFYUI2API_TELA_MAGI_VRAM } else { "12gb" }),
     [string] $RamBudget = $(if ($env:COMFYUI2API_TELA_MAGI_RAM) { $env:COMFYUI2API_TELA_MAGI_RAM } else { "40gb" }),
-    [string] $Exe = $(if ($env:COMFYUI2API_TELA_MAGI_EXE) { $env:COMFYUI2API_TELA_MAGI_EXE } else { "D:\TelaMAGI2\AIwood-MAGI2-VOVR\bin\tela-next.exe" }),
-    [string] $StudioRoot = $(if ($env:COMFYUI2API_TELA_MAGI_STUDIO) { $env:COMFYUI2API_TELA_MAGI_STUDIO } else { "D:\TelaMAGI2\AIwood-MAGI2-VOVR" }),
+    [string] $Exe = $(if ($env:COMFYUI2API_TELA_MAGI_EXE) { $env:COMFYUI2API_TELA_MAGI_EXE } else { "D:\Tela\bin\tela.exe" }),
     [string] $ModelsRoot = $(if ($env:COMFYUI2API_TELA_MAGI_MODELS) { $env:COMFYUI2API_TELA_MAGI_MODELS } else { "D:\TelaMAGI2\models" }),
-    [string] $WorkDir = $(if ($env:COMFYUI2API_TELA_MAGI_WORK) { $env:COMFYUI2API_TELA_MAGI_WORK } else { "D:\TelaMAGI2\work-serve" }),
-    [string] $Python = $(if ($env:COMFYUI2API_TELA_MAGI_PYTHON) { $env:COMFYUI2API_TELA_MAGI_PYTHON } else { "python" })
+    [string] $WorkDir = $(if ($env:COMFYUI2API_TELA_MAGI_WORK) { $env:COMFYUI2API_TELA_MAGI_WORK } else { "D:\TelaMAGI2\work-serve" })
 )
 $ErrorActionPreference = 'Stop'
-if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "tela-next.exe not found: $Exe" }
+if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "tela.exe not found: $Exe" }
 foreach ($dir in @($ModelsRoot, $WorkDir)) {
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
 }
@@ -43,27 +46,12 @@ function Test-Safetensors([string]$Path) {
         return $true
     } finally { $fs.Dispose() }
 }
-$wan = if ($env:COMFYUI2API_TELA_MAGI_WAN) { $env:COMFYUI2API_TELA_MAGI_WAN } else { Join-Path $ModelsRoot 'vae\Wan2.2_VAE.pth' }
-$ear = if ($env:COMFYUI2API_TELA_MAGI_EAR) { $env:COMFYUI2API_TELA_MAGI_EAR } else { Join-Path $ModelsRoot 'vae\ear_vae.pyt' }
-$mapScript = Join-Path $StudioRoot 'tools\map_vae.py'
-$tmapDir = Join-Path $StudioRoot 'cache'
-if (Test-Safetensors $wan) {
-    $videoVae = $wan
-    Remove-Item Env:TELA_STUDIO_WAN -ErrorAction SilentlyContinue
-} else {
-    & $Python $mapScript wan --wan-file $wan
-    if ($LASTEXITCODE -ne 0) { throw "map_vae.py wan failed with exit code $LASTEXITCODE" }
-    $videoVae = Join-Path $tmapDir 'wan.tmap'
-    $env:TELA_STUDIO_WAN = $wan
-}
-if (Test-Safetensors $ear) {
-    $audioVae = $ear
-    Remove-Item Env:TELA_STUDIO_EAR -ErrorAction SilentlyContinue
-} else {
-    & $Python $mapScript ear --ear-file $ear
-    if ($LASTEXITCODE -ne 0) { throw "map_vae.py ear failed with exit code $LASTEXITCODE" }
-    $audioVae = Join-Path $tmapDir 'ear.tmap'
-    $env:TELA_STUDIO_EAR = $ear
+$videoVae = if ($env:COMFYUI2API_TELA_MAGI_WAN) { $env:COMFYUI2API_TELA_MAGI_WAN } else { Join-Path $ModelsRoot 'vae\Wan2.2_VAE.pth' }
+$audioVae = if ($env:COMFYUI2API_TELA_MAGI_EAR) { $env:COMFYUI2API_TELA_MAGI_EAR } else { Join-Path $ModelsRoot 'vae\ear_vae.pyt' }
+foreach ($vae in @($videoVae, $audioVae)) {
+    if (-not (Test-Safetensors $vae)) {
+        throw "Official Tela 0.6.4 requires safetensors VAE: $vae. Convert the legacy PyTorch ZIP with scripts\convert-tela-vae.py."
+    }
 }
 $model = Join-Path $ModelsRoot 'diffusion_models'
 $a = @(

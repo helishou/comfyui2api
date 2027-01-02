@@ -480,7 +480,27 @@ test("Tela MAGI-2 editor saves official formats, previews unsaved drafts, and co
     const textRequest=textCalls.at(-1) as {messages:unknown[]};
     const messages=JSON.stringify(textRequest.messages);assert.match(messages,/实际执行参数与参考数量/);assert.match(messages,/images/);assert.doesNotMatch(messages,/iVBORw0KGgo/);
     const before=textCalls.length;
+    // MAGI-2 不再因 executionOnly 跳过前置解析：仍编译官方格式并记录回执。
     const strict=await expect(await call("/v1/videos",{model:id,prompt:PROMPT,executionOnly:true}),200);
     await eventually(()=>telaCalls.length===2);
-    assert.equal(telaCalls[1].prompt,PROMPT);assert.equal(textCalls.length,before);assert.equal(telaCalls[1]["prompt-neg"],"blur");assert.equal(strict.llm,undefined);
+    assert.equal(textCalls.length,before+1);
+    assert.equal(strict.llm.promptFormat,"magi2-t2v");
+    assert.equal(strict.llm.promptBefore,PROMPT);
+    assert.ok(strict.llm.error,"mock 上游返回非 t2v caption 时按降级记录，而不是跳过解析");
+    // fixture 的 mock 上游未给 t2v caption 结构，编译降级后保留原文；回执与证据都如实记录。
+    assert.equal(telaCalls[1].prompt,PROMPT);
+    assert.equal(strict.execution_only.prompt.sha256,HASH);
+    assert.ok(engine.tasks.events(strict.id).some(e=>e.type==="llm_preparse"));
+    assert.equal(telaCalls[1]["prompt-neg"],"blur");
+    // 画布生产走 /v1/videos/pinned；固定版本同样不得跳过 MAGI-2 前置解析。
+    const cap=await expect(await call("/v1/models/"+id+"?executionOnly=1"),200);
+    assert.match(cap.workflow_revision,/^v1:[a-f0-9]{64}$/);
+    const beforePinned=textCalls.length, callsBefore=telaCalls.length;
+    const pinned=await expect(await call("/v1/videos/pinned",{model:id,prompt:PROMPT,executionOnly:true,expected_workflow_revision:cap.workflow_revision}),200);
+    await eventually(()=>telaCalls.length===callsBefore+1);
+    assert.equal(textCalls.length,beforePinned+1);
+    assert.equal(pinned.llm.promptFormat,"magi2-t2v");
+    assert.equal(pinned.llm.promptBefore,PROMPT);
+    assert.equal(pinned.execution_only.prompt.sha256,HASH);
+    assert.ok(engine.tasks.events(pinned.id).some(e=>e.type==="llm_preparse"));
 });
