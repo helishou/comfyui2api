@@ -50,7 +50,7 @@ export function TelaPresetDetailModal({ open, preset, sourceLink, availability, 
         const controller = new AbortController();
         let active = true;
         setCatalog(null);
-        void api.telaCheckpoints(controller.signal).then(next => {
+        void api.telaCheckpoints(controller.signal, preset?.family).then(next => {
             if (active && !controller.signal.aborted) setCatalog(next);
         }).catch(() => {
             if (active && !controller.signal.aborted) setCatalog({ data: [], loras: [], samplers: [], enabled: false, stale: true });
@@ -76,6 +76,7 @@ export function TelaPresetDetailModal({ open, preset, sourceLink, availability, 
     add("audio", "音频", d.audio === "generate" ? "生成音频" : d.audio === "none" ? "无音频" : undefined);
     add("sampler", "采样器", d.sampler);
     add("ref_image_size", "参考图尺寸模式", d.ref_image_size ?? "沿用 Tela 默认（match）");
+    add("llm", "LLM 前置解析", preset.llm?.enabled ? "开启 · " + (preset.llm.model || "全局默认模型") : "关闭");
     add("preview", "生成中预览", d.preview === "off" ? "关闭" : d.preview === "on" ? "开启" : d.preview ?? "沿用 Tela 服务配置");
 
     const overview: DescriptionsProps["items"] = [

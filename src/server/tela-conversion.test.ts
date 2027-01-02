@@ -656,3 +656,14 @@ test("bundled NanFeng V17 multi-reference workflow converts with its checkpoint,
     assert.equal(preview.preset.defaults.seconds, 8);
     assert.equal(preview.preset.defaults.knots, "1,0.988235,0.972973,0.952381,0.923077,0.878049,0.8,0.631579,0.42,0.18,0");
 });
+
+test("Tela conversion snapshots configured LLM and preserves independent preset edits on reconversion", () => {
+    const llm = { enabled:true, model:"local-text", instructions:"keep dialogue", promptFormat:"ref2va" as const };
+    const detail = { name:"llm-source.json", workflow:graph, config:{title:"",backend:"",operation:"video",description:"",fields:[],llm} };
+    const first = previewTelaPreset(detail, graph);
+    assert.deepEqual(first.preset.llm,llm);
+    const current={...first.preset,llm:{...llm,enabled:false},createdAt:"",updatedAt:""};
+    const again=previewTelaPreset(detail,graph,current);
+    assert.deepEqual(again.preset.llm,current.llm);
+    assert.equal(detail.config.llm.enabled,true);
+});

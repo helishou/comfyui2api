@@ -1854,6 +1854,24 @@ body {
     grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
     gap: 12px 14px;
 }
+
+/* Tela 主区只有时长/尺寸/质量三项：宽屏下拉伸成三列，窄屏自动换行 */
+.param-grid--primary {
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.param-advanced {
+    margin-top: 2px;
+}
+
+.param-advanced > summary {
+    flex-wrap: wrap;
+    row-gap: 2px;
+}
+
+.param-advanced[open] > .param-grid {
+    margin-top: 10px;
+}
 .param-field {
     display: flex;
     flex-direction: column;

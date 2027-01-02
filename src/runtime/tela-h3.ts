@@ -306,7 +306,7 @@ export class TelaH3 {
     /** Lazy provision row: the first engine-preparation event creates the task row so
      * the run is visible while waiting, while pure resource refusals create none.
      * Mirrors WorkflowExecutor.provisionSink. */
-    provisionSink(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string, requested?: RecordedResolution, route?: ExecutionRoute, strictEvidence?: ExecutionOnlyEvidence) {
+    provisionSink(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string, requested?: RecordedResolution, route?: ExecutionRoute, strictEvidence?: ExecutionOnlyEvidence, llmReport?: Record<string, unknown>) {
         const chosenCheckpoint = this.effectiveCheckpoint(checkpoint);
         const continuationSummary = input.__canvasVideoContinuation;
         const providerInput = { ...input };
@@ -356,6 +356,7 @@ export class TelaH3 {
             captureManualStopFence(this.tasks, "tela", this.serviceUrl());
             row = clientTaskId ? this.tasks.create(clientTaskId, TELA_TASK_KIND, taskInput, params)
                 : this.tasks.create(TELA_TASK_KIND, taskInput, params);
+            if (llmReport) this.tasks.addEvent(row.id, "llm_preparse", llmReport);
             finish = registerProvision(this.tasks, row.id, controller);
             return row;
         };

@@ -25,7 +25,7 @@ import type { WorkflowSourceLink } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
 import { duplicateTelaPreset, editTelaPreset, isH3VideoWorkflow, isTelaPresetId, listTelaPresets, matchTelaCheckpoint, previewTelaPreset, removeTelaPreset, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
 import { TELA_SAMPLERS } from "../runtime/tela-options.js";
-import { bareTelaCheckpoint } from "../runtime/tela-h3.js";
+import { bareTelaCheckpoint, type TelaFamily } from "../runtime/tela-h3.js";
 
 /**
  * 引擎自己的工作流管理面（`/api/*`）。
@@ -162,26 +162,31 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         return { status: 200, body: { data: listTelaPresets(engine.settings), enabled: Boolean(engine.tela || engine.telaMagi) } };
     }
     if (path === "/api/tela-workflows/checkpoints" && method === "GET") {
+        // family 决定目录来源：MAGI-2 预设必须读 MAGI 实例与它的独立快照，
+        // 否则 MAGI 绑定模型永远不在 H3 目录里，编辑器会误报「模型不在目录」。
+        const family: TelaFamily = url.searchParams.get("family") === "magi2" ? "magi2" : "h3";
+        const telaInstance = family === "magi2" ? engine.telaMagi : engine.tela;
+        const offlineHint = family === "magi2" ? "；MAGI-2 服务会在提交生成时自动拉起" : "；ComfyUI 本地 H3 目录仍可选";
         const comfy = await comfyH3Catalog(engine);
         const comfyData = comfy.models.map(row => row.name);
         const comfyLoras = comfy.loras.map(row => row.name);
-        const sharedRoot = sharedModelsRoot(engine, comfy);
+        const sharedRoot = family === "h3" ? sharedModelsRoot(engine, comfy) : undefined;
         const shared = Boolean(sharedRoot);
         const sources = { tela: { data: shared ? comfyData : [] as string[], loras: shared ? comfyLoras : [] as string[] }, comfyui: comfy };
-        if (!engine.tela) return { status: 200, body: {
+        if (!telaInstance) return { status: 200, body: {
             data: unionNames(comfyData), loras: unionNames(comfyLoras), samplers: TELA_SAMPLERS,
             shared, sharedRoot,
             enabled: false, sources, error: "尚未配置 Tela 服务；当前仅显示 ComfyUI 本地 H3 目录",
         } };
         try {
-            const { data, loras, observedAt } = await fetchTelaCatalog(engine);
+            const { data, loras, observedAt } = await fetchTelaCatalog(engine, telaInstance);
             sources.tela = { data: shared ? unionNames(data, comfyData) : data, loras: shared ? unionNames(loras, comfyLoras) : loras };
             return { status: 200, body: {
                 data: unionNames(data, comfyData), loras: unionNames(loras, comfyLoras),
                 observedAt, stale: false, samplers: TELA_SAMPLERS, enabled: true, shared, sharedRoot, sources,
             } };
         } catch (cause) {
-            const cached = cachedTelaCatalog(engine);
+            const cached = cachedTelaCatalog(engine, telaInstance);
             sources.tela = {
                 data: shared ? unionNames(cached?.data ?? [], comfyData) : cached?.data ?? [],
                 loras: shared ? unionNames(cached?.loras ?? [], comfyLoras) : cached?.loras ?? [],
@@ -189,7 +194,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             return { status: 200, body: {
                 data: unionNames(sources.tela.data, comfyData), loras: unionNames(sources.tela.loras, comfyLoras),
                 observedAt: cached?.observedAt, stale: true, samplers: TELA_SAMPLERS, enabled: true, shared, sharedRoot, sources,
-                error: telaCatalogError(cause) + (cached ? "；显示上次读取的目录（尚未实时核验）" : "") + "；ComfyUI 本地 H3 目录仍可选",
+                error: telaCatalogError(cause) + (cached ? "；显示上次读取的目录（尚未实时核验）" : "") + offlineHint,
             } };
         }
     }

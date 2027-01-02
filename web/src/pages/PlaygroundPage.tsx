@@ -1062,11 +1062,12 @@ export function PlaygroundPage() {
                                 <Space size={10} wrap>
                                     {detail?.standard_params?.supported?.length ? (
                                         <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                                            已支持：{detail.standard_params.supported.join(" / ")}
-                                            {tela ? " · 常用值已收敛为下拉，Sigma 序列由预设默认决定（需要时写在原始 JSON）" : ""}
+                                            {tela
+                                                ? "时长、尺寸、质量三项即可生成；帧数、采样、音频、种子等收进下方「高级参数」，Sigma 序列由模型预设决定。"
+                                                : `已支持：${detail.standard_params.supported.join(" / ")}`}
                                         </Typography.Text>
                                     ) : null}
-                                    {unboundParamCount ? (
+                                    {!tela && unboundParamCount ? (
                                         <Space size={4}>
                                             <Typography.Text type="secondary" style={{ fontSize: 11 }}>
                                                 还有 {unboundParamCount} 个标准参数没绑定字段（显示全部）
@@ -1076,7 +1077,7 @@ export function PlaygroundPage() {
                                     ) : null}
                                 </Space>
                                 {tela ? (
-                                    <div className="param-grid">
+                                    <div className="param-grid param-grid--primary">
                                         {telaPrimaryParams.map((param) => renderStandardInput(param))}
                                         {renderQualityInput()}
                                     </div>
@@ -1091,15 +1092,15 @@ export function PlaygroundPage() {
                                 )}
 
                                 {tela && telaAdvancedFields.length ? (
-                                    <div className="form-section">
-                                        <div className="form-section__title">
+                                    <details className="param-details param-advanced">
+                                        <summary>
                                             高级参数
-                                            <small>采样、音频与种子；Sigma 序列仍由模型预设决定</small>
-                                        </div>
+                                            <small>帧数、采样步数、CFG、采样器、音频、种子、负面提示词；通常保持默认即可</small>
+                                        </summary>
                                         <div className="param-grid">
                                             {telaAdvancedFields.map((param) => renderStandardInput(param))}
                                         </div>
-                                    </div>
+                                    </details>
                                 ) : null}
 
                                 {customFields.length ? (
