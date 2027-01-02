@@ -15,7 +15,7 @@ test("two live managed children: authenticated HTTP shows separate merged stream
     const root=await fs.mkdtemp(path.join(os.tmpdir(),"engine-console-http-"));
     const exe=path.join(root,process.platform==="win32"?"tela.exe":"tela");
     if(process.platform==="win32") await fs.copyFile(process.execPath,exe); else await fs.symlink(process.execPath,exe);
-    const env={COMFYUI2API_LAUNCH_TELA_EXE:exe,COMFYUI2API_LAUNCH_COMFYUI_EXE:process.execPath,COMFYUI2API_LAUNCH_COMFYUI_ROOT:root};
+    const env={COMFYUI2API_FRESH_ENGINE_GUARD_MS:"0",COMFYUI2API_LAUNCH_TELA_EXE:exe,COMFYUI2API_LAUNCH_COMFYUI_EXE:process.execPath,COMFYUI2API_LAUNCH_COMFYUI_ROOT:root};
     const prev=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));Object.assign(process.env,env);
     for(const [name,file] of [["comfyui","main.py"],["tela","serve"]]){
         await fs.writeFile(path.join(root,file), "const http=require('node:http'); console.log('stdout-"+name+"'); console.error('error-from-"+name+"'); console.log('Authorization: Bearer do-not-leak');const args=process.argv.slice(2); const port="+
@@ -37,6 +37,16 @@ test("two live managed children: authenticated HTTP shows separate merged stream
         for(let i=0;i<40;i++){result=await(await req(base+"/logs")).json();if(result.lines?.includes("error-from-"+d))break;await delay(100);}
         assert.equal(result.managed,true);assert.ok(result.lines.includes("stdout-"+d)); assert.ok(result.lines.includes("error-from-"+d));assert.doesNotMatch(JSON.stringify(result),/do-not-leak/);
         assert.equal((await(await req(base+"/logs?revision="+result.revision)).json()).unchanged,true);
+        // Logs can arrive before the engine listens. Wait for the same instance
+        // to have a proven idle queue before asking to stop it.
+        let ready=false;
+        for(let i=0;i<60;i++){
+            const state=await(await req("/api/local-engines")).json();
+            const row=state.data.find((item:{driver:string})=>item.driver===d);
+            if(row?.instanceId===id && row.canStop){ready=true;break;}
+            await delay(100);
+        }
+        assert.ok(ready,"managed engine did not become safely stoppable");
         const stopped=await req(base+"/stop",{instanceId:id});assert.equal(stopped.status,200,await stopped.clone().text());
         const after=await req(base+"/logs");assert.match(after.headers.get("cache-control")??"",/no-store/);
         const archive=await after.json();assert.equal(archive.managed,false);assert.ok(archive.lines.includes("stdout-"+d));

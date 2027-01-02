@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { createModel } from "../models/registry.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
 import { buildOmniIndexPrompt, clearCompileCache, clipCompileInput, compilePrompt, compileSystemOf, diagnoseOmniIndex, extractJson, fallbackOmniTriggers, literalTriggerHits, matchOmniWorkflow, nodeSummary, normalizeRefHeadings, normalizeRouteConfidence, resolveMaxInputChars, sanitizeParams, softTriggerHits, stripLoraTriggers } from "./llm.js";
@@ -141,6 +142,7 @@ async function boot() {
         method: "PUT",
         body: JSON.stringify({ ...CONFIG, outputNodes: ["9"] }),
     });
+    createModel(engine, {name:WORKFLOW,workflows:[WORKFLOW]});
     return { root, engine, server, upstream, call };
 }
 

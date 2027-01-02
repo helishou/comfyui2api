@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { createModel } from "../models/registry.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer, imageIdempotencyKey, imageRequestFingerprint } from "./http.js";
 
@@ -26,6 +27,7 @@ async function startSlowComfy(delayMs: number) {
         const chunks: Buffer[] = [];
         req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
         req.on("end", () => {
+            if (url.pathname === "/system_stats") return json({system:{},devices:[]});
             if (url.pathname === "/prompt") {
                 try { prompts.push(JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>); } catch { /* 坏包不算 */ }
                 return setTimeout(() => json({ prompt_id: "p1" }), delayMs);
@@ -75,6 +77,7 @@ test("图片同步接口：同参数并发重投只跑一次，两次拿到同�
     (globalThis as { WebSocket?: unknown }).WebSocket = undefined;
     try {
         writePipeWorkflow(root);
+        createModel(engine, {name:"pipe.json",workflows:["pipe.json"]});
         const body = JSON.stringify({ model: "pipe.json", prompt: "同一张道具图", size: "512x512" });
         const post = () => fetch(`${base}/v1/images/generations`, {
             method: "POST",
@@ -117,6 +120,7 @@ test("图片同步接口：引擎重启后同参数重投仍接回原任务，�
 
         // 第一次：正常的引擎实例
         const engine1 = createEngine({ dirs, comfyUrl: comfy.url });
+        createModel(engine1, {name:"pipe.json",workflows:["pipe.json"]});
         const server1 = createEngineServer(engine1, { syncTimeoutMs: 30_000 });
         const base1 = await listen(server1);
         try {
@@ -195,6 +199,7 @@ test("multi-round image identities survive concurrent retransmits, a restart, an
         fs.rmSync(root, { recursive: true, force: true });
     });
     writePipeWorkflow(root);
+    createModel(engine, {name:"pipe.json",workflows:["pipe.json"]});
     const request = { model: "pipe.json", prompt: "原请求", n: 3 };
     const call = (key?: string, overrides = {}) => fetch(base + "/v1/images/generations", { method: "POST",
         headers: { "content-type": "application/json", ...(key ? { "idempotency-key": key } : {}) },
@@ -266,6 +271,7 @@ test("HTTP retries fill only a missing round after restart; missing completed re
         globalThis.WebSocket = original; fs.rmSync(root, { recursive: true, force: true });
     });
     writePipeWorkflow(root);
+    createModel(engine, {name:"pipe.json",workflows:["pipe.json"]});
     const request = { model: "pipe.json", prompt: "private fixture prompt", n: 2 };
     const call = (key?: string) => fetch(base + "/v1/images/generations", {method:"POST", body: JSON.stringify(request),
         headers: { "content-type":"application/json", ...(key ? {"idempotency-key":key} : {}) } });

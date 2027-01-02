@@ -6,6 +6,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 
+import { createModel } from "../models/registry.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
 import { TELA_H3_MODEL } from "../runtime/tela-h3.js";
@@ -23,6 +24,7 @@ async function startFakeComfy() {
             res.end(text);
         };
         req.resume();
+        if (url.pathname === "/system_stats") return json({system:{},devices:[]});
         if (url.pathname === "/prompt") return json({ prompt_id: "p1" });
         if (url.pathname.startsWith("/history")) {
             return json({
@@ -131,6 +133,7 @@ test("服务：图片同步生成 → /media 取回；视频异步 → 轮询到
     try {
         fs.mkdirSync(path.join(root, "workflows"), { recursive: true });
         fs.writeFileSync(path.join(root, "workflows", "pipe.json"), JSON.stringify({ "1": { class_type: "SaveImage", inputs: { filename_prefix: "out" } } }));
+        createModel(engine, {name:"pipe.json",workflows:["pipe.json"]});
 
         const request = { model: "pipe.json", prompt: "一只猫", size: "512x512", output_format: "webp", background: "transparent" };
         const preview = await api(base)("/v1/images/generations", { method: "POST", body: JSON.stringify({ ...request, dry_run: true }) });
@@ -256,6 +259,7 @@ async function startRecordingComfy() {
         const chunks: Buffer[] = [];
         req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
         req.on("end", () => {
+            if (url.pathname === "/system_stats") return json({system:{},devices:[]});
             if (url.pathname === "/prompt") {
                 try { prompts.push(JSON.parse(Buffer.concat(chunks).toString())); } catch { /* 忽略坏包 */ }
                 return json({ prompt_id: "p1" });
@@ -301,6 +305,7 @@ test("服务：动态 LoRA（实验性）按请求补图，dry_run 回实验标�
             "3": { class_type: "SaveImage", inputs: { images: ["2", 0] } },
         }));
 
+        createModel(engine, {name:"lora-pipe.json",workflows:["lora-pipe.json"]});
         const dry = await api(base)("/v1/images/generations", {
             method: "POST",
             body: JSON.stringify({ model: "lora-pipe.json", prompt: "猫", loras, dry_run: true }),
@@ -399,6 +404,7 @@ test("终态日志暂时无法写入时，已经成功的生成仍可取回，�
     try {
         fs.mkdirSync(path.join(root, "workflows"), { recursive: true });
         fs.writeFileSync(path.join(root, "workflows", "pipe.json"), JSON.stringify({ "1": { class_type: "SaveImage", inputs: { filename_prefix: "out" } } }));
+        createModel(engine, {name:"pipe.json",workflows:["pipe.json"]});
         const updateLog = engine.persistence.updateGenerationLog;
         engine.persistence.updateGenerationLog = function (id, patch) {
             if (patch.status === "success") throw new Error("fixture: could not write generation log");

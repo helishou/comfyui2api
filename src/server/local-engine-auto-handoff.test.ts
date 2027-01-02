@@ -6,6 +6,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import test, { after } from "node:test";
+import { createModel } from "../models/registry.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
 
@@ -51,14 +52,15 @@ server.listen(port, "127.0.0.1");
 setTimeout(() => process.exit(0), 120_000).unref();
 `;
 
-async function setup(t: import("node:test").TestContext) {
+async function setup(t: import("node:test").TestContext, handoffTimeoutMs = 10_000) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "local-auto-handoff-")); roots.push(root);
     const comfy = await freeAddress(), tela = await freeAddress();
     const exe = path.join(root, process.platform === "win32" ? "tela.exe" : "tela");
-    if (process.platform === "win32") await fs.copyFile(process.execPath, exe); else await fs.symlink(process.execPath, exe);
+    await fs.copyFile(process.execPath, exe);
+    if (process.platform !== "win32") await fs.chmod(exe, 0o755);
     for (const file of ["main.py", "serve"]) await fs.writeFile(path.join(root, file), processCode);
     const env = {
-        COMFYUI2API_LAUNCH_ON_DEMAND: "1", COMFYUI2API_LAUNCH_TIMEOUT_MS: "6000",
+        COMFYUI2API_LAUNCH_ON_DEMAND: "1", COMFYUI2API_LAUNCH_TIMEOUT_MS: "6000", COMFYUI2API_HANDOFF_TIMEOUT_MS:String(handoffTimeoutMs),
         COMFYUI2API_LAUNCH_TELA_EXE: exe, COMFYUI2API_LAUNCH_COMFYUI_ROOT: root,
         COMFYUI2API_LAUNCH_COMFYUI_EXE: process.execPath,
     };
@@ -79,6 +81,7 @@ async function setup(t: import("node:test").TestContext) {
     });
     await fs.mkdir(path.join(root, "workflows"), { recursive: true });
     await fs.writeFile(path.join(root, "workflows", "pipe.json"), '{"1":{"class_type":"SaveImage","inputs":{"filename_prefix":"x"}}}');
+    createModel(engine, {name:"pipe.json",workflows:["pipe.json"]});
     return { engine, url, root, comfy, tela, exe, read, flag };
 }
 
@@ -105,8 +108,8 @@ test("严格核验通过的外部空闲 Tela 自动交接，ComfyUI 提交放行
     await pending;
 });
 
-test("忙碌的外部 Tela 绝不被自动停止，仍按外部占用拒绝", async t => {
-    const { url, tela, exe, flag, root } = await setup(t);
+test("身份已核实的忙碌外部 Tela 保持运行，等待超时绝不启动 ComfyUI", async t => {
+    const { url, tela, exe, flag, root, read } = await setup(t, 1_000);
     const external = spawn(exe, ["serve", "--listen", "127.0.0.1:" + new URL(tela).port], { cwd: root, stdio: "ignore" });
     t.after(() => { if (external.exitCode === null && external.signalCode === null) external.kill(); });
     await flag("tela.ready"); await flag("tela.busy");
@@ -117,8 +120,9 @@ test("忙碌的外部 Tela 绝不被自动停止，仍按外部占用拒绝", as
         headers: { "content-type": "application/json", "x-comfyui2api-local-engine": "1" },
         body: JSON.stringify({ model: "pipe.json", prompt: "fixture" }),
     });
-    assert.equal(res.status, 409);
-    assert.equal((await res.json())?.error?.code, "local_engine_handoff_external");
+    assert.equal(res.status, 504);
+    assert.equal((await res.json())?.error?.code, "local_engine_handoff_timeout");
+    assert.equal(await read("comfyui.starts"),"");
     assert.equal(external.exitCode, null, "忙碌实例不得被终止");
     assert.equal(external.signalCode, null);
     assert.equal((await fetch(tela + "/health")).status, 200);

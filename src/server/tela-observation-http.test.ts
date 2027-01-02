@@ -235,6 +235,7 @@ test("confirmed completion with inaccessible content survives gateway restart an
     const video=await x.video(id);
     assert.equal(video.error.code,"generation_archive_pending");
     assert.match(video.error.message,/已确认生成成功/);
+    assert.match(video.error.message,/HTTP 403.*需要 MP4/);
     await x.reopen(); x.set("failed-content");
     await wait(async()=>x.dbTask(id)?.status==="succeeded","original MP4 recovered despite stale failed status");
     assert.equal(x.checks("failed-content").length,0,"known completion probes content only");

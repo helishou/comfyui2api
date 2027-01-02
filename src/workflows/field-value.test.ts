@@ -21,7 +21,9 @@ test("workflowInputValue 读取 API 图里的字面量，跳过连线与非标�
 test("workflowInputValue 读取 ComfyUI UI 图的 widget 值（真实 Ray moss 工作流）", () => {
     const file = path.resolve(import.meta.dirname, "../../workflows/custom/Ray moss.json");
     const uiWorkflow = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
-    assert.equal(workflowInputValue(uiWorkflow, { node: "809", input: "start_at_step" }), 7);
+    const source = (uiWorkflow.nodes as Array<{id:number;widgets_values_named?: Record<string,unknown>}>).find(node => node.id === 809);
+    assert.ok(source?.widgets_values_named && typeof source.widgets_values_named.start_at_step === "number");
+    assert.equal(workflowInputValue(uiWorkflow, { node: "809", input: "start_at_step" }), source.widgets_values_named.start_at_step);
     assert.equal(workflowInputValue(uiWorkflow, { node: "809", input: "end_at_step" }), 10000);
     assert.equal(workflowInputValue(uiWorkflow, { node: "809", input: "steps" }), 8);
 });

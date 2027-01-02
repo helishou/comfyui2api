@@ -731,7 +731,11 @@ export class TelaH3 {
                 let receipt: ReturnType<TelaH3["receipt"]>;
                 try { receipt=this.receipt(id); } catch { /* old endpoint no longer configured */ }
                 if(receipt?.outputReady) {
-                    this.retire(id,receipt.taskId,"原成片下载或归档失败",false,false,true);
+                    const diagnostic = error instanceof Error ? error.message : String(error);
+                    // Preserve the specific download/validation failure alongside
+                    // the receipt-only recovery state; do not expose arbitrary URLs.
+                    const detail = /^Tela 任务 /.test(diagnostic) ? diagnostic.slice(0, 500) : "原成片下载或归档失败";
+                    this.retire(id,receipt.taskId,detail,false,false,true);
                     return;
                 }
                 this.update(id, { status: "failed", error: error instanceof Error ? error.message : String(error) });

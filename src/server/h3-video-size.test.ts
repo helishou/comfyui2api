@@ -15,13 +15,13 @@ import type { WorkflowConfig } from "../contracts.js";
 
 const expected = [[480,864,480],[720,1280,736],[900,1600,896],[1080,1920,1088]];
 type Graph = Record<string,{class_type:string;inputs:Record<string,any>}>;
-const load = (p:string) => JSON.parse(readFileSync(new URL("../../workflows/custom/"+p,import.meta.url),"utf8"));
+const load = (p:string) => JSON.parse(readFileSync(new URL("./testdata/h3-native-legacy/"+p,import.meta.url),"utf8"));
 const config = (fields:WorkflowConfig["fields"]=[]) => ({title:"H3",operation:"video-generation",description:"",backend:"comfyui",fields});
 const props = { prompt:"fixture", mode:"ref2va", loraSlots:[], megapixels:0.4, duration:5,
     keepModelCache:false, nativeLoaderCacheSupported:true, latentUpscaleEnabled:false, rtxEnabled:false };
 const expanded = () => buildExpandedNanFengV10Workflow({prompt:"fixture",references:["test.png"]},props,async s=>s,"http://unused",new AbortController().signal);
 
-test("all four shipped native H3 presets map tier and aspect to base MP without changing optional upscale or authored defaults",()=>{
+test("all four historical native H3 presets map tier and aspect to base MP without changing optional upscale or authored defaults",()=>{
     for (const variant of ["t2va","i2va","fl2va","ref2va"]) {
         const name="h3-local-"+variant+".json",detail={name,config:load(name+".config.json"),workflow:load(name)};
         const before=JSON.stringify(detail);

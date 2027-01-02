@@ -49,6 +49,8 @@ async function seedModel(base: string) {
         }),
     });
     assert.equal(configured.status, 200, await configured.text());
+    const registered = await call("/api/models", {method:"POST",body:JSON.stringify({name,workflows:[name]})});
+    assert.equal(registered.status,201,await registered.text());
     return name;
 }
 

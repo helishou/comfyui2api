@@ -6,6 +6,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import test, { after } from "node:test";
 import { localEngineApi } from "./local-engines.js";
+import { createModel } from "../models/registry.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
 
@@ -82,6 +83,7 @@ async function setup(t: import("node:test").TestContext, onDemand = false, passw
     });
     await fs.mkdir(path.join(root,"workflows"),{recursive:true});
     await fs.writeFile(path.join(root,"workflows","pipe.json"),'{"1":{"class_type":"SaveImage","inputs":{"filename_prefix":"x"}}}');
+    createModel(engine, {name:"pipe.json",workflows:["pipe.json"]});
     return {engine,call,local,read,status,flag,clear,comfy,tela,url,root};
 }
 

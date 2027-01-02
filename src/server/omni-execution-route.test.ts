@@ -228,10 +228,11 @@ test("video submission chooses one actual Omni route, persists it before executi
         };
         const h3="custom/H3 展开流.json", viggle="custom/ViggleRemake-画布版.json";
         await repoWorkflow(h3);await repoWorkflow(viggle);
+        for (const name of [viggle,h3]) createModel(engine,{name,workflows:[name],capability:"video"});
         const refs = (n:number)=>Object.fromEntries(Array.from({length:n},(_,i)=>["reference_image_"+(i+1),pixel]));
         const fixed=await submit("四张分镜参考",h3,undefined,{fields:refs(4),keep_prompt:true});
         assert.deepEqual(fixed.execution_route.inputMedia,{images:4,videos:0,audios:0,firstFrame:0,lastFrame:0});
-        assert.equal(fixed.execution_route.match,"direct");assert.equal(fixed.execution_route.scenario,"multi");
+        assert.equal(fixed.execution_route.match,"scene");assert.equal(fixed.execution_route.scenario,"multi");
         const fixedTask=await terminal(fixed.id);assert.equal(fixedTask.status,"succeeded",JSON.stringify(fixedTask.error));
         assert.equal((await json("/api/runs/"+encodeURIComponent("task:"+fixed.id))).executionRoute.referenceCount,4);
         const graph4=Object.values(comfyPosts.at(-1)!.prompt as Record<string,{class_type:string;inputs: Record<string,unknown>}>);

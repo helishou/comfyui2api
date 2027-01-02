@@ -1,0 +1,1 @@
+Pinned former built-in presets from commit 7bbcdf9 (workflows/custom/h3-local-*.json and corresponding config). The live catalog has moved to V17; these files keep the legacy mapping golden cases executable without republishing obsolete workflows. Current V17 is independently tested by native-v17-video-size.test.ts.

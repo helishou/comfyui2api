@@ -171,9 +171,9 @@ test("unknown custom layout is not guessed; input_order wins, seed controls don'
     assert.throws(()=>convertComfyWorkflowToApi({...u,nodes:[{...u.nodes[0],widgets_values:[42,"fixed",10,20,"unknown custom marker","hello"]}]},info),/graphToPrompt/);
 });
 
-test("repository ultimate asset UI source preserves real 743 dependency widgets and false/zero values", async ()=>{
+test("historical repository ultimate asset UI source preserves real 743 dependency widgets and false/zero values", async ()=>{
     const fs=await import("node:fs/promises");
-    const source=JSON.parse(await fs.readFile(new URL("../../workflows/custom/终极资产图 (1)-api.json",import.meta.url),"utf8"));
+    const source=JSON.parse(await fs.readFile(new URL("./testdata/ultimate-asset-ui-widgets.json",import.meta.url),"utf8"));
     const selected=new Set([818,820,821,717,724,816,765,751,753,755,757,743,14,669]);
     const nodes=source.nodes.filter((n:any)=>selected.has(n.id)).map((n:any)=>({...n,inputs:(n.inputs||[]).map((i:any)=>({...i,link:null}))}));
     const schema=(required:Record<string,unknown>,output:unknown[]=[])=>( {input:{required},output} );

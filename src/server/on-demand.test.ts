@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
+import { createModel } from "../models/registry.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
 import { localEngineApi } from "./local-engines.js";
@@ -81,6 +82,7 @@ async function setup(t: import("node:test").TestContext, startupMs = 7000, enabl
     });
     await fs.mkdir(path.join(root,"workflows"),{recursive:true});
     await fs.writeFile(path.join(root,"workflows","pipe.json"),JSON.stringify({"1":{class_type:"SaveImage",inputs:{filename_prefix:"out"}}}));
+    createModel(engine, {name:"pipe.json",workflows:["pipe.json"]});
     const call = (route:string, body?:unknown, header=true, extra:Record<string,string>={}) => fetch(base+route,{
         method:body===undefined?"GET":"POST",headers:{"content-type":"application/json",...(header?{authorization:"Bearer test"}:{}),...extra},
         ...(body!==undefined?{body:JSON.stringify(body)}:{})});

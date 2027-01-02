@@ -23,6 +23,7 @@ test("console workflow run records two images, video and audio; exact archived v
         const body = Buffer.concat(chunks);
         const pathname = new URL(req.url!, "http://localhost").pathname;
         const json = (data: unknown) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(data)); };
+        if (pathname === "/system_stats") return json({system:{},devices:[]});
         if (pathname === "/upload/image") {
             const file = /filename="([^"]+)"/.exec(body.toString("latin1"))?.[1] ?? "missing";
             uploads.push(file); return json({ name: file });

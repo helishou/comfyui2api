@@ -174,9 +174,9 @@ async function observeHealth(base: string, driver: Driver, opts: ProbeOptions = 
         const body = await response.json();
         if (driver === "tela") {
             if (body?.ok !== true || typeof body.ready !== "boolean") return null;
-            const idle = body.ready && queueCount(body.jobs_queued) && queueCount(body.jobs_in_progress)
-                ? body.jobs_queued === 0 && body.jobs_in_progress === 0 : undefined;
-            if (discovering && idle === undefined) return null;
+            const knownQueue = queueCount(body.jobs_queued) && queueCount(body.jobs_in_progress);
+            const idle = body.ready && knownQueue ? body.jobs_queued === 0 && body.jobs_in_progress === 0 : undefined;
+            if (discovering && !knownQueue) return null;
             return { phase: body.status === "draining" ? "stopping" : body.ready ? "online" : "starting", idle };
         }
         if (!body?.system || !Array.isArray(body.devices)) return null;

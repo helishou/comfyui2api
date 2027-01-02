@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { createModel } from "../models/registry.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
 import { videoSubmissions } from "./video-submissions.js";
@@ -52,6 +53,7 @@ test("authenticated video gateway serializes POST by request ID and exposes its 
     }) });
     assert.equal(installed.status, 201, await installed.clone().text());
     const { name: model } = await installed.json() as { name: string };
+    createModel(engine, {name:model,workflows:[model]});
     let entered = 0;
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });

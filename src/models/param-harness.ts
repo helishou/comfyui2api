@@ -87,6 +87,7 @@ export function startMockComfy() {
                 res.writeHead(200, { "content-type": "application/json", "content-length": String(Buffer.byteLength(text)) });
                 res.end(text);
             };
+            if (url.pathname === "/system_stats") return json({system:{},devices:[]});
             if (url.pathname === "/prompt") {
                 prompts.push({ body: JSON.parse(raw.toString("utf8") || "{}") });
                 return json({ prompt_id: `p${prompts.length}` });
@@ -195,7 +196,7 @@ export async function capturePromptSnapshot(options: {
                 const started = (await (await call("/v1/videos", { method: "POST", body: form })).json()) as { id: string };
                 for (let i = 0; i < 80; i++) {
                     const state = (await (await call(`/v1/videos/${started.id}`)).json()) as { status: string };
-                    if (["succeeded", "failed"].includes(state.status)) return;
+                    if (["completed", "failed"].includes(state.status)) return;
                     await new Promise((resolve) => setTimeout(resolve, 120));
                 }
             },
@@ -212,6 +213,12 @@ export async function capturePromptSnapshot(options: {
         for (const fixture of FIXTURES) {
             const uploaded = (await (await post("/api/workflows", { name: fixture.name, workflow: fixture.workflow })).json()) as { name: string };
             await call(`/api/workflows/${encodeURIComponent(uploaded.name)}/config`, { method: "PUT", body: JSON.stringify(fixture.config) });
+        }
+        // Explicitly seed the three fixtures through the public model-registration path.
+        // Public /v1 routes deliberately reject arbitrary unregistered workflow filenames.
+        for (const fixture of FIXTURES) {
+            const name = "custom/" + fixture.name;
+            await post("/api/models", {name,workflows:[name]});
         }
         await options.setupModels?.(base, call);
 

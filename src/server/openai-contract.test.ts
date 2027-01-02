@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { createModel } from "../models/registry.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
 
@@ -30,6 +31,7 @@ function startFakeComfy() {
                 res.writeHead(200, { "content-type": "application/json", "content-length": String(Buffer.byteLength(text)) });
                 res.end(text);
             };
+            if (url.pathname === "/system_stats") return json({system:{},devices:[]});
             if (url.pathname === "/prompt") {
                 prompts += 1;
                 return json({ prompt_id: `p${prompts}` });
@@ -96,6 +98,7 @@ test("OpenAI 协议：模型对象、b64_json、n、视频 completed/content、�
             }),
         });
 
+        createModel(engine, {name,workflows:[name]});
         // 1) Model 对象必备字段
         const detail = (await (await call(`/v1/models/${encodeURIComponent(name)}`)).body.json()) as Record<string, unknown>;
         assert.equal(detail.object, "model");

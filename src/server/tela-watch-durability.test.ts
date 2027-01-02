@@ -54,7 +54,8 @@ test("SQLite restart retains a plateau, automatically revisits legacy hour timeo
     e.close();e=createEngine(opts);late="done";e.tela!.recover();
     await until(()=>e.tasks.get("legacy")!.status==="succeeded");
     await until(()=>e.tasks.get("plateau")!.result?.telaObservationArchived===true);
-    await until(()=>(e.tasks.get("plateau")!.result?.telaRecovery as any)?.attempts===2);
+    await until(()=>(e.tasks.get("plateau")!.result?.telaRecovery as any)?.attempts===2
+        && seen.filter(x=>x.includes("/plateau")).length>=3);
     assert.ok(!seen.some(x=>x.includes("real-failure")||x.startsWith("POST ")));
     e.close();e=createEngine(opts);
     const before=seen.filter(x=>x.includes("/plateau")).length;

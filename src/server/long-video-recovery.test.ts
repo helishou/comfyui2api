@@ -175,6 +175,11 @@ test("console run plans the UI source graph, submits each window once and checkp
     t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
         const url = new URL(input);
         assert.equal(url.origin, endpoint);
+        if (url.pathname === "/object_info") return Response.json({
+            VHS_LoadVideo:{input:{required:{video:["STRING"]},optional:{skip_first_frames:["INT"],frame_load_cap:["INT"]}},output:["IMAGE"]},
+            RemakeConditioning:{input:{required:{source:["IMAGE"]}},output:["VIDEO"]},
+            SaveVideo:{input:{required:{video:["VIDEO"]}},output:[]},
+        });
         if (url.pathname === "/upload/image") return Response.json({ name: "source.mp4" });
         if (url.pathname === "/prompt") {
             const data = JSON.parse(String(init!.body));

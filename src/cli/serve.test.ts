@@ -26,8 +26,8 @@ async function offlineComfyAddress() {
     return "http://127.0.0.1:" + port;
 }
 
-async function until(ready: () => Promise<boolean> | boolean, label: string) {
-    const deadline = Date.now() + 12_000;
+async function until(ready: () => Promise<boolean> | boolean, label: string, timeoutMs = 12_000) {
+    const deadline = Date.now() + timeoutMs;
     while (!(await ready())) {
         if (Date.now() > deadline) assert.fail("等待超时：" + label);
         await delay(40);
@@ -69,7 +69,7 @@ async function startCli(dataDir: string, comfy: string, telaUrl?: string) {
 }
 
 // 真子进程、SQLite、工作流提交、媒体归档和重启，只用回环 HTTP 服务代替 GPU。
-test("CLI：入队、取消和重启接回后，任务、媒体与运行历史一致，绝不重复提交", { timeout: 60_000 }, async () => {
+test("CLI：入队、取消和重启接回后，任务、媒体与运行历史一致，绝不重复提交", { timeout: 150_000 }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "comfy-cli-"));
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
     const submitted: string[] = [], cancelled: object[] = [];
@@ -131,7 +131,9 @@ test("CLI：入队、取消和重启接回后，任务、媒体与运行历史�
         pending.delete("lost");
         cli = await startCli(dir, comfy);
         const { call, base } = cli;
-        await until(async () => (await call("/api/tasks/lost")).status === "failed", "确认已丢失的回执");
+        // Ordinary recovery deliberately requires three independently confirmed
+        // misses (30s, then 60s), rather than immediately failing an old receipt.
+        await until(async () => (await call("/api/tasks/lost")).status === "failed", "确认已丢失的回执", 110_000);
         await until(async () => (await call("/v1/tasks/finished")).status !== "running", "历史任务落盘");
         const task = await call("/v1/tasks/finished");
         assert.equal(task.status, "succeeded", task.error);
