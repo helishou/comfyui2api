@@ -17,8 +17,8 @@ import { WorkflowExecutor } from "../workflows/executor.js";
 import { WorkflowStore } from "../workflows/store.js";
 import { RunningHubBackend } from "../runtime/runninghub.js";
 import { TelaH3, TELA_TASK_KIND, type TelaFamily, type TelaOptions } from "../runtime/tela-h3.js";
-import { ensureTelaMagiService } from "../runtime/tela-magi-service.js";
-import { telaTargetFamily } from "../workflows/tela-preset.js";
+import { defaultTelaMagiServiceConfig, ensureTelaMagiService, isLoopbackUrl, telaMagiWindowLogOffset, telaMagiWindowPlanSince } from "../runtime/tela-magi-service.js";
+import { migrateMagi2PresetSamplersToUniPc, telaTargetFamily } from "../workflows/tela-preset.js";
 import { hasQueuedComfyReceipt } from "../comfyui/prompt-client.js";
 import { ordinaryWorkflow, workflowObservation } from "../workflows/workflow-observation.js";
 import { createEngineEventBus } from "./event-bus.js";
@@ -48,6 +48,7 @@ export function createEngine(options: EngineBuildOptions = {}) {
     const tasks = createEngineTaskStore(db);
     const media = createEngineMediaStore(db);
     const settings = createEngineSettingStore(db);
+    migrateMagi2PresetSamplersToUniPc(settings);
     const persistence = createEnginePersistence(db);
     const bus: EngineEventBus = createEngineEventBus();
 
@@ -95,7 +96,10 @@ export function createEngine(options: EngineBuildOptions = {}) {
             && (!tela || magiBaseUrl !== tela.serviceUrl())
             ? (signal?: AbortSignal) => ensureTelaMagiService(magiBaseUrl, { signal })
             : undefined);
-    const telaMagi = magiBaseUrl ? new TelaH3({ url: magiBaseUrl, model: magiModel, key: options.telaMagi?.key, family: "magi2", ensureService: magiEnsureService }, tasks, media, publishTelaTask) : undefined;
+    const magiLogConfig = magiEnsureService && !options.telaMagi?.ensureService && magiBaseUrl && isLoopbackUrl(magiBaseUrl)
+        ? defaultTelaMagiServiceConfig() : undefined;
+    const telaMagi = magiBaseUrl ? new TelaH3({ url: magiBaseUrl, model: magiModel, key: options.telaMagi?.key, family: "magi2", ensureService: magiEnsureService,
+        ...(magiLogConfig ? { captureWindowLogOffset: () => telaMagiWindowLogOffset(magiLogConfig), readWindowPlanSince: (offset: number) => telaMagiWindowPlanSince(magiLogConfig, offset) } : {}) }, tasks, media, publishTelaTask) : undefined;
     const telaForFamily = (family: TelaFamily | undefined) => family === "magi2" ? telaMagi : tela;
     const telaForTarget = (target: string | undefined) => telaForFamily(telaTargetFamily(target ?? ""));
     const telaForTask = (task: RuntimeTask | undefined) => telaForFamily(task?.params?.telaFamily === "magi2" ? "magi2" : "h3");

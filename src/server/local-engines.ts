@@ -25,6 +25,7 @@ import type { ProvisionNotify } from "../contracts.js";
 import { createCustomCalls, defaultCustomCalls, UnknownHandoffError, type CallSpec, type CustomCallRecord, type CustomCalls } from "./custom-calls.js";
 import { createStrataReturnVerifier } from "./strata-return-verifier.js";
 import { TELA_TASK_KIND } from "../runtime/tela-h3.js";
+import { withSharedTelaBudgetArgs } from "../runtime/tela-budget.js";
 type JsonResult = Extract<ApiResult, { body: unknown }>; 
 
 type Driver = "comfyui" | "tela";
@@ -254,7 +255,7 @@ export function configuredCommand(driver: Driver, profile: Profile, port: number
     const effectiveExtra = driver === "comfyui" ? extraArgs.filter((arg, i) =>
         !(attention !== "auto" && attentionFlags.test(arg))
         && !(effective.reserveVramGb != null && (/^--reserve-vram(?:=|$)/.test(arg) || extraArgs[i - 1] === "--reserve-vram"))
-    ) : extraArgs;
+    ) : driver === "tela" ? withSharedTelaBudgetArgs(extraArgs, env) : extraArgs;
     const args = driver === "comfyui"
         ? [path.join(root!, "main.py"), ...effectiveExtra,
             ...(attention === "sage" ? ["--use-sage-attention"] : attention === "pytorch" ? ["--use-pytorch-cross-attention"] : []),
@@ -262,7 +263,7 @@ export function configuredCommand(driver: Driver, profile: Profile, port: number
             "--disable-auto-launch", "--listen", "127.0.0.1", "--port", String(port),
             ...(profile.device === null ? [] : ["--cuda-device", String(profile.device)]),
             ...(effective.vram === "auto" ? [] : [effective.vram === "none" ? "--novram" : `--${effective.vram}vram`])]
-        : ["serve", ...extraArgs, ...(telaCheckpoint ? ["--checkpoint",telaCheckpoint] : []), "--listen", `127.0.0.1:${port}`,
+        : ["serve", ...effectiveExtra, ...(telaCheckpoint ? ["--checkpoint",telaCheckpoint] : []), "--listen", `127.0.0.1:${port}`,
             ...(profile.device === null ? [] : ["--device", String(profile.device)]),
             ...(profile.idleUnload === null ? [] : ["--idle-unload-seconds", String(profile.idleUnload)])];
     // Do not inherit the gateway's bearer credentials or unrelated service secrets.
@@ -1446,10 +1447,23 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     async function prepareGeneration(driver: Driver, url: string, canControl: boolean, onDemand: boolean, signal: AbortSignal, notify?: ProvisionNotify, launchFamily?: "h3" | "magi2") {
         signal.throwIfAborted();
         const destination = targetOf(url, driver);
+        if (!destination) return () => {};
         const configured = target(driver);
+        const separateMagi = driver === "tela"
+            && targetOf(engine.telaMagi?.serviceUrl(), "tela")?.base === destination.base
+            && configured?.base !== destination.base;
+        if (separateMagi) {
+            // MAGI-2 has its own TelaH3 service/autostart path, so the H3 process
+            // manager must not start or stop it. The shared GPU before/after hook
+            // still applies to this local endpoint before submission.
+            await fireCustomBefore();
+            if (notify) attachCallRecords(undefined, notify);
+            signal.throwIfAborted();
+            return () => {};
+        }
         // Only the configured local engine is managed here; a separate/remote endpoint
         // (e.g. a legacy second Tela address or a test stub) has no local handoff.
-        if (!destination || !configured || destination.base !== configured.base) return () => {};
+        if (!configured || destination.base !== configured.base) return () => {};
         signal=AbortSignal.any([signal,stopEpoch(driver),...(notify?.signal ? [notify.signal] : [])]);
 
         let release: (() => void) | undefined;

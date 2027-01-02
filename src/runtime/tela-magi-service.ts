@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { sharedTelaBudgets } from "./tela-budget.js";
 
 /**
  * On-demand launcher for the MAGI-2 Tela endpoint (:8768) used by Media2API.
@@ -54,6 +55,7 @@ export function defaultTelaMagiServiceConfig(env: NodeJS.ProcessEnv = process.en
     const studioRoot = env.COMFYUI2API_TELA_MAGI_STUDIO?.trim() || path.join(root, "AIwood-MAGI2-VOVR");
     const modelsRoot = env.COMFYUI2API_TELA_MAGI_MODELS?.trim() || path.join(root, "models");
     const workDir = env.COMFYUI2API_TELA_MAGI_WORK?.trim() || path.join(root, "work-serve");
+    const budgets = sharedTelaBudgets(env);
     return {
         exe: env.COMFYUI2API_TELA_MAGI_EXE?.trim() || "D:\\Tela\\bin\\tela.exe",
         studioRoot,
@@ -63,10 +65,53 @@ export function defaultTelaMagiServiceConfig(env: NodeJS.ProcessEnv = process.en
         tmapDir: path.join(studioRoot, "cache"),
         workDir,
         logFile: env.COMFYUI2API_TELA_MAGI_LOG?.trim() || path.join(root, "tela-magi-serve.log"),
-        vramBudget: env.COMFYUI2API_TELA_MAGI_VRAM?.trim() || "24gb",
-        ramBudget: env.COMFYUI2API_TELA_MAGI_RAM?.trim() || "40gb",
+        ...budgets,
         startupTimeoutMs: 120_000,
     };
+}
+
+export type TelaWindowPlan = {
+    windows: number;
+    source: "runtime_log" | "single_window";
+    totalT?: number;
+    windowT?: number;
+    estimatedSingleMiB?: number;
+};
+
+/** Capture the append position so a later window plan can be tied to one request. */
+export function telaMagiWindowLogOffset(config: TelaMagiServiceConfig): number | undefined {
+    try { return fs.statSync(config.logFile).size; } catch { return undefined; }
+}
+
+/** Tela 0.6.4 reports auto-windowing in its service log, but not in /v1/videos. */
+export function telaMagiWindowPlanSince(config: TelaMagiServiceConfig, offset: number): TelaWindowPlan | undefined {
+    if (!Number.isSafeInteger(offset) || offset < 0) return;
+    let fd: number | undefined;
+    try {
+        fd = fs.openSync(config.logFile, "r");
+        const size = fs.fstatSync(fd).size;
+        if (offset > size) return;
+        const bytes = Buffer.alloc(size - offset);
+        let read = 0;
+        while (read < bytes.length) {
+            const count = fs.readSync(fd, bytes, read, bytes.length - read, offset + read);
+            if (!count) break;
+            read += count;
+        }
+        const text = bytes.toString("utf8", 0, read);
+        const pattern = /window auto-windowed total_t=(\d+) -> win_t=(\d+) windows=(\d+) est_single_mb=([\d.]+)/g;
+        let match: RegExpExecArray | null;
+        let plan: TelaWindowPlan | undefined;
+        while ((match = pattern.exec(text))) plan = {
+            source: "runtime_log", totalT: Number(match[1]), windowT: Number(match[2]),
+            windows: Number(match[3]), estimatedSingleMiB: Number(match[4]),
+        };
+        return plan;
+    } catch {
+        return;
+    } finally {
+        if (fd !== undefined) fs.closeSync(fd);
+    }
 }
 
 export function telaMagiServeEnv(config: TelaMagiServiceConfig, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -134,6 +179,7 @@ export function telaMagiServeArgs(config: TelaMagiServiceConfig, port: number): 
         "--video-vae", vae.videoVae,
         "--vram-budget", config.vramBudget,
         "--ram-budget", config.ramBudget,
+        "--spark", "on",
         "--start-free",
         "--idle-unload-seconds", "0",
         "--work-dir", config.workDir,

@@ -48,7 +48,7 @@ const eventNames: Record<string, string> = {
     execution_node_started: "节点开始", execution_cached: "命中缓存",
     "tela.status_unreachable":"原任务状态暂不可读", "tela.status_reachable":"原任务状态已恢复", "tela.observation_archived":"本地等待结束，保留回执",
     "tela.observation_recheck_started":"重新核对原任务", "tela.observation_recheck_pending":"原任务结果仍未核实", "tela.observation_resumed":"原任务进度恢复",
-    "tela.model": "加载模型", "tela.progress": "Tela 进度", "tela.preview_step": "采样进度", "tela.schedule": "采样步数",
+    "tela.model": "加载模型", "tela.progress": "Tela 进度", "tela.window_plan": "Tela 分窗", "tela.window_rejected": "多窗口任务拦截", "tela.preview_step": "采样进度", "tela.schedule": "采样步数",
 };
 export function eventLabel(event: RunEvent) {
     if (event.type === "status" && typeof event.payload?.status === "string")

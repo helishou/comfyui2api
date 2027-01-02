@@ -5,6 +5,7 @@ export type EventFilter = "all" | Exclude<Level, "info">;
 
 const problems = new Map<string, [Level, string]>([
     ["tela.status_unreachable", ["warning","原任务状态暂不可读"]],
+    ["tela.window_rejected", ["warning","多窗口任务已拦截"]],
     ["tela.observation_archived", ["warning","本地等待结束，保留回执"]],
     ["tela.observation_recheck_pending", ["warning","原任务结果仍未核实"]],
     ["tela.archive_recheck_failed", ["warning","归档恢复未完成"]],
@@ -142,6 +143,15 @@ export function describeEvent(event: RunEvent) {
         if (percent) facts.push(`${percent}%`);
         if (typeof p.elapsedS === "number" && Number.isFinite(p.elapsedS)) facts.push(`已用 ${Math.round(p.elapsedS)}s`);
         if (typeof p.frames === "number" && Number.isFinite(p.frames)) facts.push(`${p.frames} 帧`);
+    }
+    if (event.type === "tela.window_plan" && typeof p.windows === "number" && Number.isSafeInteger(p.windows) && p.windows > 0) {
+        facts.push(p.windows === 1 ? "单窗" : `${p.windows} 窗`);
+        if (typeof p.totalT === "number" && typeof p.windowT === "number") facts.push(`内部窗口 ${p.windowT} / ${p.totalT}`);
+    }
+    if (event.type === "tela.window_rejected") {
+        const windows = excerpt(p.windows, 12);
+        if (windows) facts.push(`${windows} 窗`);
+        reason = excerpt(p.reason, 240);
     }
     if (event.type === "tela.schedule" && typeof p.steps === "number" && Number.isFinite(p.steps) && p.steps > 0) {
         facts.push(`${p.steps} 步`);

@@ -19,8 +19,8 @@ test("MAGI-2 Tela launcher uses the official 0.6.4 binary and safetensors VAEs",
     assert.equal(config.exe, "D:\\Tela\\bin\\tela.exe");
     assert.equal(config.wanArchive, "D:\\TelaMAGI2\\models\\vae\\Wan2.2_VAE.pth");
     assert.equal(config.earArchive, "D:\\TelaMAGI2\\models\\vae\\ear_vae.pyt");
-    assert.equal(config.vramBudget, "24gb");
-    assert.equal(config.ramBudget, "40gb");
+    assert.equal(config.vramBudget, "auto");
+    assert.equal(config.ramBudget, "auto");
     const args = telaMagiServeArgs({ ...config, workDir: "D:\\TelaMAGI2\\work-serve" }, 8768);
     assert.equal(args[0], "serve");
     const at = (flag: string) => args[args.indexOf(flag) + 1];
@@ -33,8 +33,10 @@ test("MAGI-2 Tela launcher uses the official 0.6.4 binary and safetensors VAEs",
     assert.equal(at("--audio-vae"), config.earArchive);
     assert.equal(at("--audio-latent-stats"), "D:\\TelaMAGI2\\models\\diffusion_models\\audio_latent_stats.safetensors");
     assert.equal(at("--video-vae"), config.wanArchive);
-    assert.equal(at("--vram-budget"), "24gb");
-    assert.equal(at("--ram-budget"), "40gb");
+    assert.equal(at("--vram-budget"), "auto");
+    assert.equal(at("--ram-budget"), "auto");
+    assert.equal(at("--spark"), "on");
+    assert.ok(!args.includes("--step-cache"));
     assert.ok(args.includes("--start-free"), "start-free keeps VRAM free between jobs");
     assert.equal(at("--idle-unload-seconds"), "0");
     assert.equal(at("--work-dir"), "D:\\TelaMAGI2\\work-serve");
@@ -42,7 +44,7 @@ test("MAGI-2 Tela launcher uses the official 0.6.4 binary and safetensors VAEs",
     assert.equal(env.TELA_STUDIO_WAN, undefined);
     assert.equal(env.TELA_STUDIO_EAR, undefined);
     const custom = defaultTelaMagiServiceConfig({
-        COMFYUI2API_TELA_MAGI_ROOT: "E:\\MAGI", COMFYUI2API_TELA_MAGI_VRAM: "16gb", COMFYUI2API_TELA_MAGI_RAM: "48gb",
+        COMFYUI2API_TELA_MAGI_ROOT: "E:\\MAGI", COMFYUI2API_TELA_VRAM_BUDGET: "16gb", COMFYUI2API_TELA_RAM_BUDGET: "48gb",
     });
     assert.equal(custom.modelsRoot, "E:\\MAGI\\models");
     assert.equal(custom.workDir, "E:\\MAGI\\work-serve");

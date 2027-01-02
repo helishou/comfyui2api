@@ -1555,10 +1555,9 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         if (canStart) notify?.("engine_handoff_wait", { driver: "tela", reason: "tela_gpu_serial" });
                         // 同一 GPU 上所有 Tela 家族按持久化任务 FIFO 串行，切换参数时不打断在途任务。
                         telaTurn = await localEngines.takeTelaSubmissionTurn(signal, notify);
-                        // Both H3 and MAGI-2 share one Tela endpoint (:8765). local-engines
-                        // restarts the managed process with the family's launch arguments
-                        // when switching families; takeTelaSubmissionTurn already serialized
-                        // the queue so no job is running during the switch.
+                        // H3 and MAGI-2 share the GPU submission lane. If they use one
+                        // endpoint, local-engines switches the managed process by family;
+                        // a separate local MAGI endpoint keeps its own service lifecycle.
                         releases.push(await localEngines.prepareGeneration("tela", target, canStart, onDemand, signal, notify, family));
                         signal.throwIfAborted();
                         invokingExecutor = true;

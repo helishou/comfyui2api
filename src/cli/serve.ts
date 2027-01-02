@@ -19,7 +19,8 @@ const USAGE = `Media2API · 媒体生成网关（兼容 comfyui2api 命令）
   COMFYUI2API_TELA_URL   Tela 服务地址（配置启动路径时默认 http://127.0.0.1:8765）
   COMFYUI2API_TELA_MAGI_URL   MAGI-2 Tela 服务地址（独立端点；设置后启用 tela-magi2 与 tela-magi2-preset-*）
   COMFYUI2API_TELA_MAGI_AUTOSTART=0   关闭本机 MAGI-2 端点按需拉起（默认开启：调用 magi2 时若 127.0.0.1 服务不在线自动启动 tela-next.exe）
-  COMFYUI2API_TELA_MAGI_EXE / _ROOT / _MODELS / _WORK / _LOG / _VRAM / _RAM   自定义 tela-next.exe 路径、模型根目录（默认 D:\\TelaMAGI2）、显存/内存预算（默认 24gb / 40gb）
+  COMFYUI2API_TELA_VRAM_BUDGET / COMFYUI2API_TELA_RAM_BUDGET   H3 与 MAGI 共用的显存/内存预算（默认 auto / auto）
+  COMFYUI2API_TELA_MAGI_EXE / _ROOT / _MODELS / _WORK / _LOG   自定义 MAGI tela.exe 路径和模型目录（默认 D:\\TelaMAGI2）
   --sync-timeout <sec>  同步接口等待上限（默认 600）`;
 
 function flag(name: string) {

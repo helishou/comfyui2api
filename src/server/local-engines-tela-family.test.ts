@@ -20,12 +20,13 @@ test("single Tela endpoint selects H3 or MAGI-2 launch arguments by family", () 
     assert.equal(magi.executable, "D:\\Tela\\bin\\tela.exe");
     assert.equal(h3.args[h3.args.indexOf("--checkpoint") + 1], "Cobijada_H3.safetensors");
     assert.equal(h3.args[h3.args.indexOf("--text-encoder") + 1], "qwen3vl_32b.safetensors");
-    assert.equal(h3.args[h3.args.indexOf("--vram-budget") + 1], "28gb");
+    assert.equal(h3.args[h3.args.indexOf("--vram-budget") + 1], "auto");
+    assert.equal(h3.args[h3.args.indexOf("--ram-budget") + 1], "auto");
     assert.ok(!h3.args.includes("--turbo-vae"));
     assert.equal(magi.args[magi.args.indexOf("--checkpoint") + 1], "model.safetensors.index.json");
     assert.equal(magi.args[magi.args.indexOf("--text-encoder") + 1], "D:/TelaMAGI2/models/text_encoders/model.safetensors.index.json");
-    assert.equal(magi.args[magi.args.indexOf("--vram-budget") + 1], "12gb");
-    assert.equal(magi.args[magi.args.indexOf("--ram-budget") + 1], "20gb");
+    assert.equal(magi.args[magi.args.indexOf("--vram-budget") + 1], "auto");
+    assert.equal(magi.args[magi.args.indexOf("--ram-budget") + 1], "auto");
     assert.ok(magi.args.includes("--turbo-vae"));
     assert.deepEqual(generic.args, h3.args);
     assert.equal(h3.args[h3.args.indexOf("--listen") + 1], "127.0.0.1:8765");
