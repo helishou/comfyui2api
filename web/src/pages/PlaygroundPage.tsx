@@ -10,9 +10,9 @@ import { AttemptCard, type Attempt, type Cap } from "../components/AttemptCard";
 import { libraryReturnPath } from "../lib/workflow-library-location";
 import { createPlaygroundLifecycle, waitForPoll } from "../lib/playground-lifecycle";
 import {
-    TELA_CFG_OPTIONS, TELA_FRAMES_OPTIONS, TELA_PRIMARY_FIELDS, TELA_QUALITY_OPTIONS, TELA_SAMPLERS, TELA_SECONDS_OPTIONS,
-    TELA_SIZE_LABELS, TELA_STEPS_OPTIONS, telaAdvancedParams, telaQualityFromSteps, telaQualityToSteps,
-    telaSizeChoices, withFallback,
+    TELA_CFG_OPTIONS, TELA_FRAMES_OPTIONS, TELA_PRIMARY_FIELDS, TELA_SAMPLERS, TELA_SECONDS_OPTIONS,
+    TELA_SIZE_LABELS, TELA_STEPS_OPTIONS, telaAdvancedParams, telaQualityFromSteps, telaQualityOptions,
+    telaQualityTargets, telaQualityToSteps, telaSizeChoices, withFallback,
 } from "../lib/tela-standard-params";
 import { playgroundBody, playgroundRequest, playgroundTelaRoute } from "../lib/playground-request";
 import { runDetailPath } from "../lib/task-views";
@@ -75,6 +75,7 @@ const TELA_FIELD_LABELS: Record<string, string> = {
     size: "尺寸",
     seconds: "时长",
     frames: "帧数",
+    fps: "帧率",
     steps: "采样步数",
     cfg: "引导强度 CFG",
     sampler: "采样器",
@@ -774,10 +775,15 @@ export function PlaygroundPage() {
     // 质量是 Tela 主区的虚拟参数：H3 没有独立 quality 字段，这里映射到真实采样步数。
     // 标准档删除 steps，使请求回退到模型预设自带的 Sigma 序列；流畅/精细显式给 steps，
     // 后端合并预设时会移除 knots（withTelaPresetDefaults），不会互斥报错。
-    const qualityValue = telaQualityFromSteps(std.steps);
+    // 质量档步数按当前模型自身默认步数派生（Magi2 默认 8 步、H3 走 knots 时回退经验档），
+    // 候选合并预设默认值；标准档不提交 steps，保留模型预设的 Sigma 序列。
+    const qualityStepsFallback = detail?.defaults?.steps;
+    const qualityStepsCandidates = withFallback(TELA_STEPS_OPTIONS, qualityStepsFallback as number | undefined);
+    const qualityTargets = telaQualityTargets(qualityStepsFallback, qualityStepsCandidates);
+    const qualityValue = telaQualityFromSteps(std.steps, qualityTargets);
     const renderQualityInput = () => {
         const options = [
-            ...TELA_QUALITY_OPTIONS.map((item) => ({ value: item.value, label: item.label })),
+            ...telaQualityOptions(qualityTargets),
             ...(qualityValue === "custom"
                 ? [{ value: "custom" as const, label: `自定义 · ${String(std.steps)} 步` }]
                 : []),
@@ -795,7 +801,7 @@ export function PlaygroundPage() {
                     options={options}
                     onChange={(next) => setStd((prev) => {
                         const merged: Record<string, ParamValue> = { ...prev };
-                        const steps = telaQualityToSteps(next as "standard" | "fast" | "fine");
+                        const steps = telaQualityToSteps(next as "standard" | "fast" | "fine", qualityTargets);
                         if (steps === undefined) delete merged.steps;
                         else merged.steps = steps;
                         return merged;

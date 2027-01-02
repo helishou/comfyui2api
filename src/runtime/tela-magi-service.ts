@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -10,10 +10,22 @@ import path from "node:path";
  * as zero by this build and eager residency OOMs on a 32 GB card. The process
  * is detached and outlives the gateway, so later calls just reuse a healthy
  * listener.
+ *
+ * Wan2.2_VAE.pth and ear_vae.pyt are PyTorch ZIP archives, not safetensors.
+ * The AIwood build reads them through Studio tensor maps (`wan.tmap` /
+ * `ear.tmap`) plus the TELA_STUDIO_WAN / TELA_STUDIO_EAR environment variables.
+ * Passing the raw archive to --video-vae / --audio-vae makes the safetensors
+ * loader read the ZIP header as an 8-byte header length and fail every i2v/r2v
+ * request. We generate/verify the maps with the bundled tools/map_vae.py before
+ * launching the server.
  */
 export type TelaMagiServiceConfig = {
     exe: string;
+    studioRoot: string;
     modelsRoot: string;
+    wanArchive: string;
+    earArchive: string;
+    tmapDir: string;
     workDir: string;
     logFile: string;
     vramBudget: string;
@@ -36,10 +48,16 @@ export function isLoopbackUrl(url: string): boolean {
 
 export function defaultTelaMagiServiceConfig(env: NodeJS.ProcessEnv = process.env): TelaMagiServiceConfig {
     const root = env.COMFYUI2API_TELA_MAGI_ROOT?.trim() || DEFAULT_ROOT;
+    const studioRoot = env.COMFYUI2API_TELA_MAGI_STUDIO?.trim() || path.join(root, "AIwood-MAGI2-VOVR");
+    const modelsRoot = env.COMFYUI2API_TELA_MAGI_MODELS?.trim() || path.join(root, "models");
     const workDir = env.COMFYUI2API_TELA_MAGI_WORK?.trim() || path.join(root, "work-serve");
     return {
-        exe: env.COMFYUI2API_TELA_MAGI_EXE?.trim() || path.join(root, "AIwood-MAGI2-VOVR", "bin", "tela-next.exe"),
-        modelsRoot: env.COMFYUI2API_TELA_MAGI_MODELS?.trim() || path.join(root, "models"),
+        exe: env.COMFYUI2API_TELA_MAGI_EXE?.trim() || path.join(studioRoot, "bin", "tela-next.exe"),
+        studioRoot,
+        modelsRoot,
+        wanArchive: env.COMFYUI2API_TELA_MAGI_WAN?.trim() || path.join(modelsRoot, "vae", "Wan2.2_VAE.pth"),
+        earArchive: env.COMFYUI2API_TELA_MAGI_EAR?.trim() || path.join(modelsRoot, "vae", "ear_vae.pyt"),
+        tmapDir: path.join(studioRoot, "cache"),
         workDir,
         logFile: env.COMFYUI2API_TELA_MAGI_LOG?.trim() || path.join(root, "tela-magi-serve.log"),
         vramBudget: env.COMFYUI2API_TELA_MAGI_VRAM?.trim() || "12gb",
@@ -48,9 +66,62 @@ export function defaultTelaMagiServiceConfig(env: NodeJS.ProcessEnv = process.en
     };
 }
 
+export function telaMagiServeEnv(config: TelaMagiServiceConfig, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+    return {
+        ...base,
+        ...telaMagiVaeBindings(config).env,
+    };
+}
+
+/** Safetensors has an 8-byte little-endian header length followed by a JSON header.
+ * The AIwood Studio conversion replaces the original PyTorch ZIP archives with
+ * safetensors in place, keeping the .pth/.pyt extensions. */
+function isSafetensors(file: string): boolean {
+    try {
+        const fd = fs.openSync(file, "r");
+        try {
+            const head = Buffer.alloc(8);
+            if (fs.readSync(fd, head, 0, 8, 0) !== 8) return false;
+            const headerBytes = head.readBigUInt64LE(0);
+            const size = fs.fstatSync(fd).size;
+            if (headerBytes <= 0n || headerBytes > 64n * 1024n * 1024n || headerBytes > BigInt(size - 8)) return false;
+            const body = Buffer.alloc(Number(headerBytes));
+            if (fs.readSync(fd, body, 0, body.length, 8) !== body.length) return false;
+            const parsed = JSON.parse(body.toString("utf8"));
+            return !!parsed && typeof parsed === "object" && !Array.isArray(parsed);
+        } finally {
+            fs.closeSync(fd);
+        }
+    } catch {
+        return false;
+    }
+}
+
+export type TelaMagiVaeBindings = {
+    audioVae: string;
+    videoVae: string;
+    tensorMapsNeeded: boolean;
+    env: NodeJS.ProcessEnv;
+};
+
+export function telaMagiVaeBindings(config: TelaMagiServiceConfig): TelaMagiVaeBindings {
+    const wanNative = isSafetensors(config.wanArchive);
+    const earNative = isSafetensors(config.earArchive);
+    return {
+        audioVae: earNative ? config.earArchive : path.join(config.tmapDir, "ear.tmap"),
+        videoVae: wanNative ? config.wanArchive : path.join(config.tmapDir, "wan.tmap"),
+        tensorMapsNeeded: !wanNative || !earNative,
+        env: {
+            ...(!wanNative ? { TELA_STUDIO_WAN: config.wanArchive } : {}),
+            ...(!earNative ? { TELA_STUDIO_EAR: config.earArchive } : {}),
+        },
+    };
+}
+
 export function telaMagiServeArgs(config: TelaMagiServiceConfig, port: number): string[] {
     const models = config.modelsRoot;
     const diffusion = path.join(models, "diffusion_models");
+    const vae = telaMagiVaeBindings(config);
     return [
         "serve", "--port", String(port),
         "--models", models,
@@ -58,15 +129,39 @@ export function telaMagiServeArgs(config: TelaMagiServiceConfig, port: number): 
         "--text-encoder", path.join(models, "text_encoders", "model.safetensors.index.json"),
         "--tokenizer", path.join(models, "text_encoders", "tokenizer.json"),
         "--turbo-vae", path.join(models, "turbo_vae", "model.safetensors"),
-        "--audio-vae", path.join(models, "vae", "ear_vae.pyt"),
+        "--audio-vae", vae.audioVae,
         "--audio-latent-stats", path.join(diffusion, "audio_latent_stats.safetensors"),
-        "--video-vae", path.join(models, "vae", "Wan2.2_VAE.pth"),
+        "--video-vae", vae.videoVae,
         "--vram-budget", config.vramBudget,
         "--ram-budget", config.ramBudget,
         "--start-free",
         "--idle-unload-seconds", "0",
         "--work-dir", config.workDir,
     ];
+}
+
+/** The bundled Studio indexer verifies archive metadata (size, mtime, file id)
+ * and only rewrites a .tmap when the source PyTorch ZIP changed; no tensor data is copied.
+ * Safetensors archives are passed directly and need no index. */
+export function ensureTelaMagiTensorMaps(config: TelaMagiServiceConfig, env: NodeJS.ProcessEnv = process.env): void {
+    const bindings = telaMagiVaeBindings(config);
+    if (!bindings.tensorMapsNeeded) return;
+    const script = path.join(config.studioRoot, "tools", "map_vae.py");
+    if (!fs.existsSync(script)) throw new Error(`MAGI-2 Studio 张量映射脚本不存在：${script}`);
+    const roles: Array<["wan" | "ear", string]> = [];
+    if (bindings.env.TELA_STUDIO_WAN) roles.push(["wan", config.wanArchive]);
+    if (bindings.env.TELA_STUDIO_EAR) roles.push(["ear", config.earArchive]);
+    const python = env.COMFYUI2API_TELA_MAGI_PYTHON?.trim() || "python";
+    for (const [role, archive] of roles) {
+        if (!fs.existsSync(archive)) throw new Error(`MAGI-2 VAE 归档不存在：${archive}`);
+        execFileSync(python, [script, role, `--${role}-file`, archive], {
+            windowsHide: true,
+            stdio: ["ignore", "pipe", "pipe"],
+            timeout: 120_000,
+        });
+        const target = path.join(config.tmapDir, `${role}.tmap`);
+        if (!fs.existsSync(target)) throw new Error(`MAGI-2 张量映射未生成：${target}`);
+    }
 }
 
 async function healthy(base: string, signal?: AbortSignal): Promise<boolean> {
@@ -126,11 +221,13 @@ async function launch(base: string, options: EnsureTelaMagiOptions): Promise<voi
     const port = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
     fs.mkdirSync(config.workDir, { recursive: true });
     fs.mkdirSync(path.dirname(config.logFile), { recursive: true });
+    ensureTelaMagiTensorMaps(config);
     const log = fs.openSync(config.logFile, "a");
     let child: ReturnType<typeof spawn>;
     try {
         child = spawn(config.exe, telaMagiServeArgs(config, port), {
             detached: true, windowsHide: true, stdio: ["ignore", log, log],
+            env: telaMagiServeEnv(config),
         });
     } finally {
         fs.closeSync(log);
