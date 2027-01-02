@@ -41,7 +41,11 @@ async function boot(t:TestContext, driver:"both"|"comfyui"|"tela"="both", comple
         const post=async()=>{const chunks:Buffer[]=[];for await(const c of req)chunks.push(c);return JSON.parse(Buffer.concat(chunks).toString());};
         const pathname=new URL(req.url??"/","http://fixture").pathname;
         if(pathname==="/v1/chat/completions"){
-            textCalls.push(await post());return json({choices:[{message:{content:JSON.stringify({prompt:"changed by upstream",params:{}})}}]});
+            const request=await post();textCalls.push(request);
+            const messages=JSON.stringify(request.messages);
+            if(messages.includes("parser-fixture-failure"))return json({error:{message:"fixture text service unavailable"}},503);
+            const params=messages.includes("parser-fixture-suggestions") ? {steps:99,seconds:9,frames:500,cfg:2.5,size:"801x603",unknown:"ignored"} : {};
+            return json({choices:[{message:{content:JSON.stringify({prompt:"changed by upstream",params})}}]});
         }
         if(pathname==="/v1/models")return json({data:[{id:"mock-llm"},{id:"checkpoint.safetensors",capabilities:{video:true}}]});
         if(pathname==="/system_stats")return json({system:{},devices:[]});
@@ -211,6 +215,63 @@ test("direct console submission and real image batch complete without consulting
     assert.equal((await expect(await call("/v1/images/generations",payload,headers),200)).task_id,first.task_id);
     await expect(await call("/v1/images/generations",{...payload,executionOnly:false},headers),409,"idempotency_conflict");
     assert.equal(comfyCalls.length,2);assert.equal(textCalls.length,0);
+});
+
+test("Tela native preset LLM is opt-in, persists and reaches the actual provider without affecting strict execution", async t => {
+    const { engine, call, textCalls, telaCalls } = await boot(t, "tela");
+    const sourceWorkflow="parser-fixture.json", id=telaPresetId(sourceWorkflow), now=new Date().toISOString();
+    engine.settings.set("tela.presets.v1", [{id,sourceWorkflow,title:"Parser",defaults:{seed:12,steps:8},checkpoint:"checkpoint.safetensors",loras:[],createdAt:now,updatedAt:now}]);
+    const model="parser-tela";
+    createModel(engine,{name:model,workflows:[id],capability:"video"});
+    const path="/api/tela-workflows/"+id;
+    // Use the same HTTP client for the public configuration endpoint.
+    const update = async (llm:unknown) => {
+        const list=await call("/api/tela-workflows");
+        const base=new URL(list.url).origin;
+        return fetch(base+path,{method:"PUT",headers:{authorization:"Bearer stage8-test","content-type":"application/json"},body:JSON.stringify({llm})});
+    };
+    const llm={enabled:true,model:"mock-llm",instructions:"retain dialogue",promptFormat:"ref2va",reasoningEffort:"off",timeoutMs:12000,maxOutputTokens:512};
+    await expect(await update({enabled:"yes"}),400);
+    let dry=await expect(await call("/v1/videos",{model,prompt:"before",dry_run:true}),200);
+    assert.equal(dry.llm,undefined);assert.equal(textCalls.length,0);
+    assert.deepEqual((await expect(await update(llm),200)).preset.llm,llm);
+    assert.deepEqual((await expect(await call("/api/tela-workflows"),200)).data[0].llm,llm);
+    // Normal preview makes exactly one text call, but none to the video engine.
+    dry=await expect(await call("/v1/videos",{model,prompt:"before",dry_run:true,steps:10}),200);
+    assert.equal(dry.llm.prompt,"changed by upstream");
+    assert.equal(dry.values.steps,10);
+    assert.equal(textCalls.length,1);assert.equal(telaCalls.length,0);
+    const result=await expect(await call("/v1/videos",{model,prompt:"normal actual",frames:120}),200);
+    await eventually(()=>telaCalls.length===1);
+    assert.equal(telaCalls[0].prompt,"changed by upstream");assert.equal(telaCalls[0].frames,120);
+    assert.equal(telaCalls[0].steps,8);
+    assert.equal(telaCalls[0].__llm,undefined);
+    const event=engine.tasks.events(result.id).find(e=>e.type==="llm_preparse");
+    assert.ok(event);assert.match(JSON.stringify(event),/normal actual/);
+    const strict=await expect(await call("/v1/videos",{model,prompt:PROMPT,executionOnly:true}),200);
+    await eventually(()=>telaCalls.length===2);
+    assert.equal(telaCalls[1].prompt,PROMPT);assert.equal(textCalls.length,2);
+    assert.equal(strict.llm,undefined);assert.ok(!engine.tasks.events(strict.id).some(e=>e.type==="llm_preparse"));
+    const kept=await expect(await call("/v1/videos",{model,prompt:"keep me",keep_prompt:true}),200);
+    await eventually(()=>telaCalls.length===3);assert.equal(telaCalls[2].prompt,"keep me");
+    assert.equal(kept.llm.prompt,"keep me");
+    const suggestions=await expect(await call("/v1/videos",{model,prompt:"parser-fixture-suggestions",frames:124,dry_run:true}),200);
+    assert.equal(suggestions.values.steps,8,"configured steps win");
+    assert.equal(suggestions.values.frames,124,"explicit frames win");
+    assert.equal(suggestions.values.seconds,undefined);
+    assert.equal(suggestions.values.cfg,2.5);
+    assert.equal(suggestions.values.size,"1280x704","invalid suggestion discarded");
+    assert.deepEqual(suggestions.llm.params,{cfg:2.5});
+    const failure=await expect(await call("/v1/videos",{model,prompt:"parser-fixture-failure",dry_run:true}),200);
+    assert.equal(failure.llm.prompt,"parser-fixture-failure");assert.ok(failure.llm.error);
+    const callsBeforeMock=textCalls.length;
+    engine.settings.set("debug.mock",{enabled:true});
+    await expect(await call("/v1/videos",{model,prompt:"mock",dry_run:true}),200);
+    assert.equal(textCalls.length,callsBeforeMock);assert.equal(telaCalls.length,3);
+    await expect(await update({...llm,enabled:false}),200);
+    engine.settings.set("debug.mock",{enabled:false});
+    dry=await expect(await call("/v1/videos",{model,prompt:"disabled",dry_run:true}),200);
+    assert.equal(dry.llm,undefined);assert.equal(textCalls.length,callsBeforeMock);
 });
 
 test("fixed local Tela preset: exact plan, stale rejection, one admission and durable replay", async t=>{

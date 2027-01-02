@@ -79,6 +79,7 @@ export function TelaConversionButton({ name, dirty }: { name: string; dirty: boo
                 {preview.catalogError ? <Alert type="error" showIcon message={preview.catalogError}
                     action={<Button size="small" onClick={load}>重试</Button>} /> : null}
                 {preview.preset.frameSlots?.length ? <Typography.Text>生成时须重新上传：{preview.preset.frameSlots.map(k => k === "first_frame" ? "首帧" : "尾帧").join("、")}。预设只保存槽位，不保存图片。</Typography.Text> : null}
+                <Typography.Text>LLM 前置解析：{preview.preset.llm?.enabled ? "开启 · " + (preview.preset.llm.model || "全局默认模型") : "关闭"}（可在 Tela 预设中独立编辑）</Typography.Text>
                 <Typography.Text>迁移 LoRA（按应用顺序）：{preview.preset.loras?.map(lora => `${lora.file} × ${lora.strength}`).join(" → ") || "无（会清除 Tela 默认 LoRA）"}</Typography.Text>
                 <Typography.Text>原模型：{preview.preset.sourceCheckpoints?.join("、") || "未识别"}</Typography.Text>
                 {preview.enabled ? <Select

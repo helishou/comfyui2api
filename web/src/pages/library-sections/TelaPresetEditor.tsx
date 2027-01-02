@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Alert, Button, Input, InputNumber, Modal, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { Alert, Button, Input, InputNumber, Modal, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
 import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
-import { api, type TelaPreset, type TelaPresetDefaults } from "../../api";
+import { api, type TelaPreset, type TelaPresetDefaults, type WorkflowLlmConfig } from "../../api";
 
 type LoraRow = { file: string; strength: number };
 type Draft = {
@@ -22,6 +22,7 @@ type Draft = {
     previewMode: string;
     previewFps: string;
     loras: LoraRow[];
+    llm?: WorkflowLlmConfig;
 };
 type ComfyFile = { name: string; path: string };
 type Catalog = {
@@ -108,6 +109,7 @@ function fromPreset(preset: TelaPreset): Draft {
         refImageSize: d.ref_image_size === "match" || d.ref_image_size === "max" ? d.ref_image_size : undefined,
         previewMode,
         previewFps: modifier?.replace(/^fps=/, "") ?? "",
+        llm: preset.llm ? { ...preset.llm } : undefined,
         loras: (preset.loras ?? []).map(lora => ({ file: lora.file, strength: lora.strength })),
     };
 }
@@ -130,6 +132,7 @@ function toPatch(draft: Draft) {
         title: draft.title,
         checkpoint: draft.checkpoint ?? "",
         defaults,
+        ...(draft.llm ? { llm: draft.llm } : {}),
         loras: draft.loras.filter(lora => lora.file.trim() && Number.isFinite(lora.strength)),
     };
 }
@@ -144,6 +147,8 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
 }) {
     const [draft, setDraft] = useState<Draft | null>(null);
     const [catalog, setCatalog] = useState<Catalog | null>(null);
+    const [llmState, setLlmState] = useState<Awaited<ReturnType<typeof api.llmState>> | null>(null);
+    const [sourceLlm, setSourceLlm] = useState<WorkflowLlmConfig | null>(null);
     const [saving, setSaving] = useState(false);
     const [catalogLoading, setCatalogLoading] = useState(false);
     const [startingTela, setStartingTela] = useState(false);
@@ -158,7 +163,12 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
         setCatalog(null);
         owner.current = preset.id;
         void refreshCatalog();
-        return () => { owner.current = null; catalogRequest.current?.abort(); catalogRequest.current = null; };
+        let active = true;
+        setLlmState(null);
+        setSourceLlm(null);
+        void api.llmState().then(v => { if (active) setLlmState(v); }).catch(() => {});
+        void api.workflow(preset.sourceWorkflow).then(v => { if (active) setSourceLlm(v.config?.llm ?? null); }).catch(() => {});
+        return () => { active = false; owner.current = null; catalogRequest.current?.abort(); catalogRequest.current = null; };
         // 仅在打开或切换预设时重置草稿，避免父组件刷新打断编辑
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open, preset?.id]);
@@ -190,6 +200,9 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
     }
 
     const patch = (next: Partial<Draft>) => setDraft(current => current ? { ...current, ...next } : current);
+    const patchLlm = (next: Partial<WorkflowLlmConfig>) => setDraft(current => current ? {
+        ...current, llm: { enabled: false, ...current.llm, ...next },
+    } : current);
     const setLora = (index: number, next: Partial<LoraRow>) => setDraft(current => current ? {
         ...current, loras: current.loras.map((row, i) => i === index ? { ...row, ...next } : row),
     } : current);
@@ -316,6 +329,30 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
                 {field("采样器", <Select allowClear showSearch value={draft.sampler} onChange={v => patch({ sampler: v })} placeholder="留空使用 Tela 默认"
                     options={(catalog?.samplers ?? (draft.sampler ? [draft.sampler] : [])).map(id => ({ label: id, value: id }))} />)}
             </div>
+            <Space wrap>
+                <Typography.Text strong>LLM 前置解析</Typography.Text>
+                <Switch aria-label="LLM 前置解析" checked={Boolean(draft.llm?.enabled)}
+                    onChange={enabled => patchLlm({ enabled })} />
+                {sourceLlm && <Button size="small" onClick={() => patch({ llm: { ...sourceLlm } })}>复制原工作流 LLM 配置</Button>}
+            </Space>
+            <Typography.Text type="secondary">普通生成在启用时先解析提示词和原生参数；纯执行请求和调试模拟始终跳过解析。现有预设默认关闭，可手动开启。</Typography.Text>
+            <div style={grid}>
+                {field("文字模型", <Select allowClear showSearch value={draft.llm?.model} onChange={model => patchLlm({ model })}
+                    placeholder={llmState?.settings.defaultModel ? "全局默认：" + llmState.settings.defaultModel : "跟随全局默认"}
+                    options={[...(llmState?.models ?? []).map(m => ({value:m.qualifiedId,label:m.id + "（" + m.channel + "）"})),
+                        ...(draft.llm?.model && !llmState?.models.some(m => m.qualifiedId === draft.llm?.model) ? [{ value: draft.llm.model, label: draft.llm.model }] : [])]}
+                />)}
+                {field("思考等级", <Select allowClear value={draft.llm?.reasoningEffort} onChange={reasoningEffort => patchLlm({ reasoningEffort })}
+                    placeholder="跟随全局" options={["off","minimal","low","medium","high"].map(value => ({ value }))} />)}
+                {field("提示词格式", <Select allowClear value={draft.llm?.promptFormat} onChange={promptFormat => patchLlm({ promptFormat })}
+                    placeholder="普通自然语言" options={["ref2va","t2va","i2va","fl2va","l2va"].map(value => ({ value }))} />)}
+                {field("解析超时（毫秒）", <InputNumber min={1000} max={600000} style={{width:"100%"}} value={draft.llm?.timeoutMs}
+                    onChange={timeoutMs => patchLlm({ timeoutMs: timeoutMs ?? undefined })} placeholder="跟随全局" />)}
+                {field("最大输出 Token", <InputNumber min={1} max={32768} style={{width:"100%"}} value={draft.llm?.maxOutputTokens}
+                    onChange={maxOutputTokens => patchLlm({ maxOutputTokens: maxOutputTokens ?? undefined })} placeholder="默认 2400" />)}
+            </div>
+            {field("额外指令（前 500 字生效）", <Input.TextArea autoSize={{minRows:3,maxRows:8}} showCount value={draft.llm?.instructions ?? ""}
+                onChange={event => patchLlm({ instructions: event.target.value })} />)}
             <Typography.Text strong>生成中实时预览</Typography.Text>
             <div style={grid}>
                 {field("预览模式", <Select aria-label="生成中预览模式" style={{ width: "100%" }} value={draft.previewMode}

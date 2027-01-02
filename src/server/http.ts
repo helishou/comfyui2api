@@ -27,6 +27,7 @@ import { effectiveStatsMaxScan } from "./log-stats.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
 import { TELA_H3_MODEL, TELA_TASK_KIND, telaH3Input, telaPreviewEnabled } from "../runtime/tela-h3.js";
+import { applyTelaLlm } from "./tela-llm.js";
 import { telaLoraOptions } from "../workflows/tela-loras.js";
 import { isTelaPresetId, listTelaPresets, withTelaPresetDefaults, type TelaPreset } from "../workflows/tela-preset.js";
 import { absoluteMediaUrl, fieldValuesFor, fieldValuesForDetailed, standardAliasMap, type ParamReport, type UploadedMedia } from "./openai-mapping.js";
@@ -1409,6 +1410,10 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     let continuationSummary: TelaVideoContinuationSummary | undefined;
                     if (preset && !preset.checkpoint) throw new HttpError(409,
                         "此 Tela 工作流未绑定视频模型，请从原工作流重新转换并选择模型", { code: "tela_checkpoint_required" });
+                    const prefetch = pinned || executionOnly ? { body: telaBody, report: null } : await applyTelaLlm(engine, preset, telaBody);
+                    if (prefetch.report) {
+                        input = telaH3Input(withTelaPresetDefaults(prefetch.body, preset?.defaults), uploads, preset?.frameSlots, parts, mediaCheck.tela(preset?.frameSlots));
+                    }
                     if (preset?.loras) input.options = telaLoraOptions(preset.loras);
                     if (telaContinuation) {
                         try {
@@ -1431,7 +1436,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     if (json.dry_run === true || json.dry_run === "true") {
                     return send(res, 200, { object: "params_preview", model, workflow: null, execution_route: executionRoute,
                             ...(revision ? { workflow_revision:revision } : {}),
-                            ...(strictEvidence ? {execution_only:strictEvidence} : {}), values: {
+                            ...(strictEvidence ? {execution_only:strictEvidence} : {}), ...llmReportOf(prefetch.report), values: {
                             size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, preview: input.preview, checkpoint: engine.tela.effectiveCheckpoint(preset?.checkpoint), ...(preset?.loras ? { loras: preset.loras.filter(lora => lora.strength !== 0) } : {}),
                             references: Array.isArray(refs) ? refs.length : 0,
                             ...(Array.isArray(refs) && refs.some(ref => typeof ref === "object" && ref?.size !== undefined) ? { reference_image_sizes: refs.map(ref => typeof ref === "object" ? ref?.size ?? null : null) } : {}),
@@ -1474,7 +1479,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     // 纯资源拒绝（未走到启动阶段）仍不产生任务行。
                     const admissionId = reservation?.row.task_id ?? crypto.randomUUID();
                     releases.push(bindAdmissionWait(admissionId));
-                    const provision = engine.tela.provisionSink(input, model, preset?.checkpoint, admissionId, requestedResolution(json), executionRoute, strictEvidence);
+                    const provision = engine.tela.provisionSink(input, model, preset?.checkpoint, admissionId, requestedResolution(json), executionRoute, strictEvidence, prefetch.report ?? undefined);
                     const notify: ProvisionNotify = provision.notify;
                     const launchCheckpoint = engine.tela.effectiveCheckpoint(preset?.checkpoint);
                     if (launchCheckpoint) notify.launchModel = {checkpoints:[launchCheckpoint]};
@@ -1496,7 +1501,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     return send(res, 200, { id: task.id, object: "video", status: "queued", model, execution_route: executionRoute,
                         ...(revision ? { workflow_revision:revision } : {}),
                         ...(strictEvidence ? {execution_only:strictEvidence} : {}),
-                        seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });
+                        ...llmReportOf(prefetch.report), seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });
                 }
                 if (pinned && (typeof json.expected_workflow_revision !== "string" || !/^v1:[a-f0-9]{64}$/.test(json.expected_workflow_revision))) {
                     throw new HttpError(400, "缺少有效的 expected_workflow_revision", { code: "invalid_workflow_revision" });

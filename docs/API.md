@@ -139,6 +139,8 @@ OpenAI 兼容上游原样转发，`stream:true` 走 SSE，以 `data: [DONE]` 结
 
 常见 `code`：`model_required`、`model_not_found`、`route_unsupported`（图生图模型没带参考图，400）、`n_too_large`、`video_not_found`、`video_not_ready`、`preview_not_ready`、`preview_invalid`、`upstream_error` / `upstream_unreachable`（502）、`workflow_missing`（404）。鉴权失败回 401。
 
+**Tela 预设也支持独立 LLM 前置解析**：资源库 → Tela 工作流 → 编辑参数，可设置开关、文字模型、思考等级、提示词格式、额外指令、超时和输出 Token 上限。新转换时复制原工作流的 LLM 配置，重新转换保留已编辑的预设配置；旧预设保持关闭，用户可从原工作流复制或手动开启。普通视频请求（包括参数预览）仅在开启时调用文字模型；明确请求参数及预设已设定的参数优先，其他建议仅在原生 Tela 校验通过后采用。实际提交的优化提示词与解析记录显示在任务详情的前置解析事件中。`keep_prompt:true` 保留原文，`executionOnly:true`、固定纯执行和 mock 均不调用解析器。不会将参考媒体、ComfyUI 节点参数或模型/LoRA 文件设置交给解析器。
+
 **LLM 前置解析失败不阻断生图**：工作流开了前置解析时，解析出错（没模型/超时/坏 JSON）会退回「原样提示词 + 空参数」，图照出；全能模型路由失败退回场景默认工作流。错误原因写在响应的 `llm.error` 和生成日志里。调试 mock 开启时解析会主动短路，不打真实文字渠道。
 
 **提交超时 ≠ 没提交**：图片/音频是同步端点，客户端读超时（如 90s）时任务通常已在引擎里 `running`。**不要重提**——重复请求不代表恢复原任务，可能创建另一条执行；应先按原任务 ID 或图片的幂等键核对。先查 `GET /api/tasks?limit=8` 按 `createdAt` 找任务，或记下响应头/回执里的 `task_id` 继续轮询。同步端点超时会回 504 并带 `task_id`。

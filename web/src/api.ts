@@ -195,6 +195,7 @@ export type WorkflowLlmConfig = {
     timeoutMs?: number;
     maxOutputTokens?: number;
     reasoningEffort?: string;
+    promptFormat?: "ref2va" | "t2va" | "i2va" | "fl2va" | "l2va";
 };
 
 export type LlmCompileResult = {
@@ -290,7 +291,7 @@ export type WorkflowDetail = {
     source?: WorkflowSourceLink;
 };
 export type TelaPresetDefaults = Partial<Record<"size" | "seconds" | "frames" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots" | "preview" | "ref_image_size", string | number>>;
-export type TelaPreset = { id: string; title: string; sourceWorkflow: string; copyKey?: string; defaults: TelaPresetDefaults; frameSlots?: Array<"first_frame" | "last_frame">; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; loras?: Array<{ file: string; strength: number }>; checkpoint?: string; createdAt: string; updatedAt: string };
+export type TelaPreset = { id: string; title: string; sourceWorkflow: string; copyKey?: string; defaults: TelaPresetDefaults; frameSlots?: Array<"first_frame" | "last_frame">; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; loras?: Array<{ file: string; strength: number }>; checkpoint?: string; llm?: WorkflowLlmConfig; createdAt: string; updatedAt: string };
 export type TelaConversion = { preset: Omit<TelaPreset, "createdAt" | "updatedAt">; current?: TelaPreset; enabled: boolean; warnings: string[]; revision: string; checkpoints: string[]; catalogError?: string };
 export type FlatNode = { id: string; classType: string; title?: string; outputLike: boolean; inputs: Array<{ name: string; type: "text" | "number" | "boolean" | "link"; value?: string | number | boolean }> };
 /** 节点图上可直接改的标量 widget 输入（与后端 listGraphNodeValues 同形）。 */
@@ -569,7 +570,7 @@ export const api = {
         sources?: { tela: { data: string[]; loras: string[] }; comfyui: { models: Array<{ name: string; path: string }>; loras: Array<{ name: string; path: string }>; root?: string; error?: string } };
     }>("/api/tela-workflows/checkpoints", { signal }),
     duplicateTelaWorkflow: (id: string, title?: string) => call<{ preset: TelaPreset; enabled: boolean }>(`/api/tela-workflows/${encodeURIComponent(id)}/duplicate`, { method: "POST", body: JSON.stringify({ title }) }),
-    updateTelaWorkflow: (id: string, patch: { title?: string; checkpoint?: string; defaults?: TelaPresetDefaults; loras?: Array<{ file: string; strength: number }> }) =>
+    updateTelaWorkflow: (id: string, patch: { title?: string; checkpoint?: string; defaults?: TelaPresetDefaults; loras?: Array<{ file: string; strength: number }>; llm?: WorkflowLlmConfig }) =>
         call<{ preset: TelaPreset; enabled: boolean }>(`/api/tela-workflows/${encodeURIComponent(id)}`, {
             method: "PUT", body: JSON.stringify(patch),
         }),

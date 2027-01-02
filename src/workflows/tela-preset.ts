@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { SettingStore, WorkflowField } from "../contracts.js";
+import type { SettingStore, WorkflowField, WorkflowLlmConfig } from "../contracts.js";
 import { inspectTelaGraph } from "./tela-graph.js";
 import { telaFrameSlots, telaSampling } from "./tela-sampling.js";
 import type { TelaFrame } from "../runtime/tela-options.js";
@@ -18,7 +18,7 @@ export const isTelaPresetId = (id: string) => /^tela-h3-preset-[a-f0-9]{24}$/.te
 
 type Param = "size" | "seconds" | "frames" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots" | "preview" | "ref_image_size";
 export type TelaPresetDefaults = Partial<Record<Param, string | number>>;
-type Snapshot = { id: string; title: string; sourceWorkflow: string; copyKey?: string; defaults: TelaPresetDefaults; frameSlots?: TelaFrame[]; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; checkpoint?: string; loras?: TelaLora[] };
+type Snapshot = { id: string; title: string; sourceWorkflow: string; copyKey?: string; defaults: TelaPresetDefaults; frameSlots?: TelaFrame[]; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; checkpoint?: string; loras?: TelaLora[]; llm?: WorkflowLlmConfig };
 export type TelaPreset = Snapshot & { createdAt: string; updatedAt: string };
 type GraphNode = { class_type?: string; inputs?: Record<string, unknown> };
 type Graph = Record<string, GraphNode>;
@@ -81,6 +81,38 @@ export function matchTelaCheckpoint(sources: string[], candidates: string[]) {
     if (names.size !== 1) return;
     const matches = candidates.filter(id => names.has(weightStem(id)));
     return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** The preset owns its parser configuration, independently of the source graph. */
+export function normalizeTelaLlm(raw: unknown): WorkflowLlmConfig {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("LLM 配置必须是对象");
+    const value = raw as Record<string, unknown>;
+    if (typeof value.enabled !== "boolean") throw new Error("LLM 开关必须为布尔值");
+    const result: WorkflowLlmConfig = { enabled: value.enabled };
+    for (const key of ["model", "instructions"] as const) {
+        if (value[key] === undefined || value[key] === "") continue;
+        if (typeof value[key] !== "string" || value[key].length > (key === "model" ? 512 : 5000)) throw new Error("LLM " + key + " 格式无效");
+        result[key] = value[key];
+    }
+    for (const [key, min, max] of [["timeoutMs", 1000, 600000], ["maxOutputTokens", 1, 32768]] as const) {
+        const n = value[key];
+        if (n === undefined) continue;
+        if (typeof n !== "number" || !Number.isInteger(n) || n < min || n > max) throw new Error("LLM " + key + " 超出范围");
+        result[key] = n;
+    }
+    if (value.reasoningEffort !== undefined && value.reasoningEffort !== "") {
+        if (typeof value.reasoningEffort !== "string" || !["off","minimal","low","medium","high"].includes(value.reasoningEffort)) throw new Error("LLM 思考等级无效");
+        result.reasoningEffort = value.reasoningEffort;
+    }
+    if (value.promptFormat !== undefined && value.promptFormat !== "") {
+        if (!["ref2va","t2va","i2va","fl2va","l2va"].includes(String(value.promptFormat))) throw new Error("LLM 提示词格式无效");
+        result.promptFormat = value.promptFormat as WorkflowLlmConfig["promptFormat"];
+    }
+    return result;
+}
+function readTelaLlm(raw: unknown): WorkflowLlmConfig | undefined {
+    if (raw === undefined || raw === null) return;
+    try { return normalizeTelaLlm(raw); } catch { return; }
 }
 
 const NEVER_COPIED = "提示词及参考素材文件、文本编码器与 VAE、二采、超分及其他 ComfyUI 节点设置不迁移；需要时在 Tela 请求中重选参考素材。";
@@ -209,7 +241,8 @@ export function previewTelaPreset(detail: WorkflowDetail, workflow: Record<strin
     const sourceCheckpointKey = knownModel ? hash(JSON.stringify(["file", knownModel]))
         : hash(JSON.stringify(["unresolved", roots, graph, detail.config.fields]));
     const sourceLoraKey = loras.sourceLoraPaths.length ? hash(JSON.stringify(loras.sourceLoraPaths)) : undefined;
-    const preset: Snapshot = { frameSlots, sourceCheckpointKey, ...(sourceLoraKey ? {sourceLoraKey} : {}), ...(sourceCheckpoints.length ? { sourceCheckpoints } : {}), id: telaPresetId(detail.name), title: `${detail.config.title || detail.name} · Tela`, sourceWorkflow: detail.name, defaults, loras: loras.stack };
+    const llm = current?.llm ?? readTelaLlm(detail.config.llm);
+    const preset: Snapshot = { ...(llm ? { llm } : {}), frameSlots, sourceCheckpointKey, ...(sourceLoraKey ? {sourceLoraKey} : {}), ...(sourceCheckpoints.length ? { sourceCheckpoints } : {}), id: telaPresetId(detail.name), title: `${detail.config.title || detail.name} · Tela`, sourceWorkflow: detail.name, defaults, loras: loras.stack };
     return { preset, warnings, current, revision: hash(JSON.stringify([preset, warnings, current ?? null])) };
 }
 
@@ -252,18 +285,19 @@ export function listTelaPresets(settings: SettingStore): TelaPreset[] {
             ? (["first_frame","last_frame"] as const).filter(k => row.frameSlots.includes(k)) : undefined;
         const loras = readTelaLoraStack(row.loras);
         const checkpoint = bareTelaCheckpoint(row.checkpoint);
+        const llm = readTelaLlm(row.llm);
         return [{ id: row.id, title: row.title, sourceWorkflow: row.sourceWorkflow, ...(row.copyKey ? { copyKey: row.copyKey } : {}), defaults, ...(frameSlots ? {frameSlots} : {}), ...(loras === undefined ? {} : { loras }),
             ...(Array.isArray(row.sourceCheckpoints) ? { sourceCheckpoints: [...new Set<string>(row.sourceCheckpoints.map(weightName).filter(Boolean))] } : {}),
             ...(typeof row.sourceCheckpointKey === "string" && /^[a-f0-9]{64}$/.test(row.sourceCheckpointKey) ? {sourceCheckpointKey: row.sourceCheckpointKey} : {}),
             ...(typeof row.sourceLoraKey === "string" && /^[a-f0-9]{64}$/.test(row.sourceLoraKey) ? {sourceLoraKey: row.sourceLoraKey} : {}),
-            ...(checkpoint ? { checkpoint } : {}),
+            ...(checkpoint ? { checkpoint } : {}), ...(llm ? { llm } : {}),
             createdAt: row.createdAt, updatedAt: row.updatedAt }];
     });
 }
 
 export function saveTelaPreset(settings: SettingStore, snapshot: Snapshot, rows: TelaPreset[]) {
     const existing = rows.find(row => row.id === snapshot.id);
-    if (existing && hash(JSON.stringify([existing.defaults, existing.frameSlots, existing.title, existing.sourceCheckpoints, existing.sourceCheckpointKey, existing.sourceLoraKey, existing.checkpoint, existing.loras])) === hash(JSON.stringify([snapshot.defaults, snapshot.frameSlots, snapshot.title, snapshot.sourceCheckpoints, snapshot.sourceCheckpointKey, snapshot.sourceLoraKey, snapshot.checkpoint, snapshot.loras]))) return existing;
+    if (existing && hash(JSON.stringify([existing.defaults, existing.frameSlots, existing.title, existing.sourceCheckpoints, existing.sourceCheckpointKey, existing.sourceLoraKey, existing.checkpoint, existing.loras, existing.llm])) === hash(JSON.stringify([snapshot.defaults, snapshot.frameSlots, snapshot.title, snapshot.sourceCheckpoints, snapshot.sourceCheckpointKey, snapshot.sourceLoraKey, snapshot.checkpoint, snapshot.loras, snapshot.llm]))) return existing;
     const now = new Date().toISOString();
     const saved = { ...snapshot, createdAt: existing?.createdAt ?? now, updatedAt: now };
     settings.set(SETTINGS_KEY, [...rows.filter(row => row.id !== snapshot.id), saved]);
@@ -330,6 +364,7 @@ export type TelaPresetPatch = {
     checkpoint?: unknown;
     defaults?: unknown;
     loras?: unknown;
+    llm?: unknown;
 };
 
 /** 编辑已有 Tela 预设。返回 undefined 表示 ID 不存在；校验失败抛 Error。 */
@@ -362,8 +397,9 @@ export function editTelaPreset(settings: SettingStore, id: string, patch: TelaPr
         if (!loras) throw new Error("LoRA 栈格式无效：仅支持不重复的裸 .safetensors 文件名和有效数值强度");
         next.loras = loras;
     }
-    if (JSON.stringify([current.title, current.checkpoint, current.defaults, current.loras])
-        === JSON.stringify([next.title, next.checkpoint, next.defaults, next.loras])) return current;
+    if (patch.llm !== undefined) next.llm = normalizeTelaLlm(patch.llm);
+    if (JSON.stringify([current.title, current.checkpoint, current.defaults, current.loras, current.llm])
+        === JSON.stringify([next.title, next.checkpoint, next.defaults, next.loras, next.llm])) return current;
     next.updatedAt = new Date().toISOString();
     settings.set(SETTINGS_KEY, rows.map(row => row.id === id ? next : row));
     return next;
