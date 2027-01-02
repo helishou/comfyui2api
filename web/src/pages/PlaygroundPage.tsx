@@ -10,7 +10,7 @@ import { AttemptCard, type Attempt, type Cap } from "../components/AttemptCard";
 import { libraryReturnPath } from "../lib/workflow-library-location";
 import { createPlaygroundLifecycle, waitForPoll } from "../lib/playground-lifecycle";
 import {
-    TELA_CFG_OPTIONS, TELA_FRAMES_OPTIONS, TELA_QUALITY_OPTIONS, TELA_SAMPLERS, TELA_SECONDS_OPTIONS,
+    TELA_CFG_OPTIONS, TELA_FRAMES_OPTIONS, TELA_PRIMARY_FIELDS, TELA_QUALITY_OPTIONS, TELA_SAMPLERS, TELA_SECONDS_OPTIONS,
     TELA_SIZE_LABELS, TELA_STEPS_OPTIONS, telaAdvancedParams, telaQualityFromSteps, telaQualityToSteps,
     telaSizeChoices, withFallback,
 } from "../lib/tela-standard-params";
@@ -761,7 +761,7 @@ export function PlaygroundPage() {
         return (
             <div key={param} className="param-field">
                 <div className="param-field__label">
-                    <span>{meta.label}</span>
+                    <span>{tela ? (TELA_FIELD_LABELS[param] ?? meta.label) : meta.label}</span>
                     <span className="param-field__meta">{disabled ? "模型未绑定" : binding?.field ? `→ ${binding.field}` : ""}</span>
                 </div>
                 <Tooltip title={disabled ? "该模型没有绑定这个字段，设了也会被忽略" : ""}>
@@ -771,7 +771,41 @@ export function PlaygroundPage() {
         );
     };
 
-    // 试用页只对当前能力展示可操作的标准参数：Tela 收起 Sigma 序列，互斥项按已选值收敛
+    // 质量是 Tela 主区的虚拟参数：H3 没有独立 quality 字段，这里映射到真实采样步数。
+    // 标准档删除 steps，使请求回退到模型预设自带的 Sigma 序列；流畅/精细显式给 steps，
+    // 后端合并预设时会移除 knots（withTelaPresetDefaults），不会互斥报错。
+    const qualityValue = telaQualityFromSteps(std.steps);
+    const renderQualityInput = () => {
+        const options = [
+            ...TELA_QUALITY_OPTIONS.map((item) => ({ value: item.value, label: item.label })),
+            ...(qualityValue === "custom"
+                ? [{ value: "custom" as const, label: `自定义 · ${String(std.steps)} 步` }]
+                : []),
+        ];
+        return (
+            <div key="quality" className="param-field">
+                <div className="param-field__label">
+                    <span>质量</span>
+                    <span className="param-field__meta">采样精细度 · 对应步数</span>
+                </div>
+                <Select
+                    size="small"
+                    style={{ width: "100%" }}
+                    value={qualityValue}
+                    options={options}
+                    onChange={(next) => setStd((prev) => {
+                        const merged: Record<string, ParamValue> = { ...prev };
+                        const steps = telaQualityToSteps(next as "standard" | "fast" | "fine");
+                        if (steps === undefined) delete merged.steps;
+                        else merged.steps = steps;
+                        return merged;
+                    })}
+                />
+            </div>
+        );
+    };
+
+    // 试用页只对当前能力展示可操作的标准参数：Tela 主区只放时长/尺寸/质量，其余进高级折叠
     const rawJsonInput = (
         <Input.TextArea
             value={advanced}
@@ -782,14 +816,22 @@ export function PlaygroundPage() {
         />
     );
 
-    const visibleStandardParams = useMemo(
-        () => (tela ? telaVisibleStandardParams(standardParams, std) : standardParams),
+    // 非 Tela 模型仍按 parameter_spec 通用渲染；Tela 主区只放时长/尺寸/质量，其余进高级折叠
+    const visibleStandardParams = standardParams;
+    const telaPrimaryParams = useMemo(
+        () => TELA_PRIMARY_FIELDS.filter((param) => standardParams.includes(param)),
+        [standardParams],
+    );
+    const telaAdvancedFields = useMemo(
+        () => (tela ? telaAdvancedParams(standardParams, std) : []),
         [tela, standardParams, std],
     );
 
     const paramSummary = cap === "text"
         ? `${CHAT_PARAMS.filter((param) => std[param.key] !== undefined).length} 个对话参数`
-        : `${visibleStandardParams.length} 个标准参数 · ${customFields.length} 个模型字段`;
+        : tela
+            ? `时长 · 尺寸 · 质量 + ${telaAdvancedFields.length} 项高级`
+            : `${visibleStandardParams.length} 个标准参数 · ${customFields.length} 个模型字段`;
 
     const modelGroups = useMemo(() => {
         const groups = new Map<string, { label: string; options: Array<{ value: string; label: string }> }>();
@@ -1033,7 +1075,12 @@ export function PlaygroundPage() {
                                         </Space>
                                     ) : null}
                                 </Space>
-                                {visibleStandardParams.length ? (
+                                {tela ? (
+                                    <div className="param-grid">
+                                        {telaPrimaryParams.map((param) => renderStandardInput(param))}
+                                        {renderQualityInput()}
+                                    </div>
+                                ) : visibleStandardParams.length ? (
                                     <div className="param-grid">
                                         {visibleStandardParams.map((param) => renderStandardInput(param))}
                                     </div>
@@ -1042,6 +1089,18 @@ export function PlaygroundPage() {
                                         这个模型没绑定标准参数，直接填下面的模型字段，或用原始 JSON。
                                     </Typography.Text>
                                 )}
+
+                                {tela && telaAdvancedFields.length ? (
+                                    <div className="form-section">
+                                        <div className="form-section__title">
+                                            高级参数
+                                            <small>采样、音频与种子；Sigma 序列仍由模型预设决定</small>
+                                        </div>
+                                        <div className="param-grid">
+                                            {telaAdvancedFields.map((param) => renderStandardInput(param))}
+                                        </div>
+                                    </div>
+                                ) : null}
 
                                 {customFields.length ? (
                                     <div className="form-section">

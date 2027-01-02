@@ -19,7 +19,7 @@ test("主区只留时长与尺寸字段（质量为虚拟选择器），其余�
     assert.ok(!advanced.includes("seconds"));
     assert.ok(!advanced.includes("quality"));
     assert.ok(!advanced.includes("knots"));
-    assert.ok(!TELA_ADVANCED_FIELDS.includes("knots"));
+    assert.ok(!(TELA_ADVANCED_FIELDS as readonly string[]).includes("knots"));
     // 输出按高级字段声明顺序，与后端 supported 列表顺序无关
     assert.deepEqual(advanced, [...TELA_ADVANCED_FIELDS]);
 });
