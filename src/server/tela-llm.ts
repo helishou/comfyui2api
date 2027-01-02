@@ -4,7 +4,7 @@ import { compilePrompt, workflowLlmOf } from "./llm.js";
 import { isMocked } from "./debug-mode.js";
 import { executionOnlyRequested } from "../workflows/execution-only.js";
 import { telaInput, type TelaFamily } from "../runtime/tela-h3.js";
-import { TELA_SAMPLERS } from "../runtime/tela-options.js";
+import { telaSamplerChoices } from "../runtime/tela-options.js";
 import { withTelaPresetDefaults, telaPresetFamily, type TelaPreset } from "../workflows/tela-preset.js";
 import { emptyMedia, type InputMedia } from "../runtime/input-media.js";
 import { isMagi2Format } from "./magi2-prompts.js";
@@ -20,7 +20,6 @@ const nativeFields: WorkflowField[] = [
     field("frames", "帧数", "number", { min: 5, max: 1024 }),
     field("steps", "采样步数", "number", { min: 1, max: 100 }),
     field("cfg", "CFG", "number", { min: 0, max: 100 }),
-    field("sampler", "采样器", "dropdown", { options: [...TELA_SAMPLERS] }),
     field("audio", "音频模式", "dropdown", { options: ["generate", "none"] }),
 ];
 const groups = [["size", "width", "height"], ["seconds", "frames"], ["steps", "knots"], ["negative_prompt", "prompt_neg", "prompt-neg"]];
@@ -53,7 +52,8 @@ export async function applyTelaLlm(engine: Engine, preset: TelaPreset | undefine
     const validated = options.input ?? telaInput(withTelaPresetDefaults(body, preset.defaults), [], [], undefined, {}, family);
     const media = options.media ?? (options.input ? telaLlmMedia(validated) : emptyMedia());
     const promptFormat = resolveTelaPromptFormat(preset, media);
-    const fields = family === "magi2" ? [...nativeFields, field("fps", "帧率", "number", { min: 1, max: 120 })] : nativeFields;
+    const fields = [...nativeFields, field("sampler", "采样器", "dropdown", { options: [...telaSamplerChoices(family)] }),
+        ...(family === "magi2" ? [field("fps", "帧率", "number", { min: 1, max: 120 })] : [])];
     const config: WorkflowConfig = { title: preset.title, backend: "tela", operation: "video", description: "", fields, llm: { ...preset.llm, promptFormat } };
     const prompt = typeof body.prompt === "string" ? body.prompt : "";
     const fixed: Record<string, unknown> = withTelaPresetDefaults(body, preset.defaults);

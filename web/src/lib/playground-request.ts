@@ -38,11 +38,16 @@ export function playgroundRequest(
 /** Tela presets are routing targets, not standalone /v1/models catalog rows.
  * Determine the same explicit scene route as POST (including single→multi
  * fallback). Ordinary/mixed models must not start preview work on ComfyUI. */
-export function playgroundTelaRoute(model: { driver?: string; routing?: { text?: string | null; single?: string | null; multi?: string | null } } | undefined, referenceCount: number): boolean {
-    if (!model) return false;
-    if (model.driver === "tela") return true;
+type TelaRouteModel = { driver?: string; routing?: { text?: string | null; single?: string | null; multi?: string | null }; id?: string };
+export function playgroundTelaFamily(model: TelaRouteModel | undefined, referenceCount: number, detailFamily?: "h3" | "magi2"): "h3" | "magi2" | undefined {
+    if (!model) return;
     const routing = model.routing;
     let target = referenceCount === 0 ? routing?.text : referenceCount === 1 ? routing?.single : routing?.multi;
     if (referenceCount === 1 && target === "__unsupported__") target = routing?.multi;
-    return typeof target === "string" && (target === "tela-h3" || target === "tela-magi2" || /^tela-(?:h3|magi2)-preset-/.test(target));
+    if (typeof target === "string" && (target === "tela-magi2" || target.startsWith("tela-magi2-preset-"))) return "magi2";
+    if (typeof target === "string" && (target === "tela-h3" || target.startsWith("tela-h3-preset-"))) return "h3";
+    if (model.driver === "tela") return detailFamily ?? (model.id?.startsWith("tela-magi2") ? "magi2" : "h3");
+}
+export function playgroundTelaRoute(model: TelaRouteModel | undefined, referenceCount: number): boolean {
+    return playgroundTelaFamily(model, referenceCount) !== undefined;
 }

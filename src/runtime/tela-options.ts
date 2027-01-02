@@ -1,4 +1,10 @@
-export const TELA_SAMPLERS = ["lcm", "euler", "piflow", "res_2s", "euler_ancestral", "res_multistep", "dpmpp_2m", "dpmpp_2m_sde", "er_sde", "dpmpp_3m_sde"] as const;
+export const TELA_SAMPLERS = ["lcm", "euler", "piflow", "res_2s", "euler_ancestral", "res_multistep", "dpmpp_2m", "dpmpp_2m_sde", "er_sde", "dpmpp_3m_sde", "unipc"] as const;
+// Tela's shared sampler enum is broader than the native MAGI-2 implementation.
+// https://github.com/sfumato-ai/tela/blob/main/docs/cli.md#flow-matching-samplers---sampler
+export const TELA_MAGI2_SAMPLERS = ["euler", "res_2s", "dpmpp_2m", "unipc"] as const;
+export function telaSamplerChoices(family: "h3" | "magi2" = "h3"): readonly string[] {
+    return family === "magi2" ? TELA_MAGI2_SAMPLERS : TELA_SAMPLERS;
+}
 /** Shared request/Playground size grammar; never silently round dimensions. */
 export function isTelaSize(value: unknown): value is string {
     return typeof value === "string" && /^[1-9]\d{1,3}x[1-9]\d{1,3}$/.test(value)

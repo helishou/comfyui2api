@@ -3,6 +3,8 @@ import { Alert, Button, Input, InputNumber, Modal, Select, Space, Switch, Tag, T
 import { DeleteOutlined, PlusOutlined, SettingOutlined, ExperimentOutlined, VideoCameraOutlined, PictureOutlined } from "@ant-design/icons";
 import { api, type TelaPreset, type TelaPresetDefaults, type WorkflowLlmConfig } from "../../api";
 
+import { telaSamplerChoices } from "../../lib/tela-standard-params";
+
 import "./tela-preset-editor.css";
 
 type LoraRow = { file: string; strength: number };
@@ -172,6 +174,7 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
     const probeRequest = useRef(0);
     const magi = preset?.family === "magi2" || preset?.id.startsWith("tela-magi2-preset-");
     const familyName = magi ? "MAGI-2" : "MiniMax H3";
+    const samplerChoices = telaSamplerChoices(magi ? "magi2" : "h3");
 
     useEffect(() => {
         if (!open || !preset) return;
@@ -370,8 +373,10 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
                         { value: "match", label: "match · 匹配生成像素面积" },
                         { value: "max", label: "max · 保留细节（短边上限 2048）" },
                     ]} />)}
-                {field("采样器", <Select allowClear showSearch value={draft.sampler} onChange={v => patch({ sampler: v })} placeholder="留空使用 Tela 默认"
-                    options={(catalog?.samplers ?? (draft.sampler ? [draft.sampler] : [])).map(id => ({ label: id, value: id }))} />)}
+                {field("采样器", <Select aria-label="采样器" allowClear showSearch value={draft.sampler} onChange={v => patch({ sampler: v })} placeholder="留空使用 Tela 默认"
+                    status={draft.sampler && !samplerChoices.includes(draft.sampler) ? "error" : undefined}
+                    options={[...samplerChoices.map(id => ({ label: id, value: id })),
+                        ...(draft.sampler && !samplerChoices.includes(draft.sampler) ? [{ label: draft.sampler + "（旧配置，不支持此模型）", value: draft.sampler, disabled: true }] : [])]} />)}
             </div>
             {field("默认负面提示词", <Input.TextArea rows={3} value={draft.negativePrompt} onChange={e=>patch({negativePrompt:e.target.value})} placeholder="可选；请求指定负面提示词时优先使用请求值" />)}
             </Space>},

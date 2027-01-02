@@ -16,7 +16,7 @@ import { calibrateTelaContinuationVideo } from "./tela-video-color-calibration.j
 import { retainRunInput, type LoggedInput } from "../workflows/input-references.js";
 import { safeSettings } from "./generation-settings.js";
 import { telaRefOptions, telaRequestParameters, type TelaRefOptions } from "./tela-request-parameters.js";
-import { isTelaSize, normalizeTelaKnots, TELA_SAMPLERS, type TelaFrame } from "./tela-options.js";
+import { isTelaSize, normalizeTelaKnots, telaSamplerChoices, type TelaFrame } from "./tela-options.js";
 import { resolveTelaSchedule } from "./tela-schedule.js";
 import { sharedLogger } from "../logger.js";
 import { readExecutionRoute, type ExecutionRoute } from "./execution-route.js";
@@ -122,7 +122,7 @@ export function telaInput(body: Record<string, unknown>, uploads: Array<{ field:
     number("steps", 1, 100);
     number("cfg", 0, 3.4028234663852886e38, false);
     if (body.sampler !== undefined) {
-        if (!TELA_SAMPLERS.some(name => name === body.sampler)) throw new Error("不支持的 Tela 采样器");
+        if (!telaSamplerChoices(family).some(name => name === body.sampler)) throw new Error(`不支持的 Tela ${family === "magi2" ? "MAGI-2" : "H3"} 采样器；可选：${telaSamplerChoices(family).join(", ")}`);
         out.sampler = body.sampler;
     }
     if (body.knots !== undefined) {

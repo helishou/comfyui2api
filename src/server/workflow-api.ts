@@ -26,7 +26,7 @@ import type { Engine } from "./engine.js";
 import { createNativeTelaPreset, duplicateTelaPreset, editTelaPreset, isH3VideoWorkflow, isTelaPresetId, listTelaPresets, matchTelaCheckpoint, normalizeTelaLlm, normalizeTelaPresetDefaults, previewTelaPreset, removeTelaPreset, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
 import { applyTelaLlm } from "./tela-llm.js";
 import { readInputMedia } from "../runtime/input-media.js";
-import { TELA_SAMPLERS } from "../runtime/tela-options.js";
+import { telaSamplerChoices } from "../runtime/tela-options.js";
 import { bareTelaCheckpoint, type TelaFamily } from "../runtime/tela-h3.js";
 
 /**
@@ -189,7 +189,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         const shared = Boolean(sharedRoot);
         const sources = { tela: { data: shared ? comfyData : [] as string[], loras: shared ? comfyLoras : [] as string[] }, comfyui: comfy };
         if (!telaInstance) return { status: 200, body: {
-            data: unionNames(comfyData), loras: unionNames(comfyLoras), samplers: TELA_SAMPLERS,
+            data: unionNames(comfyData), loras: unionNames(comfyLoras), samplers: telaSamplerChoices(family),
             shared, sharedRoot,
             enabled: false, sources, error: "尚未配置 Tela 服务；当前仅显示 ComfyUI 本地 H3 目录",
         } };
@@ -198,7 +198,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             sources.tela = { data: shared ? unionNames(data, comfyData) : data, loras: shared ? unionNames(loras, comfyLoras) : loras };
             return { status: 200, body: {
                 data: unionNames(data, comfyData), loras: unionNames(loras, comfyLoras),
-                observedAt, stale: false, samplers: TELA_SAMPLERS, enabled: true, shared, sharedRoot, sources,
+                observedAt, stale: false, samplers: telaSamplerChoices(family), enabled: true, shared, sharedRoot, sources,
             } };
         } catch (cause) {
             const cached = cachedTelaCatalog(engine, telaInstance);
@@ -208,7 +208,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             };
             return { status: 200, body: {
                 data: unionNames(sources.tela.data, comfyData), loras: unionNames(sources.tela.loras, comfyLoras),
-                observedAt: cached?.observedAt, stale: true, samplers: TELA_SAMPLERS, enabled: true, shared, sharedRoot, sources,
+                observedAt: cached?.observedAt, stale: true, samplers: telaSamplerChoices(family), enabled: true, shared, sharedRoot, sources,
                 error: telaCatalogError(cause) + (cached ? "；显示上次读取的目录（尚未实时核验）" : "") + offlineHint,
             } };
         }

@@ -333,7 +333,7 @@ MAGI-2（AIwood Tela `tela-next.exe`，沙盒外另起常驻进程）作为独�
 
 - 配置：网关启动前设置 `COMFYUI2API_TELA_MAGI_URL=http://127.0.0.1:8768`（可选 `COMFYUI2API_TELA_MAGI_MODEL`、`COMFYUI2API_TELA_MAGI_API_KEY`）；也支持在运行时设置写入 `tela.magi.url` / `tela.magi.model` 后重启网关生效。未配置时 H3 行为不变。
 - 模型与预设：登记模型 `magi2`（显示名 `MAGI-2 Tela`）出现在 `GET /v1/models`，`GET /v1/models/tela-magi2` 提供裸模型详情；MAGI 预设 ID 为 `tela-magi2-preset-<24 位十六进制>`，带 `family: "magi2"`，可经 `/api/tela-workflows` 列表、编辑、复制、删除。MAGI 预设不经 H3 工作流转换创建，保存于同一 `tela.presets.v1` 设置。
-- 参数差异：默认尺寸 `608x352`、默认 1 秒；`size` 仅要求 1–4096（不要求 32 的倍数），支持 `fps`（1–120，默认 12.5）；其余 `seconds/frames/steps/seed/cfg/sampler/audio` 与 H3 相同。模型详情的 `family` 为 `magi2`，`fields.step` 为 16。
+- 参数差异：默认尺寸 `608x352`、默认 1 秒；`size` 仅要求 1–4096（不要求 32 的倍数），支持 `fps`（1–120，默认 12.5）；其余 `seconds/frames/steps/seed/cfg/audio` 与 H3 相同。采样器根据 [Tela 原生 CLI](https://github.com/sfumato-ai/tela/blob/main/docs/cli.md) 按模型家族校验：MAGI-2 支持 `euler/res_2s/dpmpp_2m/unipc`；H3 支持全部 11 种（包括 `unipc`）。旧版本 Tela 须更新才能使用新采样器，已有预设不会自动改写。模型详情的 `family` 为 `magi2`，`fields.step` 为 16。
 - 执行：`POST /v1/videos` 的 `model` 填 `magi2` 登记模型名、`tela-magi2` 裸模型名或预设 ID，走普通 Tela 任务链路；MAGI 端点不参与 `local-engines` 的显存交接（只有 H3 一个受管槽位）。
 - 按需启动：MAGI 端点为回环地址（`127.0.0.1` / `localhost` / `[::1]`）且网关未显式传入 `options.telaMagi` 时，网关在提交任务或恢复旧任务前自动探测 `/health`，离线则启动 `tela-next.exe serve`（独立进程，不随网关退出）并等待就绪；已在线则直接复用。用 `COMFYUI2API_TELA_MAGI_AUTOSTART=0` 或运行时设置 `tela.magi.autostart: false` 可关闭。路径与预算用 `COMFYUI2API_TELA_MAGI_ROOT`（默认 `D:\TelaMAGI2`）、`_EXE`、`_MODELS`、`_WORK`、`_LOG`、`_VRAM`（默认 `12gb`）、`_RAM`（默认 `40gb`）覆盖。
 - 服务端要求：MAGI-2 INT4 ConvRot 约 245 GB 权重按磁盘流式加载，启动时须显式 `--vram-budget` / `--ram-budget`（"auto" 在该构建按 0 处理）并使用 `--start-free`（常驻权重约 28 GB 显存）；自动启动固定采用该配置，手动启动可用 `scripts/serve-tela-magi.ps1`。

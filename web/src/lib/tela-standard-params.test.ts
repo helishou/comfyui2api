@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
     TELA_ADVANCED_FIELDS, TELA_CFG_OPTIONS, TELA_FRAMES_OPTIONS, TELA_PRIMARY_FIELDS,
-    TELA_QUALITY_STEPS, TELA_SAMPLERS, TELA_SECONDS_OPTIONS, TELA_SIZE_OPTIONS,
+    TELA_QUALITY_STEPS, TELA_SAMPLERS, telaSamplerChoices, TELA_SECONDS_OPTIONS, TELA_SIZE_OPTIONS,
     TELA_STEPS_OPTIONS, telaAdvancedParams, telaQualityFromSteps, telaQualityTargets,
     telaQualityToSteps, telaSizeChoices, withFallback,
 } from "./tela-standard-params";
@@ -108,4 +108,9 @@ test("尺寸列表保留有效预设与自定义尺寸，排除不合法尺寸�
     assert.deepEqual(telaSizeChoices("1280x704", "1280x704"), [...TELA_SIZE_OPTIONS]);
     // 当前 H3 预设默认 864x480 合法，作为 fallback 保留
     assert.ok(telaSizeChoices("864x480", undefined).includes("864x480"));
+});
+
+test("all eleven original Tela samplers are selectable for H3; MAGI-2 exposes only its native four", () => {
+    assert.deepEqual(telaSamplerChoices("h3"), ["lcm","euler","piflow","res_2s","euler_ancestral","res_multistep","dpmpp_2m","dpmpp_2m_sde","er_sde","dpmpp_3m_sde","unipc"]);
+    assert.deepEqual(telaSamplerChoices("magi2"), ["euler","res_2s","dpmpp_2m","unipc"]);
 });

@@ -8,6 +8,7 @@ import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
+import { TELA_SAMPLERS, TELA_MAGI2_SAMPLERS } from "../runtime/tela-options.js";
 import { listTelaPresets, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
 
 async function open(server: http.Server) {
@@ -96,6 +97,10 @@ test("MAGI-2 and H3 Tela families route independently through one gateway", asyn
     assert.ok(!listed.some(item => item.id === magiId || item.id === h3Id || item.id === "tela-h3" || item.id === "tela-magi2"),
         "bare Tela ids and presets are not directory models");
 
+    for (const [family, expected] of [["h3", TELA_SAMPLERS], ["magi2", TELA_MAGI2_SAMPLERS]] as const) {
+        const catalog = await (await request(base, "/api/tela-workflows/checkpoints?family=" + family)).json();
+        assert.deepEqual(catalog.samplers, [...expected]);
+    }
     const magiDetail = await (await request(base, "/v1/models/tela-magi2")).json();
     assert.equal(magiDetail.id, "tela-magi2");
     assert.equal(magiDetail.family, "magi2");
@@ -128,6 +133,17 @@ test("MAGI-2 and H3 Tela families route independently through one gateway", asyn
     const magiOverride = await (await request(base, "/v1/videos", "POST", { model: magiId, prompt: "lantern", fps: 25, width: 640, height: 384, dry_run: true })).json();
     assert.equal(magiOverride.values.fps, 25);
     assert.equal(magiOverride.values.size, "640x384");
+    for (const sampler of TELA_MAGI2_SAMPLERS) {
+        const result = await request(base, "/v1/videos", "POST", { model: magiId, prompt: "lantern", sampler, dry_run: true });
+        assert.equal(result.status, 200, await result.clone().text());
+        assert.equal((await result.json()).values.sampler, sampler);
+    }
+    for (const sampler of TELA_SAMPLERS.filter(s => !TELA_MAGI2_SAMPLERS.some(v => v === s))) {
+        assert.equal((await request(base, "/v1/videos", "POST", { model: magiId, prompt: "lantern", sampler, dry_run: true })).status, 400);
+    }
+    const h3UniPC = await request(base, "/v1/videos", "POST", { model: h3Id, prompt: "h3", sampler: "unipc", dry_run: true });
+    assert.equal(h3UniPC.status, 200, await h3UniPC.clone().text());
+    assert.equal((await h3UniPC.json()).values.sampler, "unipc");
     const h3Dry = await (await request(base, "/v1/videos", "POST", { model: h3Id, prompt: "h3", dry_run: true })).json();
     assert.equal(h3Dry.execution_route.workflowId, h3Id);
     assert.equal(h3Dry.execution_route.nativeModel, "h3-checkpoint.safetensors");
@@ -151,6 +167,10 @@ test("MAGI-2 and H3 Tela families route independently through one gateway", asyn
     const h = (await nativeH3.json()).preset;
     assert.match(h.id,/^tela-h3-preset-/);assert.equal(h.defaults.seconds,6);assert.equal(h.loras.length,0);
     assert.equal(listTelaPresets(engine.settings).length,4);
+    const patchMagi = (sampler: string) => request(base, "/api/tela-workflows/" + n.id, "PUT", { defaults: { ...n.defaults, sampler } });
+    assert.equal((await patchMagi("er_sde")).status, 400);
+    assert.equal((await patchMagi("unipc")).status, 200);
+    assert.equal(listTelaPresets(engine.settings).find(p => p.id === n.id)?.defaults.sampler, "unipc");
     const copied = await request(base,"/api/tela-workflows/"+n.id+"/duplicate","POST",{title:"New MAGI copy"});
     assert.equal(copied.status,201);const clone=(await copied.json()).preset;assert.notEqual(clone.id,n.id);assert.deepEqual(clone.llm,n.llm);
     assert.equal((await request(base,"/api/tela-workflows/"+h.id,"PUT",{defaults:{size:"864x480",seconds:4}})).status,200);
@@ -158,8 +178,19 @@ test("MAGI-2 and H3 Tela families route independently through one gateway", asyn
     assert.equal(nativeDry.values.size,"864x480");assert.equal(nativeDry.values.seconds,4);
     assert.equal(magiStub.submitted.length,0);assert.equal(h3Stub.submitted.length,0);
 
+    // An old invalid default must remain visible, not silently disappear into the engine default.
+    const legacyId = "tela-magi2-preset-" + "b2".repeat(12);
+    saveTelaPreset(engine.settings, {
+        id: legacyId, title: "legacy MAGI", sourceWorkflow: "legacy", family: "magi2",
+        defaults: { sampler: "er_sde" }, checkpoint: "model.safetensors.index.json", frameSlots: [], loras: [],
+    }, listTelaPresets(engine.settings));
+    assert.equal(listTelaPresets(engine.settings).find(p => p.id === legacyId)?.defaults.sampler, "er_sde");
+    assert.equal((await request(base, "/v1/videos", "POST", { model: legacyId, prompt: "legacy", dry_run: true })).status, 400);
+    assert.equal((await request(base, "/api/tela-workflows/" + legacyId, "PUT", { defaults: { sampler: "unipc" } })).status, 200);
+    assert.equal(listTelaPresets(engine.settings).find(p => p.id === legacyId)?.defaults.sampler, "unipc");
+
     // Real submissions hit only their own Tela service.
-    const magiSubmit = await request(base, "/v1/videos", "POST", { model: magiId, prompt: "magi submit", seed: 7 });
+    const magiSubmit = await request(base, "/v1/videos", "POST", { model: magiId, prompt: "magi submit", seed: 7, sampler: "unipc" });
     assert.equal(magiSubmit.status, 200, await magiSubmit.clone().text());
     const magiTask = await magiSubmit.json();
     for (let tries = 0; !magiStub.submitted.length && tries < 150; tries++) await sleep(20);
@@ -171,6 +202,7 @@ test("MAGI-2 and H3 Tela families route independently through one gateway", asyn
     assert.equal(magiBody.seconds, 1);
     assert.equal(magiBody.fps, 12.5);
     assert.equal(magiBody.seed, 7);
+    assert.equal(magiBody.sampler, "unipc");
     assert.equal(magiBody.model, "model.safetensors.index.json");
     assert.equal(engine.tasks.get(magiTask.id)?.params.telaFamily, "magi2");
     assert.ok(!h3Stub.requests.some(line => !line.startsWith("GET")), "no generation request reached H3");
@@ -197,6 +229,8 @@ test("MAGI-2 and H3 Tela families route independently through one gateway", asyn
     assert.equal((await request(base2, "/v1/videos", "POST", { model: magiId, prompt: "no endpoint", dry_run: true })).status, 503);
     assert.equal((await request(base2, "/v1/models/tela-h3")).status, 200);
     assert.equal((await request(base2, "/api/tela-workflows")).status, 200);
+    assert.deepEqual((await (await request(base2, "/api/tela-workflows/checkpoints?family=magi2")).json()).samplers, [...TELA_MAGI2_SAMPLERS]);
+    assert.equal(listTelaPresets(engine.settings).find(p=>p.id===n.id)?.defaults.sampler, "unipc");
     assert.ok(listTelaPresets(engine.settings).some(p=>p.id===clone.id && p.llm?.promptFormat==="magi2-i2v"));
     assert.equal((await request(base2,"/api/tela-workflows","POST",{family:"magi2",title:"offline",checkpoint:"model.safetensors.index.json"})).status,503);
 });

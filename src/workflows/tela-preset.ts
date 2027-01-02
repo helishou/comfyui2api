@@ -290,7 +290,10 @@ export function listTelaPresets(settings: SettingStore): TelaPreset[] {
                 ? telaCopyId(row.sourceWorkflow, row.copyKey) : telaPresetId(row.sourceWorkflow))) return [];
         const defaults: TelaPresetDefaults = {};
         for (const key of keys) {
-            const normalized = validDefault(key, row.defaults[key], family);
+            // Historical presets may contain a sampler accepted by the former global
+            // allowlist. Keep it visible until the user explicitly replaces it.
+            // Native submission / saving still rejects incompatible samplers.
+            const normalized = validDefault(key, row.defaults[key], key === "sampler" ? "h3" : family);
             if (normalized !== undefined && (key !== "frames" || defaults.seconds === undefined)) defaults[key] = normalized;
         }
         if (defaults.knots !== undefined) delete defaults.steps;

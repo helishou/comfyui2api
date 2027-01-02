@@ -7,7 +7,7 @@
  */
 
 /** 与后端 TELA_SAMPLERS 一致 */
-export { TELA_SAMPLERS } from "../../../src/runtime/tela-options";
+export { TELA_SAMPLERS, telaSamplerChoices } from "../../../src/runtime/tela-options";
 import { isTelaSize } from "../../../src/runtime/tela-options";
 
 /** 主区尺寸只留横/竖 720P、1080P 四档；全部为 32 的倍数（后端硬校验）。

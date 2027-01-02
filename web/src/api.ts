@@ -162,6 +162,7 @@ export type StandardRoleRow = {
 
 export type ExposedModelDetail = {
     id: string;
+    family?: "h3" | "magi2";
     title?: string;
     capability?: string;
     driver?: string;

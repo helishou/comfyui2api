@@ -10,11 +10,11 @@ import { AttemptCard, type Attempt, type Cap } from "../components/AttemptCard";
 import { libraryReturnPath } from "../lib/workflow-library-location";
 import { createPlaygroundLifecycle, waitForPoll } from "../lib/playground-lifecycle";
 import {
-    TELA_CFG_OPTIONS, TELA_FRAMES_OPTIONS, TELA_PRIMARY_FIELDS, TELA_SAMPLERS, TELA_SECONDS_OPTIONS,
+    TELA_CFG_OPTIONS, TELA_FRAMES_OPTIONS, TELA_PRIMARY_FIELDS, telaSamplerChoices, TELA_SECONDS_OPTIONS,
     TELA_SIZE_LABELS, TELA_STEPS_OPTIONS, telaAdvancedParams, telaQualityFromSteps, telaQualityOptions,
     telaQualityTargets, telaQualityToSteps, telaSizeChoices, withFallback,
 } from "../lib/tela-standard-params";
-import { playgroundBody, playgroundRequest, playgroundTelaRoute } from "../lib/playground-request";
+import { playgroundBody, playgroundRequest, playgroundTelaFamily } from "../lib/playground-request";
 import { runDetailPath } from "../lib/task-views";
 import { JsonBlock } from "../lib/prompt-display";
 type ParamValue = string | number | boolean | undefined;
@@ -195,7 +195,8 @@ export function PlaygroundPage() {
     const caps = (["text", "image", "video", "audio"] as Cap[]).filter((key) => byCap[key].length > 0);
     const activeModel = selected[cap];
     const selectedModel = models.find(model => model.id === activeModel);
-    const tela = cap === "video" && playgroundTelaRoute(selectedModel, refs.length + Object.values(pins).filter(Boolean).length);
+    const telaFamily = cap === "video" ? playgroundTelaFamily(selectedModel, refs.length + Object.values(pins).filter(Boolean).length, detail?.family) : undefined;
+    const tela = telaFamily !== undefined;
 
     useEffect(() => {
         if (caps.length && !caps.includes(cap)) setCap(caps[0] as Cap);
@@ -735,7 +736,7 @@ export function PlaygroundPage() {
                         : tela && param === "cfg"
                             ? select(numericOption(TELA_CFG_OPTIONS, ""), fallback === undefined ? "跟随模型默认" : `默认 ${fallback}`)
                             : tela && param === "sampler"
-                                ? select(textOption(withFallback(TELA_SAMPLERS as unknown as string[], fallback as string | undefined)),
+                                ? select(textOption(telaSamplerChoices(telaFamily)),
                                     fallback === undefined ? "跟随模型默认" : `默认 ${fallback}`)
                                 : tela && param === "seed"
                                     ? <InputNumber size="small" style={{ width: "100%" }} value={value as number | undefined}

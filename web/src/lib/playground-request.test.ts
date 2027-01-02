@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { playgroundBody, playgroundRequest, playgroundTelaRoute } from "./playground-request.js";
+import { playgroundBody, playgroundRequest, playgroundTelaRoute, playgroundTelaFamily } from "./playground-request.js";
 
 test("validation-only wins over advanced JSON, with JSON or multipart transport", () => {
     for (const forced of [false, true]) {
@@ -34,4 +34,13 @@ test("a mixed exposed video model uses its current scene's Tela preview capabili
     assert.equal(playgroundTelaRoute({ routing: { single: "__unsupported__", multi: "tela-h3" } }, 1), true);
     assert.equal(playgroundTelaRoute({ driver: "tela" }, 0), true);
     assert.equal(playgroundTelaRoute(undefined, 0), false);
+});
+
+test("sampler family follows current fixed Tela route, including single to multi fallback", () => {
+    const model = { driver: "comfyui", routing: { text: "tela-h3", single: "__unsupported__", multi: "tela-magi2-preset-a" } };
+    assert.equal(playgroundTelaFamily(model, 0), "h3");
+    assert.equal(playgroundTelaFamily(model, 1), "magi2");
+    assert.equal(playgroundTelaFamily(model, 2), "magi2");
+    assert.equal(playgroundTelaFamily({ driver: "tela", id: "tela-magi2" }, 0), "magi2");
+    assert.equal(playgroundTelaFamily({ driver: "tela" }, 0, "magi2"), "magi2");
 });
