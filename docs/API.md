@@ -522,7 +522,13 @@ JSON 布尔值 `executionOnly: true`。支持图片 generation/edit、视频普�
 - 画布批次的清单不代表所有片段已向引擎接单；实际任务、失败、接续机制、已归档及画布回写为不同证据。现有独立任务列表不增加虚构排队任务。
 - ComfyUI 首段可以只导出 latent；末段可以提供已验证的源任务 ID 和归档 SHA-256 而不再次导出。仅有 latent 模式选择不足以证明载入成功。无源 MP4 且 latent 文件不可用时拒绝执行，不静默空接续。Tela 继续使用原生视频接续。
 
+### 原生 Tela 工作流
+
+工作流库的「新建 Tela」（也在新增/导入弹窗内）直接创建 H3 / MAGI-2 预设，无需 ComfyUI 图。POST `/api/tela-workflows` 接收 `family`、`title`、`checkpoint` 与可选 `defaults`、`llm`、`loras`；模型必须出现在对应家族的已核验目录。新预设独立 ID，默认值可编辑，支持复制，不影响源图或既有任务。
+
 ### MAGI-2 前置提示词解析
+
+Tela MAGI-2 预设在开启解析但未选格式时，根据实际绑定角色自动选择：无参考为 T2V，具名首尾帧为 I2V，普通参考素材为 R2V。旧预设误选 H3 格式时按此规则解析；显式 MAGI-2 格式优先。解析器使用实际已验证的尺寸、时长/帧数/帧率与素材数量。配置页解析试跑使用未保存的草稿，POST `/api/tela-workflows/:id/llm/preview` 接收 `prompt`、`llm`、`defaults`、`media`（images/videos/audios/firstFrame/lastFrame 数量），只执行文字解析而不写预设、不启动视频服务或提交视频任务。
 
 在工作流编辑页的「LLM 前置解析」中启用开关，再按实际 MAGI-2 接口选「提示词格式」，保存工作流并试跑解析（只调用文字模型）：
 

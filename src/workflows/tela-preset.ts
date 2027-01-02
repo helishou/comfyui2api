@@ -7,6 +7,7 @@ import { normalizeTelaRefImageSize } from "../runtime/tela-media.js";
 import { bareTelaCheckpoint, telaH3Input, telaInput, TELA_H3_MODEL, TELA_MAGI_MODEL, type TelaFamily } from "../runtime/tela-h3.js";
 import { estimateH3Dimensions } from "../vendor/h3/runtime-params.js";
 import { extractTelaLoras, readTelaLoraStack, type TelaLora } from "./tela-loras.js";
+import { isMagi2Format } from "../server/magi2-prompts.js";
 import type { WorkflowDetail } from "./store.js";
 
 const SETTINGS_KEY = "tela.presets.v1";
@@ -23,7 +24,7 @@ export const isTelaTargetId = (id: string) => isTelaPresetId(id) || id === TELA_
 export const telaTargetFamily = (id: string): TelaFamily | undefined =>
     telaPresetFamily(id) ?? (id === TELA_MAGI_MODEL ? "magi2" : id === TELA_H3_MODEL ? "h3" : undefined);
 
-type Param = "size" | "seconds" | "frames" | "fps" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots" | "preview" | "ref_image_size";
+type Param = "negative_prompt" | "size" | "seconds" | "frames" | "fps" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots" | "preview" | "ref_image_size";
 export type TelaPresetDefaults = Partial<Record<Param, string | number>>;
 type Snapshot = { id: string; title: string; sourceWorkflow: string; copyKey?: string; family?: TelaFamily; defaults: TelaPresetDefaults; frameSlots?: TelaFrame[]; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; checkpoint?: string; loras?: TelaLora[]; llm?: WorkflowLlmConfig };
 export type TelaPreset = Snapshot & { createdAt: string; updatedAt: string };
@@ -70,7 +71,7 @@ function validDefault(key: Param, value: unknown, family: TelaFamily = "h3"): st
     try {
         // One source of truth: presets go through the same validation as a video request.
         if (key === "ref_image_size") return normalizeTelaRefImageSize(value);
-        const validated = telaInput({ prompt: "(validation)", [key]: value }, [], [], undefined, undefined, family)[key];
+        const validated = telaInput({ prompt: "(validation)", [key]: value }, [], [], undefined, undefined, family)[key === "negative_prompt" ? "prompt-neg" : key];
         if (key === "audio" && validated === "forced") return; // A forced audio reference must be provided again on use.
         if (key === "preview" && typeof validated === "boolean") return validated ? "on" : "off";
         if (typeof validated === "number" || typeof validated === "string") return validated;
@@ -112,7 +113,7 @@ export function normalizeTelaLlm(raw: unknown): WorkflowLlmConfig {
         result.reasoningEffort = value.reasoningEffort;
     }
     if (value.promptFormat !== undefined && value.promptFormat !== "") {
-        if (!["ref2va","t2va","i2va","fl2va","l2va"].includes(String(value.promptFormat))) throw new Error("LLM 提示词格式无效");
+        if (!["ref2va","t2va","i2va","fl2va","l2va"].includes(String(value.promptFormat)) && !isMagi2Format(value.promptFormat)) throw new Error("LLM 提示词格式无效");
         result.promptFormat = value.promptFormat as WorkflowLlmConfig["promptFormat"];
     }
     return result;
@@ -262,6 +263,7 @@ export function withTelaPresetDefaults(body: Record<string, unknown>, defaults: 
         delete merged.seconds;
         delete merged.frames;
     }
+    if (["negative_prompt","prompt_neg","prompt-neg"].some(key => body[key] !== undefined)) delete merged.negative_prompt;
     const result = { ...merged, ...body };
     // Empty model-field selection is the absence of a request override. Explicit
     // false remains meaningful; null explicitly inherits the service setting.
@@ -315,6 +317,29 @@ export function saveTelaPreset(settings: SettingStore, snapshot: Snapshot, rows:
     return saved;
 }
 
+/** A native workflow has no ComfyUI graph. Its synthetic source identity is
+ * immutable and is only used to derive a stable, independent preset ID. */
+export function createNativeTelaPreset(settings: SettingStore, raw: Record<string, unknown>, checkpoints: readonly string[], reservedIds: ReadonlySet<string> = new Set()): TelaPreset {
+    const family = raw.family;
+    if (family !== "h3" && family !== "magi2") throw new Error("选择 H3 或 MAGI-2 模型家族");
+    if (typeof raw.title !== "string" || !raw.title.trim() || raw.title.trim().length > 200) throw new Error("预设名称必须是 1–200 个字符");
+    const checkpoint = typeof raw.checkpoint === "string" ? bareTelaCheckpoint(raw.checkpoint) : undefined;
+    if (!checkpoint || !checkpoints.includes(checkpoint)) throw new Error("请选择已核验的当前家族模型");
+    const rows = listTelaPresets(settings);
+    let sourceWorkflow: string, id: string;
+    do {
+        sourceWorkflow = "native/tela/" + family + "/" + randomUUID();
+        id = (family === "magi2" ? MAGI_PREFIX : PREFIX) + hash(sourceWorkflow).slice(0,24);
+    } while (reservedIds.has(id) || rows.some(row => row.id === id));
+    const defaults = normalizeTelaPresetDefaults(raw.defaults ?? (family === "magi2"
+        ? {size:"608x352", seconds:1, fps:12.5,steps:8,audio:"none",sampler:"euler"}
+        : {size:"1280x704",seconds:6}), family);
+    const llm = raw.llm === undefined ? {enabled:false} : normalizeTelaLlm(raw.llm);
+    const loras = raw.loras === undefined ? [] : readTelaLoraStack(raw.loras);
+    if (!loras) throw new Error("LoRA 栈格式无效");
+    return saveTelaPreset(settings, {id,title:raw.title.trim(),sourceWorkflow,...(family==="magi2"?{family}:{}),checkpoint,defaults,frameSlots:[],loras,llm}, rows);
+}
+
 /** Clone a saved native Tela preset, preserving its actual ComfyUI provenance.
  * A fresh independent model ID must not overwrite the source conversion or its routes. */
 export function duplicateTelaPreset(settings: SettingStore, id: string, title: unknown, reservedIds: ReadonlySet<string> = new Set()): TelaPreset | undefined {
@@ -345,10 +370,11 @@ export function removeTelaPreset(settings: SettingStore, id: string) {
 }
 
 const PARAM_LABELS: Record<Param, string> = {
+    negative_prompt: "负面提示词",
     size: "尺寸", seconds: "时长（秒）", frames: "帧数", fps: "帧率", seed: "种子", steps: "采样步数",
     cfg: "提示词引导强度（CFG）", audio: "音频模式", sampler: "采样器", knots: "Sigma 序列", preview: "生成中预览", ref_image_size: "参考图尺寸模式",
 };
-const ALL_PARAMS: Param[] = ["size", "seconds", "frames", "fps", "seed", "steps", "cfg", "audio", "sampler", "knots", "preview", "ref_image_size"];
+const ALL_PARAMS: Param[] = ["negative_prompt","size", "seconds", "frames", "fps", "seed", "steps", "cfg", "audio", "sampler", "knots", "preview", "ref_image_size"];
 
 /** 手动编辑默认参数时同样走请求级校验，避免保存后生成才发现无效值。 */
 export function normalizeTelaPresetDefaults(raw: unknown, family: TelaFamily = "h3"): TelaPresetDefaults {

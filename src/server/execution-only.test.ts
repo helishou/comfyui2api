@@ -45,7 +45,7 @@ async function boot(t:TestContext, driver:"both"|"comfyui"|"tela"="both", comple
             const messages=JSON.stringify(request.messages);
             if(messages.includes("parser-fixture-failure"))return json({error:{message:"fixture text service unavailable"}},503);
             if(messages.includes("MAGI-2 提示词编译器")){
-                const content = messages.includes("magi-structured-fixture")
+                const content = messages.includes("magi-tela-ref-fixture") ? {prompt:"ref_1 walks past ref_2.",params:{seed:100}} : messages.includes("magi-tela-i2v-fixture") ? {caption:{global_caption:{core_caption:"A cat moves"},reference_bank:[],shot_timeline:[{time_range_seconds:[0,6],shot_caption:"A cat walks"}],audio_event_timeline:[],visible_text:[],generation_requirements:[]},params:{seed:100}} : messages.includes("magi-structured-fixture")
                     ? {caption:{global_layer:{description:"A cat steps forward",video_metadata:{duration:6,aspect_ratio:"16:9"}},dynamic_layer:{timeline_segments:[{segment_basic_info:{timestamp_range:"00:00.0-00:06.0",segment_description:"The cat walks."}}]}},params:{seed:99}}
                     : {prompt:"Timeline: 0–6s. A cat steps forward. Sound: natural footsteps.",params:{seed:99}};
                 return json({choices:[{message:{content:JSON.stringify(content)}}]});
@@ -71,7 +71,7 @@ async function boot(t:TestContext, driver:"both"|"comfyui"|"tela"="both", comple
         return json({});
     });
     const url=await listen(upstream);
-    const engine=createEngine({dirs:{dataDir:dir},comfyUrl:driver==="tela"?"http://127.0.0.1:1":url,...(driver!=="comfyui"?{tela:{url,model:"checkpoint.safetensors"}}:{})});
+    const engine=createEngine({dirs:{dataDir:dir},comfyUrl:driver==="tela"?"http://127.0.0.1:1":url,...(driver!=="comfyui"?{tela:{url,model:"checkpoint.safetensors"},telaMagi:{url,model:"checkpoint.safetensors"}}:{})});
     const gateway=createEngineServer(engine,{token:"stage8-test",syncTimeoutMs:3000});const base=await listen(gateway);
     t.after(async()=>{
         for(const task of engine.tasks.list())if(task.status==="running"||task.status==="queued")engine.cancelTask(task.id);
@@ -448,4 +448,39 @@ test("MAGI-2 saved pre-parser compiles the exact submitted video prompt; pure ex
     assert.match(timing.llm.error,/时长/);
     assert.equal(textCalls.length,2);
     engine.cancelTask(run.id);
+});
+
+test("Tela MAGI-2 editor saves official formats, previews unsaved drafts, and compiles the actual resolved request", async t => {
+    const {engine,call,textCalls,telaCalls}=await boot(t,"tela");
+    const id="tela-magi2-preset-"+"a1".repeat(12), now=new Date().toISOString();
+    engine.settings.set("tela.presets.v1",[{id,family:"magi2",sourceWorkflow:"native-magi",title:"MAGI-2",checkpoint:"checkpoint.safetensors",defaults:{size:"608x352",seconds:6,fps:12.5,steps:8,seed:7},loras:[],createdAt:now,updatedAt:now,llm:{enabled:true,model:"mock-llm",promptFormat:"ref2va"}}]);
+    const base=new URL((await call("/api/tela-workflows")).url).origin;
+    const update=(llm:unknown)=>fetch(base+"/api/tela-workflows/"+id,{method:"PUT",headers:{authorization:"Bearer stage8-test","content-type":"application/json"},body:JSON.stringify({llm,defaults:{size:"608x352",seconds:6,frames:null,fps:12.5,steps:8,seed:7,negative_prompt:"blur"}})});
+    // An enabled legacy H3 format on a MAGI preset is automatically resolved.
+    let dry=await expect(await call("/v1/videos",{model:id,prompt:"magi-structured-fixture",dry_run:true}),200);
+    assert.equal(dry.llm.promptFormat,"magi2-t2v"); assert.match(dry.llm.prompt,/# global_layer/);
+    assert.equal(dry.values.fps,12.5);assert.equal(dry.values.seed,7);
+    for(const promptFormat of ["magi2-t2v","magi2-i2v","magi2-r2v","magi2-guide"]){
+        const llm={enabled:true,model:"mock-llm",promptFormat};
+        assert.deepEqual((await expect(await update(llm),200)).preset.llm,llm);
+        assert.deepEqual((await expect(await call("/api/tela-workflows"),200)).data[0].llm,llm);
+    }
+    const auto={enabled:true,model:"mock-llm"};
+    await expect(await update(auto),200);
+    const preview=await expect(await call("/api/tela-workflows/"+id+"/llm/preview",{prompt:"magi-tela-i2v-fixture",llm:auto,defaults:{size:"608x352",frames:75,fps:12.5},media:{images:0,videos:0,audios:0,firstFrame:1,lastFrame:0}}),200);
+    assert.equal(preview.report.promptFormat,"magi2-i2v");assert.match(preview.report.promptAfter,/# global_caption/);
+    assert.equal((await expect(await call("/api/tela-workflows"),200)).data[0].defaults.seconds,6,"preview does not persist drafts");
+    assert.equal(telaCalls.length,0);
+    const ref="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+l8P0AAAAASUVORK5CYII=";
+    const submitted=await expect(await call("/v1/videos",{model:id,prompt:"magi-tela-ref-fixture",refs:[ref,ref],fps:25,frames:150,"prompt-neg":"explicit negative"}),200);
+    await eventually(()=>telaCalls.length===1);
+    assert.equal(telaCalls[0].prompt,"ref_1 walks past ref_2.");assert.equal(telaCalls[0].fps,25);assert.equal(telaCalls[0].frames,150);
+    assert.equal(telaCalls[0].seed,7);assert.equal(telaCalls[0]["prompt-neg"],"explicit negative");assert.equal(telaCalls[0].refs.length,2);
+    assert.equal(submitted.llm.promptFormat,"magi2-r2v");
+    const textRequest=textCalls.at(-1) as {messages:unknown[]};
+    const messages=JSON.stringify(textRequest.messages);assert.match(messages,/实际执行参数与参考数量/);assert.match(messages,/images/);assert.doesNotMatch(messages,/iVBORw0KGgo/);
+    const before=textCalls.length;
+    const strict=await expect(await call("/v1/videos",{model:id,prompt:PROMPT,executionOnly:true}),200);
+    await eventually(()=>telaCalls.length===2);
+    assert.equal(telaCalls[1].prompt,PROMPT);assert.equal(textCalls.length,before);assert.equal(telaCalls[1]["prompt-neg"],"blur");assert.equal(strict.llm,undefined);
 });

@@ -314,7 +314,7 @@ export type WorkflowDetail = {
     telaConvertible?: boolean;
     source?: WorkflowSourceLink;
 };
-export type TelaPresetDefaults = Partial<Record<"size" | "seconds" | "frames" | "fps" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots" | "preview" | "ref_image_size", string | number>>;
+export type TelaPresetDefaults = Partial<Record<"negative_prompt" | "size" | "seconds" | "frames" | "fps" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots" | "preview" | "ref_image_size", string | number>>;
 export type TelaPreset = { id: string; title: string; sourceWorkflow: string; copyKey?: string; family?: "h3" | "magi2"; defaults: TelaPresetDefaults; frameSlots?: Array<"first_frame" | "last_frame">; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; loras?: Array<{ file: string; strength: number }>; checkpoint?: string; llm?: WorkflowLlmConfig; createdAt: string; updatedAt: string };
 export type TelaConversion = { preset: Omit<TelaPreset, "createdAt" | "updatedAt">; current?: TelaPreset; enabled: boolean; warnings: string[]; revision: string; checkpoints: string[]; catalogError?: string };
 export type FlatNode = { id: string; classType: string; title?: string; outputLike: boolean; inputs: Array<{ name: string; type: "text" | "number" | "boolean" | "link"; value?: string | number | boolean }> };
@@ -593,11 +593,15 @@ export const api = {
         data: string[]; loras: string[]; samplers: string[]; enabled: boolean; error?: string; stale?: boolean; observedAt?: string;
         sources?: { tela: { data: string[]; loras: string[] }; comfyui: { models: Array<{ name: string; path: string }>; loras: Array<{ name: string; path: string }>; root?: string; error?: string } };
     }>(`/api/tela-workflows/checkpoints${family ? `?family=${family}` : ""}`, { signal }),
+    createTelaWorkflow: (payload: {family:"h3"|"magi2"; title:string; checkpoint:string; llm?:WorkflowLlmConfig}) =>
+        call<{preset:TelaPreset;enabled:boolean}>("/api/tela-workflows",{method:"POST",body:JSON.stringify(payload)}),
     duplicateTelaWorkflow: (id: string, title?: string) => call<{ preset: TelaPreset; enabled: boolean }>(`/api/tela-workflows/${encodeURIComponent(id)}/duplicate`, { method: "POST", body: JSON.stringify({ title }) }),
     updateTelaWorkflow: (id: string, patch: { title?: string; checkpoint?: string; defaults?: TelaPresetDefaults; loras?: Array<{ file: string; strength: number }>; llm?: WorkflowLlmConfig }) =>
         call<{ preset: TelaPreset; enabled: boolean }>(`/api/tela-workflows/${encodeURIComponent(id)}`, {
             method: "PUT", body: JSON.stringify(patch),
         }),
+    previewTelaLlm: (id: string, payload: { prompt: string; llm: WorkflowLlmConfig; defaults: TelaPresetDefaults; media: { images: number; videos: number; audios: number; firstFrame: number; lastFrame: number } }) =>
+        call<{ report: { promptBefore: string; promptAfter: string; promptFormat?: string; model: string; ms: number; params: Record<string, unknown>; error?: string; notes?: string } | null }>(`/api/tela-workflows/${encodeURIComponent(id)}/llm/preview`, {method:"POST", body:JSON.stringify(payload)}),
     telaConversion: (name: string) => call<TelaConversion>(`/api/workflows/${encodeURIComponent(name)}/tela-conversion`),
     saveTelaConversion: (name: string, revision: string, checkpoint?: string) =>
         call<{ preset: TelaPreset; enabled: boolean }>(`/api/workflows/${encodeURIComponent(name)}/tela-conversion`, {

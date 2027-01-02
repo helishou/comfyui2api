@@ -68,6 +68,8 @@ export function TelaPresetDetailModal({ open, preset, sourceLink, availability, 
     add("duration", d.frames !== undefined ? "帧数" : "时长",
         d.frames !== undefined ? `${d.frames} 帧` : d.seconds !== undefined ? `${d.seconds} 秒` : undefined);
     add("seed", "种子", d.seed);
+    add("fps", "帧率", preset.family === "magi2" ? (d.fps ?? 12.5) + " fps" : "24 fps");
+    add("negative_prompt", "负面提示词", d.negative_prompt ? copyText(String(d.negative_prompt)) : undefined);
     add("sampling", d.knots !== undefined ? "Sigma 序列" : "采样步数",
         d.knots !== undefined
             ? <Typography.Text copyable ellipsis={{ tooltip: String(d.knots) }} style={{ maxWidth: 260 }}>{String(d.knots)}</Typography.Text>
@@ -76,7 +78,7 @@ export function TelaPresetDetailModal({ open, preset, sourceLink, availability, 
     add("audio", "音频", d.audio === "generate" ? "生成音频" : d.audio === "none" ? "无音频" : undefined);
     add("sampler", "采样器", d.sampler);
     add("ref_image_size", "参考图尺寸模式", d.ref_image_size ?? "沿用 Tela 默认（match）");
-    add("llm", "LLM 前置解析", preset.llm?.enabled ? "开启 · " + (preset.llm.model || "全局默认模型") : "关闭");
+    add("llm", "LLM 前置解析", preset.llm?.enabled ? "开启 · " + (preset.llm.model || "全局默认模型") + " · " + (preset.llm.promptFormat?.startsWith("magi2-") ? preset.llm.promptFormat : preset.family === "magi2" ? "MAGI-2 自动" : preset.llm.promptFormat || "自然语言") : "关闭");
     add("preview", "生成中预览", d.preview === "off" ? "关闭" : d.preview === "on" ? "开启" : d.preview ?? "沿用 Tela 服务配置");
 
     const overview: DescriptionsProps["items"] = [
@@ -85,7 +87,7 @@ export function TelaPresetDetailModal({ open, preset, sourceLink, availability, 
         { key: "sourceFile", label: "源文件名", children: copyText(preset.sourceWorkflow, 360) },
         { key: "id", label: "模型 ID", children: copyText(preset.id, 360) },
         { key: "kind", label: "类型", children: <Space size={6}>
-            <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>{preset.copyKey ? "副本" : "原转换"}</Tag>
+            <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>{preset.copyKey ? "副本" : preset.sourceWorkflow.startsWith("native/tela/") ? "原生" : "原转换"}</Tag>
             <Typography.Text type="secondary">运行 {runCount} 次</Typography.Text>
         </Space> },
         { key: "created", label: "创建时间", children: stamp(preset.createdAt) },

@@ -23,7 +23,9 @@ import { clearCompileCache } from "./llm.js";
 import { listModelEntries, pruneWorkflowReferences, workflowCapability, type ModelCapability } from "../models/registry.js";
 import type { WorkflowSourceLink } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
-import { duplicateTelaPreset, editTelaPreset, isH3VideoWorkflow, isTelaPresetId, listTelaPresets, matchTelaCheckpoint, previewTelaPreset, removeTelaPreset, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
+import { createNativeTelaPreset, duplicateTelaPreset, editTelaPreset, isH3VideoWorkflow, isTelaPresetId, listTelaPresets, matchTelaCheckpoint, normalizeTelaLlm, normalizeTelaPresetDefaults, previewTelaPreset, removeTelaPreset, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
+import { applyTelaLlm } from "./tela-llm.js";
+import { readInputMedia } from "../runtime/input-media.js";
 import { TELA_SAMPLERS } from "../runtime/tela-options.js";
 import { bareTelaCheckpoint, type TelaFamily } from "../runtime/tela-h3.js";
 
@@ -161,6 +163,19 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
     if (path === "/api/tela-workflows" && method === "GET") {
         return { status: 200, body: { data: listTelaPresets(engine.settings), enabled: Boolean(engine.tela || engine.telaMagi) } };
     }
+    if (path === "/api/tela-workflows" && method === "POST") {
+        const payload = await body();
+        if (payload.family !== "h3" && payload.family !== "magi2") return error(400,"选择 H3 或 MAGI-2 模型家族");
+        const instance = payload.family === "magi2" ? engine.telaMagi : engine.tela;
+        if (!instance) return error(503,"该模型家族尚未配置 Tela 服务");
+        const checkpoints = await allowedTelaCheckpoints(engine, await comfyH3Catalog(engine), instance);
+        if (!checkpoints?.length) return error(409,"无法核验该家族模型目录，请刷新目录后重试");
+        try {
+            const reserved = new Set(listModelEntries(engine).flatMap(model => [model.name,model.alias].filter((value): value is string => typeof value === "string")));
+            const preset = createNativeTelaPreset(engine.settings, payload, checkpoints, reserved);
+            return {status:201,body:{preset,enabled:true}};
+        } catch (cause) { return error(400,cause instanceof Error ? cause.message : String(cause)); }
+    }
     if (path === "/api/tela-workflows/checkpoints" && method === "GET") {
         // family 决定目录来源：MAGI-2 预设必须读 MAGI 实例与它的独立快照，
         // 否则 MAGI 绑定模型永远不在 H3 目录里，编辑器会误报「模型不在目录」。
@@ -197,6 +212,25 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
                 error: telaCatalogError(cause) + (cached ? "；显示上次读取的目录（尚未实时核验）" : "") + offlineHint,
             } };
         }
+    }
+    const telaParsePreview = /^\/api\/tela-workflows\/([^/]+)\/llm\/preview$/.exec(path);
+    if (telaParsePreview && method === "POST") {
+        const preset = listTelaPresets(engine.settings).find(row => row.id === decode(telaParsePreview[1]));
+        if (!preset) return error(404, "Tela 工作流不存在");
+        const payload = await body();
+        try {
+            if (typeof payload.prompt !== "string" || !payload.prompt.trim() || payload.prompt.length > 100_000)
+                throw new Error("请输入有效的测试提示词");
+            const media = readInputMedia(payload.media);
+            if (!media || Object.values(media).some(n => n > 64)) throw new Error("参考素材数量无效");
+            const llm = normalizeTelaLlm(payload.llm ?? preset.llm);
+            if (!llm.enabled) throw new Error("请先开启 LLM 前置解析");
+            const defaults = payload.defaults === undefined ? preset.defaults : normalizeTelaPresetDefaults(payload.defaults, preset.family);
+            // Test unsaved draft settings without changing the preset, starting a
+            // video service, or allocating a generation task.
+            const result = await applyTelaLlm(engine, { ...preset, defaults, llm }, { prompt: payload.prompt }, { media, noCache: true });
+            return { status: 200, body: { report: result.report } };
+        } catch (cause) { return error(400, cause instanceof Error ? cause.message : String(cause)); }
     }
     const telaCopy = /^\/api\/tela-workflows\/([^/]+)\/duplicate$/.exec(path);
     if (telaCopy && method === "POST") {

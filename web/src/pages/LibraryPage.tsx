@@ -17,6 +17,7 @@ import { useImeSearch } from "../hooks/use-ime-search";
 import { WorkflowSyncPanel } from "./SyncPage";
 import { LocalWorkflowPicker } from "./library-sections/LocalWorkflowPicker";
 import { TelaPresetDetailModal } from "./library-sections/TelaPresetDetail";
+import { TelaPresetCreate } from "./library-sections/TelaPresetCreate";
 import { TelaPresetEditorModal } from "./library-sections/TelaPresetEditor";
 import { localWorkflowKey, type LocalWorkflowFile } from "../lib/local-workflow-files";
 import "./library-sections/local-workflow-picker.css";
@@ -102,6 +103,7 @@ export function LibraryPage() {
     const [selected, setSelected] = useState<string[]>([]);
     const [runCounts, setRunCounts] = useState<Map<string, number>>(new Map());
     const [importOpen, setImportOpen] = useState(false);
+    const [importTab,setImportTab] = useState("json");
     const [uploadName, setUploadName] = useState("");
     const [copySource, setCopySource] = useState<WorkflowSummary | TelaPreset>();
     const [copyName, setCopyName] = useState("");
@@ -367,6 +369,7 @@ export function LibraryPage() {
     };
 
     const sourceLink = (preset: TelaPreset) => {
+        if (preset.sourceWorkflow.startsWith("native/tela/")) return <Typography.Text type="secondary">原生 Tela · {preset.family === "magi2" ? "MAGI-2" : "MiniMax H3"}</Typography.Text>;
         if (/^tela-magi2-preset-/.test(preset.id) || preset.family === "magi2") return <Typography.Text type="secondary">MAGI-2 独立 Tela 端点</Typography.Text>;
         const source = sourceByName.get(preset.sourceWorkflow);
         const label = telaSourceLabel(source, sourceState);
@@ -664,9 +667,15 @@ export function LibraryPage() {
                 </Space>
             </Modal>
 
-            <Modal open={showingWorkflows && importOpen} onCancel={() => setImportOpen(false)} footer={null} width={760} title="导入工作流">
-                <Tabs
+            <Modal open={showingWorkflows && importOpen} onCancel={() => setImportOpen(false)} footer={null} width={760} title="新增 / 导入工作流">
+                <Tabs activeKey={importTab} onChange={setImportTab}
                     items={[
+                        {key:"tela",label:"新建 Tela",children:importOpen ? <TelaPresetCreate onCreated={preset=>{
+                            setTela(current=>({...current,enabled:true,data:[...current.data,preset]}));
+                            setImportOpen(false);
+                            setPresetDetailId(preset.id);
+                            message.success("Tela 工作流已创建");
+                        }}/> : null},
                         {
                             key: "json",
                             label: "上传 JSON",
@@ -752,7 +761,8 @@ export function LibraryPage() {
                         <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
                             刷新
                         </Button>
-                        <Button type="primary" icon={<ImportOutlined />} onClick={() => { setImportOpen(true); loadLocal(); }}>
+                        <Button onClick={()=>{setImportTab("tela");setImportOpen(true);}}>新建 Tela</Button>
+                        <Button type="primary" icon={<ImportOutlined />} onClick={() => { setImportTab("json"); setImportOpen(true); loadLocal(); }}>
                             导入
                         </Button>
                     </Space>

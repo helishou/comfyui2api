@@ -3,9 +3,11 @@ import type { Engine } from "./engine.js";
 import { compilePrompt, workflowLlmOf } from "./llm.js";
 import { isMocked } from "./debug-mode.js";
 import { executionOnlyRequested } from "../workflows/execution-only.js";
-import { telaH3Input } from "../runtime/tela-h3.js";
+import { telaInput, type TelaFamily } from "../runtime/tela-h3.js";
 import { TELA_SAMPLERS } from "../runtime/tela-options.js";
-import { withTelaPresetDefaults, type TelaPreset } from "../workflows/tela-preset.js";
+import { withTelaPresetDefaults, telaPresetFamily, type TelaPreset } from "../workflows/tela-preset.js";
+import { emptyMedia, type InputMedia } from "../runtime/input-media.js";
+import { isMagi2Format } from "./magi2-prompts.js";
 import { cleanText, safeSettings } from "../runtime/generation-settings.js";
 
 const field = (id: string, name: string, type: WorkflowField["type"], rest: Partial<WorkflowField> = {}): WorkflowField =>
@@ -29,17 +31,42 @@ const supplied = (body: Record<string, unknown>, key: string) => {
 
 /** Only native scalar inputs are offered to the compiler. Never send media,
  * credentials, original ComfyUI node IDs, or model/LoRA controls to it. */
-export async function applyTelaLlm(engine: Engine, preset: TelaPreset | undefined, body: Record<string, unknown>) {
+export function telaLlmMedia(input: Record<string, unknown>): InputMedia {
+    return { images: Array.isArray(input.refs) ? input.refs.length : 0,
+        videos: Array.isArray(input.videos) ? input.videos.length : 0,
+        audios: Array.isArray(input.audios) ? input.audios.length : 0,
+        firstFrame: input["first-frame"] ? 1 : 0, lastFrame: input["last-frame"] ? 1 : 0 };
+}
+export function resolveTelaPromptFormat(preset: TelaPreset, media: InputMedia) {
+    if ((preset.family ?? telaPresetFamily(preset.id)) !== "magi2") return preset.llm?.promptFormat;
+    if (isMagi2Format(preset.llm?.promptFormat)) return preset.llm.promptFormat;
+    return media.images || media.videos || media.audios ? "magi2-r2v"
+        : media.firstFrame || media.lastFrame ? "magi2-i2v" : "magi2-t2v";
+}
+
+export async function applyTelaLlm(engine: Engine, preset: TelaPreset | undefined, body: Record<string, unknown>,
+    options: { input?: Record<string, unknown>; media?: InputMedia; noCache?: boolean } = {}) {
     if (!preset?.llm?.enabled || executionOnlyRequested(body.executionOnly) || isMocked(engine))
         return { body, report: null };
-    const config: WorkflowConfig = { title: preset.title, backend: "tela", operation: "video", description: "", fields: nativeFields, llm: preset.llm };
+    const family: TelaFamily = preset.family ?? telaPresetFamily(preset.id) ?? "h3";
+    const validated = options.input ?? telaInput(withTelaPresetDefaults(body, preset.defaults), [], [], undefined, {}, family);
+    const media = options.media ?? (options.input ? telaLlmMedia(validated) : emptyMedia());
+    const promptFormat = resolveTelaPromptFormat(preset, media);
+    const fields = family === "magi2" ? [...nativeFields, field("fps", "帧率", "number", { min: 1, max: 120 })] : nativeFields;
+    const config: WorkflowConfig = { title: preset.title, backend: "tela", operation: "video", description: "", fields, llm: { ...preset.llm, promptFormat } };
     const prompt = typeof body.prompt === "string" ? body.prompt : "";
     const fixed: Record<string, unknown> = withTelaPresetDefaults(body, preset.defaults);
-    const provided = Object.fromEntries(nativeFields.filter(f => supplied(fixed, f.id) && f.id !== "prompt").flatMap(f => {
+    const provided = Object.fromEntries(fields.filter(f => supplied(fixed, f.id) && f.id !== "prompt").flatMap(f => {
         const keys = groups.find(group => group.includes(f.id)) ?? [f.id];
         return keys.filter(k => typeof fixed[k] === "string" || typeof fixed[k] === "number" || typeof fixed[k] === "boolean").map(k => [k, fixed[k]]);
     }));
-    const compiled = await compilePrompt(engine, { config, llm: workflowLlmOf(engine, config), prompt, provided, workflow: preset.id });
+    // MAGI captions must use the final resolved native geometry, timing and
+    // reference roles (including first/last-frame consumption), not raw fields.
+    if (isMagi2Format(promptFormat)) for (const key of ["size", "seconds", "frames", "fps"] as const) {
+        if (validated[key] !== undefined) provided[key] = validated[key];
+    }
+    if (isMagi2Format(promptFormat) && family === "magi2" && provided.fps === undefined) provided.fps = 12.5;
+    const compiled = await compilePrompt(engine, { config, llm: workflowLlmOf(engine, config), prompt, provided, workflow: preset.id, inputMedia: media, noCache: options.noCache });
     const next = { ...body };
     if (compiled.prompt && body.keep_prompt !== true) next.prompt = compiled.prompt;
     const accepted: Record<string, unknown> = {};
@@ -49,12 +76,13 @@ export async function applyTelaLlm(engine: Engine, preset: TelaPreset | undefine
         // exclusive preset defaults removed the same way as an explicit request.
         const candidate = { ...next, [key]: value };
         try {
-            telaH3Input(withTelaPresetDefaults(candidate, preset.defaults), [], [], undefined, {});
+            telaInput(withTelaPresetDefaults(candidate, preset.defaults), [], [], undefined, {}, family);
             next[key] = value;
             accepted[key] = value;
         } catch { /* Invalid suggestions cannot block an otherwise valid request. */ }
     }
     const report = {
+        ...(promptFormat ? { promptFormat } : {}),
         model: cleanText(compiled.llm?.model ?? preset.llm.model ?? ""),
         ms: compiled.llm?.ms ?? 0,
         cached: compiled.llm?.cached ?? false,

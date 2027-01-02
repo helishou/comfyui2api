@@ -137,6 +137,27 @@ test("MAGI-2 and H3 Tela families route independently through one gateway", asyn
     assert.equal((await request(base, "/v1/videos", "POST", { model: h3Id, prompt: "h3", width: 860, height: 480, dry_run: true })).status, 400,
         "H3 width still requires multiples of 32");
 
+    // Native creation is separate from conversion, enforces family catalog
+    // membership, and survives listing, editing, duplication and restart.
+    const createNative = (payload: unknown) => request(base, "/api/tela-workflows", "POST", payload);
+    assert.equal((await createNative({family:"magi2",title:"wrong",checkpoint:"h3-checkpoint.safetensors"})).status,400);
+    const nativeMagi = await createNative({family:"magi2",title:"New MAGI",checkpoint:"model.safetensors.index.json",llm:{enabled:true,promptFormat:"magi2-i2v"}});
+    assert.equal(nativeMagi.status,201,await nativeMagi.clone().text());
+    const n = (await nativeMagi.json()).preset;
+    assert.match(n.sourceWorkflow,/^native\/tela\/magi2\//);
+    assert.equal(n.family,"magi2"); assert.equal(n.defaults.fps,12.5); assert.equal(n.llm.promptFormat,"magi2-i2v");
+    const nativeH3 = await createNative({family:"h3",title:"New H3",checkpoint:"h3-checkpoint.safetensors"});
+    assert.equal(nativeH3.status,201,await nativeH3.clone().text());
+    const h = (await nativeH3.json()).preset;
+    assert.match(h.id,/^tela-h3-preset-/);assert.equal(h.defaults.seconds,6);assert.equal(h.loras.length,0);
+    assert.equal(listTelaPresets(engine.settings).length,4);
+    const copied = await request(base,"/api/tela-workflows/"+n.id+"/duplicate","POST",{title:"New MAGI copy"});
+    assert.equal(copied.status,201);const clone=(await copied.json()).preset;assert.notEqual(clone.id,n.id);assert.deepEqual(clone.llm,n.llm);
+    assert.equal((await request(base,"/api/tela-workflows/"+h.id,"PUT",{defaults:{size:"864x480",seconds:4}})).status,200);
+    const nativeDry=await (await request(base,"/v1/videos","POST",{model:h.id,prompt:"native dry",dry_run:true})).json();
+    assert.equal(nativeDry.values.size,"864x480");assert.equal(nativeDry.values.seconds,4);
+    assert.equal(magiStub.submitted.length,0);assert.equal(h3Stub.submitted.length,0);
+
     // Real submissions hit only their own Tela service.
     const magiSubmit = await request(base, "/v1/videos", "POST", { model: magiId, prompt: "magi submit", seed: 7 });
     assert.equal(magiSubmit.status, 200, await magiSubmit.clone().text());
@@ -176,4 +197,6 @@ test("MAGI-2 and H3 Tela families route independently through one gateway", asyn
     assert.equal((await request(base2, "/v1/videos", "POST", { model: magiId, prompt: "no endpoint", dry_run: true })).status, 503);
     assert.equal((await request(base2, "/v1/models/tela-h3")).status, 200);
     assert.equal((await request(base2, "/api/tela-workflows")).status, 200);
+    assert.ok(listTelaPresets(engine.settings).some(p=>p.id===clone.id && p.llm?.promptFormat==="magi2-i2v"));
+    assert.equal((await request(base2,"/api/tela-workflows","POST",{family:"magi2",title:"offline",checkpoint:"model.safetensors.index.json"})).status,503);
 });

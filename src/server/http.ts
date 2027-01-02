@@ -1429,7 +1429,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     let continuationSummary: TelaVideoContinuationSummary | undefined;
                     if (preset && !preset.checkpoint) throw new HttpError(409,
                         "此 Tela 工作流未绑定视频模型，请从原工作流重新转换并选择模型", { code: "tela_checkpoint_required" });
-                    const prefetch = pinned || executionOnly ? { body: telaBody, report: null } : await applyTelaLlm(engine, preset, telaBody);
+                    const prefetch = pinned || executionOnly ? { body: telaBody, report: null } : await applyTelaLlm(engine, preset, telaBody, { input });
                     if (prefetch.report) {
                         // 与上方首次构建同参：预解析重写 body 后仍须保留 family（magi2 默认尺寸/报错文案依赖它）。
                         input = telaInput(withTelaPresetDefaults(prefetch.body, preset?.defaults), uploads, preset?.frameSlots, parts, mediaCheck.tela(preset?.frameSlots), family);
