@@ -193,7 +193,7 @@ export type WorkflowLlmConfig = {
     /** 解析专用思考等级（off/minimal/low/medium/high）；留空跟随全局/渠道默认 */
     reasoningEffort?: string;
     /** 提示词输出格式：ref2va=官方六段；t2va/i2va/fl2va/l2va=基础三段；留空为普通自然语言 */
-    promptFormat?: "ref2va" | "t2va" | "i2va" | "fl2va" | "l2va";
+    promptFormat?: "ref2va" | "t2va" | "i2va" | "fl2va" | "l2va" | "magi2-t2v" | "magi2-i2v" | "magi2-r2v" | "magi2-guide";
 };
 
 export type WorkflowConfig = {

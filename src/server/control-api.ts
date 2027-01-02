@@ -1,3 +1,4 @@
+import { isMagi2Format } from "./magi2-prompts.js";
 import { ExecutionOnlyError, executionOnlyRequested } from "../workflows/execution-only.js";
 import {readInputMedia,sceneCount} from "../runtime/input-media.js";
 import {scenarioFromReferenceCount} from "../models/registry.js";
@@ -893,8 +894,13 @@ async function handleLlm(engine: Engine, method: string, path: string, url: URL,
         }
         const current = detail.config;
         const enabled = payload.enabled === undefined ? Boolean(current.llm?.enabled) : Boolean(payload.enabled);
+        const format = payload.promptFormat === undefined ? current.llm?.promptFormat : payload.promptFormat;
+        if (format != null && format !== "" && !isMagi2Format(format) && !["ref2va","t2va","i2va","fl2va","l2va"].includes(String(format))) return err(400, "LLM 提示词格式无效");
+        if (payload.maxOutputTokens !== undefined && (!Number.isInteger(payload.maxOutputTokens) || Number(payload.maxOutputTokens) < 1 || Number(payload.maxOutputTokens) > 32768)) return err(400, "LLM 输出 Token 上限无效");
         const llm = {
             enabled,
+            ...(format ? { promptFormat: format as NonNullable<typeof current.llm>["promptFormat"] } : {}),
+            ...(typeof payload.maxOutputTokens === "number" ? { maxOutputTokens: payload.maxOutputTokens } : current.llm?.maxOutputTokens ? { maxOutputTokens: current.llm.maxOutputTokens } : {}),
             ...(typeof payload.model === "string" && payload.model ? { model: payload.model } : current.llm?.model ? { model: current.llm.model } : {}),
             ...(typeof payload.instructions === "string" && payload.instructions ? { instructions: payload.instructions } : current.llm?.instructions ? { instructions: current.llm.instructions } : {}),
             ...(typeof payload.timeoutMs === "number" ? { timeoutMs: payload.timeoutMs } : current.llm?.timeoutMs ? { timeoutMs: current.llm.timeoutMs } : {}),

@@ -44,6 +44,12 @@ async function boot(t:TestContext, driver:"both"|"comfyui"|"tela"="both", comple
             const request=await post();textCalls.push(request);
             const messages=JSON.stringify(request.messages);
             if(messages.includes("parser-fixture-failure"))return json({error:{message:"fixture text service unavailable"}},503);
+            if(messages.includes("MAGI-2 提示词编译器")){
+                const content = messages.includes("magi-structured-fixture")
+                    ? {caption:{global_layer:{description:"A cat steps forward",video_metadata:{duration:6,aspect_ratio:"16:9"}},dynamic_layer:{timeline_segments:[{segment_basic_info:{timestamp_range:"00:00.0-00:06.0",segment_description:"The cat walks."}}]}},params:{seed:99}}
+                    : {prompt:"Timeline: 0–6s. A cat steps forward. Sound: natural footsteps.",params:{seed:99}};
+                return json({choices:[{message:{content:JSON.stringify(content)}}]});
+            }
             const params=messages.includes("parser-fixture-suggestions") ? {steps:99,seconds:9,frames:500,cfg:2.5,size:"801x603",unknown:"ignored"} : {};
             return json({choices:[{message:{content:JSON.stringify({prompt:"changed by upstream",params})}}]});
         }
@@ -409,4 +415,37 @@ test("fixed local native H3 queue sends independent prompts first then exact AV 
     assert.deepEqual(journal.segments.map((r:any)=>r.attempts.map((x:any)=>x.taskId)),[[a.id],[b.id],[c.id],[d.id]]);
     assert.equal((await submit("b",bReq)).id,b.id);
     assert.equal(comfyCalls.length,4);assert.equal(textCalls.length,0);
+});
+
+test("MAGI-2 saved pre-parser compiles the exact submitted video prompt; pure execution and keep_prompt stay intact",async t=>{
+    const {engine,install,call,textCalls,comfyCalls}=await boot(t,"comfyui");
+    const model=await install("magi2-fixture.json",GRAPH,{llm:{enabled:true,model:"mock-llm",promptFormat:"magi2-t2v"}});
+    const endpoint="/api/workflows/"+encodeURIComponent(model)+"/llm";
+    const root=new URL((await call("/api/llm")).url).origin;
+    const patch=async(data:unknown)=>fetch(root+endpoint,{method:"PUT",headers:{authorization:"Bearer stage8-test","content-type":"application/json"},body:JSON.stringify(data)});
+    await expect(await patch({promptFormat:"magi2-t2v",maxOutputTokens:8192}),200);
+    await expect(await patch({timeoutMs:20000}),200);
+    assert.equal((await engine.workflows.get(model)).config.llm?.promptFormat,"magi2-t2v");
+    await expect(await patch({promptFormat:"invalid"}),400);
+    const payload={model,prompt:"magi-structured-fixture",seconds:6};
+    const dry=await expect(await call("/v1/videos",{...payload,dry_run:true}),200);
+    assert.match(dry.values.prompt,/# global_layer/);
+    assert.match(dry.values.prompt,/# dynamic_layer/);
+    assert.match(dry.values.prompt,/timestamp_range:00:00.0-00:06.0/);
+    assert.deepEqual(dry.llm.params,{});
+    assert.match(JSON.stringify(textCalls[0]),/seconds\\?":6/);
+    assert.equal((textCalls[0] as any).max_tokens,8192);
+    const run=await expect(await call("/v1/videos",payload),202);
+    await eventually(()=>comfyCalls.length===1);
+    assert.equal(comfyCalls[0].prompt["1"].inputs.text,dry.values.prompt);
+    assert.ok(engine.tasks.events(run.id).find(e=>e.type==="llm_preparse"));
+    const strict=await expect(await call("/v1/videos",{...payload,executionOnly:true,dry_run:true}),200);
+    assert.equal(strict.values.prompt,payload.prompt);
+    const kept=await expect(await call("/v1/videos",{...payload,keep_prompt:true,dry_run:true}),200);
+    assert.equal(kept.values.prompt,payload.prompt);
+    const timing=await expect(await call("/v1/videos",{...payload,seconds:8,dry_run:true}),200);
+    assert.equal(timing.values.prompt,payload.prompt);
+    assert.match(timing.llm.error,/时长/);
+    assert.equal(textCalls.length,2);
+    engine.cancelTask(run.id);
 });
