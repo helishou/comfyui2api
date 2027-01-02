@@ -101,7 +101,7 @@ export function describeEvent(event: RunEvent) {
     if (["engine_handoff_wait", "engine_autostart", "engine_spawned", "engine_ready"].includes(event.type)) {
         if (typeof p.driver === "string") facts.push(excerpt(p.driver, 40));
         if (typeof p.reason === "string") {
-            const waitReasons: Record<string,string> = {admission_queue:"前方任务等待调度",peer_work:"另一引擎仍有任务",startup_protection:"等待新进程保护期结束",peer_startup_guard:"等待另一引擎启动保护期结束，随后重新核对队列",peer_starting:"等待已有引擎启动",engine_stopping:"等待原引擎安全退出",handoff_settle:"重新核对引擎队列"};
+            const waitReasons: Record<string,string> = {canvas_batch_queue:"前序多段批次保留队列",admission_queue:"前方任务等待调度",peer_work:"另一引擎仍有任务",startup_protection:"等待新进程保护期结束",peer_startup_guard:"等待另一引擎启动保护期结束，随后重新核对队列",peer_starting:"等待已有引擎启动",engine_stopping:"等待原引擎安全退出",handoff_settle:"重新核对引擎队列"};
             facts.push(waitReasons[p.reason] || excerpt(p.reason, 160));
         }
         if (typeof p.phase === "string") facts.push(excerpt(p.phase, 80));

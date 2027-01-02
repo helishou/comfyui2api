@@ -516,7 +516,7 @@ export type ExecutionRoute = {
 };
 /** id is the opaque identity of an execution, not necessarily a task or a log ID. */
 export type CanvasBatch = {
-    id: string; createdAt: string;
+    id: string; createdAt: string; queuePolicy?:"exclusive"; admission?:{state:string;expiresAt:number};
     segments: { key: string; label: string; model: string; dependsOn?: string; externalDependency?: {key:string;kind:"tail_frame"|"video"|"motion_context";label:string}; canvasState: string; canvasError?: string | null;
         attempts: {requestId:string;taskId?:string|null;hasTask?:boolean;status:string;progress?:number;error?:string|null;executor?:string;continuation?:Record<string,unknown>}[] }[];
 };
@@ -675,7 +675,7 @@ export const api = {
     task: (id: string) => call<TaskDetail>(`/api/tasks/${encodeURIComponent(id)}`),
     cancelTask: (id: string) => call<TaskSummary>(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
 
-    canvasBatches: (signal?:AbortSignal) => call<{data:CanvasBatch[]}>("/api/canvas-video-batches",{signal}),
+    canvasBatches: (signal?:AbortSignal) => call<{data:CanvasBatch[];admission?:{owner:string|null;expiresAt:number|null;waiting:number}}>("/api/canvas-video-batches",{signal}),
     runs: (filter: RunQuery = {}, signal?: AbortSignal) => {
         const query = new URLSearchParams();
         for (const [key, value] of Object.entries(filter)) {

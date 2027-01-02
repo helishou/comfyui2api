@@ -8,7 +8,7 @@ const segment = z.object({
     dependsOn: identity.optional(),
     externalDependency: z.object({key:identity,kind:z.enum(["tail_frame","video","motion_context"]),label:z.string().min(1).max(120)}).strict().optional(),
 }).strict();
-const manifest = z.object({ id: identity, segments: z.array(segment).min(1).max(2000) }).strict().superRefine((value, ctx) => {
+const manifest = z.object({ id: identity, queuePolicy:z.literal("exclusive").optional(), segments: z.array(segment).min(1).max(2000) }).strict().superRefine((value, ctx) => {
     const seen = new Set<string>();
     value.segments.forEach(s => {
         if (seen.has(s.key) || s.dependsOn && (!seen.has(s.dependsOn) || s.externalDependency)) ctx.addIssue({ code:"custom", message:"批次片段重复或依赖顺序无效" });
@@ -78,7 +78,7 @@ export function canvasBatchJournal(db: EngineDatabase) {
             args.push({...rest,hasTask:Boolean(hasTask),error:typeof error==="string"?cleanText(error):null,continuation:continuation(video??latent)});
             byKey.set(String(segmentKey),args);
         }
-        return {id,createdAt:String(row.created_at),segments:value.segments.map(s=>{
+        return {id,createdAt:String(row.created_at),...(value.queuePolicy?{queuePolicy:value.queuePolicy}:{}),segments:value.segments.map(s=>{
             const r=reports.get(s.key);
             return {...s,label:cleanText(s.label),model:cleanText(s.model),...(s.externalDependency?{externalDependency:{...s.externalDependency,label:cleanText(s.externalDependency.label)}}:{}),canvasState:String(r?.state??"waiting"),canvasError:r?.error??null,attempts:byKey.get(s.key)??[]};
         })};
@@ -110,10 +110,11 @@ export function canvasBatchJournal(db: EngineDatabase) {
                 .run(id,v.key,v.state,v.error?cleanText(v.error):null,new Date().toISOString());
             return {ok:true};
         },
+        policy(id:string){return getManifest(id).value.queuePolicy;},
         details,
-        list(limit=20) {
-            return {data:db.prepare("SELECT id FROM canvas_video_batches ORDER BY created_at DESC,id DESC LIMIT ?").all(limit)
-                .map(r=>details(String(r.id)))};
+        list(limit=20,priority:string[]=[]) {
+            const ids=new Set([...priority,...db.prepare("SELECT id FROM canvas_video_batches ORDER BY created_at DESC,id DESC LIMIT ?").all(limit).map(r=>String(r.id))]);
+            return {data:[...ids].map(id=>details(id))};
 
         },
     };

@@ -200,3 +200,30 @@ test("MAGI-2 and H3 Tela families route independently through one gateway", asyn
     assert.ok(listTelaPresets(engine.settings).some(p=>p.id===clone.id && p.llm?.promptFormat==="magi2-i2v"));
     assert.equal((await request(base2,"/api/tela-workflows","POST",{family:"magi2",title:"offline",checkpoint:"model.safetensors.index.json"})).status,503);
 });
+
+test("real gateway HTTP admission keeps independent Tela requests behind multisegment owner until explicit release",async t=>{
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),"tela-batch-order-"));
+    const upstream=stubTela("magi2","checkpoint.safetensors");
+    const upstreamUrl=await open(upstream.server);
+    const engine=createEngine({dirs:{dataDir:dir},telaMagi:{url:upstreamUrl,model:"checkpoint.safetensors"}});
+    const server=createEngineServer(engine,{token:"owner"});const base=await open(server);
+    t.after(async()=>{await close(server);engine.close();await close(upstream.server);fs.rmSync(dir,{recursive:true,force:true});});
+    const httpCall=(route:string,body?:unknown,headers:Record<string,string>={})=>fetch(base+route,{method:body===undefined?"GET":"POST",headers:{authorization:"Bearer owner","content-type":"application/json",...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});
+    const batch="/api/canvas-video-batches";
+    const group={id:"group-a",queuePolicy:"exclusive",segments:[{key:"a",label:"A",model:"tela-magi2"},{key:"b",label:"B",model:"tela-magi2"}]};
+    assert.equal((await httpCall(batch,group)).status,200);
+    assert.equal((await httpCall(batch+"/group-a/lease",{})).status,200);
+    const post=(prompt:string,key?:string)=>httpCall("/v1/videos",{model:"tela-magi2",prompt},key?{"x-canvas-video-request-id":crypto.randomUUID(),"x-canvas-batch-id":"group-a","x-canvas-batch-segment":key}:{});
+    assert.equal((await post("A1","a")).status,200);
+    for(let i=0;i<100&&upstream.submitted.length<1;i++)await sleep(20);
+    let foreignDone=false;const foreign=post("foreign").then(r=>{foreignDone=true;return r;});
+    await sleep(150);assert.equal(foreignDone,false);assert.equal(upstream.submitted.length,1);
+    assert.equal((await post("A2","b")).status,200);
+    for(let i=0;i<100&&upstream.submitted.length<2;i++)await sleep(20);
+    assert.deepEqual(upstream.submitted.map(p=>p.prompt),["A1","A2"]);
+    const list=await (await httpCall(batch)).json();assert.equal(list.admission.owner,"group-a");assert.equal(list.admission.waiting,1);
+    assert.equal((await httpCall(batch+"/group-a/release",{})).status,200);
+    assert.equal((await foreign).status,200);
+    for(let i=0;i<100&&upstream.submitted.length<3;i++)await sleep(20);
+    assert.deepEqual(upstream.submitted.map(p=>p.prompt),["A1","A2","foreign"]);
+});

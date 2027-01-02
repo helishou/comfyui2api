@@ -1,0 +1,15 @@
+.task-batch-journal{display:grid;gap:8px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px 14px;min-width:0}
+.batch-heading{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.batch-heading span{font-size:12px}
+.batch-card-title{display:grid;grid-template-columns:minmax(116px,1fr) minmax(0,2.4fr) minmax(100px,1fr);align-items:center;gap:10px}
+.batch-card-title small,.batch-segment-main small{display:block;color:var(--muted);font-size:11px;margin-top:4px;overflow-wrap:anywhere}
+.batch-rows{display:grid;gap:8px;max-height:480px;overflow:auto}
+.batch-rows>.ant-segmented{justify-self:start}
+.batch-segment{border:1px solid var(--border);border-radius:7px;padding:10px;display:grid;gap:5px}
+.batch-segment-main{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(100px,.85fr) minmax(0,.8fr);align-items:center;gap:8px}
+.batch-segment-main>.ant-tag{justify-self:start;white-space:normal}
+.batch-segment-main>.ant-progress{grid-column:2;grid-row:2}
+.batch-segment-main>.ant-space{grid-column:3;grid-row:1 / span 2;justify-self:end;flex-wrap:wrap}
+.batch-segment-error{color:var(--warning);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.batch-attempt{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:7px;background:var(--panel-2);border-radius:5px;font-size:12px}
+@media(max-width:760px){.batch-card-title,.batch-segment-main{grid-template-columns:1fr}.batch-segment-main>.ant-space,.batch-segment-main>.ant-progress{grid-column:auto;grid-row:auto;justify-self:start}}

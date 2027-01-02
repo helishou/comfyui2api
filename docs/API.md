@@ -519,6 +519,8 @@ JSON 布尔值 `executionOnly: true`。支持图片 generation/edit、视频普�
 - `POST /api/canvas-video-batches` 登记不可变清单（`id`、有序 `segments[{key,label,model,dependsOn?}]`），同一 ID 同内容可重放。登记本身不启动模型。
 - 视频 POST 支持 `x-canvas-batch-id`、`x-canvas-batch-segment` 与原 `x-canvas-video-request-id` 一起关联到精确单段接单回执，不能将既有独立请求补挂至其他批次。
 - `POST /api/canvas-video-batches/{id}/report` 记录画布侧单段状态；它与引擎真实任务终态分别展示。查询 `GET /api/canvas-video-batches`（最近批次）或指定 ID 详情。
+- 新批次清单可声明 `queuePolicy: "exclusive"`。画布在执行期间每 20 秒调用 `POST /api/canvas-video-batches/{id}/lease`，有效租约 120 秒；首个有效片段获准进入本机引擎后，同一批次保留后续提交权，其他本机网关请求等待。完成、暂停或取消后调用 `/release`；失联后租约自动过期。旧清单不自动更改策略。
+- `GET /api/canvas-video-batches/admission` 返回当前队列拥有者及等待提交数；列表优先展示有效租约与最近历史。独占保护针对经过本网关的本机引擎提交，不会抢占已接单任务或拦截直接访问上游的外部提交。
 - 画布批次的清单不代表所有片段已向引擎接单；实际任务、失败、接续机制、已归档及画布回写为不同证据。现有独立任务列表不增加虚构排队任务。
 - ComfyUI 首段可以只导出 latent；末段可以提供已验证的源任务 ID 和归档 SHA-256 而不再次导出。仅有 latent 模式选择不足以证明载入成功。无源 MP4 且 latent 文件不可用时拒绝执行，不静默空接续。Tela 继续使用原生视频接续。
 

@@ -237,7 +237,7 @@ function lifecycle(row: RunRow) {
         || row.lifecycleEvent === "submission_unknown" || /提交状态未确认|提交结果未知|未保存 Tela 任务回执/.test(row.error ?? "")) return "reconciling";
     if (!live) return undefined;
     switch (row.lifecycleEvent) {
-        case "engine_handoff_wait": return row.lifecycleReason === "admission_queue" ? "waiting_dispatch" : row.lifecycleReason === "peer_work" ? "waiting_resource" : row.lifecycleReason === "startup_protection" || row.lifecycleReason === "peer_starting" ? "startup_protection" : "switching_engine";
+        case "engine_handoff_wait": return row.lifecycleReason === "canvas_batch_queue" ? "waiting_batch" : row.lifecycleReason === "admission_queue" ? "waiting_dispatch" : row.lifecycleReason === "peer_work" ? "waiting_resource" : row.lifecycleReason === "startup_protection" || row.lifecycleReason === "peer_starting" ? "startup_protection" : "switching_engine";
         case "engine_autostart": case "engine_spawned": return "starting_engine";
         case "engine_ready": case "h3_dispatching": case "submission_intent": return "submitting";
         case "submission_accepted": case "submitted": return "accepted";

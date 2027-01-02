@@ -1,3 +1,4 @@
+import { CanvasBatchAdmission } from "./canvas-batch-admission.js";
 import { canvasBatchJournal, CanvasBatchError } from "./canvas-batch-journal.js";
 import { cleanText } from "../runtime/generation-settings.js";
 import { registerProvision } from "../runtime/provision-admission.js";
@@ -801,6 +802,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
     const plans = imagePlans(engine.db);
     const submissions = videoSubmissions(engine.db);
     const canvasBatches = canvasBatchJournal(engine.db);
+    const batchAdmission = new CanvasBatchAdmission(engine.db);
     const joinImages = singleFlight<{ tasks: RuntimeTask[]; model: string; fields: Record<string, unknown> }>();
     const syncTimeoutMs = options.syncTimeoutMs ?? Number(process.env.COMFYUI2API_SYNC_TIMEOUT_MS ?? 600_000);
     // 幂等窗口：同参数的请求在这个时间内重投，接回原任务；超出就当新请求重跑。
@@ -943,7 +945,18 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (!bearer && (!localAccess || method !== "GET" && (!nativeRequest || !consoleRequest))) throw new HttpError(403, "画布批次日志需要本机或令牌授权");
             res.setHeader("cache-control","no-store");
             try {
-                if (path === "/api/canvas-video-batches" && method === "GET") return send(res,200,canvasBatches.list());
+                if (path === "/api/canvas-video-batches" && method === "GET") {
+                    const result=canvasBatches.list(20,batchAdmission.liveIds());
+                    return send(res,200,{...result,admission:batchAdmission.status(),data:result.data.map(b=>({...b,admission:batchAdmission.state(b.id)}))});
+                }
+                const lease=/^\/api\/canvas-video-batches\/([^/]+)\/(lease|release)$/.exec(path);
+                if(lease&&method==="POST"){
+                    const id=decodeURIComponent(lease[1]);
+                    if(canvasBatches.policy(id)!=="exclusive")throw new HttpError(409,"该批次未登记连续排队策略");
+                    if(lease[2]==="lease")batchAdmission.renew(id);else batchAdmission.release(id);
+                    return send(res,200,{ok:true,admission:batchAdmission.state(id)});
+                }
+                if(path==="/api/canvas-video-batches/admission"&&method==="GET")return send(res,200,batchAdmission.status());
                 if (path === "/api/canvas-video-batches" && method === "POST") return send(res,200,canvasBatches.register(await readJsonBody()));
                 const match=/^\/api\/canvas-video-batches\/([^/]+)(?:\/report)?$/.exec(path);
                 if(match&&method==="GET"&&!path.endsWith("/report")) return send(res,200,canvasBatches.details(decodeURIComponent(match[1])));
@@ -951,11 +964,34 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             } catch(error) { if(error instanceof CanvasBatchError) throw new HttpError(error.status,error.message);throw error; }
             throw new HttpError(404,"画布批次日志入口不存在");
         }
+        let requestBatch:string|undefined;
+        let admissionTurn:Promise<()=>void>|undefined;
+        const joinBatchAdmission=(signal:AbortSignal,notify?:ProvisionNotify)=>admissionTurn??=(async()=>{
+            const release=await batchAdmission.take(requestBatch,signal,()=>notify?.("engine_handoff_wait",{reason:"canvas_batch_queue"}));
+            releases.push(release);return release;
+        })();
+        // A background API can return its own task ID before the provider has
+        // accepted it. Keep the admission turn until the durable provider
+        // receipt or terminal state, not until the HTTP response alone.
+        const settleAdmission=async(id:string)=>{
+            if(!admissionTurn)return;
+            const deadline=Date.now()+120_000;
+            const receipt=engine.db.prepare("SELECT 1 FROM task_events WHERE task_id=? AND type='submitted' LIMIT 1");
+            while(Date.now()<deadline && !pendingClient.signal.aborted){
+                let state;
+                try{state=engine.tasks.getState(id);if(!state||!["queued","running"].includes(state.status)||receipt.get(id))return;}catch{return;}
+                await new Promise<void>(resolve=>setTimeout(resolve,100));
+            }
+            // The original request is still admitted; do not resubmit it.
+            // Release dispatch turn so a vanished provider cannot lock the gateway forever.
+        };
+        const localTarget=(target:string)=>{try{const u=new URL(target);return ["127.0.0.1","localhost","[::1]"].includes(u.hostname)&&u.protocol==="http:";}catch{return false;}};
         let comfyAdmission: Promise<string> | undefined;
         let admissionFailure: unknown;
         const prepareComfy = (notify?: ProvisionNotify) => comfyAdmission ??= (async () => {
             const target = engine.bridge.getUrl();
             const signal=leaseSignal("comfyui",target); signal.throwIfAborted();
+            if(localTarget(target))await joinBatchAdmission(AbortSignal.any([signal,...(notify?.signal?[notify.signal]:[])]),notify);
             releases.push(await localEngines.prepareGeneration("comfyui", target, canStart, onDemand, signal, notify));
             signal.throwIfAborted();
 
@@ -1349,7 +1385,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (batchId !== undefined || batchSegment !== undefined) {
                 if (!bearer && (!localAccess || !nativeRequest || !consoleRequest)) throw new HttpError(403,"画布批次归属需要本机或令牌授权");
                 if (dryRun || typeof requestId !== "string" || typeof batchId !== "string" || typeof batchSegment !== "string") throw new HttpError(400,"无效的画布批次请求归属");
-                try { canvasBatches.bind(batchId,batchSegment,requestId); }
+                try { canvasBatches.bind(batchId,batchSegment,requestId); if(canvasBatches.policy(batchId)==="exclusive")requestBatch=batchId; }
                 catch(error) { if(error instanceof CanvasBatchError) throw new HttpError(error.status,error.message);throw error; }
             }
             const reservation = !dryRun && requestId ? submissions.reserve(requestId, model, expectedRevision, strictRequestDigest) : undefined;
@@ -1506,6 +1542,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     let task: RuntimeTask;
                     try {
                         // MAGI-2 是独立常驻端点，不走 H3 的受管进程/显存交接（local-engines 只有 tela 一个槽位）。
+                        if(localTarget(target))await joinBatchAdmission(AbortSignal.any([leaseSignal("tela",target),...(notify.signal?[notify.signal]:[])]),notify);
                         if (family !== "magi2") {
                             const signal = leaseSignal("tela", target);
                             signal.throwIfAborted();
@@ -1521,10 +1558,11 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     }
                     if (streamEvidence) engine.tasks.update(task.id, { params: { canvasVideoStream: streamEvidence } });
                     noteCanvasSubmission(Boolean(telaContinuation));
-                    return send(res, 200, { id: task.id, object: "video", status: "queued", model, execution_route: executionRoute,
+                    send(res, 200, { id: task.id, object: "video", status: "queued", model, execution_route: executionRoute,
                         ...(revision ? { workflow_revision:revision } : {}),
                         ...(strictEvidence ? {execution_only:strictEvidence} : {}),
                         ...llmReportOf(prefetch.report), seconds: task.params.seconds ?? null, size: task.params.size, created_at: Math.floor(Date.parse(task.createdAt) / 1000) });
+                    await settleAdmission(task.id);return;
                 }
                 if (pinned && (typeof json.expected_workflow_revision !== "string" || !/^v1:[a-f0-9]{64}$/.test(json.expected_workflow_revision))) {
                     throw new HttpError(400, "缺少有效的 expected_workflow_revision", { code: "invalid_workflow_revision" });
@@ -1691,7 +1729,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     { ...prefetch.values, ...continuationFields, __executionRoute: executionRoute, __requestedResolution: requestedResolution(json) }, clientId, preparePinnedQueue, detail.name, admissionId);
                 if (streamEvidence) { try { engine.tasks.update(taskId, { params: { canvasVideoStream: streamEvidence } }); } catch { /* 任务已归档或存根；证据缺失不阻断提交 */ } }
                 noteCanvasSubmission();
-                return send(res, 202, {
+                send(res, 202, {
                     id: taskId, object: "video", status: "queued", model: detail.name, execution_route: executionRoute,
                     ...(strictEvidence ? {execution_only:strictEvidence} : {}),
                     ...(revision ? { workflow_revision: revision } : {}),
@@ -1701,6 +1739,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     created_at: Math.floor(Date.now() / 1000),
                     ...paramReportFields(mapped.report, mapped.values),
                 });
+                await settleAdmission(taskId);return;
             } catch (error) {
                 // Only this reservation's pre-execution failure can prove that
                 // generation did not start. A missing task after entering an
@@ -2052,7 +2091,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
     const server = http.createServer((req, res) => {
         const releases: Array<() => void> = [];
         route(req, res, releases).finally(() => { for (const release of releases) release(); }).catch((error) => {
-            const status = error instanceof HttpError || error instanceof LaunchError || error instanceof ExecutionOnlyError ? error.status : 500;
+            const status = error instanceof HttpError || error instanceof LaunchError || error instanceof ExecutionOnlyError || error instanceof CanvasBatchError ? error.status : 500;
             // 传输层原因（ECONNRESET / ECONNREFUSED / 头超时）藏在 error.cause 里，
             // 只回 error.message 会得到一句无从下手的「fetch failed」。
             const cause = (error as { cause?: { code?: unknown; message?: unknown } }).cause;
@@ -2072,6 +2111,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
     // Node 默认 keepAliveTimeout 只有 5s：GPU 跑满时事件循环会卡住几秒，
     // 复用中的连接会被服务端关掉，客户端拿到 ECONNABORTED(10053)。
     // 画布前端每秒轮询任务，这条必须放宽。
+    server.once("close",()=>batchAdmission.close());
     server.keepAliveTimeout = 65_000;
     server.headersTimeout = 66_000;
     return server;

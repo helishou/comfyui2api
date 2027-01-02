@@ -11,7 +11,7 @@ export const runStatusColor = (status: string) => LABELS[status]?.[1] ?? "defaul
 export function observedRunStatus(run: Pick<RunSummary, "status" | "kind" | "error" | "telaObservation" | "workflowPhase" | "lifecyclePhase">) {
     const live = run.status === "running" || run.status === "queued";
     const stages: Record<string,[string,string]> = {
-        waiting_dispatch:["等待调度","blue"], waiting_resource:["等待资源","blue"], switching_engine:["引擎切换","blue"],
+        waiting_batch:["等待前序批次","blue"], waiting_dispatch:["等待调度","blue"], waiting_resource:["等待资源","blue"], switching_engine:["引擎切换","blue"],
         startup_protection:["等待启动保护期","blue"], starting_engine:["启动引擎","processing"], submitting:["正在提交","processing"],
         accepted:["引擎已接收","processing"], executing:["执行中","processing"], archiving:["归档中","processing"],
         reconciling:["待核对原任务","warning"], archive_failed:["归档待恢复","warning"],
