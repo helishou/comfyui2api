@@ -43,6 +43,7 @@ import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import { isMocked, mockDelay, mockImageSize, mockMediaFile, mockVideoSpec, recordMock } from "./debug-mode.js";
 import { applyReasoningEffort, channelById, forwardChat, resolveTextModel, textModelsExposed } from "./text-channels.js";
 import { compilePrompt, resolveMaxInputChars, routeOmniModel, workflowLlmOf, type RouteConfidence } from "./llm.js";
+import { isMagi2Format } from "./magi2-prompts.js";
 import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel, scenarioFromReferenceCount, ROUTE_UNSUPPORTED } from "../models/registry.js";
 import { readExecutionRoute, type ExecutionRoute } from "../runtime/execution-route.js";
 import { publicCatalogExtras, publicTelaMagiModel, publicTelaModel, telaCatalogItem } from "../models/catalog-extras.js";
@@ -694,6 +695,7 @@ async function applyLlmPrefetch(
     detail: WorkflowDetail,
     values: Record<string, unknown>,
     request: Record<string, unknown>,
+    inputMedia?: InputMedia,
 ): Promise<{ values: Record<string, unknown>; report: Record<string, unknown> | null }> {
     if (executionOnlyRequested(request.executionOnly)) {
         return { values: strictWorkflowValues(detail.workflow,detail.config,values,
@@ -704,7 +706,9 @@ async function applyLlmPrefetch(
     if (!llm.enabled || isMocked(engine)) return { values, report: null };
     const promptField = (detail.config?.fields ?? []).find((field) => field.isPrompt)
         ?? (detail.config?.fields ?? []).find((field) => field.type === "text");
-    const prompt = typeof request.prompt === "string" ? request.prompt : typeof request.input === "string" ? request.input : "";
+    const original = typeof request.prompt === "string" ? request.prompt : typeof request.input === "string" ? request.input : "";
+    const prompt = isMagi2Format(llm.promptFormat) && promptField && typeof values[promptField.id] === "string"
+        ? values[promptField.id] as string : original;
     if (!prompt.trim()) return { values, report: null };
 
     const compiled = await compilePrompt(engine, {
@@ -713,6 +717,7 @@ async function applyLlmPrefetch(
         prompt,
         provided: values,
         workflow: detail.name,
+        inputMedia,
     });
     const merged: Record<string, unknown> = { ...compiled.params, ...values };
     // 「优化提示词」是这个功能的全部意义：拿到就替换（request.prompt 就是喂给它的原料，
@@ -735,7 +740,7 @@ async function applyLlmPrefetch(
     merged.__llm = {
         ...report,
         promptBefore: prompt,
-        promptAfter: compiled.prompt,
+        promptAfter: request.keep_prompt === true ? prompt : compiled.prompt,
         parsedParams: compiled.params,
         at: new Date().toISOString(),
     };
@@ -1548,7 +1553,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 const clientId = `comfyui2api-${crypto.randomUUID()}`;
                 const defaults = mergeModelParams(resolved.params, mapped.values);
                 const prefetch = executionOnly ? { values: strictWorkflowValues(detail.workflow,detail.config,defaults,json.prompt,json.negative_prompt,strictRequestDigest), report:null }
-                    : pinned ? { values: defaults, report: null } : await applyLlmPrefetch(engine, detail, defaults, json);
+                    : pinned ? { values: defaults, report: null } : await applyLlmPrefetch(engine, detail, defaults, json, media);
                 const strictEvidence = readExecutionOnlyEvidence(prefetch.values.__executionOnly);
                 if (json.dry_run === true || json.dry_run === "true") {
                     // 视频/音频模型也要能看到选路结果：否则「到底路由到文戏还是武戏」只能靠真跑一次才知道。

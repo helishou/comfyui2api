@@ -521,3 +521,16 @@ JSON 布尔值 `executionOnly: true`。支持图片 generation/edit、视频普�
 - `POST /api/canvas-video-batches/{id}/report` 记录画布侧单段状态；它与引擎真实任务终态分别展示。查询 `GET /api/canvas-video-batches`（最近批次）或指定 ID 详情。
 - 画布批次的清单不代表所有片段已向引擎接单；实际任务、失败、接续机制、已归档及画布回写为不同证据。现有独立任务列表不增加虚构排队任务。
 - ComfyUI 首段可以只导出 latent；末段可以提供已验证的源任务 ID 和归档 SHA-256 而不再次导出。仅有 latent 模式选择不足以证明载入成功。无源 MP4 且 latent 文件不可用时拒绝执行，不静默空接续。Tela 继续使用原生视频接续。
+
+### MAGI-2 前置提示词解析
+
+在工作流编辑页的「LLM 前置解析」中启用开关，再按实际 MAGI-2 接口选「提示词格式」，保存工作流并试跑解析（只调用文字模型）：
+
+- `magi2-t2v`：本地文生视频，按官方 `global_layer` / `dynamic_layer` caption 结构生成 JSON，服务端渲染为模型输入 Markdown。
+- `magi2-i2v`：本地图生视频，使用 `global_caption`、`reference_bank`、`shot_timeline`、音频时间轴等结构，再渲染 Markdown。
+- `magi2-r2v`：本地多参考，按实际参考组顺序使用 `ref_1`、`ref_2` 等；不同媒体类型的组序必须在工作流/原稿中明确。
+- `magi2-guide`：在线官方指南的描述式分镜结构，按上传类型引用 `@Image1`、`@Video1`、`@Audio1`。
+
+沿用已配置的文字模型渠道，可独立配置超时和输出 Token（MAGI-2 默认 8192，默认超时至少 120 秒）。仅改写提示词，不写生成参数，不替换参考素材；向文字解析器提供的是时长、画幅及素材数量元数据，不上传原始参考媒体。结构或时长不匹配时保留原文并记录错误；纯执行、固定版本提交、mock 模式不会调用该解析器，`keep_prompt: true` 保留原文本。试跑不提交视频任务。
+
+官方依据：[MAGI-2 本地推理及 prompt enhancement](https://github.com/SandAI-org/MAGI-2/tree/c906d4fed57d0fd73ba3feabda034951e2b66085#prompt-enhancement)、[在线 Prompt Guide](https://sand.ai/resource/magi-2-prompt-guide/)。

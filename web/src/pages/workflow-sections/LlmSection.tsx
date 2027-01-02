@@ -1,4 +1,4 @@
-import { Alert, Button, Card, Input, Select, Space, Switch, Typography } from "antd";
+import { Alert, Button, Card, Input, InputNumber, Select, Space, Switch, Typography } from "antd";
 
 import { Link } from "react-router-dom";
 
@@ -69,6 +69,29 @@ export function LlmSection(props: LlmSectionProps) {
                             ]}
                         />
                     </Space>
+                    <Space size={4}>
+                        <Typography.Text type="secondary">提示词格式</Typography.Text>
+                        <Select aria-label="提示词格式" allowClear style={{ width: 245 }} placeholder="普通自然语言"
+                            value={config.llm?.promptFormat}
+                            onChange={promptFormat => update({ llm: { ...(config.llm ?? { enabled: false }), promptFormat } })}
+                            options={[
+                                ...["ref2va","t2va","i2va","fl2va","l2va"].map(value => ({ value, label: "H3 " + value })),
+                                { value: "magi2-t2v", label: "MAGI-2 · 文生视频（本地）" },
+                                { value: "magi2-i2v", label: "MAGI-2 · 图生视频（本地）" },
+                                { value: "magi2-r2v", label: "MAGI-2 · 多参考（本地 ref_N）" },
+                                { value: "magi2-guide", label: "MAGI-2 · 官方在线指南" },
+                            ]} />
+                    </Space>
+                    <Space size={4}>
+                        <Typography.Text type="secondary">输出 Token</Typography.Text>
+                        <InputNumber min={1} max={32768} precision={0} placeholder={config.llm?.promptFormat?.startsWith("magi2-") ? "8192" : "2400"}
+                            value={config.llm?.maxOutputTokens} onChange={maxOutputTokens => update({ llm: { ...(config.llm ?? { enabled: false }), maxOutputTokens: maxOutputTokens ?? undefined } })} />
+                    </Space>
+                    <Space size={4}>
+                        <Typography.Text type="secondary">超时（秒）</Typography.Text>
+                        <InputNumber min={1} max={600} precision={0} value={config.llm?.timeoutMs ? config.llm.timeoutMs / 1000 : undefined}
+                            placeholder={config.llm?.promptFormat?.startsWith("magi2-") ? "至少120" : "全局默认"} onChange={seconds => update({ llm: { ...(config.llm ?? { enabled: false }), timeoutMs: seconds == null ? undefined : seconds * 1000 } })} />
+                    </Space>
                     <Button size="small" loading={llmBusy === "fields"} onClick={runLlmFields}>LLM 分析字段</Button>
                 </Space>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -96,7 +119,7 @@ export function LlmSection(props: LlmSectionProps) {
                         onChange={(event) => setLlmProbe(event.target.value)}
                     />
                     <Button size="small" loading={llmBusy === "preview"} onClick={runLlmPreview}>试跑解析</Button>
-                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>只跑解析，不执行工作流</Typography.Text>
+                    <Typography.Text type="secondary" style={{ fontSize: 11 }}>保存配置后试跑，只解析，不执行工作流</Typography.Text>
                 </Space>
                 {llmPreview ? (
                     <Alert

@@ -219,7 +219,7 @@ export type WorkflowLlmConfig = {
     timeoutMs?: number;
     maxOutputTokens?: number;
     reasoningEffort?: string;
-    promptFormat?: "ref2va" | "t2va" | "i2va" | "fl2va" | "l2va";
+    promptFormat?: "ref2va" | "t2va" | "i2va" | "fl2va" | "l2va" | "magi2-t2v" | "magi2-i2v" | "magi2-r2v" | "magi2-guide";
 };
 
 export type LlmCompileResult = {

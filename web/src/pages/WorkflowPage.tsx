@@ -319,6 +319,8 @@ function WorkflowEditor({ name }: { name: string }) {
         setDirty(true);
     };
     const runLlmPreview = () => {
+        const blocked = workflowDraftBlockReason(draftDirty.current, storing.current);
+        if (blocked) { message.warning(blocked); return; }
         if (!llmProbe.trim()) { message.warning("先写一段提示词再试跑"); return; }
         setLlmBusy("preview");
         api.llmPreview(name, { prompt: llmProbe.trim(), ...(config?.llm?.model ? { model: config.llm.model } : {}) })

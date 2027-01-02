@@ -12,6 +12,7 @@ import { emptyMedia, type InputMedia } from "../runtime/input-media.js";
  * 上游复用「文字模型渠道」（text.channels），不新增凭据体系。
  */
 import crypto from "node:crypto";
+import { isMagi2Format, magi2System, magi2Context, compileMagi2Result } from "./magi2-prompts.js";
 
 import type { Engine } from "./engine.js";
 import type { WorkflowConfig, WorkflowField, WorkflowLlmConfig } from "../contracts.js";
@@ -205,8 +206,8 @@ export function workflowLlmOf(engine: Engine, config: WorkflowConfig | null | un
         enabled: Boolean(own?.enabled),
         model: own?.model || settings.defaultModel || undefined,
         instructions: own?.instructions ?? undefined,
-        timeoutMs: own?.timeoutMs ?? settings.timeoutMs,
-        maxOutputTokens: own?.maxOutputTokens ?? 2400,
+        timeoutMs: own?.timeoutMs ?? (isMagi2Format(own?.promptFormat) ? Math.max(settings.timeoutMs, 120_000) : settings.timeoutMs),
+        maxOutputTokens: own?.maxOutputTokens ?? (isMagi2Format(own?.promptFormat) ? 8192 : 2400),
         reasoningEffort: own?.reasoningEffort !== undefined ? normalizeEffort(own.reasoningEffort) : settings.reasoningEffort,
         promptFormat: own?.promptFormat ?? undefined,
     };
@@ -361,21 +362,21 @@ params 规则与普通编译相同：只能用下面列出的字段；值类型�
 只输出 JSON。`;
 
 /** MiniMax H3 T2VA / I2VA / FL2VA / L2VA 官方三段格式（references/base-en.txt）。 */
-const BASE_ALIGNMENT: Record<Exclude<NonNullable<WorkflowLlmConfig["promptFormat"]>, "ref2va">, string> = {
+const BASE_ALIGNMENT: Record<"t2va" | "i2va" | "fl2va" | "l2va", string> = {
     t2va: "",
     i2va: "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.",
     fl2va: "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot N) aligns with the S.SS-second mark of the target video.",
     l2va: "How the reference pictures align with the target video — <Picture 1> (from [Shot N]) aligns with the S.SS-second mark of the target video.",
 };
 
-const BASE_PATH_RULE: Record<Exclude<NonNullable<WorkflowLlmConfig["promptFormat"]>, "ref2va">, string> = {
+const BASE_PATH_RULE: Record<"t2va" | "i2va" | "fl2va" | "l2va", string> = {
     t2va: "No reference image: build the whole audiovisual timeline from the user's text; you may add consistent scene, character, action and sound details.",
     i2va: "The first frame is the actual 0.00-second frame of [Shot 1]. First establish its style, subjects, composition and scene anchors, then develop forward: first-frame anchor → action onset → continuous development → result or reaction. Keep identity, clothing, colors, key props and spatial relationships consistent with the reference.",
     fl2va: "Picture 1 is the opening and Picture 2 the ending. Describe first-frame state → observable intermediate changes → progressively narrowing differences → last-frame state. Prefer a single shot for continuous interpolation; reach Picture 2 by the final [Shot N] at the end of the video.",
     l2va: "The picture anchors only the final [Shot N]. Infer a plausible earlier state, then write explicit action and transition path → gradual convergence → last-frame landing on its exact composition and object state.",
 };
 
-function baseSystemOf(mode: Exclude<NonNullable<WorkflowLlmConfig["promptFormat"]>, "ref2va">) {
+function baseSystemOf(mode: "t2va" | "i2va" | "fl2va" | "l2va") {
     const alignment = BASE_ALIGNMENT[mode];
     return `你是 MiniMax H3 ${mode.toUpperCase()} 提示词编译器。只输出一个 JSON 对象，不要 markdown、不要解释、不要多余文字。格式：
 {"prompt": "官方三段式正文（换行用 \\n 转义，必须是合法 JSON 字符串）", "params": {"字段id或字段名": 值}, "notes": "一句话说明改了什么"}
@@ -399,8 +400,9 @@ params 规则：只能用下面列出的字段；值类型必须匹配（number 
 }
 
 export function compileSystemOf(llm: WorkflowLlmConfig) {
+    if (isMagi2Format(llm.promptFormat)) return magi2System(llm.promptFormat);
     if (llm.promptFormat === "ref2va") return REF2VA_SYSTEM;
-    if (llm.promptFormat && llm.promptFormat in BASE_ALIGNMENT) return baseSystemOf(llm.promptFormat);
+    if (llm.promptFormat && llm.promptFormat in BASE_ALIGNMENT) return baseSystemOf(llm.promptFormat as keyof typeof BASE_ALIGNMENT);
     return COMPILE_SYSTEM;
 }
 
@@ -414,6 +416,7 @@ export async function compilePrompt(
         provided?: Record<string, unknown>;
         /** 跳过缓存（控制台的「试跑」要真实延迟） */
         noCache?: boolean;
+        inputMedia?: InputMedia;
         /** 命名空间：不同工作流即使字段集合相同也不能共用编译结果 */
         workflow?: string;
     },
@@ -422,7 +425,10 @@ export async function compilePrompt(
     const fields = (options.config.fields ?? []).filter((field) => field.type !== "image" && field.type !== "audio" && field.type !== "video");
     if (!options.llm.enabled) return { prompt: original, params: {}, notes: "", llm: null };
     if (!original.trim()) return { prompt: original, params: {}, notes: "", llm: null };
-    if (!fields.length) return { prompt: original, params: {}, notes: "", llm: null };
+    const magi2 = isMagi2Format(options.llm.promptFormat) ? options.llm.promptFormat : undefined;
+    if (!fields.length && !magi2) return { prompt: original, params: {}, notes: "", llm: null };
+    const context = magi2 ? magi2Context(fields, options.provided ?? {}, options.inputMedia) : undefined;
+    const tokenLimit = options.llm.maxOutputTokens ?? (magi2 ? 8192 : 2400);
 
     // 签名必须覆盖一切会改变编译输入的变量：指令/输出上限/完整字段定义/工作流命名空间。
     // 缺任何一项都会在改配置后 10 分钟内继续返回旧结果。
@@ -433,9 +439,9 @@ export async function compilePrompt(
             options.llm.reasoningEffort ?? "",
             options.llm.promptFormat ?? "",
             options.llm.instructions ?? "",
-            options.llm.maxOutputTokens ?? 2400,
+            tokenLimit,
             original,
-            options.provided ?? {},
+            magi2 ? context : options.provided ?? {},
             fields.map((field) => [fieldLine(field), readFieldOptions(field.options)]),
         ]))
         .digest("hex");
@@ -453,29 +459,29 @@ export async function compilePrompt(
     const compute = async (): Promise<PromptCompileResult> => {
     const input = clipCompileInput(original, process.env.COMFYUI2API_LLM_MAX_INPUT_CHARS);
     const user = [
-        `可用字段：`,
-        ...fields.map((field) => fieldLine(field)),
+        ...(magi2 ? [`实际执行参数与参考数量（仅元数据）：${JSON.stringify(context)}`] : [`可用字段：`, ...fields.map((field) => fieldLine(field))]),
         ``,
         `用户输入：${input.text}`,
         input.truncated ? `（原文共 ${input.chars} 字符，超过解析上限 ${input.limit}，以上仅为前 ${input.limit} 字符）` : "",
-        options.provided && Object.keys(options.provided).length ? `用户已指定参数：${JSON.stringify(options.provided).slice(0, 800)}` : "",
+        !magi2 && options.provided && Object.keys(options.provided).length ? `用户已指定参数：${JSON.stringify(options.provided).slice(0, 800)}` : "",
         options.llm.instructions ? `额外要求：${options.llm.instructions.slice(0, 500)}` : "",
     ].filter(Boolean).join("\n");
 
     try {
+        if (magi2 && input.truncated) throw new Error("MAGI-2 正文超过解析上限，保留原文，未截断改写");
         const { json, call } = await chatJson(engine, {
             modelRef: options.llm.model ?? "",
             system: compileSystemOf(options.llm),
             user,
-            timeoutMs: options.llm.timeoutMs ?? 12_000,
-            maxOutputTokens: options.llm.maxOutputTokens ?? 2400,
+            timeoutMs: options.llm.timeoutMs ?? (magi2 ? 120_000 : 12_000),
+            maxOutputTokens: tokenLimit,
             reasoningEffort: options.llm.reasoningEffort,
         });
-        const compiled = typeof json.prompt === "string" && json.prompt.trim() ? json.prompt.trim() : original;
-        const stripped = stripLoraTriggers(normalizeRefHeadings(compiled), fields);
+        const compiled = magi2 ? compileMagi2Result(magi2, json, context!) : typeof json.prompt === "string" && json.prompt.trim() ? json.prompt.trim() : original;
+        const stripped = magi2 ? { prompt: compiled, removed: [] } : stripLoraTriggers(normalizeRefHeadings(compiled), fields);
 
         const prompt = stripped.prompt;
-        const params = sanitizeParams(fields, json.params);
+        const params = magi2 ? {} : sanitizeParams(fields, json.params);
         const notes = [
             typeof json.notes === "string" ? json.notes.slice(0, 200) : "",
             stripped.removed.length ? `已把触发词「${stripped.removed.join("、")}」从提示词移到 LoRA 强度` : "",
