@@ -8,6 +8,10 @@ import { api, getToken, type ExposedModel, type ExposedModelDetail, type ModelFi
 import { AttemptCard, type Attempt, type Cap } from "../components/AttemptCard";
 import { libraryReturnPath } from "../lib/workflow-library-location";
 import { createPlaygroundLifecycle, waitForPoll } from "../lib/playground-lifecycle";
+import {
+    TELA_CFG_OPTIONS, TELA_FRAMES_OPTIONS, TELA_SAMPLERS, TELA_SECONDS_OPTIONS, TELA_SIZE_OPTIONS,
+    TELA_STEPS_OPTIONS, telaVisibleStandardParams, withFallback,
+} from "../lib/tela-standard-params";
 import { playgroundBody, playgroundRequest, playgroundTelaRoute } from "../lib/playground-request";
 import { runDetailPath } from "../lib/task-views";
 import { JsonBlock } from "../lib/prompt-display";
@@ -673,22 +677,49 @@ export function PlaygroundPage() {
         const binding = paramBinding.get(param);
         const disabled = Boolean(detail) && binding ? !binding.bound : false;
         const value = std[param];
-        const setValue = (next: ParamValue) => setStd((prev) => ({ ...prev, [param]: next }));
+        // 互斥参数：设了其一就清掉另一项，切换时不会同时提交被后端拒收
+        const setValue = (next: ParamValue) => setStd((prev) => {
+            const merged: Record<string, ParamValue> = { ...prev, [param]: next };
+            if (tela && param === "seconds") delete merged.frames;
+            if (tela && param === "frames") delete merged.seconds;
+            if (next === undefined) delete merged[param];
+            return merged;
+        });
         const fallback = detail?.defaults?.[param];
         const placeholder = fallback === undefined ? "默认" : String(fallback);
+        // 试用页收敛成下拉：常用值直接选，预设默认值不在列表时补进选项
+        const select = (options: Array<{ value: unknown; label: string }>, hint: string) => (
+            <Select size="small" style={{ width: "100%" }} value={value as never} allowClear
+                placeholder={hint} options={options}
+                onChange={(next) => setValue(next === undefined || next === null ? undefined : next as ParamValue)} />
+        );
+        const textOption = (values: readonly string[], extra?: string) => values.map((item) => ({ value: item, label: item })).concat(extra ? [{ value: extra, label: extra }] : []);
+        const numericOption = (values: readonly number[], suffix: string) =>
+            withFallback(values, fallback as number | undefined).map((item) => ({ value: item, label: `${item} ${suffix}`.trim() }));
         const control = tela && param === "size"
-            ? <Input size="small" value={value as string | undefined} onChange={(event) => setValue(event.target.value)}
-                placeholder={fallback === undefined ? "宽×高，均为 32 的倍数" : placeholder} />
-            : tela && param === "ref_image_size"
-                ? <Select size="small" style={{ width: "100%" }} value={value as string | undefined} allowClear
-                    options={[{ value: "match", label: "match · 匹配生成像素面积" }, { value: "max", label: "max · 保留细节" }]}
-                    placeholder={placeholder} onChange={setValue} />
-            : tela && param === "audio"
-                ? <Select size="small" style={{ width: "100%" }} value={value as string | undefined} allowClear
-                    options={[{ value: "generate", label: "生成音频" }, { value: "forced", label: "使用输入音频" }, { value: "none", label: "无音频" }]}
-                    placeholder={placeholder} onChange={setValue} />
-            : meta.type === "size"
-            ? (
+            ? select(textOption(TELA_SIZE_OPTIONS, fallback as string | undefined),
+                fallback === undefined ? "跟随模型默认 1280×704" : `${fallback}（模型默认）`)
+            : tela && param === "seconds"
+                ? select(numericOption(TELA_SECONDS_OPTIONS, "秒"), fallback === undefined ? "默认 6 秒" : `默认 ${fallback} 秒`)
+                : tela && param === "frames"
+                    ? select(numericOption(TELA_FRAMES_OPTIONS, "帧"), fallback === undefined ? "跟随时长（默认 6 秒）" : `默认 ${fallback} 帧`)
+                    : tela && param === "steps"
+                        ? select(numericOption(TELA_STEPS_OPTIONS, "步"), fallback === undefined ? "跟随模型默认" : `默认 ${fallback} 步`)
+                        : tela && param === "cfg"
+                            ? select(numericOption(TELA_CFG_OPTIONS, ""), fallback === undefined ? "跟随模型默认" : `默认 ${fallback}`)
+                            : tela && param === "sampler"
+                                ? select(textOption(withFallback(TELA_SAMPLERS as unknown as string[], fallback as string | undefined)),
+                                    fallback === undefined ? "跟随模型默认" : `默认 ${fallback}`)
+                                : tela && param === "seed"
+                                    ? <InputNumber size="small" style={{ width: "100%" }} value={value as number | undefined}
+                                        min={-1} max={0xffffffff} step={1} placeholder="随机（留空或 -1）"
+                                        onChange={(next) => setValue(next ?? undefined)} />
+                                    : tela && param === "ref_image_size"
+                                        ? select([{ value: "match", label: "match · 匹配生成像素面积" }, { value: "max", label: "max · 保留细节" }], placeholder)
+                                        : tela && param === "audio"
+                                            ? select([{ value: "generate", label: "生成音频" }, { value: "forced", label: "使用输入音频" }, { value: "none", label: "无音频" }], placeholder)
+                                            : meta.type === "size"
+                                            ? (
                 <Select
                     size="small"
                     style={{ width: "100%" }}
@@ -714,9 +745,25 @@ export function PlaygroundPage() {
         );
     };
 
+    // 试用页只对当前能力展示可操作的标准参数：Tela 收起 Sigma 序列，互斥项按已选值收敛
+    const rawJsonInput = (
+        <Input.TextArea
+            value={advanced}
+            onChange={(event) => setAdvanced(event.target.value)}
+            placeholder='{"overrides": {"311.text": "..."}, "seed": 42}'
+            autoSize={{ minRows: 2, maxRows: 6 }}
+            style={{ fontFamily: "ui-monospace, monospace", fontSize: 12 }}
+        />
+    );
+
+    const visibleStandardParams = useMemo(
+        () => (tela ? telaVisibleStandardParams(standardParams, std) : standardParams),
+        [tela, standardParams, std],
+    );
+
     const paramSummary = cap === "text"
         ? `${CHAT_PARAMS.filter((param) => std[param.key] !== undefined).length} 个对话参数`
-        : `${standardParams.length} 个标准参数 · ${customFields.length} 个模型字段`;
+        : `${visibleStandardParams.length} 个标准参数 · ${customFields.length} 个模型字段`;
 
     const modelGroups = useMemo(() => {
         const groups = new Map<string, { label: string; options: Array<{ value: string; label: string }> }>();
@@ -948,6 +995,7 @@ export function PlaygroundPage() {
                                     {detail?.standard_params?.supported?.length ? (
                                         <Typography.Text type="secondary" style={{ fontSize: 11 }}>
                                             已支持：{detail.standard_params.supported.join(" / ")}
+                                            {tela ? " · 常用值已收敛为下拉，Sigma 序列由预设默认决定（需要时写在原始 JSON）" : ""}
                                         </Typography.Text>
                                     ) : null}
                                     {unboundParamCount ? (
@@ -959,9 +1007,9 @@ export function PlaygroundPage() {
                                         </Space>
                                     ) : null}
                                 </Space>
-                                {standardParams.length ? (
+                                {visibleStandardParams.length ? (
                                     <div className="param-grid">
-                                        {standardParams.map((param) => renderStandardInput(param))}
+                                        {visibleStandardParams.map((param) => renderStandardInput(param))}
                                     </div>
                                 ) : (
                                     <Typography.Text type="secondary" style={{ fontSize: 11 }}>
@@ -1059,17 +1107,24 @@ export function PlaygroundPage() {
                                 </div> : null}
 
                                 <div>
-                                    <div className="form-section__title">
-                                        原始 JSON
-                                        <small>整包覆盖：写什么发什么，最后与上面的字段合并</small>
-                                    </div>
-                                    <Input.TextArea
-                                        value={advanced}
-                                        onChange={(event) => setAdvanced(event.target.value)}
-                                        placeholder='{"overrides": {"311.text": "..."}, "seed": 42}'
-                                        autoSize={{ minRows: 2, maxRows: 6 }}
-                                        style={{ fontFamily: "ui-monospace, monospace", fontSize: 12 }}
-                                    />
+                                    {tela ? (
+                                        // 试用页默认收敛为下拉；原始 JSON 只作专家入口，默认收起
+                                        <details className="param-details">
+                                            <summary>
+                                                原始 JSON（高级）
+                                                <small>整包覆盖：写什么发什么，最后与上面的字段合并</small>
+                                            </summary>
+                                            {rawJsonInput}
+                                        </details>
+                                    ) : (
+                                        <>
+                                            <div className="form-section__title">
+                                                原始 JSON
+                                                <small>整包覆盖：写什么发什么，最后与上面的字段合并</small>
+                                            </div>
+                                            {rawJsonInput}
+                                        </>
+                                    )}
                                 </div>
                             </Space>
                         </Spin>
