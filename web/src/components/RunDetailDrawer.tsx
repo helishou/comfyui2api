@@ -149,8 +149,10 @@ function RunDetailBody({ detail, telaPresets, auto, pendingAction, onAction }: {
     })];
     const wfResolution=detail.taskResolution && !isTela && !log ? resolutionRows(detail.taskResolution,undefined,outputsForLog(detail.task?.media,detail.outputs,window.location.origin), detail.outputs.some(o=>o.mimeType?.startsWith("video/"))) : [];
     const showTaskParameters = detail.taskParameters !== undefined || (!detail.logs.length && !!detail.prompt);
+    const parse = parserReport(detail, params.get("log") || log?.params?.llm ? log : undefined);
     const [initialTab] = useState(detail.status==="failed"?"events":"content");
-    const tab = readTaskDetailTab(params) ?? initialTab;
+    const requestedTab = readTaskDetailTab(params);
+    const tab = requestedTab === "parser" && !parse ? initialTab : requestedTab ?? initialTab;
     const setTab = (value: string) => {
         setManualLink("");
         setParams(old => { const next = new URLSearchParams(old); next.set("detail", value); return next; }, { replace: true });
@@ -163,7 +165,6 @@ function RunDetailBody({ detail, telaPresets, auto, pendingAction, onAction }: {
     const failure = runAlertTone(detail)==="error";
     const problem = detail.status==="failed" ? lastProblem(events) : undefined;
     const errorText = detail.error ? diagnosticText(detail.error) : problem?.reason ?? null;
-    const parse = parserReport(detail, params.get("log") || log?.params?.llm ? log : undefined);
     const outputCount=detail.outputs.length;
     const advice = ["archive_failed","archiving"].includes(detail.lifecyclePhase || "") ? "原引擎已生成成片，只恢复原任务的下载或归档，不重新生成。" : detail.lifecyclePhase==="reconciling" || detail.telaObservation ? "先核对原任务，避免重复生成。" : runAdvice(detail.status, errorText);
     const title = runTitle(detail, telaPresets);
@@ -290,19 +291,17 @@ function RunDetailBody({ detail, telaPresets, auto, pendingAction, onAction }: {
                 {detail.continuation && <DiagnosticDisclosure title="视频续接信息" value={detail.continuation}/>}
                 {detail.task?.longVideoRecovery && <DiagnosticDisclosure title="长视频接续信息" value={detail.task.longVideoRecovery}/>}
             </div> },
-            { key: "parser", label: <span>前置解析{parse?.error && <Tag color="warning" style={{marginInlineStart:5}}>降级</Tag>}</span>, children:<div className="run-records">
+            ...(parse ? [{ key: "parser", label: <span>前置解析{parse.error && <Tag color="warning" style={{marginInlineStart:5}}>降级</Tag>}</span>, children:<div className="run-records">
                 {(detail.logs.length>1 || isTela&&detail.logs.length>0) && <label className="run-log-picker">解析记录<Select aria-label="选择解析记录" value={log?"log:"+log.id:"task"} onChange={changeLog} options={[...(isTela?[{value:"task",label:"当前任务"}]:[]),...detail.logs.map(item=>({value:"log:"+item.id,label:formatLocalTime(item.createdAt)+" · "+runStatusLabel(item.status)}))]}/></label>}
-                {parse ? <>
-                    <div className="run-parser-summary"><Space wrap><Tag color={parse.error?"warning":"green"}>{parse.error?"解析降级 / 保留原文":"已记录解析"}</Tag>{parse.format&&<Tag>{parse.format}</Tag>}{parse.cached&&<Tag>缓存</Tag>}{parse.ms!==undefined&&<Tag>{formatDuration(parse.ms)}</Tag>}</Space><Typography.Text type="secondary">{parse.model||"未记录模型"}</Typography.Text></div>
-                    {parse.error&&<Alert showIcon type="warning" message={parse.error}/>}
-                    <div className="run-parser-columns">
-                        {parse.before!==undefined?<RunPrompt text={parse.before} label="解析前提示词"/>:<Alert type="info" message="原始提示词未记录"/>}
-                        {parse.after!==undefined?<RunPrompt text={parse.after} label="解析后提示词"/>:<Alert type="info" message="解析结果未记录"/>}
-                    </div>
-                    {parse.notes&&<Typography.Text type="secondary">{parse.notes}</Typography.Text>}
-                    {parse.params&&Object.keys(parse.params).length>0&&<DiagnosticDisclosure title="解析写入参数" value={parse.params}/>}
-                </>:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="所选任务或日志没有前置解析回执"/>}
-            </div>},
+                <div className="run-parser-summary"><Space wrap><Tag color={parse.error?"warning":"green"}>{parse.error?"解析降级 / 保留原文":"已记录解析"}</Tag>{parse.format&&<Tag>{parse.format}</Tag>}{parse.cached&&<Tag>缓存</Tag>}{parse.ms!==undefined&&<Tag>{formatDuration(parse.ms)}</Tag>}</Space><Typography.Text type="secondary">{parse.model||"未记录模型"}</Typography.Text></div>
+                {parse.error&&<Alert showIcon type="warning" message={parse.error}/>}
+                <div className="run-parser-columns">
+                    {parse.before!==undefined?<RunPrompt text={parse.before} label="解析前提示词"/>:<Alert type="info" message="原始提示词未记录"/>}
+                    {parse.after!==undefined?<RunPrompt text={parse.after} label="解析后提示词"/>:<Alert type="info" message="解析结果未记录"/>}
+                </div>
+                {parse.notes&&<Typography.Text type="secondary">{parse.notes}</Typography.Text>}
+                {parse.params&&Object.keys(parse.params).length>0&&<DiagnosticDisclosure title="解析写入参数" value={parse.params}/>}
+            </div>} ] : []),
             { key: "events", label: <span>执行记录 · {events.length}</span>, children: <div className="run-records">
                 <ExecutionTimeline events={events} clock={{ createdAt: detail.task?.createdAt ?? detail.createdAt,
                     updatedAt: detail.task?.updatedAt ?? detail.updatedAt, status: detail.status, now: live ? now : undefined }} />
