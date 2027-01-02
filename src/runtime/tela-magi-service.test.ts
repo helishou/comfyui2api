@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
 import test from "node:test";
-import { defaultTelaMagiServiceConfig, ensureTelaMagiService, ensureTelaMagiTensorMaps, isLoopbackUrl, telaMagiServeArgs, telaMagiServeEnv } from "./tela-magi-service.js";
+import { defaultTelaMagiServiceConfig, ensureTelaMagiService, ensureTelaMagiTensorMaps, isLoopbackUrl, telaMagiServeArgs, telaMagiServeEnv, telaMagiVaeBindings } from "./tela-magi-service.js";
 
 test("MAGI-2 Tela launcher args match the verified serve profile", () => {
     const config = defaultTelaMagiServiceConfig({});
@@ -24,18 +24,18 @@ test("MAGI-2 Tela launcher args match the verified serve profile", () => {
     assert.equal(at("--text-encoder"), "D:\\TelaMAGI2\\models\\text_encoders\\model.safetensors.index.json");
     assert.equal(at("--tokenizer"), "D:\\TelaMAGI2\\models\\text_encoders\\tokenizer.json");
     assert.equal(at("--turbo-vae"), "D:\\TelaMAGI2\\models\\turbo_vae\\model.safetensors");
-    // PyTorch ZIP archives are read through Studio tensor maps, never as raw safetensors.
-    assert.equal(at("--audio-vae"), "D:\\TelaMAGI2\\AIwood-MAGI2-VOVR\\cache\\ear.tmap");
+    const bindings = telaMagiVaeBindings(config);
+    assert.equal(at("--audio-vae"), bindings.audioVae);
     assert.equal(at("--audio-latent-stats"), "D:\\TelaMAGI2\\models\\diffusion_models\\audio_latent_stats.safetensors");
-    assert.equal(at("--video-vae"), "D:\\TelaMAGI2\\AIwood-MAGI2-VOVR\\cache\\wan.tmap");
+    assert.equal(at("--video-vae"), bindings.videoVae);
     assert.equal(at("--vram-budget"), "12gb");
     assert.equal(at("--ram-budget"), "40gb");
     assert.ok(args.includes("--start-free"), "start-free keeps VRAM free between jobs");
     assert.equal(at("--idle-unload-seconds"), "0");
     assert.equal(at("--work-dir"), "D:\\TelaMAGI2\\work-serve");
     const env = telaMagiServeEnv(config, {});
-    assert.equal(env.TELA_STUDIO_WAN, "D:\\TelaMAGI2\\models\\vae\\Wan2.2_VAE.pth");
-    assert.equal(env.TELA_STUDIO_EAR, "D:\\TelaMAGI2\\models\\vae\\ear_vae.pyt");
+    assert.equal(env.TELA_STUDIO_WAN, bindings.env.TELA_STUDIO_WAN);
+    assert.equal(env.TELA_STUDIO_EAR, bindings.env.TELA_STUDIO_EAR);
     const custom = defaultTelaMagiServiceConfig({
         COMFYUI2API_TELA_MAGI_ROOT: "E:\\MAGI", COMFYUI2API_TELA_MAGI_VRAM: "16gb", COMFYUI2API_TELA_MAGI_RAM: "48gb",
     });
@@ -46,7 +46,38 @@ test("MAGI-2 Tela launcher args match the verified serve profile", () => {
     assert.equal(custom.ramBudget, "48gb");
 });
 
-test("Studio tensor maps are generated before serving and missing scripts are reported", () => {
+test("MAGI-2 VAE bindings handle both safetensors and PyTorch ZIP archives", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tela-magi-vae-"));
+    try {
+        const config = {
+            ...defaultTelaMagiServiceConfig({}),
+            studioRoot: path.join(root, "studio"),
+            modelsRoot: path.join(root, "models"),
+            wanArchive: path.join(root, "models", "vae", "Wan2.2_VAE.pth"),
+            earArchive: path.join(root, "models", "vae", "ear_vae.pyt"),
+            tmapDir: path.join(root, "studio", "cache"),
+        };
+        fs.mkdirSync(path.dirname(config.wanArchive), { recursive: true });
+        const header = Buffer.from('{"conv1.bias":{"dtype":"F32","shape":[96],"data_offsets":[0,384]}}', "utf8");
+        const len = Buffer.alloc(8);
+        len.writeBigUInt64LE(BigInt(header.length));
+        fs.writeFileSync(config.wanArchive, Buffer.concat([len, header, Buffer.alloc(384)]));
+        fs.writeFileSync(config.earArchive, Buffer.from("PK\x03\x04\x00\x00\x08\x08"));
+        const bindings = telaMagiVaeBindings(config);
+        assert.equal(bindings.videoVae, config.wanArchive);
+        assert.equal(bindings.audioVae, path.join(config.tmapDir, "ear.tmap"));
+        assert.equal(bindings.tensorMapsNeeded, true);
+        assert.equal(bindings.env.TELA_STUDIO_WAN, undefined);
+        assert.equal(bindings.env.TELA_STUDIO_EAR, config.earArchive);
+        const args = telaMagiServeArgs(config, 8768);
+        assert.equal(args[args.indexOf("--video-vae") + 1], config.wanArchive);
+        assert.equal(args[args.indexOf("--audio-vae") + 1], path.join(config.tmapDir, "ear.tmap"));
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("Studio tensor maps are generated only for ZIP archives and missing scripts are reported", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "tela-magi-tmap-"));
     try {
         const studioRoot = path.join(root, "studio");
@@ -63,21 +94,29 @@ test("Studio tensor maps are generated before serving and missing scripts are re
             earArchive: path.join(modelsRoot, "vae", "ear_vae.pyt"),
             tmapDir: cache,
         };
-        assert.throws(() => ensureTelaMagiTensorMaps(config, {}), /张量映射脚本不存在/);
-        fs.writeFileSync(path.join(tools, "map_vae.py"), "print('stub')\n");
-        assert.throws(() => ensureTelaMagiTensorMaps(config, {}), /VAE 归档不存在/);
         fs.mkdirSync(path.dirname(config.wanArchive), { recursive: true });
         fs.writeFileSync(config.wanArchive, "PK\x03\x04");
         fs.writeFileSync(config.earArchive, "PK\x03\x04");
-        assert.throws(() => ensureTelaMagiTensorMaps(config, {}), /张量映射未生成/);
+        assert.throws(() => ensureTelaMagiTensorMaps(config, {}), /张量映射脚本不存在/);
         fs.writeFileSync(path.join(tools, "map_vae.py"),
             "import pathlib,sys\n" +
-            "root=pathlib.Path(sys.argv[sys.argv.index('--ear-file')+1]).parents[2]\n" +
-            "cache=root/'studio'/'cache'\n" +
+            "args=sys.argv\n" +
+            "src=pathlib.Path(args[args.index('--wan-file')+1] if '--wan-file' in args else args[args.index('--ear-file')+1])\n" +
+            "cache=src.parents[2]/'studio'/'cache'\n" +
             "(cache/'wan.tmap').write_text('{}')\n(cache/'ear.tmap').write_text('{}')\n");
         ensureTelaMagiTensorMaps(config, {});
         assert.ok(fs.existsSync(path.join(cache, "wan.tmap")));
         assert.ok(fs.existsSync(path.join(cache, "ear.tmap")));
+        // Once both archives are safetensors, no indexer call is needed at all.
+        const header = Buffer.from('{"a":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}', "utf8");
+        const len = Buffer.alloc(8);
+        len.writeBigUInt64LE(BigInt(header.length));
+        const st = Buffer.concat([len, header, Buffer.alloc(4)]);
+        fs.writeFileSync(config.wanArchive, st);
+        fs.writeFileSync(config.earArchive, st);
+        fs.writeFileSync(path.join(tools, "map_vae.py"), "raise SystemExit('should not be called')\n");
+        ensureTelaMagiTensorMaps(config, {});
+        assert.equal(telaMagiVaeBindings(config).tensorMapsNeeded, false);
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
     }

@@ -7,9 +7,9 @@
 #   * leave headroom for desktop/other GPU apps; 12gb VRAM fits when free VRAM is ~18 GB,
 #     raise it (e.g. 20gb) when the GPU is otherwise idle.
 #
-# Wan2.2_VAE.pth / ear_vae.pyt are PyTorch ZIP archives, not safetensors. The
-# AIwood build reads them through Studio tensor maps (wan.tmap / ear.tmap) plus
-# TELA_STUDIO_WAN / TELA_STUDIO_EAR; generate/verify the maps before serving.
+# Wan2.2_VAE.pth / ear_vae.pyt may be either safetensors (passed directly) or
+# PyTorch ZIP archives (read through Studio tensor maps wan.tmap / ear.tmap plus
+# TELA_STUDIO_WAN / TELA_STUDIO_EAR). Auto-detect before serving.
 #
 # Usage (from any PowerShell window):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\serve-tela-magi.ps1
@@ -30,14 +30,41 @@ if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "tela-next.exe no
 foreach ($dir in @($ModelsRoot, $WorkDir)) {
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
 }
+function Test-Safetensors([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    $fs = [IO.File]::OpenRead($Path)
+    try {
+        $head = New-Object byte[] 8
+        if ($fs.Read($head, 0, 8) -ne 8) { return $false }
+        $len = [BitConverter]::ToUInt64($head, 0)
+        if ($len -le 0 -or $len -gt 67108864 -or ($fs.Length - 8) -lt $len) { return $false }
+        $first = New-Object byte[] 1
+        if ($fs.Read($first, 0, 1) -ne 1 -or $first[0] -ne 123) { return $false }
+        return $true
+    } finally { $fs.Dispose() }
+}
 $wan = if ($env:COMFYUI2API_TELA_MAGI_WAN) { $env:COMFYUI2API_TELA_MAGI_WAN } else { Join-Path $ModelsRoot 'vae\Wan2.2_VAE.pth' }
 $ear = if ($env:COMFYUI2API_TELA_MAGI_EAR) { $env:COMFYUI2API_TELA_MAGI_EAR } else { Join-Path $ModelsRoot 'vae\ear_vae.pyt' }
 $mapScript = Join-Path $StudioRoot 'tools\map_vae.py'
-& $Python $mapScript wan ear --wan-file $wan --ear-file $ear
-if ($LASTEXITCODE -ne 0) { throw "map_vae.py failed with exit code $LASTEXITCODE" }
 $tmapDir = Join-Path $StudioRoot 'cache'
-$env:TELA_STUDIO_WAN = $wan
-$env:TELA_STUDIO_EAR = $ear
+if (Test-Safetensors $wan) {
+    $videoVae = $wan
+    Remove-Item Env:TELA_STUDIO_WAN -ErrorAction SilentlyContinue
+} else {
+    & $Python $mapScript wan --wan-file $wan
+    if ($LASTEXITCODE -ne 0) { throw "map_vae.py wan failed with exit code $LASTEXITCODE" }
+    $videoVae = Join-Path $tmapDir 'wan.tmap'
+    $env:TELA_STUDIO_WAN = $wan
+}
+if (Test-Safetensors $ear) {
+    $audioVae = $ear
+    Remove-Item Env:TELA_STUDIO_EAR -ErrorAction SilentlyContinue
+} else {
+    & $Python $mapScript ear --ear-file $ear
+    if ($LASTEXITCODE -ne 0) { throw "map_vae.py ear failed with exit code $LASTEXITCODE" }
+    $audioVae = Join-Path $tmapDir 'ear.tmap'
+    $env:TELA_STUDIO_EAR = $ear
+}
 $model = Join-Path $ModelsRoot 'diffusion_models'
 $a = @(
     'serve', '--port', [string]$Port,
@@ -46,9 +73,9 @@ $a = @(
     '--text-encoder', (Join-Path $ModelsRoot 'text_encoders\model.safetensors.index.json'),
     '--tokenizer', (Join-Path $ModelsRoot 'text_encoders\tokenizer.json'),
     '--turbo-vae', (Join-Path $ModelsRoot 'turbo_vae\model.safetensors'),
-    '--audio-vae', (Join-Path $tmapDir 'ear.tmap'),
+    '--audio-vae', $audioVae,
     '--audio-latent-stats', (Join-Path $model 'audio_latent_stats.safetensors'),
-    '--video-vae', (Join-Path $tmapDir 'wan.tmap'),
+    '--video-vae', $videoVae,
     '--vram-budget', $VramBudget,
     '--ram-budget', $RamBudget,
     '--start-free',
