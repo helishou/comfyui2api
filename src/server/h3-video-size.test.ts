@@ -13,7 +13,7 @@ import { estimateH3Dimensions } from "../vendor/h3/runtime-params.js";
 import { buildParams, injectParams } from "../workflows/executor.js";
 import type { WorkflowConfig } from "../contracts.js";
 
-const expected = [[480,864,480],[720,1280,736],[900,1600,896],[1080,1920,1088]];
+const expected = [[240,416,256],[480,864,480],[540,960,544],[720,1280,736],[900,1600,896],[1080,1920,1088]];
 type Graph = Record<string,{class_type:string;inputs:Record<string,any>}>;
 const load = (p:string) => JSON.parse(readFileSync(new URL("./testdata/h3-native-legacy/"+p,import.meta.url),"utf8"));
 const config = (fields:WorkflowConfig["fields"]=[]) => ({title:"H3",operation:"video-generation",description:"",backend:"comfyui",fields});
@@ -88,7 +88,7 @@ test("public /v1/videos through executor to V17-only /prompt: first-pass dimensi
         assert.deepEqual(p.nf_output.inputs.images,["nf_post",0]);
         assert.ok(Object.values(p.nf_post.inputs).some(v=>Array.isArray(v)&&v[0]==="nf_image_decode"));
     }
-    assert.equal(posted.length,8);
+    assert.equal(posted.length,12);
 });
 
 test("explicit pixels/field overrides survive, ratio-only calls keep MP, and non-H3 or image-driven sizing is not rewritten",async()=>{

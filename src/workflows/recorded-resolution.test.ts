@@ -7,7 +7,7 @@ test("separate requested tier/size from submitted literal pixels and ratio",()=>
     const request=requestedResolution({resolution:"1080p",size:"1920x1080",aspect_ratio:"16:9 (Widescreen)"});
     assert.deepEqual(workflowResolution(fields,{"1":{inputs:{width:864,height:480}}},request), {
         requestedTier:"1080P",requestedSize:"1920x1080",aspectRatio:"16:9",submittedSize:"864x480"});
-    for(const p of [480,720,900,1080])assert.equal(requestedResolution({size:p+"p"}).requestedTier,p+"P");
+    for(const p of [240,480,540,720,900,1080])assert.equal(requestedResolution({size:p+"p"}).requestedTier,p+"P");
     assert.deepEqual(workflowResolution(fields,{"1":{inputs:{width:["2",0],height:480}}},{submittedSize:"8192x8192"}),{});
     assert.deepEqual(workflowResolution(fields.map(f=>({...f,node:"1,2"})),{"1":{inputs:{width:100,height:80}},"2":{inputs:{width:60,height:80}}},{}),{});
 });

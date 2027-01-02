@@ -24,7 +24,7 @@ const ratioOf = (v: unknown) => {
  * Synthetic fields exist only on this request's config; the stored graph is immutable. */
 export function mapVideoWorkflow(detail: WorkflowDetail, request: Dict, uploads: UploadedMedia[] = [], defaults: Dict = {}) {
     const fallback = () => ({ detail, ...fieldValuesForDetailed(detail.config, request, uploads) });
-    const tierKey = sizes.find(key => /^(480|720|900|1080)\s*p$/i.test(String(request[key] ?? "").trim()));
+    const tierKey = sizes.find(key => /^(240|480|540|720|900|1080)\s*p$/i.test(String(request[key] ?? "").trim()));
     const pixels = sizes.map(key => parseSize(request[key])).find(Boolean)
         ?? (Number.isSafeInteger(Number(request.width)) && Number.isSafeInteger(Number(request.height))
             && positive(request.width) && positive(request.height) ? {width: Number(request.width), height: Number(request.height)} : null);
@@ -58,6 +58,12 @@ export function mapVideoWorkflow(detail: WorkflowDetail, request: Dict, uploads:
         const short = parseInt(String(request[tierKey!]).trim(), 10);
         width = ratio >= 1 ? short * ratio : short;
         height = ratio >= 1 ? short : short / ratio;
+        // Use the same 32px request grid for new tiers as the Canvas.
+        // A half-grid short edge (240) otherwise rounds differently after float MP conversion.
+        if (short === 240 || short === 540) {
+            width = Math.round(width / 32) * 32;
+            height = Math.round(height / 32) * 32;
+        }
     }
     if (Math.max(width,height) > 4096) return fallback();
     const binds = new Map<WorkflowField, string | number>();
@@ -76,10 +82,20 @@ export function mapVideoWorkflow(detail: WorkflowDetail, request: Dict, uploads:
         binds.set(field,value);
     }
     if (isNative) {
-        const option = pickAspectOption(Array.isArray(aspectField?.options) && aspectField.options.length ? aspectField.options : ratios, width, height);
+        const options = Array.isArray(aspectField?.options) && aspectField.options.length ? aspectField.options : ratios;
+        // At 240p, nearest-grid rounding can shift the pixel aspect outside the
+        // normal tolerance. Recover only an exact known 240p grid or named ratio.
+        const gridRatio = pixels && ["16:9", "9:16"].find(label => {
+            const d = estimateH3Dimensions({aspectRatio:label,megapixels:240 * 240 * 16 / 9 / (1024 ** 2)});
+            return d?.width === width && d.height === height;
+        });
+        const option = gridRatio ? options.find(value => ratioOf(value) === ratioOf(gridRatio))
+            : tierKey && !pixels ? pickAspectOption(options, ratio, 1) : pickAspectOption(options, width, height);
         if (!option) return fallback();
         bind("画面比例",option,"dropdown");
-        bind("百万像素",width * height / (1024 ** 2),"number");
+        const lowTier = gridRatio || (tierKey && !pixels && parseInt(String(request[tierKey]),10) === 240);
+        const mp = lowTier ? 240 * 240 * Math.max(ratioOf(option)!, 1 / ratioOf(option)!) / (1024 ** 2) : width * height / (1024 ** 2);
+        bind("百万像素",mp,"number");
     } else {
         const grid = (v: number) => Math.max(32, Math.round(v / 32) * 32);
         bind("width",grid(width),"number");
@@ -149,7 +165,7 @@ export function nativeVideoSize(detail: WorkflowDetail) {
     const aspect = detail.config.fields.find(f => f.node === id && f.input === "画面比例" && f.type === "dropdown");
     if (!mp || !aspect || !Array.isArray(aspect.options)) return;
     const tiers = [];
-    for (const tier of [480, 720, 900, 1080]) for (const label of ["16:9", "9:16"]) {
+    for (const tier of [240, 480, 540, 720, 900, 1080]) for (const label of ["16:9", "9:16"]) {
         const option = aspect.options.find(value => ratioOf(value) === ratioOf(label));
         if (!option) continue;
         const dims = estimateH3Dimensions({ aspectRatio: label, megapixels: tier * tier * 16 / 9 / (1024 ** 2) });
@@ -162,6 +178,10 @@ export function nativeVideoSize(detail: WorkflowDetail) {
             (mp.min !== undefined && pixels < mp.min) || (mp.max !== undefined && pixels > mp.max)) continue;
         const estimate = estimateH3Dimensions({ aspectRatio: label, megapixels: pixels });
         if (!estimate) continue;
+        // Do not advertise new low/mid tiers when an authored MP floor or
+        // size curve would silently generate a different quality tier.
+        if ((tier === 240 || tier === 540) &&
+            (Math.abs(estimate.width - width) > 32 || Math.abs(estimate.height - height) > 32)) continue;
         tiers.push({ tier: tier + "p", aspect_ratio: label, width, height, megapixels: pixels,
             estimated_width: estimate.width, estimated_height: estimate.height });
     }

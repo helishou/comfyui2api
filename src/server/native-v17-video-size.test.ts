@@ -48,6 +48,8 @@ test("original NanFeng V17: requested tiers, authored MP curve, explicit overrid
         prepareRun: (...args: unknown[]) => Promise<{prepared:Graph;task:{input:Record<string,unknown>}}>
     };
     const cases = [
+        {request:{resolution:"540P",aspect_ratio:"16:9"},mp:0.5,ar:"16:9 (Widescreen)",estimate:"960x544"},
+        {request:{resolution:"540P",aspect_ratio:"9:16"},mp:0.5,ar:"9:16 (Portrait Widescreen)",estimate:"544x960"},
         {request:{resolution:"900P",aspect_ratio:"16:9",fields:{megapixels:0.4,aspect_ratio:"21:9 (Ultrawide)"}}, mp:1.5, ar:"16:9 (Widescreen)", estimate:"1664x928"},
         {request:{resolution:"900P",aspect_ratio:"9:16",fields:{megapixels:0.4,aspect_ratio:"21:9 (Ultrawide)"}}, mp:1.5, ar:"9:16 (Portrait Widescreen)", estimate:"928x1664"},
         {request:{size:"1600x896",fields:{megapixels:0.4}}, mp:1.5, ar:"16:9 (Widescreen)", estimate:"1664x928"},
@@ -89,13 +91,15 @@ test("derived native video capability advertises canonical request grid separate
     const cap = nativeVideoSize(detail)!;
     assert.equal(cap.mode,"native_h3_megapixels");
     assert.deepEqual(cap.geometry_field_ids,["megapixels","aspect_ratio"]);
-    assert.equal(cap.tiers.length,8);
+    assert.equal(cap.tiers.length,10);
+    assert.equal(cap.tiers.some(t=>t.tier==="240p"),false);
+    assert.deepEqual(cap.tiers.find(t=>t.tier==="540p"&&t.aspect_ratio==="16:9"),
+        {tier:"540p",aspect_ratio:"16:9",width:960,height:544,megapixels:0.5,estimated_width:960,estimated_height:544});
     assert.deepEqual(cap.tiers.find(t=>t.tier==="900p"&&t.aspect_ratio==="16:9"),
         {tier:"900p",aspect_ratio:"16:9",width:1600,height:896,megapixels:1.5,estimated_width:1664,estimated_height:928});
     assert.equal(nativeVideoSize({...detail,workflow:{x:{class_type:"NotH3",inputs:{width:512,height:512}}}}),undefined);
     assert.equal(nativeVideoSize({...detail,config:{...config,runTarget:"cloud"}}),undefined);
     const reduced={...config,fields:config.fields.map(f=>f.id==="aspect_ratio"?{...f,options:["16:9 (Widescreen)"]}:f)};
-    assert.equal(nativeVideoSize({...detail,config:reduced})!.tiers.length,4);
+    assert.equal(nativeVideoSize({...detail,config:reduced})!.tiers.length,5);
     assert.equal(JSON.stringify(detail),snapshot);
 });
-
