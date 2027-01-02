@@ -7,9 +7,9 @@ import { DownloadOutlined, EllipsisOutlined, FilterOutlined, LinkOutlined, Reloa
 import { useSearchParams } from "react-router-dom";
 import dayjs from "dayjs";
 import "./tasks-page.css";
-import { api, type LogSummary, type RunDetail, type RunSummary } from "../api";
+import { api, type LogSummary, type RunDetail, type RunSummary, type TaskListRow, type GroupedRunEntry } from "../api";
 import { PrefTable } from "../components/PrefTable";
-import { CanvasBatchJournal } from "../components/CanvasBatchJournal";
+import { BatchRunRows, queueStates } from "../components/CanvasBatchJournal";
 import { RunDetailDrawer } from "../components/RunDetailDrawer";
 import { OutputPreview } from "../components/RunMediaPreview";
 import { useRunResource } from "../hooks/use-run-resource";
@@ -37,6 +37,9 @@ export function TasksPage() {
     useEffect(() => setKeyword(filters.q ?? ""), [filters.q]);
     const shareUrl = new URL(taskListPath(view), window.location.origin).href;
     const [manualLink, setManualLink] = useState("");
+    const groupBatches=!view.ungrouped;
+    const [expandedBatches,setExpandedBatches]=useState<string[]>([]);
+    const [batchNavigation,setBatchNavigation]=useState<string[]>([]);
     const [selected, setSelected] = useState<string[]>([]);
     const [filtersOpen, setFiltersOpen] = useState(false);
     const [auto, setAuto] = useState(true);
@@ -51,17 +54,29 @@ export function TasksPage() {
     useEffect(() => () => exportController.current?.abort(), []);
 
     const query = useMemo(() => ({ ...filters, sort: sort?.key, order: sort?.order === "ascend" ? "asc" : "desc" }), [filters, sort]);
-    const fetchPage = useCallback((signal: AbortSignal) => api.runs({ ...query, offset: (page - 1) * size, limit: size }, signal), [query, page, size]);
+    const fetchPage = useCallback(async (signal: AbortSignal) => {
+        const args={ ...query, offset:(page-1)*size,limit:size };
+        if(groupBatches)return api.groupedRuns(args,signal);
+        const value=await api.runs(args,signal);
+        return {...value,data:value.data.map(row=>({...row,entryType:"run" as const}))};
+    }, [query, page, size, groupBatches]);
     const list = useRunResource(fetchPage, { auto, revision });
     const summary = useRunResource(api.runsSummary, { enabled: filtersOpen || summaryOpen, auto: auto && summaryOpen, revision });
     const counts=useRunResource(api.runtimeRunCounts,{auto,revision,intervalMs:10000});
     const engines=useRunResource(api.localEngines,{auto,revision,intervalMs:15000});
-    const rows = list.data?.data ?? [];
+    const rows: TaskListRow[] = useMemo(() => (list.data?.data ?? []).map((row:GroupedRunEntry) => row.entryType==="run" ? row : ({
+        ...row, taskId:null,runtimeTaskId:null,logId:null,kind:null,workflow:null,prompt:null,error:null,updatedAt:row.createdAt,
+        durationMs:null,logCount:0,previewOutputs:[],outputCount:0,canCancel:false,canReclaim:false,
+    })),[list.data]);
+    const visibleRunIds = rows.flatMap(row=>row.batch?row.batch.runIds:[row.id]);
+    const navigation = batchNavigation.includes(params.get("run")??"") ? batchNavigation : visibleRunIds;
+    const navigationIndex = navigation.indexOf(params.get("run")??"");
+    const toggleBatch = (id:string) => setExpandedBatches(old=>old.includes(id)?old.filter(k=>k!==id):[...old,id]);
     const total = list.data?.total ?? 0;
     // 只有列表里存在进行中的任务时才走时钟，静止的列表不产生每秒渲染。
     const ticking = rows.some((row) => row.status === "running" || row.status === "queued");
     const now = useNow(ticking);
-    const selectedRows = rows.filter((row) => selected.includes(row.id));
+    const selectedRows = rows.filter((row) => !row.batch && selected.includes(row.id));
     const advancedFilterCount = Number(Boolean(filters.model)) + Number(Boolean(filters.platform)) + Number(Boolean(filters.from || filters.to));
     const removable = selectedRows.length > 0 && selectedRows.every(canClearRunLogs);
     const summaryGroups = summary.data?.data;
@@ -73,7 +88,7 @@ export function TasksPage() {
         if (nextParams.toString() !== params.toString()) setParams(nextParams, { replace });
     }, [params, setParams]);
 
-    useEffect(() => { setSelected([]); setManualLink(""); }, [view]);
+    useEffect(() => { setSelected([]); setManualLink(""); setExpandedBatches([]); setBatchNavigation([]); }, [view]);
     useEffect(() => {
         if (!list.data) return;
         const lastPage = Math.max(1, Math.ceil(list.data.total / size));
@@ -136,11 +151,12 @@ export function TasksPage() {
             const ids = new Set<string>();
             if (all) {
                 for (let offset = 0; offset < total; offset += 500) {
-                    const value = await api.runs({ ...query, limit: 500, offset }, controller.signal);
-                    value.data.forEach((row) => ids.add(row.id));
+                    const value = groupBatches ? await api.groupedRuns({ ...query, limit: 500, offset }, controller.signal)
+                        : await api.runs({ ...query, limit: 500, offset }, controller.signal).then(value=>({...value,data:value.data.map(row=>({...row,entryType:"run" as const}))}));
+                    value.data.forEach(row => (row.entryType==="batch"?row.batch.runIds:[row.id]).forEach(id=>ids.add(id)));
                     if (value.data.length < 500) break;
                 }
-            } else (selectedRows.length ? selectedRows : rows).forEach((row) => ids.add(row.id));
+            } else (selectedRows.length ? selectedRows : rows).forEach(row => (row.batch?row.batch.runIds:[row.id]).forEach(id=>ids.add(id)));
             const details: RunDetail[] = [];
             const keys = [...ids];
             for (let i = 0; i < keys.length; i += 4) {
@@ -162,19 +178,21 @@ export function TasksPage() {
         <div className="page-header tasks-page-header">
             <div className="task-page-title">
                 <Typography.Title level={4} style={{ margin: 0 }}>任务</Typography.Title>
-                <Typography.Text type="secondary">{list.data ? `${total} 次执行` : "队列与生成记录"}</Typography.Text>
+                <Typography.Text type="secondary">{list.data ? `${total} ${groupBatches?"项任务 / 批次":"次执行"}` : "队列与生成记录"}</Typography.Text>
             </div>
             <Space size={8}>
                 <Button icon={<ReloadOutlined />} onClick={refresh} loading={list.loading}>刷新</Button>
                 <Dropdown trigger={["click"]} menu={{ items: [
                     { key: "auto", label: auto ? "暂停自动刷新" : "开启自动刷新" },
                     { key: "summary", label: "工作流汇总" },
+                    { key: "group", label: groupBatches ? "查看每次执行（不折叠批次）" : "合并连续生产批次" },
                     { key: "share", icon: <LinkOutlined />, label: "复制列表链接" },
                     { key: "page", icon: <DownloadOutlined />, label: selectedRows.length ? `导出选中 ${selectedRows.length} 条` : "导出本页", disabled: !rows.length || exporting },
                     { key: "all", label: `导出全部筛选结果（${total} 条）`, disabled: !rows.length || exporting },
                 ], onClick: ({ key }) => {
                     if (key === "auto") setAuto(value => !value);
                     else if (key === "summary") setSummaryOpen(true);
+                    else if (key === "group") {updateView({...view,ungrouped:groupBatches,page:1});}
                     else if (key === "share") void copyListLink();
                     else void exportRuns(key === "all");
                 } }}>
@@ -206,7 +224,6 @@ export function TasksPage() {
         </section>}
         {manualLink === shareUrl && <label className="tasks-page-share-link">请手动复制列表链接
             <Input readOnly value={shareUrl} onFocus={e => e.target.select()} /></label>}
-        <CanvasBatchJournal auto={auto} revision={revision} open={open} />
         <div className="toolbar-card run-filters">
             <div className="run-status-filters"><Segmented aria-label="按任务状态筛选" value={filters.status ?? ""} options={RUN_STATUS_OPTIONS.filter(o=>!["queued","running","reconciling","archive_failed","execution_failed"].includes(o.value)||!counts.data||filters.status===o.value)}
                 onChange={(value) => applyFilter({ status: value || undefined })} /></div>
@@ -238,15 +255,21 @@ export function TasksPage() {
                 </Popconfirm>
             </Tooltip>
         </Space>}
-        <PrefTable<RunSummary> tableKey={compact ? "run-history-compact" : standard ? "run-history-standard-v2" : "run-history-v2"} size="small" rowKey="id" loading={list.loading} dataSource={rows}
+        <PrefTable<TaskListRow> tableKey={compact ? "run-history-compact" : standard ? "run-history-standard-v2" : "run-history-v2"} size="small" rowKey="id" loading={list.loading} dataSource={rows}
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={list.error ? "暂时无法显示任务" : "没有匹配的任务记录"} /> }}
             rowClassName={row=>["archiving","archive_failed","reconciling"].includes(row.lifecyclePhase??"")?"task-row-attention":row.status==="failed"?"task-row-failed":row.status==="running"?"task-row-running":""}
-            rowSelection={{ selectedRowKeys: selectedRows.map((row) => row.id), onChange: (keys) => setSelected(keys.map(String)) }}
-            pagination={{ current: page, pageSize: size, total, showSizeChanger: true, pageSizeOptions: TASK_PAGE_SIZES, showTotal: (n) => `共 ${n} 次执行`,
+            expandable={groupBatches ? { expandedRowKeys:expandedBatches, onExpand:(_expanded,row)=>toggleBatch(row.id), rowExpandable:row=>Boolean(row.batch),
+                expandedRowRender:row=><BatchRunRows id={row.id} auto={auto} revision={revision} telaPresets={telaPresets} action={action} pendingAction={pendingAction} open={(id,ids,tab)=>{setBatchNavigation(ids);open(id,tab);}}/> } : undefined}
+            rowSelection={{ selectedRowKeys: selectedRows.map((row) => row.id), getCheckboxProps:row=>({disabled:Boolean(row.batch)}), onChange: (keys) => setSelected(keys.map(String)) }}
+            pagination={{ current: page, pageSize: size, total, showSizeChanger: true, pageSizeOptions: TASK_PAGE_SIZES, showTotal: (n) => `共 ${n} ${groupBatches?"项任务 / 批次":"次执行"}`,
                 onChange: (n, perPage) => updateView({ ...view, page: perPage === size ? n : 1, size: perPage }) }}
             onChange={(_p, _f, sorter, extra) => { if (extra.action === "sort") updateView({ ...view, sort: sortStateFrom(sorter, DEFAULT_TASK_SORT) ?? DEFAULT_TASK_SORT, page: 1 }); }}
             columns={([
                 { title: "任务 / 工作流", width: compact ? 145 : 240, ...sortableColumn("model", sort), render: (_, row) => {
+                    if(row.batch) return <div className="run-name"><button type="button" className="batch-title-button" onClick={()=>toggleBatch(row.id)}>{row.batch.segmentCount} 段连续生产</button>
+                        <Typography.Text type="secondary" ellipsis={{tooltip:row.batch.modelLabel}}>{telaPresetLabel(telaPresets,row.batch.modelLabel)}</Typography.Text>
+                        {row.batch.admission&&<Typography.Text type="secondary">{queueStates[row.batch.admission.state]??row.batch.admission.state}</Typography.Text>}
+                        <Typography.Text className="tasks-page-compact-time" type="secondary">{formatLocalTime(row.createdAt)}</Typography.Text></div>;
                     const { name, source, raw, model } = runTitle(row, telaPresets); const id = row.taskId || row.runtimeTaskId || row.logId || row.id;
                     return <div className="run-name"><a href={`?${taskRowParams(view, row.id, params).toString()}`} title={[name, source, model && `模型：${model}`, raw].filter(Boolean).join("\n")} onClick={(event) => {
                         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -263,7 +286,13 @@ export function TasksPage() {
                             <Button size="small" type="link" onClick={() => open(row.id, "content")}>查看产物（{row.outputCount}）</Button>
                         </div>}</div>;
                 } },
-                { title: "状态 / 进度", width: compact ? 90 : 125, ...sortableColumn("status", sort), render: (_, row) => <div className="task-status-cell">
+                { title: "状态 / 进度", width: compact ? 90 : 125, ...sortableColumn("status", sort), render: (_, row) => row.batch ? <div className="task-status-cell"><Typography.Text strong>{row.batch.completed}/{row.batch.segmentCount} 已处理</Typography.Text>
+                    <Progress size="small" percent={Math.round(row.progress!*100)} status={row.batch.problems?"exception":row.batch.completed===row.batch.segmentCount?"success":"normal"}/>
+                    <Typography.Text type="secondary" style={{fontSize:11}}>{[
+                        row.batch.running?("运行 "+row.batch.running):"",row.batch.queued?("排队 "+row.batch.queued):"",
+                        row.batch.waiting?("待提交 "+row.batch.waiting):"",row.batch.awaitingWriteback?("待回写 "+row.batch.awaitingWriteback):"",
+                        row.batch.cancelled?("取消 "+row.batch.cancelled):"",row.batch.problems?("异常 "+row.batch.problems):"",
+                    ].filter(Boolean).join(" · ")}</Typography.Text></div> : <div className="task-status-cell">
                     <Tooltip title={row.error ? diagnosticText(row.error) : undefined}><Tag color={observedRunStatus(row).color}>
                         {observedRunStatus(row).label}</Tag></Tooltip>
                     {(row.status === "running" || row.status === "queued") && row.progress != null &&
@@ -271,25 +300,25 @@ export function TasksPage() {
                 </div> },
                 { title: "提交时间", width: 154, ...sortableColumn("createdAt", sort), render: (_, row) => formatLocalTime(row.createdAt) },
                 { title: "平台", width: 82, dataIndex: "platform", ...sortableColumn("platform", sort), render: (value: string | null) => value || "—" },
-                { key: "text", title: "异常信息", width: 188, render: (_, row) => row.error
+                { key: "text", title: "异常信息", width: 188, render: (_, row) => row.batch?.problems ? <Button size="small" type="link" onClick={()=>toggleBatch(row.id)}>{row.batch.problems} 段异常 · 展开</Button> : row.error
                     ? <button className="task-error-cell" data-warning={["archive_failed","reconciling","archiving"].includes(row.lifecyclePhase??"")} title={diagnosticText(row.error)} onClick={()=>open(row.id,"events")}><span>{diagnosticText(row.error)}</span><small>查看执行记录 ›</small></button>
                     : <Typography.Text type="secondary">—</Typography.Text> },
-                { key: "outputs", title: "产物", width: 110, render: (_, row) => <Space size={4} wrap>
+                { key: "outputs", title: "产物", width: 110, render: (_, row) => row.batch ? <Typography.Text type="secondary">{row.batch.writtenBack} 段已回写</Typography.Text> : <Space size={4} wrap>
                     {row.previewOutputs.map((output, index) => <OutputPreview key={output.url} output={output} index={index} />)}
                     {row.outputCount > row.previewOutputs.length && <Button type="link" size="small" onClick={() => open(row.id, "content")}>+{row.outputCount - row.previewOutputs.length}</Button>}
                     {!row.outputCount && "—"}
                 </Space> },
-                { title: "耗时", width: 74, ...sortableColumn("durationMs", sort), render: (_, row) => row.status === "running" || row.status === "queued"
+                { title: "耗时", width: 74, ...sortableColumn("durationMs", sort), render: (_, row) => row.batch ? "—" : row.status === "running" || row.status === "queued"
                     ? formatElapsed(now - new Date(row.createdAt).getTime())
                     : formatDuration(row.durationMs) },
-                { key: "actions", title: "操作", width: compact ? 94 : 135, fixed: compact ? undefined : "right", render: (_, row) => <Space size={2} wrap>
+                { key: "actions", title: "操作", width: compact ? 94 : 135, fixed: compact ? undefined : "right", render: (_, row) => row.batch ? <Button size="small" type="link" onClick={()=>toggleBatch(row.id)}>{expandedBatches.includes(row.id)?"收起片段":"展开片段"}</Button> : <Space size={2} wrap>
                     <Button size="small" type="link" onClick={() => open(row.id)}>详情</Button>
                     {row.canCancel && row.taskId && <Popconfirm title="取消这次执行？" description={shortName(runTitle(row, telaPresets).name)} onConfirm={() => action(row, "cancel")} okText="取消执行" cancelText="保留">
                         <Button size="small" disabled={Boolean(pendingAction)} loading={pendingAction === row.id}>取消</Button></Popconfirm>}
                     {row.canReclaim && row.taskId && <Tooltip title={row.lifecyclePhase === "archive_failed" ? "只从原任务取回已生成的成片" : "找回原执行，不重新提交"}>
                         <Button size="small" disabled={Boolean(pendingAction)} loading={pendingAction === row.id} onClick={() => void action(row, "reclaim")}>{row.lifecyclePhase === "archive_failed" ? "取回成片" : "接回原任务"}</Button></Tooltip>}
                 </Space> },
-            ] satisfies NonNullable<import("antd").TableProps<RunSummary>["columns"]>).filter(({ key }) => compact
+            ] satisfies NonNullable<import("antd").TableProps<TaskListRow>["columns"]>).filter(({ key }) => compact
                 ? key === "model" || key === "status" || key === "actions"
                 : !standard || (key !== "text" && key !== "durationMs" && key !== "platform"))} />
         <Modal open={summaryOpen} onCancel={() => setSummaryOpen(false)} footer={null} title="工作流汇总" width={740}>
@@ -306,7 +335,7 @@ export function TasksPage() {
         </Modal>
         <RunDetailDrawer id={params.get("run")} auto={auto} revision={revision} telaPresets={telaPresets} close={() => open(null)}
             pendingAction={pendingAction} onAction={action} navigateRun={id=>open(id)}
-            previousId={rows[rows.findIndex(row=>row.id===params.get("run"))-1]?.id}
-            nextId={rows.findIndex(row=>row.id===params.get("run"))>=0 ? rows[rows.findIndex(row=>row.id===params.get("run"))+1]?.id : undefined}/>
+            previousId={navigationIndex>0?navigation[navigationIndex-1]:undefined}
+            nextId={navigationIndex>=0?navigation[navigationIndex+1]:undefined}/>
     </div>;
 }

@@ -3,13 +3,13 @@ import { TASKS_PATH } from "./task-views";
 import type { SortDirection } from "./table-sort";
 
 export type TaskFilters = { status?: string; model?: string; platform?: string; q?: string; from?: string; to?: string };
-export type TaskListView = { filters: TaskFilters; page: number; size: number; sort: { key: string; order: SortDirection } };
+export type TaskListView = { ungrouped?: boolean; filters: TaskFilters; page: number; size: number; sort: { key: string; order: SortDirection } };
 
 export const DEFAULT_TASK_SORT: TaskListView["sort"] = { key: "createdAt", order: "descend" };
 export const TASK_PAGE_SIZES = [20, 50, 100];
 const SORT_KEYS = new Set(["model", "status", "createdAt", "platform", "durationMs"]);
 const STATUS_KEYS = new Set(RUN_STATUS_OPTIONS.map(item => item.value));
-const LIST_KEYS = ["status", "model", "platform", "q", "from", "to", "sort", "order", "page", "size"] as const;
+const LIST_KEYS = ["status", "model", "platform", "q", "from", "to", "sort", "order", "page", "size", "group"] as const;
 
 // The list request must not restart when the detail drawer or a selected log changes.
 export function taskListKey(params: URLSearchParams) {
@@ -54,11 +54,11 @@ export function readTaskList(params: URLSearchParams): TaskListView {
     const sort = key && SORT_KEYS.has(key)
         ? { key, order: params.get("order") === "asc" ? "ascend" as const : "descend" as const }
         : DEFAULT_TASK_SORT;
-    return { filters, sort, page, size };
+    return { filters, sort, page, size, ...(params.get("group")==="none"?{ungrouped:true}:{}) };
 }
 
 // Fresh allowlist: never copy credentials, anchors, detail IDs, or tracking parameters into a shared list URL.
-export function taskListParams({ filters, sort, page, size }: TaskListView) {
+export function taskListParams({ filters, sort, page, size, ungrouped }: TaskListView) {
     const params = new URLSearchParams();
     for (const key of ["status", "model", "platform", "q", "from", "to"] as const) {
         if (filters[key]) params.set(key, filters[key]!);
@@ -67,6 +67,7 @@ export function taskListParams({ filters, sort, page, size }: TaskListView) {
         params.set("sort", sort.key);
         if (sort.order === "ascend") params.set("order", "asc");
     }
+    if (ungrouped) params.set("group","none");
     if (page !== 1) params.set("page", String(page));
     if (size !== TASK_PAGE_SIZES[0]) params.set("size", String(size));
     return params;

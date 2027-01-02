@@ -277,6 +277,120 @@ export function listRuns(db: EngineDatabase, filter: RunFilter, limit: number, o
     return { object: "list", data: rows.map(r => item(r, [...refs.get(r.id)?.values() ?? []])), total, limit, offset };
 }
 
+/** Exact IDs only, for expanded batch rows. The normal list remains backward compatible. */
+export function readRunSummaries(db: EngineDatabase, ids: string[]) {
+    if (!ids.length) return [];
+    const rows = db.prepare(runs("WHERE run_id IN (SELECT value FROM json_each(?))") + " SELECT * FROM runs")
+        .all(JSON.stringify([...new Set(ids)])) as RunRow[];
+    const refs = refsFor(db, rows.map(r => r.id));
+    return rows.map(r => item(r, [...refs.get(r.id)?.values() ?? []]));
+}
+
+/** One list identity per registered batch or independent run. Membership is proved only
+ * by the persisted request ledger; timestamps, prompt equality and model names are not identities.
+ * Pagination happens after grouping, and the normal run API remains unchanged. */
+export function listGroupedRuns(db: EngineDatabase, filter: RunFilter, limit: number, offset: number) {
+    if (!db.prepare("SELECT 1 FROM canvas_video_batches LIMIT 1").get()) {
+        const result=listRuns(db,filter,limit,offset);
+        return {...result,data:result.data.map(row=>({...row,entryType:"run" as const}))};
+    }
+    const f = where(filter);
+    const fast = !f.sql && (!filter.sort || filter.sort === "createdAt");
+    const base = fast
+        ? `WITH runs AS (SELECT run_id AS id, coalesce(max(CASE WHEN source='task' THEN created_at END),min(created_at)) AS createdAt,
+            NULL AS model,NULL AS workflow,NULL AS platform,NULL AS status,NULL AS durationMs,NULL AS progress
+            FROM run_sources GROUP BY run_id)`
+        : runs();
+    const segmentTerms: string[] = [], segmentArgs: string[] = [];
+    const term = (sql: string, ...args: string[]) => { segmentTerms.push(sql); segmentArgs.push(...args); };
+    if (filter.status === "active") term("state IN ('waiting','queued','running','awaiting_writeback')");
+    else if (filter.status === "queued") term("state IN ('waiting','queued')");
+    else if (filter.status === "running") term("state IN ('running','awaiting_writeback')");
+    else if (filter.status === "succeeded" || filter.status === "success") term("state IN ('written_back','reused','archived','selection_skipped')");
+    else if (filter.status === "failed" || filter.status === "execution_failed") term("state IN ('failed','blocked','not_submitted')");
+    else if (filter.status === "reconciling") term("state IN ('reconciling','unverified')");
+    else if (filter.status === "archive_failed") term("0");
+    else if (filter.status) term("state=?", filter.status);
+    if (filter.from) term("createdAt>=?",filter.from);
+    if (filter.to) term("createdAt<=?",filter.to);
+    if (filter.model) term("model=?",filter.model);
+    if (filter.platform) term("platform=?",filter.platform);
+    if (filter.q) term("instr(lower(batchId||' '||label||' '||model||' '||coalesce(error,'')),lower(?))>0",filter.q);
+    const match = segmentTerms.length ? "WHERE " + segmentTerms.join(" AND ") : "";
+    const cte = base + `,
+        membership AS (
+            SELECT 'task:'||v.task_id AS run_id,b.batch_id,b.segment_key
+            FROM canvas_video_batch_requests b JOIN video_submissions v ON v.request_id=b.request_id
+        ), attempts AS (
+            SELECT b.batch_id,b.segment_key,coalesce(t.executor,t.kind) AS platform,t.error,
+                CASE WHEN v.not_submitted=1 THEN 'not_submitted' ELSE coalesce(t.status,z.terminal_status,'unverified') END AS state,
+                row_number() OVER(PARTITION BY b.batch_id,b.segment_key ORDER BY b.created_at DESC,b.request_id DESC) AS seq
+            FROM canvas_video_batch_requests b LEFT JOIN video_submissions v ON v.request_id=b.request_id
+            LEFT JOIN tasks t ON t.id=v.task_id LEFT JOIN task_tombstones z ON z.task_id=v.task_id
+        ), segments AS (
+            SELECT b.id AS batchId,b.created_at AS createdAt,json_extract(s.value,'$.label') AS label,
+                json_extract(s.value,'$.model') AS model,a.platform,coalesce(p.error,a.error) AS error,
+                CASE WHEN coalesce(p.state,'waiting')<>'waiting' THEN p.state
+                     WHEN a.state='succeeded' THEN 'awaiting_writeback' ELSE coalesce(a.state,'waiting') END AS state
+            FROM canvas_video_batches b JOIN json_each(b.manifest_json,'$.segments') s
+            LEFT JOIN canvas_video_batch_reports p ON p.batch_id=b.id AND p.segment_key=json_extract(s.value,'$.key')
+            LEFT JOIN attempts a ON a.batch_id=b.id AND a.segment_key=json_extract(s.value,'$.key') AND a.seq=1
+        ), batch_stats AS (
+            SELECT batchId,createdAt,count(*) AS segmentCount,min(model) AS model,
+                CASE WHEN count(DISTINCT model)>1 THEN count(DISTINCT model)||' 个模型' ELSE min(model) END AS modelLabel,
+                CASE WHEN count(DISTINCT platform)>1 THEN 'multi' ELSE min(platform) END AS platform,
+                sum(state IN ('written_back','reused','archived','selection_skipped')) AS completed,
+                sum(state='written_back') AS writtenBack,
+                sum(state IN ('failed','blocked','reconciling','awaiting_confirmation','unverified','not_submitted')) AS problems,
+                sum(state='cancelled') AS cancelled,
+                sum(state='running') AS running,
+                sum(state='queued') AS queued,
+                sum(state='awaiting_writeback') AS awaitingWriteback,
+                sum(state='waiting') AS waiting
+            FROM segments GROUP BY batchId,createdAt
+        ), matching_runs AS (SELECT r.* FROM runs r ${f.sql}),
+        entries AS (
+            SELECT r.id,r.createdAt,r.model,r.workflow,r.platform,r.status,r.durationMs,r.progress,
+                NULL AS batchId FROM matching_runs r WHERE NOT EXISTS(SELECT 1 FROM membership m WHERE m.run_id=r.id)
+            UNION ALL
+            SELECT 'batch:'||b.batchId,b.createdAt,b.modelLabel,NULL,b.platform,
+                CASE WHEN b.running+b.awaitingWriteback>0 THEN 'running'
+                     WHEN b.queued+b.waiting>0 THEN 'queued'
+                     WHEN b.problems>0 THEN 'failed'
+                     WHEN b.completed=b.segmentCount THEN 'succeeded'
+                     WHEN b.cancelled=b.segmentCount THEN 'cancelled' ELSE 'failed' END,
+                NULL,1.0*b.completed/b.segmentCount,b.batchId FROM batch_stats b
+            WHERE b.batchId IN (SELECT batchId FROM segments ${match})
+              OR b.batchId IN (SELECT m.batch_id FROM membership m JOIN matching_runs r ON r.id=m.run_id)
+        )`;
+    const args = [...f.args,...segmentArgs];
+    const keys = db.prepare(cte + " SELECT * FROM entries " + by(filter) + " LIMIT ? OFFSET ?").all(...args,limit,offset);
+    const total = Number(db.prepare(cte + " SELECT count(*) AS n FROM entries").get(...args)!.n);
+    const ordinary = new Map(readRunSummaries(db, keys.filter(k => !k.batchId).map(k=>String(k.id))).map(row=>[row.id,row]));
+    const batchIds = keys.filter(k=>k.batchId).map(k=>String(k.batchId));
+    const stats = batchIds.length ? db.prepare(cte.slice(0,cte.indexOf(", matching_runs AS")) + ` SELECT b.*,a.state AS admissionState,a.expires_at AS expiresAt
+        FROM batch_stats b LEFT JOIN canvas_batch_admission a ON a.batch_id=b.batchId
+        WHERE b.batchId IN (SELECT value FROM json_each(?))`).all(JSON.stringify(batchIds)) : [];
+    const batches = new Map(stats.map(b=>[b.batchId,b]));
+    // Only visible groups need their exact child run identities, e.g. for export.
+    const children = new Map<string,string[]>();
+    if (batchIds.length) for (const row of db.prepare(`SELECT DISTINCT b.batch_id AS batchId,x.run_id AS runId,b.created_at AS at,b.request_id AS requestId
+        FROM canvas_video_batch_requests b JOIN video_submissions v ON v.request_id=b.request_id
+        JOIN run_sources x ON x.run_id='task:'||v.task_id WHERE b.batch_id IN (SELECT value FROM json_each(?)) ORDER BY at,requestId`).all(JSON.stringify(batchIds))) {
+        const id=String(row.batchId);const list=children.get(id)??[];if(!list.includes(String(row.runId)))list.push(String(row.runId));children.set(id,list);
+    }
+    const data = keys.flatMap<Record<string,unknown>>(k => {
+        if (!k.batchId) { const row=ordinary.get(String(k.id)); return row?[{...row,entryType:"run" as const}]:[]; }
+        const b=batches.get(k.batchId);
+        if(!b)return [];
+        const {admissionState,expiresAt,...counts}=b;
+        const admission=typeof admissionState==="string" ? {state: ["active","ready"].includes(admissionState) && Number(expiresAt)<=Date.now() ? "expired":admissionState,expiresAt:Number(expiresAt)}:undefined;
+        return [{ entryType:"batch" as const,id:String(k.id),createdAt:String(k.createdAt),status:String(k.status),progress:Number(k.progress),
+            model: k.model,platform:k.platform,batch:{...counts,admission,runIds:children.get(String(k.batchId))??[]} }];
+    });
+    return {object:"list",data,total,limit,offset};
+}
+
 /** Global task counts are based on durable runtime tasks, never the visible page
  * or historical generation logs. A confirmed missing archive/unknown receipt is
  * shown separately from true failed execution. */

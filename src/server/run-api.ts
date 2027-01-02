@@ -6,7 +6,8 @@ import { historicalInputRefs } from "../workflows/input-references.js";
 import { readWorkflowLivePreview } from "../workflows/live-preview.js";
 import type { Engine } from "./engine.js";
 import type { WorkflowField } from "../contracts.js";
-import { deleteRunLogs, listRuns, readRun, summarizeRuns, runtimeRunCounts, type RunFilter } from "../storage/runs.js";
+import { deleteRunLogs, listRuns, listGroupedRuns, readRunSummaries, readRun, summarizeRuns, runtimeRunCounts, type RunFilter } from "../storage/runs.js";
+import { canvasBatchJournal, CanvasBatchError } from "./canvas-batch-journal.js";
 import { standardParamsOfLog } from "./log-stats.js";
 import { taskSummary, type ApiResult } from "./workflow-api.js";
 
@@ -48,7 +49,7 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
         const limit = pageNumber(url.searchParams.get("limit"),50,1,1000);
         const offset = pageNumber(url.searchParams.get("offset"),0,0,Number.MAX_SAFE_INTEGER);
         if (limit === null || offset === null) return error(400,"分页参数无效（每页 1–1000 条）");
-        return { status: 200, body: listRuns(engine.db,filter,limit,offset) };
+        return { status: 200, body: url.searchParams.get("group") === "batch" ? listGroupedRuns(engine.db,filter,limit,offset) : listRuns(engine.db,filter,limit,offset) };
     }
     if (method === "DELETE" && path === "/api/runs/logs") {
         const { ids } = await readBody();
@@ -63,8 +64,21 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
     if (method !== "GET" || !match) return null;
     let id: string;
     try { id=decodeURIComponent(match[1]); } catch { return error(400,"运行标识无效"); }
+    if (id.startsWith("batch:")) {
+        try {
+            const batch = canvasBatchJournal(engine.db).details(id.slice(6));
+            const ids = batch.segments.flatMap(segment => segment.attempts.flatMap(attempt => typeof attempt.taskId === "string" ? ["task:"+attempt.taskId] : []));
+            return {status:200,body:{batch,runs:readRunSummaries(engine.db,ids)}};
+        } catch (cause) { if(cause instanceof CanvasBatchError)return error(cause.status,cause.message); throw cause; }
+    }
     const run = readRun(engine.db,id);
     if (!run) return error(404,"运行记录不存在");
+    const batchContext = run.runtimeTaskId ? engine.db.prepare(`SELECT b.batch_id AS batchId,b.segment_key AS segmentKey,
+            json_extract(s.value,'$.label') AS label,CAST(s.key AS INTEGER)+1 AS "index",
+            json_array_length(m.manifest_json,'$.segments') AS segmentCount
+        FROM video_submissions v JOIN canvas_video_batch_requests b ON b.request_id=v.request_id
+        JOIN canvas_video_batches m ON m.id=b.batch_id JOIN json_each(m.manifest_json,'$.segments') s
+        WHERE v.task_id=? AND json_extract(s.value,'$.key')=b.segment_key`).get(run.runtimeTaskId) : undefined;
     const task = run.taskId ? engine.tasks.getSummary(run.taskId, run.kind === TELA_TASK_KIND) : undefined;
     const preview = run.taskId && (engine.bridge.getLivePreview(run.taskId) || readWorkflowLivePreview(run.taskId));
     // Tela persists its actual submission settings on the task, independently of generation logs.
@@ -120,7 +134,7 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
         return typeof row?.file === "string" && /^workflow_[\w.-]+_[0-9]{10,}\.[\w.-]+$/i.test(row.file);
     });
     return { status: 200, body: {
-        ...run, outputs, ...(Object.keys(taskResolution).length && { taskResolution }), ...(task?.kind === TELA_TASK_KIND && engine.telaForTask(task) && ["queued", "running"].includes(task.status)
+        ...run, outputs, ...(batchContext?{batchContext:{...batchContext,label:cleanText(String(batchContext.label))}}:{}), ...(Object.keys(taskResolution).length && { taskResolution }), ...(task?.kind === TELA_TASK_KIND && engine.telaForTask(task) && ["queued", "running"].includes(task.status)
             ? { telaPreviewMode: telaPreviewEnabled(task) ? "enabled" : task.params.preview === undefined || task.params.preview === null ? "inherited" : "disabled",
                 ...(telaPreviewEnabled(task) ? { telaPreviewAvailable: true } : {}) } : {}),
         ...(task?.kind === TELA_TASK_KIND ? { taskPrompt: typeof input?.prompt === "string" ? safeSettings({ prompt: input.prompt }).prompt : null } : {}),

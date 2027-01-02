@@ -196,11 +196,12 @@ function RunDetailBody({ detail, telaPresets, auto, pendingAction, onAction }: {
     return <div className="run-detail">
         <header className="run-detail-head">
             <div className="run-detail-title">
-                <Typography.Title level={2}>{title.name}</Typography.Title>
+                <Typography.Title level={2}>{detail.batchContext ? detail.batchContext.label+" · "+title.name : title.name}</Typography.Title>
                 <Tag color={status.color}>{status.label}</Tag>
                 <Button size="small" type="text" icon={<LinkOutlined />} aria-label="复制详情链接" title="复制详情链接" onClick={copyLink} />
             </div>
             <div className="run-detail-meta">
+                {detail.batchContext&&<Tag color="blue">连续生产 · {detail.batchContext.index}/{detail.batchContext.segmentCount} 段</Tag>}
                 {!route && workflowDisplay && workflowDisplay !== title.name && <span title={workflowDisplay}>子流：{workflowDisplay}</span>}
                 <span>提交于 {formatLocalTime(detail.createdAt)}</span>
                 {live ? <span>耗时 {formatElapsed(now - new Date(detail.createdAt).getTime())}</span>

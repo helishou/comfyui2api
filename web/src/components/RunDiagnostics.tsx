@@ -23,19 +23,29 @@ const filters: [EventFilter, string][] = [["all", "全部"], ["error", "错误"]
 export function ExecutionTimeline({ events, clock }: { events: RunEvent[]; clock: ExecutionTimeSource }) {
     const [filter, setFilter] = useState<EventFilter>("all");
     const [query, setQuery] = useState("");
-    const [showTiming, setShowTiming] = useState(true);
+    const [showTiming, setShowTiming] = useState(false);
+    const [newestFirst,setNewestFirst]=useState(true);
     const [limit, setLimit] = useState(EVENT_PAGE_SIZE);
     const rows = useMemo(() => timelineRows(events), [events]);
     const { matches, counts } = useMemo(() => matchEvents(rows, query), [rows, query]);
     const filtered = useMemo(() => filter === "all" ? matches : matches.filter(row => row.level === filter), [matches, filter]);
     // Page by visible groups, so long runs of ordinary nodes don't hide a preceding failure.
     const groups = useMemo(() => groupTimeline(filtered), [filtered]);
-    const visible = groups.slice(-limit), earlier = groups.length - visible.length;
+    const window= newestFirst ? groups.slice(-limit) : groups.slice(0,limit);
+    const visible = newestFirst ? [...window].reverse() : window, earlier = groups.length - visible.length;
     const shown = visible.reduce((n, g) => n + g.rows.length, 0);
     // The axis comes from the complete history, never the filtered or paged rows.
     const timeline = useMemo(() => executionTimeAxis(rows.map(row => row.event), clock),
         [rows, clock.createdAt, clock.updatedAt, clock.status, clock.now]);
+    const issues = rows.filter(row=>row.level!=="info");
+    const latestIssue=issues.at(-1);
+    const recent=rows.at(-1);
     return <div className="run-timeline">
+        <div className="event-overview">
+            <div><small>最近事件</small><strong>{recent?.label??"无记录"}</strong>{recent&&<span>{formatLocalTime(recent.event.createdAt)}</span>}</div>
+            <div><small>累计耗时</small><strong>{timeline?.elapsedMs===undefined?"—":timeLabel(timeline.elapsedMs)}</strong><span>含等待与执行</span></div>
+            <div><small>最近异常 / 提醒</small><strong>{latestIssue?.label??"无异常记录"}</strong>{latestIssue&&<span title={latestIssue.reason}>{latestIssue.reason||formatLocalTime(latestIssue.event.createdAt)}</span>}</div>
+        </div>
         <div className="event-toolbar">
             <div role="group" aria-label="按事件级别筛选" className="event-filters">
                 {filters.map(([key, label]) => <Button key={key} size="small" aria-pressed={filter === key}
@@ -44,9 +54,10 @@ export function ExecutionTimeline({ events, clock }: { events: RunEvent[]; clock
             </div>
             <Input aria-label="搜索执行事件" placeholder="搜索事件、节点或错误原因" allowClear maxLength={200} value={query}
                 onChange={e => { setQuery(e.target.value); setLimit(EVENT_PAGE_SIZE); }} />
+            <Button size="small" onClick={()=>{setNewestFirst(v=>!v);setLimit(EVENT_PAGE_SIZE);}}>{newestFirst?"最新在前":"最早在前"}</Button>
             <Button size="small" aria-pressed={showTiming} type={showTiming ? "primary" : "default"} onClick={() => setShowTiming(v => !v)}>{showTiming ? "收起时序图" : "展开时序图"}</Button>
         </div>
-        <div className="event-match-summary" role="status">{earlier ? `显示最近 ${shown} 条，共 ${filtered.length} 条` : `共 ${filtered.length} 条`}</div>
+        <div className="event-match-summary" role="status">{earlier ? `显示${newestFirst?"最近":"最早"} ${shown} 条，共 ${filtered.length} 条` : `共 ${filtered.length} 条`}</div>
         {showTiming && <section className="event-chronology" aria-label="执行时序图">
             <div className="event-axis-head"><strong>执行时序</strong>{timeline?.elapsedMs !== undefined &&
                 <span>{timeline.startLabel}至{timeline.endpointLabel} · {timeLabel(timeline.elapsedMs)}</span>}</div>
@@ -64,13 +75,13 @@ export function ExecutionTimeline({ events, clock }: { events: RunEvent[]; clock
         {!events.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这次执行没有记录事件" /> : !filtered.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合条件的事件">
             <Button size="small" onClick={() => { setFilter("all"); setQuery(""); setLimit(EVENT_PAGE_SIZE); }}>清除筛选</Button>
         </Empty>}
-        {earlier > 0 && <Button size="small" onClick={() => setLimit(n => n + EVENT_PAGE_SIZE)}>显示更早事件（还有 {filtered.length - shown} 条）</Button>}
         {visible.length > 0 && <ol aria-label="执行时间线">{visible.map(g => {
             const row = g.rows[0], key = row.event.taskId + ":" + row.event.id;
             const timing = showTiming && timeline ? executionGroupPoints(g.rows.map(row => row.event), timeline) : undefined;
             return g.steps ? <NodeEventGroup key={key} rows={g.rows} timing={timing} /> :
                 g.repeat ? <RepeatEventGroup key={key} rows={g.rows} timing={timing} /> : <EventRecord key={key} row={row} timing={timing} />;
         })}</ol>}
+        {earlier > 0 && <Button size="small" onClick={() => setLimit(n => n + EVENT_PAGE_SIZE)}>{newestFirst?"显示更早事件":"显示后续事件"}（还有 {filtered.length - shown} 条）</Button>}
     </div>;
 }
 

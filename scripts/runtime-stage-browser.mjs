@@ -42,7 +42,7 @@ try {
     await row("归档任务").getByRole("button",{name:"取回成片"}).waitFor();
     for (const label of ["ComfyUI归档","RunningHub归档"]) await row(label).getByRole("button",{name:"取回成片"}).waitFor();
     assert.equal(await row("取消任务").getByRole("button",{name:"接回原任务"}).count(),0);
-    assert.equal(await page.getByText("subject_definitions fixture",{exact:true}).count(),0);
+    assert.equal(await page.locator(".task-prompt-snippet").filter({hasText:"subject_definitions fixture"}).count(),6);
     const summary=page.locator('[aria-label="全局执行任务汇总"]');
     await summary.waitFor(); console.log("SUMMARY",await summary.innerText());
     assert.match(await summary.innerText(),/排队中\s*2/);

@@ -59,3 +59,50 @@ test("batch registration is distinct from queued engine tasks, preserves exact a
     engine=createEngine({dirs});server=createEngineServer(engine,{token:"fixture"});base=await listen();
     assert.deepEqual(await get(route+"/batch-a"),before);
 });
+
+test("grouped run list integrates all batches before pagination, preserves exact child history and existing API",async t=>{
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),"grouped-runs-"));
+    const engine=createEngine({dirs:{dataDir:root,mediaDir:path.join(root,"media")}});
+    const server=createEngineServer(engine,{token:"fixture"});
+    await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
+    const base="http://127.0.0.1:"+(server.address() as {port:number}).port;
+    t.after(async()=>{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));engine.close();fs.rmSync(root,{recursive:true,force:true});});
+    const get=async(p:string)=>{const res=await fetch(base+p,{headers:{authorization:"Bearer fixture"}});assert.equal(res.status,200,await res.clone().text());return res.json() as Promise<any>;};
+    const journal=canvasBatchJournal(engine.db), receipts=videoSubmissions(engine.db);
+    journal.register({id:"current",segments:[{key:"a",label:"第一段",model:"m"},{key:"b",label:"第二段",model:"m",dependsOn:"a"},{key:"c",label:"第三段",model:"m",dependsOn:"b"}]});
+    const attempt=(key:string,status:"failed"|"running"|"succeeded")=>{
+        const request=randomUUID();journal.bind("current",key,request);
+        const id=receipts.reserve(request,"m",null).row.task_id;
+        engine.tasks.create(id,"workflow",{prompt:"真实执行 "+key},{});
+        engine.tasks.update(id,{status,model:"m",executor:"comfyui",...(status==="failed"?{error:"first attempt error"}:{})});return id;
+    };
+    const first=attempt("a","failed");
+    // Ensure retry order is deterministic even if both requests were registered in the same millisecond.
+    engine.db.prepare("UPDATE canvas_video_batch_requests SET created_at='2025-01-01' WHERE segment_key='a'").run();
+    const retry=attempt("a","succeeded");
+    journal.report("current",{key:"a",state:"written_back"});
+    const running=attempt("b","running");
+    engine.tasks.create("independent","workflow",{prompt:"独立任务"},{});engine.tasks.update("independent",{status:"succeeded",model:"other"});
+    for(let i=0;i<24;i++)journal.register({id:"old-"+i,segments:[{key:"clip",label:"历史"+i,model:"archive"}]});
+    engine.db.prepare("UPDATE canvas_video_batches SET created_at='2024-01-01' WHERE id LIKE 'old-%'").run();
+    const route="/api/runs?group=batch";
+    const all=await get(route);
+    assert.equal(all.total,26);assert.ok(all.data.some((r:any)=>r.id==="task:independent"));
+    const batch=all.data.find((r:any)=>r.id==="batch:current");
+    assert.equal(batch.batch.segmentCount,3);assert.equal(batch.batch.completed,1);assert.equal(batch.batch.running,1);assert.equal(batch.batch.waiting,1);
+    assert.deepEqual(new Set(batch.batch.runIds),new Set([first,retry,running].map(id=>"task:"+id)));
+    assert.equal(all.data.some((r:any)=>[first,retry,running].includes(r.taskId)),false);
+    const p1=await get(route+"&limit=10"),p2=await get(route+"&limit=10&offset=10"),p3=await get(route+"&limit=10&offset=20");
+    assert.deepEqual([...p1.data,...p2.data,...p3.data].map((r:any)=>r.id),all.data.map((r:any)=>r.id));
+    assert.equal((await get(route+"&status=running")).total,1);
+    assert.equal((await get(route+"&q="+encodeURIComponent("第二段"))).data[0].id,"batch:current");
+    assert.equal((await get(route+"&q="+encodeURIComponent("first attempt error"))).data[0].id,"batch:current");
+    assert.equal((await get(route+"&model=archive")).total,24);
+    assert.equal((await get("/api/runs")).total,4);
+    const detail=await get("/api/runs/batch:current");
+    assert.equal(detail.batch.segments[0].attempts.length,2);
+    assert.equal(detail.batch.segments[2].attempts.length,0);
+    assert.equal(detail.runs.length,3);
+    const exact=await get("/api/runs/task:"+first);assert.equal(exact.status,"failed");
+    assert.deepEqual(exact.batchContext,{batchId:"current",segmentKey:"a",label:"第一段",index:1,segmentCount:3});
+});

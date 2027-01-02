@@ -95,3 +95,12 @@
 .event-elapsed-track { position: relative; height: 8px; margin: 0 6px 6px; background: var(--surface-raised, rgba(128,128,128,.12)); border-radius: 4px }
 .event-elapsed-track > span { position: absolute; height: 6px; top: 1px; border-radius: 3px; background: var(--accent) }
 
+
+.event-overview{display:grid;grid-template-columns:1fr .7fr 1.4fr;gap:12px;margin-bottom:14px;padding:10px 0;border-bottom:1px solid var(--border)}
+.event-overview>div{display:grid;gap:3px;min-width:0;align-content:start}
+.event-overview small,.event-overview span{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+.event-overview strong{font-size:14px;color:var(--text);font-weight:600;overflow-wrap:anywhere}
+.event-overview span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.event-toolbar{position:sticky;top:43px;z-index:1;background:var(--panel);padding:8px 0}
+.run-timeline li.event-record,.run-timeline li.event-step-group{padding-block:5px}
+@media(max-width:600px){.event-overview{grid-template-columns:1fr 1fr}.event-overview>div:last-child{grid-column:1/-1}.event-toolbar{position:static}}

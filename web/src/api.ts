@@ -539,6 +539,7 @@ export type TaskDetail = TaskSummary & {
     preview?: { dataUrl: string; mime?: string; step?: number; total?: number; promptId?: string };
 };
 export type RunDetail = RunSummary & {
+    batchContext?: {batchId:string;segmentKey:string;label:string;index:number;segmentCount:number};
     taskResolution?: RecordedResolution;
     /** The task-owned prompt, never a fallback from a linked generation log. */
     taskPrompt?: string | null;
@@ -555,6 +556,15 @@ export type RunDetail = RunSummary & {
     task: TaskDetail | null;
     logs: GenerationLog[]; outputs: RunOutput[];
 };
+export type BatchListSummary = {
+    batchId: string; segmentCount: number; modelLabel: string; completed: number; writtenBack: number;
+    problems: number; cancelled: number; running: number; queued: number; awaitingWriteback: number; waiting: number;
+    admission?: {state:string;expiresAt:number}; runIds: string[];
+};
+export type TaskListRow = RunSummary & { entryType?: "run"|"batch"; batch?: BatchListSummary };
+export type GroupedRunEntry = (RunSummary & {entryType:"run"}) |
+    {entryType:"batch";id:string;createdAt:string;status:RunStatus;progress:number;model:string|null;platform:string|null;batch:BatchListSummary};
+export type BatchRunDetail = {batch:CanvasBatch;runs:RunSummary[]};
 export type RunQuery = Record<string, string | number | undefined>;
 
 export type GalleryOutputParameters = {
@@ -683,6 +693,12 @@ export const api = {
         }
         return call<{ data: RunSummary[]; total: number; limit: number; offset: number }>(`/api/runs?${query}`, { signal });
     },
+    groupedRuns: (filter: RunQuery = {}, signal?: AbortSignal) => {
+        const query = new URLSearchParams({group:"batch"});
+        for (const [key, value] of Object.entries(filter)) if (value !== undefined && value !== "") query.set(key,String(value));
+        return call<{data:GroupedRunEntry[];total:number;limit:number;offset:number}>(`/api/runs?${query}`,{signal});
+    },
+    batchRunDetail: (id:string,signal?:AbortSignal) => call<BatchRunDetail>(`/api/runs/${encodeURIComponent(id)}`,{signal}),
     runDetail: (id: string, signal?: AbortSignal) => call<RunDetail>(`/api/runs/${encodeURIComponent(id)}`, { signal }),
     telaPreview: async (id: string, signal: AbortSignal) => {
         const token = getToken();

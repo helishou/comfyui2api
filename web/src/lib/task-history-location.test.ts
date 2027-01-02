@@ -60,3 +60,10 @@ test("已取消的产物跳转归到生成内容，收藏的 tab 不会串到另
     assert.equal(taskRowParams(view, null, content).get("detail"), null);
     assert.equal(taskListPath(readTaskList(content)), "/tasks?status=failed");
 });
+
+test("individual execution mode survives bookmarked filters and detail navigation", () => {
+    const view = readTaskList(new URLSearchParams("group=none&status=failed&page=2"));
+    assert.equal(view.ungrouped,true);
+    assert.equal(taskListParams(view).get("group"),"none");
+    assert.equal(taskRowParams(view,"task:x",new URLSearchParams()).get("group"),"none");
+});

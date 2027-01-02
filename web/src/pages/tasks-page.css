@@ -65,3 +65,5 @@
 .run-history .task-row-attention > td:first-child { box-shadow:inset 3px 0 #dca74d; }
 .run-history .task-row-failed > td:first-child { box-shadow:inset 3px 0 #e66666; }
 @media(max-width:767px) { .task-overview-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } .task-count-card { padding:8px; } .task-count-card strong {font-size:21px;} }
+.batch-title-button{border:0;background:none;padding:0;text-align:left;font:inherit;font-weight:600;color:var(--accent);cursor:pointer}
+.run-history .ant-table-expanded-row > td{padding:8px 18px 14px!important;background:var(--panel-2)}
