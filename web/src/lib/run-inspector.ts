@@ -12,6 +12,15 @@ export function parserReport(detail: Pick<RunDetail,"task"|"logs">, log?: RunDet
         error:text(raw.error),notes:text(raw.notes),ms:typeof raw.ms==="number"&&Number.isFinite(raw.ms)&&raw.ms>=0?raw.ms:undefined,cached:raw.cached===true,params:record(raw.parsedParams??raw.params) };
 }
 
+/** Scope prompt switching to the selected receipt. Stored task/log prompts
+ * may already be rewritten, so never label a fallback as original. */
+export function promptVersions(recorded: string | null | undefined, report?: {before?:string;after?:string;error?:string}) {
+    const original=report?.before;
+    return { original:original??(typeof recorded==="string"?diagnosticText(recorded):undefined),
+        originalLabel:original!==undefined?"原始提示词":"记录提示词",
+        parsed:report?.after, error:report?.error };
+}
+
 /** A failed status without a message does not erase the preceding concrete error. */
 export function lastProblem(events: RunEvent[]) {
     return events.map(describeEvent).reverse().find(row=>row.level==="error" && row.reason);

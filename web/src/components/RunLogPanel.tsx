@@ -1,7 +1,7 @@
 import { confidenceLabels, matchLabels } from "../lib/route-evidence";
 import { resolutionRows } from "../lib/run-resolution";
 import { useState, type ReactNode } from "react";
-import { Alert, App, Button, Space, Tag, Typography } from "antd";
+import { Alert, App, Button, Segmented, Space, Tag, Typography } from "antd";
 import { DiagnosticDisclosure } from "./RunDiagnostics";
 import { diagnosticJson, diagnosticText } from "../lib/run-diagnostics";
 import type { GenerationLog, RunDetail } from "../api";
@@ -12,6 +12,7 @@ import { formatDuration } from "../lib/format-duration";
 import { outputsForLog, runStatusColor, runStatusLabel } from "../lib/run-history";
 import { InputRefPreview, RunImageReview } from "./RunMediaPreview";
 import { RunOutputs } from "./RunOutputs";
+import { parserReport, promptVersions } from "../lib/run-inspector";
 
 /** 标准参数 key → 中文名，与后端 log-stats.PARAM_LABELS 一致（单一协议，前端只负责显示）。 */
 const STANDARD_LABEL: Record<string, string> = {
@@ -119,25 +120,41 @@ export function RunLogPanel({ opened, detail, showOutputs }: { opened: Generatio
             {manualParams && <label className="run-manual-link">请手动复制记录参数
                 <textarea readOnly value={manualParams} rows={6} onFocus={event => event.currentTarget.select()} />
             </label>}
-            {opened.prompt && <RunPrompt text={opened.prompt} />}
+            <RunPromptVersions recorded={opened.prompt} report={parserReport(detail,opened)} />
         </div>
     );
 }
 
-export function RunPrompt({ text, label = "提示词" }: { text: string; label?: string }) {
+export function RunPromptVersions({recorded,report}: {recorded?:string|null;report?:ReturnType<typeof parserReport>}) {
+    const [selected,setSelected]=useState<"original"|"parsed">("original");
+    const versions=promptVersions(recorded,report);
+    if(versions.original===undefined && versions.parsed===undefined && !report)return null;
+    const text=selected==="parsed"?versions.parsed:versions.original;
+    const selector=<Segmented size="small" aria-label="提示词版本" value={selected}
+        options={[{label:versions.originalLabel,value:"original"},{label:"解析后提示词",value:"parsed"}]}
+        onChange={value=>setSelected(value as "original"|"parsed")}/>;
+    return <section className="run-prompt-versions" aria-label="任务提示词">
+        <RunPrompt key={selected} text={text} label="任务提示词" selector={selector}
+            empty={selected==="parsed"?"本次记录没有解析后提示词（可能未启用、已跳过或历史未记录）":"原始提示词未记录"}/>
+        {selected==="parsed"&&versions.error&&<Alert type="warning" showIcon message="解析失败 · 保留实际记录" description={versions.error}/>}
+    </section>;
+}
+
+export function RunPrompt({ text, label = "提示词", selector, empty }: { text?: string; label?: string; selector?:ReactNode; empty?:string }) {
     const [expanded, setExpanded] = useState(false);
     const { message } = App.useApp();
-    const display = prettyPrompt(text);
-    const formatted = display !== text || /^[\s]*[\[{]/.test(display);
+    const display = prettyPrompt(text ?? "");
+    const formatted = display !== (text ?? "") || /^[\s]*[\[{]/.test(display);
     const long = display.length > 420 || display.split("\n").length > 7;
     const copy = async () => {
+        if(text===undefined)return;
         try { await navigator.clipboard.writeText(text); message.success("提示词已复制"); }
         catch { message.error("未能复制，可展开后选择原文"); }
     };
     return <section className="run-prompt" aria-label={label}>
-        <div className="run-section-head"><h3>{label}</h3>
-            <Button type="text" size="small" icon={<CopyOutlined />} onClick={copy}>复制</Button></div>
-        <div className="run-prompt-text" data-format={formatted ? "code" : "prose"} data-collapsed={long && !expanded}>{display}</div>
+        <div className="run-section-head"><div className="run-prompt-heading"><h3>{label}</h3>{selector}</div>
+            <Button type="text" size="small" icon={<CopyOutlined />} aria-label="复制" disabled={text===undefined} onClick={copy}>复制</Button></div>
+        {text===undefined?<p className="run-asset-note">{empty}</p>:<div className="run-prompt-text" data-format={formatted ? "code" : "prose"} data-collapsed={long && !expanded}>{display}</div>}
         {long && <Button type="text" size="small" className="run-prompt-toggle" aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}>{expanded ? "收起提示词" : "展开全文"}</Button>}
     </section>;

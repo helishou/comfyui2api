@@ -18,7 +18,7 @@ import { readTaskDetailTab } from "../lib/task-history-location";
 import { useRunResource } from "../hooks/use-run-resource";
 import { useNow } from "../hooks/use-now";
 import { DiagnosticDisclosure, ExecutionTimeline } from "./RunDiagnostics";
-import { RunInputLayout, RunInputSpecs, RunLogPanel, RunLogDiagnostics, RunPrompt } from "./RunLogPanel";
+import { RunInputLayout, RunInputSpecs, RunLogPanel, RunLogDiagnostics, RunPrompt, RunPromptVersions } from "./RunLogPanel";
 import { TelaRunPreview } from "./TelaRunPreview";
 import { RunOutputs } from "./RunOutputs";
 
@@ -256,15 +256,15 @@ function RunDetailBody({ detail, telaPresets, auto, pendingAction, onAction }: {
                             {(telaMetrics.length > 0 || detail.outputs.length > 0) &&
                                 <RunInputSpecs metrics={telaMetrics} outputCount={detail.outputs.length} openOutputs={showOutputs} />}
                         </RunInputLayout>
-                        {taskPrompt && <RunPrompt text={taskPrompt} label="任务提示词" />}
+                        <RunPromptVersions key="task" recorded={taskPrompt} report={parserReport(detail)} />
                         {wire ? <DiagnosticDisclosure title="桥接请求字段（已脱敏，素材另列）" value={wire} />
                             : <p className="run-asset-note">历史任务未留存逐字段请求快照，以下参数以当时的摘要为准。</p>}
                     </> :
-                    detail.prompt ? <RunPrompt text={detail.prompt} label="任务提示词" /> :
+                    detail.prompt || parse ? <RunPromptVersions key="task" recorded={detail.prompt} report={parse}/> :
                         !showTaskParameters && <p className="run-asset-note">尚未记录提交内容</p>}
                 {showTaskParameters && !(log && isTela) && (log || isTela ? <details className="run-disclosure run-extra-parameters"><summary>任务保存的参数</summary>
                     <TaskParameters detail={detail} showPrompt={!isTela && !(log?.prompt || detail.prompt)} />
-                </details> : <TaskParameters detail={detail} showPrompt={!detail.prompt} />)}
+                </details> : <TaskParameters detail={detail} showPrompt={!detail.prompt && !parse} />)}
             </div> },
             { key: "route", label: "执行路线", children: <div className="run-records">        {route && <section aria-label="实际执行路线" className="run-execution-route">
             <Typography.Text strong>执行路线</Typography.Text>
