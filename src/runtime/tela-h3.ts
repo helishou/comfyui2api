@@ -822,6 +822,9 @@ export class TelaH3 {
             if (typeof job.id !== "string" || !job.id.trim()) throw new Error("Tela 提交结果未知：未返回任务 ID；请先检查 Tela 队列，勿直接重试");
             remote = job.id;
             this.tasks.addEvent(id, "submitted", { provider: "tela", taskId: remote, origin: this.base, ...(typeof job.created_at === "number" ? {remoteCreated:job.created_at}:{}), ...(instance ? {managedInstanceId:instance} : {}) });
+            if (this.family === "magi2") this.tasks.addEvent(id, "tela.window_unverified", {
+                taskId: remote, reason: "Tela 未返回可绑定到本任务的分窗回执；单窗或多窗尚未核实。",
+            });
             if (steps) this.tasks.addEvent(id, "tela.schedule", { taskId: remote, steps, ...(schedule ? { source: schedule.source } : {}) });
         }
         // Covers cancel during the submission POST, and restart after recording intent.

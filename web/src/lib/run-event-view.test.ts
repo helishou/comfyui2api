@@ -182,3 +182,11 @@ test("pre-parser fallback and missing remote receipts are warnings, with concret
     assert.equal(describeEvent(make("tela.status_unreachable")).level,"warning");
     assert.equal(describeEvent(make("engine_model_incompatible",{message:"missing tensor"})).reason,"missing tensor");
 });
+
+test("unverified MAGI window evidence stays informational and does not imply one window",()=>{
+    const row=describeEvent({id:1,taskId:"fixture",type:"tela.window_unverified",createdAt:"2026-01-01",payload:{reason:"分窗情况未核实"}});
+    assert.equal(row.level,"info");
+    assert.equal(row.label,"分窗情况未核实");
+    assert.equal(row.reason,"分窗情况未核实");
+    assert.doesNotMatch(row.facts.join(" "),/单窗|多窗口任务已拦截/);
+});

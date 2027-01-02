@@ -148,6 +148,7 @@ export function describeEvent(event: RunEvent) {
         facts.push(p.windows === 1 ? "单窗" : `${p.windows} 窗`);
         if (typeof p.totalT === "number" && typeof p.windowT === "number") facts.push(`内部窗口 ${p.windowT} / ${p.totalT}`);
     }
+    if (event.type === "tela.window_unverified") reason = excerpt(p.reason, 240);
     if (event.type === "tela.window_rejected") {
         const windows = excerpt(p.windows, 12);
         if (windows) facts.push(`${windows} 窗`);

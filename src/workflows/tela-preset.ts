@@ -11,7 +11,6 @@ import { isMagi2Format } from "../server/magi2-prompts.js";
 import type { WorkflowDetail } from "./store.js";
 
 const SETTINGS_KEY = "tela.presets.v1";
-const MAGI_UNIPC_MIGRATION_KEY = "tela.magi2.unipc_sampler_migration.v1";
 const PREFIX = "tela-h3-preset-";
 const MAGI_PREFIX = "tela-magi2-preset-";
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -310,29 +309,6 @@ export function listTelaPresets(settings: SettingStore): TelaPreset[] {
             ...(checkpoint ? { checkpoint } : {}), ...(llm ? { llm } : {}),
             createdAt: row.createdAt, updatedAt: row.updatedAt }];
     });
-}
-
-/** One-time, field-scoped update for existing MAGI-2 presets. */
-export function migrateMagi2PresetSamplersToUniPc(settings: SettingStore): number {
-    if (settings.get(MAGI_UNIPC_MIGRATION_KEY) === true) return 0;
-    const value = settings.get(SETTINGS_KEY);
-    let changed = 0;
-    if (Array.isArray(value)) {
-        const updatedAt = new Date().toISOString();
-        const rows = value.map(raw => {
-            if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
-            const row = raw as Record<string, unknown>;
-            const magi2 = row.family === "magi2" || typeof row.id === "string" && row.id.startsWith(MAGI_PREFIX);
-            if (!magi2 || !row.defaults || typeof row.defaults !== "object" || Array.isArray(row.defaults)) return raw;
-            const defaults = row.defaults as Record<string, unknown>;
-            if (defaults.sampler === "unipc") return raw;
-            changed++;
-            return { ...row, defaults: { ...defaults, sampler: "unipc" }, updatedAt };
-        });
-        if (changed) settings.set(SETTINGS_KEY, rows);
-    }
-    settings.set(MAGI_UNIPC_MIGRATION_KEY, true);
-    return changed;
 }
 
 export function saveTelaPreset(settings: SettingStore, snapshot: Snapshot, rows: TelaPreset[]) {

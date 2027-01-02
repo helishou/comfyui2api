@@ -161,7 +161,7 @@ test("MAGI-2 and H3 Tela families route independently through one gateway", asyn
     assert.equal(nativeMagi.status,201,await nativeMagi.clone().text());
     const n = (await nativeMagi.json()).preset;
     assert.match(n.sourceWorkflow,/^native\/tela\/magi2\//);
-    assert.equal(n.family,"magi2"); assert.equal(n.defaults.fps,12.5); assert.equal(n.llm.promptFormat,"magi2-i2v");
+    assert.equal(n.family,"magi2"); assert.equal(n.defaults.fps,12.5);assert.equal(n.defaults.sampler,"unipc"); assert.equal(n.llm.promptFormat,"magi2-i2v");
     const nativeH3 = await createNative({family:"h3",title:"New H3",checkpoint:"h3-checkpoint.safetensors"});
     assert.equal(nativeH3.status,201,await nativeH3.clone().text());
     const h = (await nativeH3.json()).preset;
@@ -216,6 +216,11 @@ test("MAGI-2 and H3 Tela families route independently through one gateway", asyn
     assert.equal(h3Stub.submitted[0].size, "864x480");
     assert.equal("fps" in h3Stub.submitted[0], false);
 
+    const events=engine.tasks.events(magiTask.id);
+    assert.equal(events.filter(e=>e.type==="tela.window_unverified").length,1);
+    assert.equal(events.some(e=>e.type==="tela.window_plan"||e.type==="tela.window_rejected"),false);
+    assert.equal(magiStub.submitted.length,1);
+
     // A gateway with only the H3 endpoint configured does not serve the MAGI family.
     await close(server);
     engine.close();
@@ -260,4 +265,30 @@ test("real gateway HTTP admission keeps independent Tela requests behind multise
     assert.equal((await foreign).status,200);
     for(let i=0;i<100&&upstream.submitted.length<3;i++)await sleep(20);
     assert.deepEqual(upstream.submitted.map(p=>p.prompt),["A1","A2","foreign"]);
+});
+
+test("engine startup preserves saved MAGI-2 sampler choices, steps, timestamps and unset defaults", () => {
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),"tela-sampler-restart-"));
+    const dirs={dataDir:dir,mediaDir:path.join(dir,"media")};
+    let engine=createEngine({dirs});
+    try {
+        const rows=[
+            {family:"magi2",id:"tela-magi2-preset-"+ "ab".repeat(12),sampler:"dpmpp_2m",steps:16},
+            {family:"magi2",id:"tela-magi2-preset-"+ "cd".repeat(12),sampler:"euler",steps:21},
+            {family:"magi2",id:"tela-magi2-preset-"+ "ef".repeat(12),steps:8},
+            {family:"h3",id:"tela-h3-preset-"+ "12".repeat(12),sampler:"er_sde",steps:9}
+        ].map(({sampler,steps,...r})=>({...r,title:r.id,sourceWorkflow:"native/tela/"+r.id,checkpoint:"fixture.safetensors",frameSlots:[],loras:[],defaults:{steps,...(sampler?{sampler}:{})},createdAt:"2026-01-01",updatedAt:"2026-01-02"}));
+        engine.settings.set("tela.presets.v1",rows);
+        // Model an installation which has never started the offending release.
+        engine.settings.delete("tela.magi2.unipc_sampler_migration.v1");
+        for(let i=0;i<2;i++){
+            engine.close();engine=createEngine({dirs});
+            assert.deepEqual(engine.settings.get("tela.presets.v1"),rows);
+            assert.equal(engine.settings.get("tela.magi2.unipc_sampler_migration.v1"),undefined);
+        }
+        // Existing marker cannot justify guessing historical settings, either.
+        engine.settings.set("tela.magi2.unipc_sampler_migration.v1",true);
+        engine.close();engine=createEngine({dirs});
+        assert.deepEqual(engine.settings.get("tela.presets.v1"),rows);
+    } finally {engine.close();fs.rmSync(dir,{recursive:true,force:true});}
 });

@@ -72,25 +72,25 @@ export function defaultTelaMagiServiceConfig(env: NodeJS.ProcessEnv = process.en
 
 export type TelaWindowPlan = {
     windows: number;
-    source: "runtime_log" | "single_window";
+    source: "runtime_log";
     totalT?: number;
     windowT?: number;
     estimatedSingleMiB?: number;
 };
 
-/** Capture the append position so a later window plan can be tied to one request. */
+/** Diagnostic cursor only: log lines are not associated with a remote request ID. */
 export function telaMagiWindowLogOffset(config: TelaMagiServiceConfig): number | undefined {
     try { return fs.statSync(config.logFile).size; } catch { return undefined; }
 }
 
-/** Tela 0.6.4 reports auto-windowing in its service log, but not in /v1/videos. */
+/** Unattributed service-level observation, never proof about one render. Absence is unknown. */
 export function telaMagiWindowPlanSince(config: TelaMagiServiceConfig, offset: number): TelaWindowPlan | undefined {
     if (!Number.isSafeInteger(offset) || offset < 0) return;
     let fd: number | undefined;
     try {
         fd = fs.openSync(config.logFile, "r");
         const size = fs.fstatSync(fd).size;
-        if (offset > size) return;
+        if (offset > size || size - offset > 1024 * 1024) return;
         const bytes = Buffer.alloc(size - offset);
         let read = 0;
         while (read < bytes.length) {
