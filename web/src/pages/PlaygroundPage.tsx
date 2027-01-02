@@ -1,15 +1,16 @@
+import { isTelaSize } from "../../../src/runtime/tela-options";
 import { readFieldOptions } from "../../../src/workflows/field-options";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
-    Alert, App as AntApp, Button, Card, Collapse, Divider, Empty, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography,
+    Alert, App as AntApp, AutoComplete, Button, Card, Collapse, Divider, Empty, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography,
 } from "antd";
 import { api, getToken, type ExposedModel, type ExposedModelDetail, type ModelFieldSpec, type StyleRecipe } from "../api";
 import { AttemptCard, type Attempt, type Cap } from "../components/AttemptCard";
 import { libraryReturnPath } from "../lib/workflow-library-location";
 import { createPlaygroundLifecycle, waitForPoll } from "../lib/playground-lifecycle";
 import {
-    TELA_CFG_OPTIONS, TELA_FRAMES_OPTIONS, TELA_SAMPLERS, TELA_SECONDS_OPTIONS, TELA_SIZE_LABELS, TELA_SIZE_OPTIONS,
+    TELA_CFG_OPTIONS, TELA_FRAMES_OPTIONS, TELA_SAMPLERS, TELA_SECONDS_OPTIONS, TELA_SIZE_LABELS, telaSizeChoices,
     TELA_STEPS_OPTIONS, telaVisibleStandardParams, withFallback,
 } from "../lib/tela-standard-params";
 import { playgroundBody, playgroundRequest, playgroundTelaRoute } from "../lib/playground-request";
@@ -424,7 +425,11 @@ export function PlaygroundPage() {
                 .filter((row) => row.name);
             if (loras.length) base.loras = loras;
         }
-        return playgroundBody(base, advanced, { cap, validateOnly: dryRun, forceValidation, telaPreview: tela && telaPreview });
+        const body = playgroundBody(base, advanced, { cap, validateOnly: dryRun, forceValidation, telaPreview: tela && telaPreview });
+        if (tela && body.size !== undefined && !isTelaSize(body.size)) {
+            throw new Error("Tela 尺寸必须为宽x高，且宽高均为 32 的倍数");
+        }
+        return body;
     };
 
     const buildInit = (body: Record<string, unknown>): RequestInit => {
@@ -694,13 +699,17 @@ export function PlaygroundPage() {
                 onChange={(next) => setValue(next === undefined || next === null ? undefined : next as ParamValue)} />
         );
         const textOption = (values: readonly string[], extra?: string) => values.map((item) => ({ value: item, label: item })).concat(extra ? [{ value: extra, label: extra }] : []);
-        const sizeOptions = withFallback(TELA_SIZE_OPTIONS, fallback as string | undefined)
+        const sizeOptions = telaSizeChoices(fallback, value)
             .map((item) => ({ value: item, label: TELA_SIZE_LABELS[item] ?? (item === fallback ? `${item}（预设默认）` : item) }));
         const numericOption = (values: readonly number[], suffix: string) =>
             withFallback(values, fallback as number | undefined).map((item) => ({ value: item, label: `${item} ${suffix}`.trim() }));
         const control = tela && param === "size"
-            ? select(sizeOptions,
-                fallback === undefined ? "跟随模型默认 1280×704" : `模型默认：${fallback}`)
+            ? <AutoComplete size="small" style={{ width: "100%" }} value={value as string | undefined} allowClear
+                aria-label="Tela 尺寸（宽高均为 32 的倍数）"
+                status={value && !isTelaSize(value) ? "error" : undefined}
+                options={sizeOptions}
+                placeholder={fallback === undefined ? "选择或输入尺寸（如 1280x704）" : `模型默认：${fallback}（可输入）`}
+                onChange={(next: string) => setValue(next || undefined)} />
             : tela && param === "seconds"
                 ? select(numericOption(TELA_SECONDS_OPTIONS, "秒"), fallback === undefined ? "默认 6 秒" : `默认 ${fallback} 秒`)
                 : tela && param === "frames"

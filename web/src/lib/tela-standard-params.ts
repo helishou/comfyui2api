@@ -4,7 +4,8 @@
  * 模型预设默认值不在列表时由 withFallback 补进选项，不丢原值。 */
 
 /** 与后端 TELA_SAMPLERS 一致 */
-export const TELA_SAMPLERS = ["lcm", "euler", "piflow", "res_2s", "euler_ancestral", "res_multistep", "dpmpp_2m", "dpmpp_2m_sde", "er_sde", "dpmpp_3m_sde"] as const;
+export { TELA_SAMPLERS } from "../../../src/runtime/tela-options";
+import { isTelaSize } from "../../../src/runtime/tela-options";
 
 /** 全部为 32 的倍数（后端硬校验）。
  * 档位取自仓库内实际使用/测试过的 H3 尺寸：1280x704 为默认，
@@ -34,6 +35,11 @@ export const TELA_SIZE_LABELS: Record<string, string> = {
     "1088x1920": "竖屏 1080P · 1088×1920（超清）",
     "1024x1024": "方形 · 1024×1024",
 };
+
+/** Include custom valid preset/typed dimensions without duplicating list entries. */
+export function telaSizeChoices(fallback: unknown, typed?: unknown): string[] {
+    return [...new Set([...TELA_SIZE_OPTIONS, ...[fallback, typed].filter(isTelaSize)])];
+}
 
 /** 后端范围 0.01–120 秒；留空时后端默认 6 秒 */
 export const TELA_SECONDS_OPTIONS = [5, 6, 8, 10, 15, 30, 60, 120] as const;

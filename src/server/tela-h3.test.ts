@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { bareTelaCheckpoint, TelaH3, TELA_TASK_KIND } from "../runtime/tela-h3.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
+import { TELA_SIZE_OPTIONS, telaSizeChoices } from "../../web/src/lib/tela-standard-params.js";
 import { playgroundBody, playgroundRequest } from "../../web/src/lib/playground-request.js";
 
 async function listen(server: http.Server) {
@@ -369,6 +370,30 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
             assert.equal(checked.values.preview, true);
             assert.equal(checked.values.first_frame, force);
         }
+        // Exercise the actual Playground request builder and gateway dry-run for
+        // all selectable dimensions, including a preset-specific custom size.
+        for (const size of telaSizeChoices("800x448", "736x416")) {
+            const body = playgroundBody({model: "tela-h3", prompt: "Size validation", size}, "", {cap:"video", validateOnly:true});
+            const result = await fetch(base + "/v1/videos", playgroundRequest(body, [], "", {authorization:"Bearer client"}));
+            assert.equal(result.status, 200, size);
+            const receipt = await result.json() as any;
+            assert.equal(receipt.object, "params_preview");
+            assert.equal(receipt.values.size, size);
+        }
+        for (const size of ["1920x1080", "720x1280", "1080x1920", "640x360"]) {
+            assert.ok(!(TELA_SIZE_OPTIONS as readonly string[]).includes(size));
+            assert.equal((await post({size,dry_run:true})).status,400,size);
+        }
+        for (const duration of [{seconds: 5}, {frames: 144}]) {
+            const body = playgroundBody({model:"tela-h3",prompt:"Duration validation", ...duration}, "", {cap:"video", validateOnly:true});
+            const result = await fetch(base + "/v1/videos", playgroundRequest(body, [], "", {authorization:"Bearer client"}));
+            assert.equal(result.status,200);
+            const receipt = await result.json() as any;
+            for (const [key,value] of Object.entries(duration)) assert.equal(receipt.values[key],value);
+            assert.equal(receipt.values["seconds" in duration ? "frames" : "seconds"],undefined);
+        }
+        const conflict = playgroundBody({model:"tela-h3",prompt:"Conflict validation",seconds:5}, '{"frames":144}', {cap:"video", validateOnly:true});
+        assert.equal((await fetch(base + "/v1/videos", playgroundRequest(conflict, [], "", {authorization:"Bearer client"}))).status,400);
         assert.equal(engine.db.prepare("SELECT COUNT(*) AS count FROM tasks").get()?.count, initialCount);
         assert.equal(posts.length, 0);
         const {id} = await (await post({preview: true})).json() as any;

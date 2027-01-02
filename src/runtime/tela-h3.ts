@@ -9,7 +9,7 @@ import type { MediaStore, RuntimeTask, TaskStore } from "../contracts.js";
 import { retainRunInput, type LoggedInput } from "../workflows/input-references.js";
 import { safeSettings } from "./generation-settings.js";
 import { telaRefOptions, telaRequestParameters, type TelaRefOptions } from "./tela-request-parameters.js";
-import { normalizeTelaKnots, TELA_SAMPLERS, type TelaFrame } from "./tela-options.js";
+import { isTelaSize, normalizeTelaKnots, TELA_SAMPLERS, type TelaFrame } from "./tela-options.js";
 import { resolveTelaSchedule } from "./tela-schedule.js";
 import { sharedLogger } from "../logger.js";
 import { readExecutionRoute, type ExecutionRoute } from "./execution-route.js";
@@ -80,7 +80,7 @@ export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ fiel
     if (dimensions && body.size !== undefined && body.size !== dimensions) throw new Error("size 与 width/height 不一致");
     const size = body.size ?? dimensions ?? "1280x704";
     if (typeof size !== "string" || !/^[1-9]\d{1,3}x[1-9]\d{1,3}$/.test(size)) throw new Error("size 必须是 宽x高");
-    if (size.split("x").some(value => Number(value) % 32 !== 0)) throw new Error("Tela H3 宽高必须是 32 的倍数");
+    if (!isTelaSize(size)) throw new Error("Tela H3 宽高必须是 32 的倍数");
     if (body.fps !== undefined && Number(body.fps) !== 24) throw new Error("Tela H3 仅支持 24 fps");
     const out: Record<string, unknown> = { prompt, size };
     const preview = normalizeTelaPreview(body.preview);
