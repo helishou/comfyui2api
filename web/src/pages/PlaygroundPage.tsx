@@ -9,7 +9,7 @@ import { AttemptCard, type Attempt, type Cap } from "../components/AttemptCard";
 import { libraryReturnPath } from "../lib/workflow-library-location";
 import { createPlaygroundLifecycle, waitForPoll } from "../lib/playground-lifecycle";
 import {
-    TELA_CFG_OPTIONS, TELA_FRAMES_OPTIONS, TELA_SAMPLERS, TELA_SECONDS_OPTIONS, TELA_SIZE_OPTIONS,
+    TELA_CFG_OPTIONS, TELA_FRAMES_OPTIONS, TELA_SAMPLERS, TELA_SECONDS_OPTIONS, TELA_SIZE_LABELS, TELA_SIZE_OPTIONS,
     TELA_STEPS_OPTIONS, telaVisibleStandardParams, withFallback,
 } from "../lib/tela-standard-params";
 import { playgroundBody, playgroundRequest, playgroundTelaRoute } from "../lib/playground-request";
@@ -694,11 +694,13 @@ export function PlaygroundPage() {
                 onChange={(next) => setValue(next === undefined || next === null ? undefined : next as ParamValue)} />
         );
         const textOption = (values: readonly string[], extra?: string) => values.map((item) => ({ value: item, label: item })).concat(extra ? [{ value: extra, label: extra }] : []);
+        const sizeOptions = withFallback(TELA_SIZE_OPTIONS, fallback as string | undefined)
+            .map((item) => ({ value: item, label: TELA_SIZE_LABELS[item] ?? (item === fallback ? `${item}（预设默认）` : item) }));
         const numericOption = (values: readonly number[], suffix: string) =>
             withFallback(values, fallback as number | undefined).map((item) => ({ value: item, label: `${item} ${suffix}`.trim() }));
         const control = tela && param === "size"
-            ? select(textOption(TELA_SIZE_OPTIONS, fallback as string | undefined),
-                fallback === undefined ? "跟随模型默认 1280×704" : `${fallback}（模型默认）`)
+            ? select(sizeOptions,
+                fallback === undefined ? "跟随模型默认 1280×704" : `模型默认：${fallback}`)
             : tela && param === "seconds"
                 ? select(numericOption(TELA_SECONDS_OPTIONS, "秒"), fallback === undefined ? "默认 6 秒" : `默认 ${fallback} 秒`)
                 : tela && param === "frames"

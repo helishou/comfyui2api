@@ -26,6 +26,7 @@ import urllib.request
 ENGINE_ENTRY_REL = os.path.join("dist", "cli", "serve.js")
 # 引擎目录相对盘根的已知后缀：新结构是 Infinite-Canvas-MCP 子模块，旧版直接在“无限画布”下。
 ENGINE_DIR_SUFFIXES = (
+    os.path.join("无限画布", "Infinite-Canvas-MCP", "media2api"),
     os.path.join("无限画布", "Infinite-Canvas-MCP", "comfyui2api"),
     os.path.join("无限画布", "comfyui2api"),
 )
@@ -173,9 +174,9 @@ class EngineSupervisor:
             return
         if not self.engine_home:
             _log(
-                "未能自动定位引擎目录：已枚举本地固定/可移动盘的 无限画布/Infinite-Canvas-MCP/comfyui2api "
-                "与 无限画布/comfyui2api，均未找到 dist/cli/serve.js。请设置环境变量 COMFYUI2API_HOME "
-                "指向 comfyui2api 仓库目录后重启 ComfyUI；若目录在但 dist 缺失，再在该目录执行 npm run build。"
+                "未能自动定位引擎目录：已枚举本地固定/可移动盘的 无限画布/Infinite-Canvas-MCP/media2api、"
+                "无限画布/Infinite-Canvas-MCP/comfyui2api 与 无限画布/comfyui2api，均未找到 dist/cli/serve.js。"
+                "请设置环境变量 COMFYUI2API_HOME 指向 media2api 引擎目录后重启 ComfyUI；若目录在但 dist 缺失，再在该目录执行 npm run build。"
             )
             return
         entry = os.path.join(self.engine_home, "dist", "cli", "serve.js")
@@ -184,7 +185,7 @@ class EngineSupervisor:
             drive_missing = bool(drive) and not os.path.isdir(drive + os.sep)
             reason = "所在盘未挂载或目录被移动/改名（盘符漂移）" if drive_missing else "目录存在但缺少构建产物 dist/cli/serve.js"
             _log(
-                f"找不到引擎入口 {entry}：{reason}。盘符或目录变化请设 COMFYUI2API_HOME 指向实际 comfyui2api 目录；"
+                f"找不到引擎入口 {entry}：{reason}。盘符或目录变化请设 COMFYUI2API_HOME 指向实际 media2api 引擎目录；"
                 f"若只是尚未构建，在该目录执行 npm run build。"
             )
             return
