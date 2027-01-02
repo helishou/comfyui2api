@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import https from "node:https";
+import { Readable } from "node:stream";
 import { constants as fsConstants, createReadStream, createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -10,11 +12,74 @@ export type UpdateDriver = "comfyui" | "tela";
 type UpdateStatus = "current" | "available" | "unsupported" | "blocked" | "updated" | "unknown";
 export type UpdatePair = { currentVersion: string; latestVersion: string };
 export type UpdateResult = Partial<UpdatePair> & { driver: UpdateDriver; status: UpdateStatus; message: string; canUpdate: boolean; releaseUrl: string };
+export type UpdateProgressPhase = "checking" | "downloading" | "verifying" | "extracting" | "installing" | "restarting" | "done" | "error";
+export type UpdateProgressEvent = {
+    driver: UpdateDriver;
+    phase: UpdateProgressPhase;
+    label: string;
+    percent?: number;
+    receivedBytes?: number;
+    totalBytes?: number;
+    at: string;
+};
+export type UpdateProgressListener = (event: UpdateProgressEvent) => void;
+function progress(ctx: UpdateContext, driver: UpdateDriver, phase: UpdateProgressPhase, label: string,
+    extra: { percent?: number; receivedBytes?: number; totalBytes?: number } = {}) {
+    const clamp = (value: number) => Math.round(Math.max(0, Math.min(100, value)) * 10) / 10;
+    ctx.onProgress?.({ driver, phase, label, at: new Date().toISOString(),
+        ...(extra.percent !== undefined && Number.isFinite(extra.percent) ? { percent: clamp(extra.percent) } : {}),
+        ...(extra.receivedBytes !== undefined && Number.isFinite(extra.receivedBytes) ? { receivedBytes: Math.max(0, Math.floor(extra.receivedBytes)) } : {}),
+        ...(extra.totalBytes !== undefined && Number.isFinite(extra.totalBytes) ? { totalBytes: Math.max(0, Math.floor(extra.totalBytes)) } : {}) });
+}
 const repository = { comfyui: "Comfy-Org/ComfyUI", tela: "sfumato-ai/tela" } as const;
 const api = (driver: UpdateDriver) => "https://api.github.com/repos/" + repository[driver];
 const release = (driver: UpdateDriver) => "https://github.com/" + repository[driver] + "/releases/latest";
+const githubAssetHost = /^(?:api\.github\.com|github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com)$/i;
+// 网关可能为其它模型走本地代理，而该代理会拒绝 GitHub API / 发行包 CDN。
+// 只用 node:https 直连官方 GitHub 主机作为兜底，不读取任何用户凭据，也不放宽 trustedDownloadUrl 白名单。
+function directHttpsFetch(raw: string, init: RequestInit = {}): Promise<Response> {
+    const url = new URL(raw);
+    if (url.protocol !== "https:") return Promise.reject(new Error("direct https only"));
+    const signal = init.signal;
+    return new Promise((resolve, reject) => {
+        const headers: Record<string, string> = {};
+        new Headers(init.headers).forEach((value, key) => { headers[key] = value; });
+        const req = https.request(url, { method: init.method ?? "GET", headers }, res => {
+            const headers = new Headers();
+            for (const [key, value] of Object.entries(res.headers)) {
+                if (Array.isArray(value)) for (const item of value) headers.append(key, item);
+                else if (value) headers.set(key, value);
+            }
+            const status = res.statusCode ?? 0;
+            const body = status === 204 || status === 304 ? null : Readable.toWeb(res) as unknown as ReadableStream<Uint8Array>;
+            resolve(new Response(body, { status, headers }));
+        });
+        req.on("error", reject);
+        if (signal) {
+            if (signal.aborted) { req.destroy(signal.reason); return; }
+            signal.addEventListener("abort", () => req.destroy(signal.reason), { once: true });
+        }
+        req.end();
+    });
+}
+async function githubFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+    const raw = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    let host: string;
+    try { host = new URL(raw).hostname.toLowerCase(); } catch { throw new Error("release url"); }
+    if (!githubAssetHost.test(host)) return fetch(input, init);
+    try {
+        const response = await fetch(input, init);
+        if (response.status === 403 || response.status === 429) {
+            await response.body?.cancel();
+            return directHttpsFetch(raw, init);
+        }
+        return response;
+    } catch {
+        return directHttpsFetch(raw, init);
+    }
+}
 async function latestReleaseTag(driver: UpdateDriver) {
-    const response = await fetch(release(driver), { method: "GET", redirect: "manual", signal: AbortSignal.timeout(10_000),
+    const response = await githubFetch(release(driver), { method: "GET", redirect: "manual", signal: AbortSignal.timeout(10_000),
         headers: { "User-Agent": "comfyui2api-engine-updates", Accept: "text/html" } });
     if (response.status < 300 || response.status >= 400) { await response.body?.cancel(); throw new Error("release redirect"); }
     const location = response.headers.get("location");
@@ -28,6 +93,7 @@ const officialGit = "https://github.com/Comfy-Org/ComfyUI.git";
 const hash = /^[0-9a-f]{40}$/;
 const version = /^v?(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
 const sha256Hex = /^[a-f0-9]{64}$/i;
+const displayCommit = (sha: string) => /^[a-f0-9]{40}$/i.test(sha) ? sha.slice(0, 12) : sha;
 function normalizeVersion(s: unknown) {
     return typeof s === "string" && version.test(s) ? "v" + s.replace(/^v/, "") : undefined;
 }
@@ -38,7 +104,7 @@ export function updateResult(driver: UpdateDriver, status: UpdateStatus, message
 
 // Bounded, read-only public metadata; never forward gateway credentials.
 async function json(url: string, timeout = 10_000): Promise<any> {
-    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(timeout),
+    const response = await githubFetch(url, { redirect: "error", signal: AbortSignal.timeout(timeout),
         headers: { Accept: "application/json", "User-Agent": "comfyui2api-engine-updates" } });
     if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error("metadata"); }
     const reader = response.body.getReader(), chunks: Uint8Array[] = [];
@@ -87,7 +153,7 @@ export type UpdateDependencies = {
 const defaults: Required<Pick<UpdateDependencies, "fetchSource" | "json" | "telaVersion" | "latestReleaseTag">> & Omit<UpdateDependencies, "fetchSource" | "json" | "telaVersion" | "latestReleaseTag"> = { json, telaVersion, fetchSource, latestReleaseTag, downloadToFile, extractZip, releaseByTag, releaseTagCommit };
 export type UpdateContext = {
     env: NodeJS.ProcessEnv; localBase?: string; beforeWrite: () => Promise<string | undefined>;
-    expected?: UpdatePair; dependencies?: Partial<UpdateDependencies>;
+    expected?: UpdatePair; dependencies?: Partial<UpdateDependencies>; onProgress?: UpdateProgressListener;
 };
 class Guard extends Error {}
 const stop = (message: string): never => { throw new Guard(message); };
@@ -123,11 +189,27 @@ function trustedDownloadUrl(raw: string) {
     if (!ok) throw new Error("release asset host");
     return url;
 }
-async function downloadToFile(rawUrl: string, file: string, maxBytes: number, timeoutMs = 15 * 60_000) {
+export async function downloadToFile(rawUrl: string, file: string, maxBytes: number, timeoutMs = 15 * 60_000,
+    onProgress?: (receivedBytes: number, totalBytes?: number) => void, fetcher: typeof fetch = githubFetch,
+    expectedSha?: string) {
+    const tmp = file + ".part";
+    const meta = tmp + ".meta";
+    let resumeFrom = 0;
+    try {
+        if (expectedSha) {
+            const saved = JSON.parse(await fs.readFile(meta, "utf8")) as { sha256?: string };
+            if (saved?.sha256?.toLowerCase() !== expectedSha.toLowerCase()) {
+                await fs.rm(tmp, { force: true }); await fs.rm(meta, { force: true });
+            }
+        }
+        resumeFrom = (await fs.stat(tmp)).size;
+    } catch { resumeFrom = 0; }
+    if (expectedSha && resumeFrom > 0) await fs.writeFile(meta, JSON.stringify({ sha256: expectedSha }));
     let current = trustedDownloadUrl(rawUrl).toString();
     for (let redirects = 0; redirects < 5; redirects++) {
-        const response = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
-            headers: { "User-Agent": "comfyui2api-engine-updates", Accept: "application/octet-stream" } });
+        const headers: Record<string, string> = { "User-Agent": "comfyui2api-engine-updates", Accept: "application/octet-stream" };
+        if (resumeFrom > 0) headers.Range = `bytes=${resumeFrom}-`;
+        const response = await fetcher(current, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs), headers });
         if (response.status >= 300 && response.status < 400) {
             const location = response.headers.get("location");
             await response.body?.cancel();
@@ -135,15 +217,28 @@ async function downloadToFile(rawUrl: string, file: string, maxBytes: number, ti
             current = trustedDownloadUrl(new URL(location, current).toString()).toString();
             continue;
         }
+        if (response.status === 416 && resumeFrom > 0) {
+            await response.body?.cancel();
+            await fs.rm(tmp, { force: true }); await fs.rm(meta, { force: true });
+            resumeFrom = 0;
+            continue;
+        }
         if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error("download"); }
+        const appending = resumeFrom > 0 && response.status === 206;
+        if (!appending && resumeFrom > 0) { resumeFrom = 0; onProgress?.(0, undefined); }
         const length = Number(response.headers.get("content-length") ?? "");
-        if (Number.isFinite(length) && length > maxBytes) { await response.body?.cancel(); throw new Error("download size"); }
-        const tmp = file + ".part";
-        await fs.rm(tmp, { force: true });
-        let size = 0;
+        const total = Number.isFinite(length) && length > 0 ? resumeFrom + length : undefined;
+        if (Number.isFinite(length) && resumeFrom + length > maxBytes || resumeFrom > maxBytes) { await response.body?.cancel(); throw new Error("download size"); }
         const digest = createHash("sha256");
+        if (appending) {
+            for await (const chunk of createReadStream(tmp)) digest.update(chunk as Buffer);
+        }
+        let size = resumeFrom;
+        let lastReport = size;
+        let lastReportAt = 0;
+        const sink = createWriteStream(tmp, { flags: appending ? "a" : "w" });
         try {
-            const sink = createWriteStream(tmp);
+            onProgress?.(size, total);
             const reader = response.body.getReader();
             try {
                 while (true) {
@@ -153,13 +248,20 @@ async function downloadToFile(rawUrl: string, file: string, maxBytes: number, ti
                     if (size > maxBytes) throw new Error("download size");
                     digest.update(Buffer.from(value));
                     if (!sink.write(Buffer.from(value))) await new Promise<void>((resolve, reject) => { sink.once("drain", resolve); sink.once("error", reject); });
+                    const now = Date.now();
+                    if (onProgress && (size - lastReport >= 256 * 1024 || now - lastReportAt >= 500)) {
+                        lastReport = size; lastReportAt = now;
+                        onProgress(size, total);
+                    }
                 }
             } finally { reader.releaseLock(); }
             await new Promise<void>((resolve, reject) => { sink.end(() => resolve()); sink.once("error", reject); });
+            onProgress?.(size, total);
             await fs.rename(tmp, file);
+            await fs.rm(meta, { force: true });
             return { size, sha256: digest.digest("hex") };
         } catch (err) {
-            await fs.rm(tmp, { force: true });
+            sink.destroy();
             throw err;
         }
     }
@@ -290,6 +392,7 @@ function compareVersions(a: string, b: string) {
 async function checkRelease(driver: UpdateDriver, ctx: UpdateContext, deps: Pick<UpdateDependencies, "json" | "latestReleaseTag">, local?: string) {
     const out = (status: UpdateStatus, message: string, versions: Partial<UpdatePair> = {}, canUpdate = false) =>
         updateResult(driver, status, message, canUpdate, versions);
+    progress(ctx, driver, "checking", "查询官方稳定版本");
     let latest: string;
     try { latest = await published(driver, deps); }
     catch { return out("unknown", "\u65e0\u6cd5\u8bfb\u53d6\u5b98\u65b9\u7a33\u5b9a\u53d1\u5e03\u7248\u672c\uff0c\u8bf7\u68c0\u67e5\u8054\u7f51\u72b6\u6001\u6216\u7a0d\u540e\u91cd\u8bd5\u3002", { currentVersion: local }); }
@@ -303,6 +406,7 @@ async function checkRelease(driver: UpdateDriver, ctx: UpdateContext, deps: Pick
 async function updateComfyuiMaster(root: string, source: { head: string; currentVersion: string }, ctx: UpdateContext, deps: Required<Pick<UpdateDependencies, "fetchSource" | "json">>) {
     const out = (status: UpdateStatus, message: string, canUpdate = false, versions: Partial<UpdatePair> = {}) =>
         updateResult("comfyui", status, message, canUpdate, versions);
+    progress(ctx, "comfyui", "checking", "检查 ComfyUI 源码仓库与官方 master 提交");
     const currentVersion = source.head;
     const ref = await deps.json(api("comfyui") + "/git/ref/heads/master");
     if (ref?.ref !== "refs/heads/master" || ref.object?.type !== "commit" || !hash.test(ref.object?.sha ?? "")) throw new Error("ref metadata");
@@ -320,7 +424,9 @@ async function updateComfyuiMaster(root: string, source: { head: string; current
     if (busy) return out("available", busy, false, { currentVersion, latestVersion });
     if (!ctx.expected) return out("available", "\u6709\u65b0\u7684\u5b98\u65b9 master \u63d0\u4ea4\uff0c\u53ef\u5feb\u8fdb\u66f4\u65b0 ComfyUI \u6e90\u7801\uff1b\u4e0d\u4f1a\u5b89\u88c5\u4f9d\u8d56\u3002", true, { currentVersion, latestVersion });
     const git = (...args: string[]) => runGit(root, args, ctx.env);
+    progress(ctx, "comfyui", "downloading", "获取官方提交对象 " + displayCommit(latestVersion));
     await deps.fetchSource(root, latestVersion, ctx.env);
+    progress(ctx, "comfyui", "verifying", "校验提交祖先与文件属性");
     await git("merge-base", "--is-ancestor", currentVersion, latestVersion);
     await checkAttributes(root, latestVersion, ctx.env);
     const again = await sourceState(root, ctx.env);
@@ -329,7 +435,9 @@ async function updateComfyuiMaster(root: string, source: { head: string; current
     await ensureNoUntracked(root, ctx.env);
     busy = await ctx.beforeWrite();
     if (busy) return out("blocked", busy, false, { currentVersion, latestVersion });
+    progress(ctx, "comfyui", "installing", "快进更新 ComfyUI 源码到 " + displayCommit(latestVersion));
     await git("merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", latestVersion);
+    progress(ctx, "comfyui", "verifying", "复核更新后的源码提交");
     const afterHead = await git("rev-parse", "--verify", "HEAD^{commit}");
     if (afterHead !== latestVersion) return out("unknown", "\u65e0\u6cd5\u6838\u9a8c\u66f4\u65b0\u540e\u7684\u6e90\u7801\uff0c\u8bf7\u68c0\u67e5\u5de5\u4f5c\u533a\u540e\u91cd\u8bd5\u3002", false, { currentVersion, latestVersion });
     return out("updated", "ComfyUI \u6e90\u7801\u5df2\u5feb\u8fdb\u5230\u5df2\u786e\u8ba4\u7684\u63d0\u4ea4\u3002\u4e0b\u6b21\u542f\u52a8\u751f\u6548\uff1b\u8bf7\u6309\u5b98\u65b9\u8bf4\u660e\u68c0\u67e5 Python \u4f9d\u8d56\u3002", false, { currentVersion: latestVersion, latestVersion });
@@ -337,6 +445,7 @@ async function updateComfyuiMaster(root: string, source: { head: string; current
 async function updateComfyuiTag(root: string, source: { head: string; currentVersion: string }, ctx: UpdateContext, deps: Required<Pick<UpdateDependencies, "fetchSource" | "json" | "latestReleaseTag">> & Pick<UpdateDependencies, "releaseTagCommit">) {
     const out = (status: UpdateStatus, message: string, canUpdate = false, versions: Partial<UpdatePair> = {}) =>
         updateResult("comfyui", status, message, canUpdate, versions);
+    progress(ctx, "comfyui", "checking", "检查 ComfyUI 标签版本与官方发布");
     const currentVersion = source.currentVersion;
     let latestVersion: string;
     try { latestVersion = await published("comfyui", deps); }
@@ -354,7 +463,9 @@ async function updateComfyuiTag(root: string, source: { head: string; currentVer
     let busy = await ctx.beforeWrite();
     if (busy) return out("available", busy, false, { currentVersion, latestVersion });
     if (!ctx.expected) return out("available", "\u6709\u65b0\u7684\u5b98\u65b9\u7a33\u5b9a\u7248\u672c\uff0c\u53ef\u5728\u4e0d\u5207\u6362\u5206\u652f\u7684\u60c5\u51b5\u4e0b\u66f4\u65b0\u5230\u8be5\u53d1\u5e03\u6807\u7b7e\uff1b\u4e0d\u4f1a\u5b89\u88c5\u4f9d\u8d56\u3002", true, { currentVersion, latestVersion });
+    progress(ctx, "comfyui", "downloading", "获取目标版本提交对象 " + displayCommit(targetCommit));
     await deps.fetchSource(root, targetCommit, ctx.env);
+    progress(ctx, "comfyui", "verifying", "校验目标提交与文件属性");
     await runGit(root, ["cat-file", "-e", targetCommit + "^{commit}"], ctx.env);
     await checkAttributes(root, targetCommit, ctx.env);
     const again = await sourceState(root, ctx.env);
@@ -365,7 +476,9 @@ async function updateComfyuiTag(root: string, source: { head: string; currentVer
     await ensureNoUntrackedCollisions(root, targetCommit, ctx.env);
     busy = await ctx.beforeWrite();
     if (busy) return out("blocked", busy, false, { currentVersion, latestVersion });
+    progress(ctx, "comfyui", "installing", "检出官方稳定版本 " + latestVersion);
     await runGit(root, ["-c", "advice.detachedHead=false", "checkout", "--detach", targetCommit], ctx.env);
+    progress(ctx, "comfyui", "verifying", "复核更新后的源码版本");
     const afterHead = await runGit(root, ["rev-parse", "--verify", "HEAD^{commit}"], ctx.env);
     if (afterHead !== targetCommit) return out("unknown", "\u65e0\u6cd5\u6838\u9a8c\u66f4\u65b0\u540e\u7684\u6e90\u7801\uff0c\u8bf7\u68c0\u67e5\u5de5\u4f5c\u533a\u540e\u91cd\u8bd5\u3002", false, { currentVersion, latestVersion });
     const afterVersion = await versionFile(root);
@@ -390,6 +503,7 @@ async function verifyTelaPackage(root: string, expectedVersion: string, env: Nod
 async function updateTela(ctx: UpdateContext, deps: Required<Pick<UpdateDependencies, "json" | "latestReleaseTag" | "telaVersion">> & Pick<UpdateDependencies, "downloadToFile" | "extractZip" | "releaseByTag">): Promise<UpdateResult> {
     const out = (status: UpdateStatus, message: string, canUpdate = false, versions: Partial<UpdatePair> = {}) =>
         updateResult("tela", status, message, canUpdate, versions);
+    progress(ctx, "tela", "checking", "检查官方版本与本机 Tela 版本");
     const exePath = ctx.env.COMFYUI2API_LAUNCH_TELA_EXE?.trim();
     const root = exePath && path.isAbsolute(exePath) ? path.dirname(path.dirname(exePath)) : undefined;
     let currentVersion: string | undefined;
@@ -397,7 +511,7 @@ async function updateTela(ctx: UpdateContext, deps: Required<Pick<UpdateDependen
     if (health?.ok === true && typeof health.ready === "boolean" && Number.isInteger(health.abi_version)
         && Number.isInteger(health.jobs_queued) && Number.isInteger(health.jobs_in_progress))
         currentVersion = normalizeVersion(health.version);
-    if (!currentVersion && ctx.localBase && exePath && !(await ctx.beforeWrite()) && (process.platform !== "win32" || /\.exe$/i.test(exePath)) && await validFile(exePath, fsConstants.X_OK))
+    if (!currentVersion && ctx.localBase && exePath && (process.platform !== "win32" || /\.exe$/i.test(exePath)) && await validFile(exePath, fsConstants.X_OK))
         currentVersion = await deps.telaVersion(exePath, ctx.env).catch(() => undefined);
     let latestVersion: string;
     try { latestVersion = await published("tela", deps); }
@@ -410,10 +524,21 @@ async function updateTela(ctx: UpdateContext, deps: Required<Pick<UpdateDependen
     const variant = await telaVariant(root);
     if (!variant) return out("available", "\u6709\u65b0\u7248\u3002\u65e0\u6cd5\u8bc6\u522b\u672c\u673a Tela CUDA \u53d8\u4f53\uff08cu128/cu134\uff09\uff1b\u8bf7\u5230\u5b98\u65b9\u53d1\u5e03\u9875\u624b\u52a8\u9009\u62e9\u5339\u914d\u7684\u5b8c\u6574\u53d1\u884c\u5305\u3002", false, { currentVersion, latestVersion });
     const assetName = telaAssetName(variant);
-    const rel = await (deps.releaseByTag ?? releaseByTag)("tela", latestVersion, { json: deps.json });
-    const asset = rel.assets.find(a => a?.name === assetName && typeof a.browser_download_url === "string");
-    const sumsAsset = rel.assets.find(a => a?.name === "SHA256SUMS.txt" && typeof a.browser_download_url === "string");
-    if (!asset?.browser_download_url || !sumsAsset?.browser_download_url) return out("available", `\u6709\u65b0\u7248\u3002\u5b98\u65b9\u53d1\u5e03\u4e2d\u7f3a\u5c11 ${assetName} \u6216 SHA256SUMS.txt\uff1b\u8bf7\u5230\u5b98\u65b9\u53d1\u5e03\u9875\u6838\u5bf9\u3002`, false, { currentVersion, latestVersion });
+    // GitHub REST API 经常因共享出口 IP 限流；官方固定发行下载地址同样受信任，
+    // 仍由 SHA256SUMS.txt、trustedDownloadUrl 与安装包版本核验兜底。
+    const downloadBase = "https://github.com/" + repository.tela + "/releases/download/" + encodeURIComponent(latestVersion) + "/";
+    let assetUrl = downloadBase + assetName;
+    let sumsUrl = downloadBase + "SHA256SUMS.txt";
+    try {
+        const rel = await (deps.releaseByTag ?? releaseByTag)("tela", latestVersion, { json: deps.json });
+        const asset = rel.assets.find(a => a?.name === assetName && typeof a.browser_download_url === "string");
+        const sumsAsset = rel.assets.find(a => a?.name === "SHA256SUMS.txt" && typeof a.browser_download_url === "string");
+        if (asset?.browser_download_url && sumsAsset?.browser_download_url) {
+            assetUrl = trustedDownloadUrl(asset.browser_download_url).toString();
+            sumsUrl = trustedDownloadUrl(sumsAsset.browser_download_url).toString();
+        }
+    } catch { /* 使用上述官方固定下载地址 */ }
+    trustedDownloadUrl(assetUrl); trustedDownloadUrl(sumsUrl);
     if (ctx.expected && (currentVersion !== ctx.expected.currentVersion || latestVersion !== ctx.expected.latestVersion))
         return out("blocked", "\u7248\u672c\u5728\u68c0\u67e5\u540e\u53d1\u751f\u4e86\u53d8\u5316\uff0c\u8bf7\u91cd\u65b0\u68c0\u67e5\u5e76\u786e\u8ba4\u3002", false, { currentVersion, latestVersion });
     let busy = await ctx.beforeWrite();
@@ -422,7 +547,6 @@ async function updateTela(ctx: UpdateContext, deps: Required<Pick<UpdateDependen
 
     const stage = path.join(root, ".update-staging");
     const backup = path.join(root, ".update-backup");
-    await fs.rm(stage, { recursive: true, force: true });
     await fs.rm(backup, { recursive: true, force: true });
     await fs.mkdir(stage, { recursive: true });
     const download = deps.downloadToFile ?? downloadToFile;
@@ -430,23 +554,32 @@ async function updateTela(ctx: UpdateContext, deps: Required<Pick<UpdateDependen
     const zipPath = path.join(stage, assetName);
     const sumsPath = path.join(stage, "SHA256SUMS.txt");
     try {
-        await download(sumsAsset.browser_download_url, sumsPath, 64 * 1024, 30_000);
+        progress(ctx, "tela", "downloading", "下载官方校验清单 SHA256SUMS.txt");
+        await download(sumsUrl, sumsPath, 64 * 1024, 30_000);
         const checksums = parseChecksums(await fs.readFile(sumsPath, "utf8"));
         const expectedSha = checksums.get(assetName);
         if (!expectedSha || !sha256Hex.test(expectedSha)) stop("\u5b98\u65b9 SHA256SUMS.txt \u4e2d\u6ca1\u6709\u8be5\u5e73\u53f0\u5305\u7684\u6821\u9a8c\u503c\u3002");
         busy = await ctx.beforeWrite();
         if (busy) return out("blocked", busy, false, { currentVersion, latestVersion });
-        const got = await download(asset.browser_download_url, zipPath, 2 * 1024 * 1024 * 1024, 15 * 60_000);
+        progress(ctx, "tela", "downloading", "下载发行包 " + assetName);
+        const got = await download(assetUrl, zipPath, 2 * 1024 * 1024 * 1024, 15 * 60_000,
+            (receivedBytes, totalBytes) => progress(ctx, "tela", "downloading", "下载发行包 " + assetName,
+                totalBytes ? { receivedBytes, totalBytes, percent: receivedBytes / totalBytes * 100 } : { receivedBytes }),
+            undefined, expectedSha);
+        progress(ctx, "tela", "verifying", "校验下载包 SHA-256 与官方清单");
         if (got.sha256.toLowerCase() !== expectedSha!.toLowerCase()) stop("\u4e0b\u8f7d\u5305 SHA-256 \u6821\u9a8c\u5931\u8d25\uff0c\u5df2\u505c\u6b62\u66f4\u65b0\u3002");
         const extractDir = path.join(stage, "pkg");
         await fs.mkdir(extractDir, { recursive: true });
+        progress(ctx, "tela", "extracting", "解压发行包 " + assetName);
         await extract(zipPath, extractDir, ctx.env);
         const entries = await fs.readdir(extractDir, { withFileTypes: true });
         const pkgRoot = entries.length === 1 && entries[0].isDirectory() ? path.join(extractDir, entries[0].name) : extractDir;
+        progress(ctx, "tela", "verifying", "校验更新包版本与目录结构");
         await verifyTelaPackage(pkgRoot, latestVersion, ctx.env, deps);
         busy = await ctx.beforeWrite();
         if (busy) return out("blocked", busy, false, { currentVersion, latestVersion });
 
+        progress(ctx, "tela", "installing", "备份并替换 bin/lib/include/assets");
         await fs.mkdir(backup, { recursive: true });
         const moved: Array<{ from: string; to: string }> = [];
         const replacedFiles: Array<{ backup: string; target: string }> = [];
@@ -486,6 +619,7 @@ async function updateTela(ctx: UpdateContext, deps: Required<Pick<UpdateDependen
             }
             const pkgPresets = path.join(pkgRoot, "presets");
             if (await isDir(pkgPresets)) await copyMissing(pkgPresets, path.join(root, "presets"));
+            progress(ctx, "tela", "verifying", "复核安装后的 Tela 版本");
             const installed = await verifyTelaPackage(root, latestVersion, ctx.env, deps);
             await fs.rm(backup, { recursive: true, force: true });
             await fs.rm(stage, { recursive: true, force: true });

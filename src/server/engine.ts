@@ -16,7 +16,9 @@ import { createLongVideoRecovery, pinnedChildReceipt, persistableComfyEndpoint }
 import { WorkflowExecutor } from "../workflows/executor.js";
 import { WorkflowStore } from "../workflows/store.js";
 import { RunningHubBackend } from "../runtime/runninghub.js";
-import { TelaH3, TELA_TASK_KIND, type TelaOptions } from "../runtime/tela-h3.js";
+import { TelaH3, TELA_TASK_KIND, type TelaFamily, type TelaOptions } from "../runtime/tela-h3.js";
+import { ensureTelaMagiService } from "../runtime/tela-magi-service.js";
+import { telaTargetFamily } from "../workflows/tela-preset.js";
 import { hasQueuedComfyReceipt } from "../comfyui/prompt-client.js";
 import { ordinaryWorkflow, workflowObservation } from "../workflows/workflow-observation.js";
 import { createEngineEventBus } from "./event-bus.js";
@@ -29,6 +31,8 @@ export type EngineBuildOptions = {
     mediaBaseUrl?: string;
     databaseFile?: string;
     tela?: TelaOptions;
+    /** 第二个 Tela 端点：AIwood MAGI-2（``tela-magi2`` / ``tela-magi2-preset-*``）。 */
+    telaMagi?: TelaOptions;
 };
 
 /** 独立服务的组合根：库 + 四个 store + 执行器，一个进程一套。 */
@@ -71,9 +75,27 @@ export function createEngine(options: EngineBuildOptions = {}) {
     const runningHub = new RunningHubBackend(tasks, settings, bus, media);
     const executor = new WorkflowExecutor(bridge, tasks, media, bus, persistence, options.mediaBaseUrl, runningHub);
 
-    const tela = options.tela ? new TelaH3(options.tela, tasks, media, (task) => {
+    const publishTelaTask = (task: RuntimeTask) => {
         bus.publish({ type: "task.updated", entityId: task.id, payload: task });
-    }) : undefined;
+    };
+    const tela = options.tela ? new TelaH3(options.tela, tasks, media, publishTelaTask) : undefined;
+    // MAGI-2 端点：优先启动参数/环境变量，其次运行时设置（便于已运行的网关不改启动环境就接入）。
+    const magiUrl = options.telaMagi?.url ?? (typeof settings.get("tela.magi.url") === "string" ? (settings.get("tela.magi.url") as string).trim() : undefined);
+    const magiModel = options.telaMagi?.model ?? (typeof settings.get("tela.magi.model") === "string" ? (settings.get("tela.magi.model") as string) : undefined);
+    const magiBaseUrl = magiUrl || options.telaMagi?.url;
+    // 本机 MAGI-2 端点按需拉起：外部调用 magi2 时若服务不在线，网关自动启动并等待就绪。
+    // 显式传入 options.telaMagi 的测试/嵌入方默认不拉起，除非声明 autostart。
+    const magiAutostartEnv = (process.env.COMFYUI2API_TELA_MAGI_AUTOSTART ?? "").trim().toLowerCase();
+    const magiAutostart = !(magiAutostartEnv === "0" || magiAutostartEnv === "false" || magiAutostartEnv === "off")
+        && settings.get("tela.magi.autostart") !== false;
+    const magiEnsureService = options.telaMagi?.ensureService
+        ?? (magiBaseUrl && magiAutostart && (!options.telaMagi || options.telaMagi.autostart === true)
+            ? (signal?: AbortSignal) => ensureTelaMagiService(magiBaseUrl, { signal })
+            : undefined);
+    const telaMagi = magiBaseUrl ? new TelaH3({ url: magiBaseUrl, model: magiModel, key: options.telaMagi?.key, family: "magi2", ensureService: magiEnsureService }, tasks, media, publishTelaTask) : undefined;
+    const telaForFamily = (family: TelaFamily | undefined) => family === "magi2" ? telaMagi : tela;
+    const telaForTarget = (target: string | undefined) => telaForFamily(telaTargetFamily(target ?? ""));
+    const telaForTask = (task: RuntimeTask | undefined) => telaForFamily(task?.params?.telaFamily === "magi2" ? "magi2" : "h3");
 
     const cancelLifetime = new AbortController();
     /** After restart the in-memory execution may not exist yet. Only a matched
@@ -147,7 +169,7 @@ export function createEngine(options: EngineBuildOptions = {}) {
     };
 
     return {
-        dirs, db, tasks, media, settings, persistence, workflows, bridge, executor, runningHub, bus, tela,
+        dirs, db, tasks, media, settings, persistence, workflows, bridge, executor, runningHub, bus, tela, telaMagi, telaForTarget, telaForTask,
         workflowsDir: path.join(dirs.dataDir, "workflows"),
         bindAdmissionWait(id: string, abort: () => void): () => void {
             admissionWaits.set(id, abort);
@@ -165,7 +187,7 @@ export function createEngine(options: EngineBuildOptions = {}) {
         async requestCancelTask(id: string, allowManagedExit = false): Promise<RuntimeTask | undefined> {
             abortAdmissionWait(id);
             const task = tasks.get(id);
-            if (task?.kind === TELA_TASK_KIND) return tela ? tela.cancel(task, allowManagedExit) : task;
+            if (task?.kind === TELA_TASK_KIND) { const owner = telaForTask(task); return owner ? owner.cancel(task, allowManagedExit) : task; }
             return this.cancelTask(id);
         },
         cancelTask(id: string): RuntimeTask | undefined {
@@ -195,6 +217,7 @@ export function createEngine(options: EngineBuildOptions = {}) {
             longVideos.close();
             runningHub.closeArchiveRecovery();
             tela?.close();
+            telaMagi?.close();
             try { db.close(); } catch { /* 已关闭 */ }
         },
     };

@@ -104,7 +104,7 @@ function runs(keyClause = "") {
             coalesce(json_extract(h.execution_route,'$.workflowId'),json_extract(s.execution_route,'$.workflowId'),
                 nullif(l.workflow,''),h.workflow_hint,
                 CASE WHEN t.kind='workflow' THEN nullif(t.model,'') END,
-                CASE WHEN t.kind='tela:video' AND nullif(t.model,'') LIKE 'tela-h3-preset-%' THEN t.model END) AS workflow,
+                CASE WHEN t.kind='tela:video' AND (nullif(t.model,'') LIKE 'tela-h3-preset-%' OR nullif(t.model,'') LIKE 'tela-magi2-preset-%') THEN t.model END) AS workflow,
             coalesce(h.execution_route,s.execution_route) AS executionRouteJson,
             coalesce(json_extract(h.execution_route,'$.workflowTitle'),json_extract(s.execution_route,'$.workflowTitle')) AS workflowTitle,
             CASE WHEN json_valid(l.params_json) AND json_type(l.params_json,'$.omni')='object'

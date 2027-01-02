@@ -11,6 +11,7 @@ type Draft = {
     durationMode: "seconds" | "frames";
     seconds?: number;
     frames?: number;
+    fps?: number;
     samplingMode: "steps" | "knots";
     seed?: number;
     steps?: number;
@@ -98,6 +99,7 @@ function fromPreset(preset: TelaPreset): Draft {
         durationMode: d.frames === undefined ? "seconds" : "frames",
         seconds: typeof d.seconds === "number" ? d.seconds : undefined,
         frames: typeof d.frames === "number" ? d.frames : undefined,
+        fps: typeof d.fps === "number" ? d.fps : undefined,
         samplingMode: d.knots === undefined ? "steps" : "knots",
         seed: typeof d.seed === "number" ? d.seed : undefined,
         steps: typeof d.steps === "number" ? d.steps : undefined,
@@ -118,6 +120,7 @@ function toPatch(draft: Draft) {
     if (text(draft.size)) defaults.size = text(draft.size);
     if (draft.durationMode === "seconds" && draft.seconds !== undefined) defaults.seconds = draft.seconds;
     if (draft.durationMode === "frames" && draft.frames !== undefined) defaults.frames = draft.frames;
+    if (draft.fps !== undefined) defaults.fps = draft.fps;
     if (draft.seed !== undefined) defaults.seed = draft.seed;
     if (draft.samplingMode === "steps" && draft.steps !== undefined) defaults.steps = draft.steps;
     if (draft.samplingMode === "knots" && text(draft.knots)) defaults.knots = text(draft.knots);
@@ -293,6 +296,8 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
                         onChange={v => patch({ seconds: typeof v === "number" ? v : undefined })} placeholder="留空使用 Tela 默认 6 秒" />)
                     : field("帧数", <InputNumber style={{ width: "100%" }} value={draft.frames} min={5} max={1024} step={1}
                         onChange={v => patch({ frames: typeof v === "number" ? Math.round(v) : undefined })} placeholder="5–1024" />)}
+                {field("帧率 fps（MAGI-2 可改，H3 固定 24）", <InputNumber style={{ width: "100%" }} value={draft.fps} min={1} max={120} step={0.5}
+                    onChange={v => patch({ fps: typeof v === "number" ? v : undefined })} placeholder="留空使用服务默认（MAGI-2 建议 12.5）" />)}
                 {field("采样模式", <Select value={draft.samplingMode} onChange={(mode: "steps" | "knots") => patch({
                     samplingMode: mode,
                     steps: mode === "steps" ? draft.steps : undefined,

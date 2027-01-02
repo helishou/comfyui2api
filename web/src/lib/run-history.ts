@@ -39,7 +39,7 @@ export const runName = (run: Pick<RunSummary, "model" | "workflow" | "kind">) =>
 export const shortName = (name: string) => name.replace(/^custom\//, "").replace(/\.json$/i, "");
 
 export type TelaPresetName = { title: string; sourceWorkflow: string };
-const TELA_PRESET_ID_RE = /^tela-h3-preset-/;
+const TELA_PRESET_ID_RE = /^tela-(?:h3|magi2)-preset-/;
 const telaTitleOf = (title: string) => title.replace(/\s*·\s*Tela\s*$/, "");
 /** Tela preset IDs are opaque hashes (`tela-h3-preset-<hash>`); resolve them to the preset's
  * readable title so task rows and the detail drawer show a name. The raw ID stays reachable

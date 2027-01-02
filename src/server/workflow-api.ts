@@ -38,10 +38,12 @@ export type ApiResult = { status: number; body: unknown } | { status: number; ra
 const NAME_PREFIX = "/api/workflows/";
 
 const telaCatalogKey = "tela.catalog.snapshot.v1";
+const telaMagiCatalogKey = "tela-magi.catalog.snapshot.v1";
 type TelaCatalogSnapshot = { endpoint: string; data: string[]; loras: string[]; observedAt: string };
-function cachedTelaCatalog(engine: Engine): TelaCatalogSnapshot | undefined {
-    const row = engine.settings.get(telaCatalogKey) as TelaCatalogSnapshot | undefined;
-    if (row && row.endpoint === engine.tela?.serviceUrl() && Array.isArray(row.data) && Array.isArray(row.loras) && typeof row.observedAt === "string") return row;
+type TelaLike = Engine["tela"];
+function cachedTelaCatalog(engine: Engine, instance: TelaLike = engine.tela): TelaCatalogSnapshot | undefined {
+    const row = engine.settings.get(instance?.family === "magi2" ? telaMagiCatalogKey : telaCatalogKey) as TelaCatalogSnapshot | undefined;
+    if (row && row.endpoint === instance?.serviceUrl() && Array.isArray(row.data) && Array.isArray(row.loras) && typeof row.observedAt === "string") return row;
 }
 function telaCatalogError(cause: unknown) {
     const message = cause instanceof Error ? cause.message : "";
@@ -50,11 +52,11 @@ function telaCatalogError(cause: unknown) {
     if (/格式无效/.test(message)) return "Tela 模型目录响应格式无效，请检查服务版本";
     return "Tela 目录暂不可达，可能未启动或正在加载";
 }
-async function fetchTelaCatalog(engine: Engine) {
-    if (!engine.tela) throw new Error("尚未配置 Tela 服务");
-    const { data, loras } = await engine.tela.videoCatalog();
-    const snapshot = { endpoint: engine.tela.serviceUrl(), data, loras, observedAt: new Date().toISOString() };
-    engine.settings.set(telaCatalogKey, snapshot);
+async function fetchTelaCatalog(engine: Engine, instance: TelaLike = engine.tela) {
+    if (!instance) throw new Error("尚未配置 Tela 服务");
+    const { data, loras } = await instance.videoCatalog();
+    const snapshot = { endpoint: instance.serviceUrl(), data, loras, observedAt: new Date().toISOString() };
+    engine.settings.set(instance.family === "magi2" ? telaMagiCatalogKey : telaCatalogKey, snapshot);
     return snapshot;
 }
 function comfyH3Catalog(engine: Engine): Promise<LocalH3Catalog> {
@@ -88,12 +90,12 @@ function sharedModelsRoot(engine: Engine, comfy: LocalH3Catalog): string | undef
     } catch { return undefined; }
 }
 
-async function allowedTelaCheckpoints(engine: Engine, comfy: LocalH3Catalog): Promise<string[] | undefined> {
+async function allowedTelaCheckpoints(engine: Engine, comfy: LocalH3Catalog, instance: TelaLike = engine.tela): Promise<string[] | undefined> {
     let tela: string[] | undefined;
-    try { tela = (await fetchTelaCatalog(engine)).data; }
-    catch { tela = cachedTelaCatalog(engine)?.data; }
-    // 未共用时 Tela 只认自己的 diffusion_models 顶层，不能并入仅存在于 ComfyUI 的模型。
-    if (!sharedModelsRoot(engine, comfy)) return tela;
+    try { tela = (await fetchTelaCatalog(engine, instance)).data; }
+    catch { tela = cachedTelaCatalog(engine, instance)?.data; }
+    // MAGI-2 有独立模型根，与 ComfyUI H3 不共享；H3 未共用时也只认自己的 diffusion_models 顶层。
+    if (instance?.family === "magi2" || !sharedModelsRoot(engine, comfy)) return tela;
     // 共用一份目录后，ComfyUI 顶层 H3 文件就是 Tela 可直接按裸名加载的 checkpoint。
     return unionNames(tela ?? [], comfy.models.map(row => row.name));
 }
@@ -157,7 +159,7 @@ export function taskSummary(task: ReturnType<Engine["tasks"]["get"]> & object) {
 /** 返回 null 表示这个路径不归本模块管，交给 /v1 与静态页。 */
 export async function handleWorkflowApi(engine: Engine, method: string, path: string, url: URL, body: () => Promise<Record<string, unknown>>, prepareComfy?: (notify?: ProvisionNotify) => Promise<string>, allowManagedExit=false): Promise<ApiResult | null> {
     if (path === "/api/tela-workflows" && method === "GET") {
-        return { status: 200, body: { data: listTelaPresets(engine.settings), enabled: Boolean(engine.tela) } };
+        return { status: 200, body: { data: listTelaPresets(engine.settings), enabled: Boolean(engine.tela || engine.telaMagi) } };
     }
     if (path === "/api/tela-workflows/checkpoints" && method === "GET") {
         const comfy = await comfyH3Catalog(engine);
@@ -200,7 +202,7 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
             const reserved = new Set(listModelEntries(engine).flatMap(model => [model.name, model.alias].filter((value): value is string => typeof value === "string")));
             const preset = duplicateTelaPreset(engine.settings, id, payload.title, reserved);
             if (!preset) return error(404, "Tela 工作流不存在");
-            return { status: 201, body: { preset, enabled: Boolean(engine.tela) } };
+            return { status: 201, body: { preset, enabled: Boolean(engine.telaForTarget(preset.id)) } };
         } catch (cause) {
             return error(400, cause instanceof Error ? cause.message : String(cause));
         }
@@ -210,15 +212,16 @@ export async function handleWorkflowApi(engine: Engine, method: string, path: st
         if (!isTelaPresetId(id)) return error(404, "Tela 工作流不存在");
         const payload = await body();
         let checkpoints: string[] | undefined;
-        if (engine.tela && typeof payload.checkpoint === "string" && payload.checkpoint.trim()) {
+        const telaInstance = engine.telaForTarget(id);
+        if (telaInstance && typeof payload.checkpoint === "string" && payload.checkpoint.trim()) {
             // Preserve an unchanged binding offline. New selections require
             // live or previously observed Tela membership, or a local ComfyUI H3 model.
-            checkpoints = await allowedTelaCheckpoints(engine, await comfyH3Catalog(engine));
+            checkpoints = await allowedTelaCheckpoints(engine, await comfyH3Catalog(engine), telaInstance);
         }
         try {
             const preset = editTelaPreset(engine.settings, id, payload, checkpoints);
             if (!preset) return error(404, "Tela 工作流不存在");
-            return { status: 200, body: { preset, enabled: Boolean(engine.tela) } };
+            return { status: 200, body: { preset, enabled: Boolean(engine.telaForTarget(id)) } };
         } catch (cause) {
             return error(400, cause instanceof Error ? cause.message : String(cause));
         }

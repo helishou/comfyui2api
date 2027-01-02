@@ -19,7 +19,7 @@ import path from "node:path";
 import type { Engine } from "./engine.js";
 import {issuePrivateTelaKey, readPrivateTelaKey, forgetPrivateTelaKey} from "./managed-tela-identity.js";
 import type {ManagedTelaStop} from "../runtime/tela-h3.js";
-import { localEngineUpdate, updateResult, type UpdateDependencies, type UpdatePair } from "./local-engine-updates.js";
+import { localEngineUpdate, updateResult, type UpdateDependencies, type UpdatePair, type UpdateProgressEvent, type UpdateProgressPhase } from "./local-engine-updates.js";
 import type { ApiResult } from "./workflow-api.js";
 import type { ProvisionNotify } from "../contracts.js";
 import { createCustomCalls, defaultCustomCalls, UnknownHandoffError, type CallSpec, type CustomCallRecord, type CustomCalls } from "./custom-calls.js";
@@ -38,7 +38,8 @@ const handoffs = new WeakMap<Engine, ReturnType<typeof createCustomCalls>>();
 const pendingReturnKey = "local-engines.tela-pending-return";
 const pendingReturnStartedAtKey = "local-engines.tela-pending-return-at";
 type ReadinessFlight = { promise: Promise<void>; controller: AbortController; subscribers: Set<ProvisionNotify>; waiters: number };
-type Slots = Record<Driver, State> & { flights: Map<string, ReadinessFlight>; admissions: number; unclassified: number; lane: EngineTurns; onDrained: Set<() => void>; batchHolds: BatchHolds; canvasVideoStream: CanvasVideoStream };
+type UpdateProgressSnapshot = { driver: Driver; active: boolean; phase: UpdateProgressPhase | "idle"; label: string; percent?: number; receivedBytes?: number; totalBytes?: number; startedAt?: string; updatedAt?: string; history?: UpdateProgressEvent[] };
+type Slots = Record<Driver, State> & { flights: Map<string, ReadinessFlight>; admissions: number; unclassified: number; lane: EngineTurns; onDrained: Set<() => void>; batchHolds: BatchHolds; canvasVideoStream: CanvasVideoStream; updateProgress: Record<Driver, UpdateProgressSnapshot> };
 const engineSlots = new WeakMap<Engine, Slots>();
 // This documented server address is a read-only discovery hint, never a launch or dispatch target.
 const defaultTelaBase = "http://127.0.0.1:8765";
@@ -364,7 +365,8 @@ export function failTasksBoundToEngineCrash(
 
 export function localEngineApi(engine: Engine, env = process.env, updateDependencies?: Partial<UpdateDependencies>) {
     let shared = engineSlots.get(engine);
-    if (!shared) { const batchHolds = new BatchHolds(); shared = { comfyui: { uses: 0, waiting: 0 }, tela: { uses: 0, waiting: 0 }, admissions: 0, unclassified: 0, flights: new Map(), lane: new EngineTurns(), onDrained: new Set(), batchHolds, canvasVideoStream: new CanvasVideoStream(batchHolds, env) }; engineSlots.set(engine, shared); }
+    if (!shared) { const batchHolds = new BatchHolds(); shared = { comfyui: { uses: 0, waiting: 0 }, tela: { uses: 0, waiting: 0 }, admissions: 0, unclassified: 0, flights: new Map(), lane: new EngineTurns(), onDrained: new Set(), batchHolds, canvasVideoStream: new CanvasVideoStream(batchHolds, env),
+        updateProgress: { comfyui: { driver: "comfyui", active: false, phase: "idle", label: "" }, tela: { driver: "tela", active: false, phase: "idle", label: "" } } }; engineSlots.set(engine, shared); }
     const slots = shared;
     const manual = { tela: manualStopControl(), comfyui: manualStopControl() };
     const stopInterrupt = () => new LaunchError(409, "本机引擎已手动关闭，本次等待已结束，未重新提交。", "local_engine_manually_stopped");
@@ -762,7 +764,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             && (phase === "starting" || (phase === "offline" && !slot.pending && !slot.child
                 && !((other.pending || other.child) && other.port === destination.port) && other.updatePort !== destination.port && !(await launchPortOccupied(destination))))
             && target(driver)?.base === destination.base;
-        return { driver, phase, resourceHandoff: { waiting: slot.waiting, peer: driver === "tela" ? "comfyui" : "tela" }, configured: !reason, ...(canStartOnDemand === undefined ? {} : { onDemand }),
+        return { driver, phase, updateProgress: slots.updateProgress[driver], resourceHandoff: { waiting: slot.waiting, peer: driver === "tela" ? "comfyui" : "tela" }, configured: !reason, ...(canStartOnDemand === undefined ? {} : { onDemand }),
             reason: launchReason, notice: phase === "unreachable" && activeTasks ? "引擎健康检查未响应；仍有本地任务等待核实，进度可能是上次记录。系统会继续查询原任务。" : notice, error: phase === "failed" ? slot.error ?? bootFailure?.message : undefined,
             managed, instanceId: managed ? slot.instanceId : undefined, canStop: managed && !blocked,
             manualStopAvailable: Boolean((managed || actual || listeningWithoutHealth || probeBase && activeTasks) && !slot.manualStopActive),
@@ -1201,7 +1203,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
     const flights = slots.flights;
     const timeout = Number(env.COMFYUI2API_LAUNCH_TIMEOUT_MS);
     const timeoutMs = Number.isSafeInteger(timeout) && timeout >= 100 && timeout <= 600_000 ? timeout : 120_000;
-    async function ensureReady(driver: Driver, url: string, canStart: boolean, notify?: ProvisionNotify, waiterSignal?: AbortSignal, launchPlan?:ModelLaunchPlan) {
+    async function ensureReady(driver: Driver, url: string, canStart: boolean, notify?: ProvisionNotify, waiterSignal?: AbortSignal, launchPlan?:ModelLaunchPlan, allowUpdating = false) {
         waiterSignal?.throwIfAborted();
         const destination = targetOf(url, driver);
         if (!destination) return; // Remote and non-launchable endpoints retain normal execution.
@@ -1242,7 +1244,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 // 日志优先：触发启动前先把这条写进任务事件，再开始拉进程。
                 broadcast("engine_autostart", { driver, base: destination.base, phase: state ?? "offline", timeoutMs });
                 launched = true;
-                if (!state) await start(driver, destination, signal, broadcast, {launchPlan});
+                if (!state) await start(driver, destination, signal, broadcast, {launchPlan, allowUpdating});
                 // Tela may already be listening while loading; never start another process.
                 while (true) {
                     signal.throwIfAborted();
@@ -1467,12 +1469,29 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             if (notify?.signal?.aborted) throw new LaunchError(499, "本机资源等待已取消，未提交生成", "local_engine_handoff_cancelled"); throw err; }
     }
 
+    const reportProgress = (driver: Driver, phase: UpdateProgressPhase, label: string, extra: { percent?: number; receivedBytes?: number; totalBytes?: number } = {}) => {
+        const prev = slots.updateProgress[driver];
+        const at = new Date().toISOString();
+        const event: UpdateProgressEvent = { driver, phase, label, at, ...extra };
+        slots.updateProgress[driver] = { ...prev, driver, active: phase !== "done" && phase !== "error", phase, label,
+            ...(extra.percent !== undefined ? { percent: extra.percent } : { percent: undefined }),
+            ...(extra.receivedBytes !== undefined ? { receivedBytes: extra.receivedBytes } : { receivedBytes: undefined }),
+            ...(extra.totalBytes !== undefined ? { totalBytes: extra.totalBytes } : { totalBytes: undefined }),
+            startedAt: prev.startedAt ?? at, updatedAt: at, history: [...(prev.history ?? []), event].slice(-24) };
+    };
     async function update(driver: Driver, expected?: UpdatePair) {
         const slot = slots[driver], other = slots[driver === "tela" ? "comfyui" : "tela"];
         const destination = target(driver);
         if (slot.updating) return updateResult(driver, "blocked", "此引擎正在更新，请稍后重新检查。");
         // Reserve before the first await, shared by all controllers for this engine.
-        if (expected) { slot.updating = true; slot.updatePort = destination?.port; }
+        if (expected) {
+            slot.updating = true; slot.updatePort = destination?.port;
+            slots.updateProgress[driver] = { driver, active: true, phase: "checking", label: "准备更新 " + (driver === "tela" ? "Tela" : "ComfyUI"), startedAt: new Date().toISOString(), history: [] };
+        }
+        const onProgress = (event: UpdateProgressEvent) => { if (!expected) return; reportProgress(driver, event.phase, event.label, {
+            ...(event.percent !== undefined ? { percent: event.percent } : {}),
+            ...(event.receivedBytes !== undefined ? { receivedBytes: event.receivedBytes } : {}),
+            ...(event.totalBytes !== undefined ? { totalBytes: event.totalBytes } : {}) }); };
         const beforeWrite = async (allowManagedRunning = false) => {
             if (!destination || target(driver)?.base !== destination.base) return "需要稳定的同机回环目标；请先核对服务端引擎地址。";
             if (slot.updating && !expected) return "此引擎正在更新，请稍后重新检查。";
@@ -1488,7 +1507,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             return undefined;
         };
         const updateCtx = (pair?: UpdatePair) => ({ env, expected: pair, localBase: destination?.base ?? (driver === "tela" && !engine.tela ? defaultTelaBase : undefined),
-            beforeWrite: () => beforeWrite(!!pair ? false : driver === "tela"), dependencies: updateDependencies });
+            beforeWrite: () => beforeWrite(!!pair ? false : driver === "tela"), dependencies: updateDependencies, onProgress });
         async function applyTelaUpdate(expectedPair: UpdatePair) {
             if (!destination) return updateResult("tela", "blocked", "需要稳定的同机回环目标；请先核对服务端引擎地址。");
             const pre = await localEngineUpdate("tela", updateCtx());
@@ -1506,11 +1525,13 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 const idle = await idleTarget(destination, "tela");
                 if (idle !== true) return updateResult("tela", "available", unavailableStop(idle === false ? "busy" : "unknown"), false, { currentVersion: pre.currentVersion, latestVersion: pre.latestVersion });
                 const instanceId = slot.instanceId;
+                reportProgress("tela", "restarting", "停止受管 Tela 引擎");
                 try { await stop("tela", instanceId, "manual"); }
                 catch (err) {
                     const message = err instanceof Error ? err.message : String(err);
                     return updateResult("tela", "blocked", message, false, { currentVersion: pre.currentVersion, latestVersion: pre.latestVersion });
                 }
+                reportProgress("tela", "restarting", "等待 Tela 进程退出");
                 const deadline = Date.now() + 30_000;
                 while (slot.child || slot.stopping || slot.pending || await launchPortOccupied(destination)) {
                     if (target("tela")?.base !== destination.base)
@@ -1525,7 +1546,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 if (health) return updateResult("tela", "blocked", "检测到非本服务管理的 Tela 正在运行；请先在原启动器安全停止后再更新。", false, { currentVersion: pre.currentVersion, latestVersion: pre.latestVersion });
                 if (await launchPortOccupied(destination)) return updateResult("tela", "blocked", "端口上仍有非本服务管理的进程；请先安全停止后再更新。", false, { currentVersion: pre.currentVersion, latestVersion: pre.latestVersion });
             }
-            const result = await localEngineUpdate("tela", { env, expected: expectedPair, localBase: destination.base, beforeWrite: () => beforeWrite(false), dependencies: updateDependencies });
+            const result = await localEngineUpdate("tela", { env, expected: expectedPair, localBase: destination.base, beforeWrite: () => beforeWrite(false), dependencies: updateDependencies, onProgress });
             if (result.status !== "updated") {
                 if (stoppedManaged) {
                     try {
@@ -1533,7 +1554,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                         let launched;
                         try { launched = start("tela", destination, undefined, undefined, { allowUpdating: true }); } finally { release(); }
                         await launched;
-                        await ensureReady("tela", destination.base, true);
+                        await ensureReady("tela", destination.base, true, undefined, undefined, undefined, true);
                         result.message += " 已尝试重新启动更新前的 Tela。";
                     } catch {
                         result.message += " 更新失败后自动重启也未成功；请在本机引擎面板检查。";
@@ -1542,12 +1563,14 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 return result;
             }
             try {
+                reportProgress("tela", "restarting", "启动并验证更新后的 Tela");
                 const release = await acquire("tela", destination.base, true, { manual: true, allowUpdating: true });
                 let launched;
                 try { launched = start("tela", destination, undefined, undefined, { allowUpdating: true }); } finally { release(); }
                 await launched;
-                await ensureReady("tela", destination.base, true);
+                await ensureReady("tela", destination.base, true, undefined, undefined, undefined, true);
                 result.message = "Tela 已更新并重启验证通过。";
+                reportProgress("tela", "done", "Tela 已更新并重启验证通过");
                 return result;
             } catch (err) {
                 return updateResult("tela", "unknown", `Tela 程序已更新，但重启验证失败：${err instanceof Error ? err.message : String(err)}。请检查引擎日志。`, false,
@@ -1555,8 +1578,10 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
             }
         }
         try {
-            if (driver === "tela" && expected) return await applyTelaUpdate(expected);
-            return await localEngineUpdate(driver, updateCtx(expected));
+            const result = driver === "tela" && expected ? await applyTelaUpdate(expected) : await localEngineUpdate(driver, updateCtx(expected));
+            if (expected) reportProgress(driver, result.status === "updated" ? "done" : "error",
+                result.status === "updated" ? "更新完成" : "更新结束：" + result.message);
+            return result;
         } finally { if (expected) { slot.updating = false; slot.updatePort = undefined; } }
     }
 
@@ -1572,7 +1597,7 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                     calls: callsOf(), callsHandoff: { state: calls.state,
                         ...(calls.pendingReturnId ? { pendingReturnId: calls.pendingReturnId } : {}),
                         ...(calls.autoVerifying ? { autoVerifying: true } : {}) },
-                    canvasVideoStream: canvasVideoStream.status() } };
+                    updateProgress: slots.updateProgress, canvasVideoStream: canvasVideoStream.status() } };
             }
             if (pathname === "/api/local-engines/calls" && method === "PUT") {
                 const configured = parseCalls(await body());
@@ -1603,6 +1628,8 @@ export function localEngineApi(engine: Engine, env = process.env, updateDependen
                 if (!calls.confirmReturn(input.pendingReturnId)) return errorResult(409, "这次交接已变化，请刷新后核对", "local_engine_handoff_changed");
                 return { status: 200, body: { calls: callsOf(), callsHandoff: { state: calls.state } } };
             }
+            const progressMatch = /^\/api\/local-engines\/(comfyui|tela)\/update\/progress$/.exec(pathname);
+            if (progressMatch && method === "GET") return { status: 200, body: slots.updateProgress[progressMatch[1] as Driver] };
             const consoleMatch = /^\/api\/local-engines\/(comfyui|tela)\/(logs|terminal)$/.exec(pathname);
             if (consoleMatch) {
                 const driver = consoleMatch[1] as Driver;

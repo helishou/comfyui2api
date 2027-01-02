@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -6,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import test, { after, type TestContext } from "node:test";
 import { promisify } from "node:util";
-import { localEngineUpdate, type UpdateContext, type UpdateDependencies } from "./local-engine-updates.js";
+import { downloadToFile, localEngineUpdate, type UpdateContext, type UpdateDependencies, type UpdateProgressEvent } from "./local-engine-updates.js";
 
 const exec = promisify(execFile);
 const git = async (root: string, ...args: string[]) => (await exec("git", ["-C", root, ...args], {
@@ -183,7 +184,12 @@ test("online Tela reports official health version without launching any executab
     const result = await localEngineUpdate("tela", ctx);
     assert.equal(result.currentVersion, "v0.8.0"); assert.equal(result.status, "available"); assert.equal(execs, 0);
     ctx.dependencies!.json = async url => url.endsWith("/health") ? { ok: true, version: "0.8.0" } : { tag_name: "v0.9.0" };
+    ctx.dependencies!.telaVersion = async () => undefined;
     assert.equal((await localEngineUpdate("tela", ctx)).status, "unsupported"); assert.equal(execs, 0);
+    // Version detection is read-only and must work even when beforeWrite reports busy.
+    ctx.beforeWrite = async () => "active";
+    ctx.dependencies!.telaVersion = async () => "v0.8.0";
+    assert.equal((await localEngineUpdate("tela", ctx)).currentVersion, "v0.8.0");
 });
 const listen = async (server: http.Server) => {
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -216,11 +222,19 @@ test("API refuses unapproved fields, running engines, overlapping updates, launc
     const updating = run("POST", f.expected);
     try {
         await gate;
+        const inFlight = await ctl("GET", "/api/local-engines/comfyui/update/progress", async () => ({}));
+        assert.equal((inFlight.body as any).active, true);
+        assert.ok(((inFlight.body as any).history ?? []).some((e: UpdateProgressEvent) => e.phase === "checking"));
         assert.throws(() => peer.beginUse("comfyui", url), /更新/); assert.throws(() => peer.beginUse("tela", url), /更新/);
         assert.equal((await peer("POST", "/api/local-engines/comfyui/start", async () => ({}))).status, 409);
         assert.equal(((await run("POST", f.expected)).body as any).status, "blocked");
     } finally { allow!(); }
     assert.equal(((await updating).body as any).status, "updated"); peer.beginUse("comfyui", url)();
+    const done = await ctl("GET", "/api/local-engines/comfyui/update/progress", async () => ({}));
+    assert.equal((done.body as any).active, false);
+    assert.equal((done.body as any).phase, "done");
+    assert.ok(((done.body as any).history ?? []).some((e: UpdateProgressEvent) => e.phase === "installing"));
+    assert.equal(((await ctl("GET", "/api/local-engines", async () => ({}))).body as any).updateProgress.comfyui.phase, "done");
 });
 test("both update routes inherit console authorization and reject arbitrary paths even with a token", async t => {
     const { createEngine } = await import("./engine.js"), { createEngineServer } = await import("./http.js");
@@ -233,4 +247,129 @@ test("both update routes inherit console authorization and reject arbitrary path
             body: JSON.stringify({ path: "/fake", url: "https://example.test/not-used" }) });
         assert.equal(bad.status, 400);
     }
+});
+
+test("downloadToFile reports received bytes and content-length percentage", async t => {
+    const payload = Buffer.alloc(300 * 1024, 7);
+    const server = http.createServer((_req, res) => {
+        res.writeHead(200, { "content-length": String(payload.length), "content-type": "application/octet-stream" });
+        res.end(payload);
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const port = (server.address() as { port: number }).port;
+    const file = path.join(await tmp(t), "asset.zip");
+    const reports: Array<{ receivedBytes: number; totalBytes?: number }> = [];
+    const out = await downloadToFile("https://github.com/sfumato-ai/tela/releases/download/v0.6.4/asset.zip", file, 1024 * 1024, 10_000,
+        (receivedBytes, totalBytes) => reports.push({ receivedBytes, totalBytes }),
+        async () => fetch(`http://127.0.0.1:${port}/asset.zip`, { signal: AbortSignal.timeout(10_000) }));
+    assert.equal(out.size, payload.length);
+    assert.equal(out.sha256, createHash("sha256").update(payload).digest("hex"));
+    assert.ok(reports.length >= 2, "expected progress callback during streaming download");
+    assert.equal(reports[0].receivedBytes, 0);
+    assert.equal(reports[0].totalBytes, payload.length);
+    assert.equal(reports.at(-1)!.receivedBytes, payload.length);
+    assert.equal(reports.at(-1)!.totalBytes, payload.length);
+});
+
+test("Tela update reports ordered stage progress including download percentage", async t => {
+    const base = await tmp(t), root = path.join(base, "tela");
+    for (const dir of ["bin", "lib", "include", "assets", "presets", "models", "cache", "output", "run", "logs"])
+        await fs.mkdir(path.join(root, dir), { recursive: true });
+    const exe = path.join(root, "bin", "tela.exe");
+    await fs.copyFile(process.execPath, exe);
+    await fs.writeFile(path.join(root, "bin", "cublasLt64_13.dll"), "cu134");
+    await fs.writeFile(path.join(root, "version.txt"), "v0.6.3");
+    await fs.writeFile(path.join(root, "presets", "default.txt"), "keep");
+    const events: UpdateProgressEvent[] = [];
+    const downloadCalls: Array<{ url: string; file: string; callback?: (received: number, total?: number) => void }> = [];
+    const ctx: UpdateContext = {
+        env: { COMFYUI2API_LAUNCH_TELA_EXE: exe }, localBase: "http://127.0.0.1:8765", beforeWrite: async () => undefined,
+        expected: { currentVersion: "v0.6.3", latestVersion: "v0.6.4" },
+        onProgress: event => events.push(event),
+        dependencies: {
+            json: async url => url.endsWith("/health") ? Promise.reject(new Error("offline")) : url.includes("/releases?")
+                ? [{ tag_name: "v0.6.4", draft: false, prerelease: false }]
+                : url.includes("/releases/tags/v0.6.4")
+                    ? { tag_name: "v0.6.4", assets: [{ name: "tela-windows-x86_64-cu134.zip", browser_download_url: "https://github.com/sfumato-ai/tela/releases/download/v0.6.4/tela-windows-x86_64-cu134.zip" },
+                        { name: "SHA256SUMS.txt", browser_download_url: "https://github.com/sfumato-ai/tela/releases/download/v0.6.4/SHA256SUMS.txt" }] }
+                    : { throw: "unexpected" },
+            telaVersion: async file => (await fs.readFile(path.join(path.dirname(path.dirname(file)), "version.txt"), "utf8")).trim(),
+            releaseByTag: async () => { throw new Error("GitHub API rate limit 403"); },
+            downloadToFile: async (url, file, _max, _timeout, callback) => {
+                downloadCalls.push({ url, file, callback });
+                const sums = file.endsWith("SHA256SUMS.txt");
+                const zipSha = createHash("sha256").update("zip").digest("hex");
+                const payload = sums ? `${zipSha}  tela-windows-x86_64-cu134.zip\n` : "zip";
+                await fs.writeFile(file, payload);
+                callback?.(2, 2);
+                return { size: payload.length, sha256: createHash("sha256").update(payload).digest("hex") };
+            },
+            extractZip: async (_zip, dest) => {
+                const pkg = path.join(dest, "pkg");
+                for (const dir of ["bin", "lib", "include", "assets"]) await fs.mkdir(path.join(pkg, dir), { recursive: true });
+                await fs.copyFile(process.execPath, path.join(pkg, "bin", "tela.exe"));
+                await fs.writeFile(path.join(pkg, "bin", "cublasLt64_13.dll"), "cu134");
+                await fs.writeFile(path.join(pkg, "version.txt"), "v0.6.4");
+            },
+        },
+    };
+    const result = await localEngineUpdate("tela", ctx);
+    assert.equal(result.status, "updated", result.message);
+    assert.equal(await fs.readFile(path.join(root, "version.txt"), "utf8"), "v0.6.4");
+    assert.equal(await fs.readFile(path.join(root, "presets", "default.txt"), "utf8"), "keep");
+    assert.ok(downloadCalls.some(call => call.file.endsWith("tela-windows-x86_64-cu134.zip") && call.url === "https://github.com/sfumato-ai/tela/releases/download/v0.6.4/tela-windows-x86_64-cu134.zip"),
+        "releaseByTag 403 must fall back to the official fixed download URL");
+    const phases = events.map(event => event.phase);
+    for (const phase of ["checking", "downloading", "verifying", "extracting", "installing"] as const)
+        assert.ok(phases.includes(phase), `missing ${phase} in ${phases.join(",")}`);
+    assert.ok(events.some(event => event.phase === "downloading" && event.percent === 100 && event.totalBytes === 2),
+        "download progress must expose percent and totalBytes");
+    await assert.rejects(fs.access(path.join(root, ".update-staging")));
+    await assert.rejects(fs.access(path.join(root, ".update-backup")));
+});
+
+test("downloadToFile resumes a partial package when the expected SHA-256 matches", async t => {
+    const payload = Buffer.alloc(300 * 1024, 9);
+    const expectedSha = createHash("sha256").update(payload).digest("hex");
+    let rangeRequests = 0;
+    const server = http.createServer((req, res) => {
+        const range = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ""));
+        if (range) {
+            rangeRequests++;
+            const start = Number(range[1]);
+            const slice = payload.subarray(start);
+            res.writeHead(206, { "content-length": String(slice.length), "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}` });
+            res.end(slice);
+        } else {
+            res.writeHead(200, { "content-length": String(payload.length) });
+            res.end(payload);
+        }
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const port = (server.address() as { port: number }).port;
+    const file = path.join(await tmp(t), "resume.zip");
+    await fs.writeFile(file + ".part", payload.subarray(0, 100 * 1024));
+    await fs.writeFile(file + ".part.meta", JSON.stringify({ sha256: expectedSha }));
+    const reports: Array<{ receivedBytes: number; totalBytes?: number }> = [];
+    const out = await downloadToFile("https://github.com/sfumato-ai/tela/releases/download/v0.6.4/resume.zip", file, 1024 * 1024, 10_000,
+        (receivedBytes, totalBytes) => reports.push({ receivedBytes, totalBytes }),
+        async (_url, init) => fetch(`http://127.0.0.1:${port}/asset.zip`, init), expectedSha);
+    assert.equal(rangeRequests, 1);
+    assert.equal(out.sha256, expectedSha);
+    assert.equal(out.size, payload.length);
+    assert.deepEqual(await fs.readFile(file), payload);
+    assert.equal(reports[0].receivedBytes, 100 * 1024);
+    assert.equal(reports[0].totalBytes, payload.length);
+    assert.equal(reports.at(-1)!.receivedBytes, payload.length);
+    await assert.rejects(fs.access(file + ".part.meta"));
+
+    // 校验清单变化（升级到新版本）时丢弃旧断点，重新完整下载。
+    await fs.writeFile(file + ".part", payload.subarray(0, 100 * 1024));
+    await fs.writeFile(file + ".part.meta", JSON.stringify({ sha256: "0".repeat(64) }));
+    const fresh = await downloadToFile("https://github.com/sfumato-ai/tela/releases/download/v0.6.4/resume.zip", file, 1024 * 1024, 10_000,
+        undefined, async (_url, init) => fetch(`http://127.0.0.1:${port}/asset.zip`, init), expectedSha);
+    assert.equal(fresh.sha256, expectedSha);
+    assert.equal(rangeRequests, 1, "stale partial download must not send a Range request");
 });

@@ -27,7 +27,7 @@ import { initialSceneRoutes, scenarioChoices, shortWorkflowName as shortName, UN
 import { findModelCover } from "../lib/model-cover";
 import { sortRows, sortStateFrom, sortableColumn, type SortState } from "../lib/table-sort";
 import { OmniPage } from "./OmniPage";
-import { TELA_NATIVE_MODEL } from "../lib/execution-route-location";
+import { TELA_NATIVE_MODEL, TELA_MAGI_MODEL } from "../lib/execution-route-location";
 import { NativeTelaModelDetail } from "../components/NativeTelaModelDetail";
 
 /** 全能模型在「全能模型」标签页单独配置，不再混在普通模型列表里重复列出。 */
@@ -36,8 +36,8 @@ const isOmniModel = (row: EngineModel) => row.origin === "omni" || Boolean(row.o
 /** 下拉里按执行后端分组，方便直接选 ComfyUI 版或 Tela 版。 */
 const routeOptionGroups = (options: Array<{ value: string; label: string; disabled?: boolean }>) => {
     const unsupported = options.filter(item => item.value === UNSUPPORTED_ROUTE);
-    const comfy = options.filter(item => item.value !== UNSUPPORTED_ROUTE && !item.value.startsWith("tela-h3-preset-"));
-    const tela = options.filter(item => item.value !== UNSUPPORTED_ROUTE && item.value.startsWith("tela-h3-preset-"));
+    const comfy = options.filter(item => item.value !== UNSUPPORTED_ROUTE && !/^tela-(?:h3|magi2)-preset-/.test(item.value));
+    const tela = options.filter(item => item.value !== UNSUPPORTED_ROUTE && /^tela-(?:h3|magi2)-preset-/.test(item.value));
     return [
         ...unsupported,
         ...(comfy.length ? [{ label: "ComfyUI 工作流", options: comfy }] : []),
@@ -77,8 +77,8 @@ const SCENARIO_META: Record<InputScenario, { short: string; label: string }> = {
 
 /** 绑定了 Tela 预设的模型按 Tela H3 的媒体能力展示，不套 ComfyUI 的固定槽位数量。 */
 const isTelaBoundRow = (row: EngineModel) =>
-    (row.workflows ?? []).some(name => name.startsWith("tela-h3-preset-")) ||
-    Object.values(row.routing_resolved ?? {}).some(name => typeof name === "string" && name.startsWith("tela-h3-preset-"));
+    (row.workflows ?? []).some(name => /^tela-(?:h3|magi2)-preset-/.test(name)) ||
+    Object.values(row.routing_resolved ?? {}).some(name => typeof name === "string" && /^tela-(?:h3|magi2)-preset-/.test(name));
 
 /** 排序取值：能力按列里显示的中文文案（含 driver 推断的兜底），暴露按布尔转数字。 */
 function modelSortValue(row: EngineModel, key: string): unknown {
@@ -111,7 +111,8 @@ export function ModelsPage() {
     const linkedModel = linkedId ? rows.find(row => row.id === linkedId) : undefined;
     const tab = linkedModel ? (isOmniModel(linkedModel) ? "omni" : "models") : searchParams.get("tab") === "omni" ? "omni" : "models";
     const opened = linkedModel && !isOmniModel(linkedModel) && !linkedModel.readonly ? linkedModel : null;
-    const nativeTela = searchParams.get("native") === TELA_NATIVE_MODEL;
+    const nativeTelaParam = searchParams.get("native");
+    const nativeTela = nativeTelaParam === TELA_NATIVE_MODEL || nativeTelaParam === TELA_MAGI_MODEL ? nativeTelaParam : null;
     const setTab = (value: "models" | "omni") => setSearchParams(value === "omni" ? { tab: "omni" } : {}, { replace: true });
     const setOpened = (row: EngineModel | null) => row
         ? setSearchParams({ model: row.id })
@@ -186,7 +187,7 @@ export function ModelsPage() {
         form.validateFields()
             .then((values: { name: string; workflows: string[]; description?: string; exposed?: boolean }) => {
                 const selected = values.workflows.flatMap(name => routeCandidates.find(item => item.name === name) ?? []);
-                const comfySelected = selected.filter(item => !item.name.startsWith("tela-h3-preset-"));
+                const comfySelected = selected.filter(item => !/^tela-(?:h3|magi2)-preset-/.test(item.name));
                 // 混选时默认场景优先落到 ComfyUI 工作流；只绑 Tela 预设时才把它设为默认路由。
                 const routing = initialSceneRoutes(comfySelected.length ? comfySelected : selected);
                 return api.createModel({
@@ -791,7 +792,7 @@ export function ModelsPage() {
                     </div>
                 ) : null}
             </Drawer>
-            <NativeTelaModelDetail open={nativeTela} onClose={() => setTab(tab)} />
+            <NativeTelaModelDetail open={Boolean(nativeTela)} model={nativeTela ?? undefined} onClose={() => setTab(tab)} />
         </div>
     );
 }

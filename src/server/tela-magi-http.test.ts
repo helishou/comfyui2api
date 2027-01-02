@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { createEngine } from "./engine.js";
+import { createEngineServer } from "./http.js";
+import { listTelaPresets, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
+
+async function open(server: http.Server) {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+}
+async function close(server: http.Server) {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+}
+
+/** Minimal Tela stub for one family: records submissions and reports a finished task. */
+function stubTela(label: string, checkpoint: string) {
+    const submitted: Record<string, unknown>[] = [];
+    const requests: string[] = [];
+    const server = http.createServer(async (req, res) => {
+        requests.push(`${req.method} ${req.url}`);
+        res.setHeader("content-type", "application/json");
+        const url = req.url ?? "";
+        if (url === "/health") return res.end(JSON.stringify({ ok: true, ready: true, version: "0.6.3", jobs_queued: 0, jobs_in_progress: 0, vram_free_mb: 20000 }));
+        if (url === "/v1/models") return res.end(JSON.stringify({ data: [{ id: checkpoint, family: label, capabilities: { video: true, audio: true, image: true } }] }));
+        if (url === "/v1/videos" && req.method === "POST") {
+            const chunks: Buffer[] = [];
+            for await (const chunk of req) chunks.push(chunk as Buffer);
+            const text = Buffer.concat(chunks).toString("utf8").trim();
+            submitted.push(text.startsWith("{") ? JSON.parse(text) : { raw: text });
+            return res.writeHead(202).end(JSON.stringify({ id: `${label}-task-1`, status: "queued" }));
+        }
+        if (/^\/v1\/videos\/[^/]+\/content$/.test(url)) {
+            res.setHeader("content-type", "video/mp4");
+            return res.end(Buffer.from("fake-mp4"));
+        }
+        if (/^\/v1\/videos\/[^/]+$/.test(url)) {
+            return res.end(JSON.stringify({ id: `${label}-task-1`, status: "completed", progress: 100 }));
+        }
+        res.statusCode = 404;
+        res.end("{}");
+    });
+    return { server, submitted, requests };
+}
+
+test("MAGI-2 and H3 Tela families route independently through one gateway", async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tela-magi-http-"));
+    const h3Stub = stubTela("h3", "h3-checkpoint.safetensors");
+    const magiStub = stubTela("magi2", "model.safetensors.index.json");
+    const h3Url = await open(h3Stub.server);
+    const magiUrl = await open(magiStub.server);
+    const dirs = { dataDir: dir, workflowsDir: path.join(dir, "workflows"), mediaDir: path.join(dir, "media") };
+    let engine: ReturnType<typeof createEngine> | undefined = createEngine({ dirs, tela: { url: h3Url }, telaMagi: { url: magiUrl, model: "model.safetensors.index.json" } });
+    let server: http.Server | undefined = createEngineServer(engine, { token: "owner" });
+    const base = await open(server);
+    t.after(async () => {
+        if (server) await close(server);
+        engine?.close();
+        await close(h3Stub.server);
+        await close(magiStub.server);
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const request = (root: string, route: string, method = "GET", payload?: unknown) => fetch(root + route, {
+        method, headers: { authorization: "Bearer owner", "content-type": "application/json" },
+        body: payload === undefined ? undefined : JSON.stringify(payload),
+    });
+
+    // Seed one saved preset per family (MAGI presets have no ComfyUI workflow conversion source).
+    const magiSource = "AIwood-MAGI2/model.safetensors.index.json";
+    const magiId = "tela-magi2-preset-" + "a1".repeat(12);
+    const h3Source = "fixture-h3.json";
+    const h3Id = telaPresetId(h3Source);
+    saveTelaPreset(engine.settings, {
+        id: magiId, title: "MAGI-2 fixture", sourceWorkflow: magiSource, family: "magi2",
+        defaults: { size: "608x352", seconds: 1, fps: 12.5, steps: 8 }, frameSlots: [], loras: [],
+        checkpoint: "model.safetensors.index.json", sourceCheckpoints: ["model.safetensors.index.json"],
+    }, []);
+    saveTelaPreset(engine.settings, {
+        id: h3Id, title: "H3 fixture", sourceWorkflow: h3Source,
+        defaults: { size: "864x480", seconds: 5, steps: 8 }, frameSlots: [], loras: [],
+        checkpoint: "h3-checkpoint.safetensors", sourceCheckpoints: ["h3-checkpoint.safetensors"],
+    }, listTelaPresets(engine.settings));
+
+    // Catalog: both families are served; presets stay out of /v1/models, bare ids resolve as details.
+    const workflows = await (await request(base, "/api/tela-workflows")).json();
+    assert.equal(workflows.enabled, true);
+    assert.deepEqual(new Set((workflows.data as Array<{ id: string }>).map(row => row.id)), new Set([magiId, h3Id]));
+    const listed = (await (await request(base, "/v1/models")).json()).data as Array<{ id: string }>;
+    assert.ok(!listed.some(item => item.id === magiId || item.id === h3Id || item.id === "tela-h3" || item.id === "tela-magi2"),
+        "bare Tela ids and presets are not directory models");
+
+    const magiDetail = await (await request(base, "/v1/models/tela-magi2")).json();
+    assert.equal(magiDetail.id, "tela-magi2");
+    assert.equal(magiDetail.family, "magi2");
+    assert.equal(magiDetail.title, "Tela · MAGI-2");
+    assert.deepEqual(magiDetail.fields.filter((f: { id: string }) => f.id === "width" || f.id === "height").map((f: { id: string; default: number; step: number; min: number }) => [f.id, f.default, f.step, f.min]),
+        [["width", 608, 16, 64], ["height", 352, 16, 64]]);
+    assert.ok(magiDetail.standard_params.supported.includes("fps"));
+    const h3Detail = await (await request(base, "/v1/models/tela-h3")).json();
+    assert.equal(h3Detail.id, "tela-h3");
+    assert.equal(h3Detail.family, undefined, "H3 keeps its original detail shape");
+    assert.equal(h3Detail.fields.find((f: { id: string }) => f.id === "width").default, 1280);
+    assert.equal(h3Detail.fields.find((f: { id: string }) => f.id === "width").step, 32);
+    assert.ok(!h3Detail.standard_params.supported.includes("fps"));
+
+    const magiPresetDetail = await (await request(base, `/v1/models/${magiId}`)).json();
+    assert.equal(magiPresetDetail.family, "magi2");
+    assert.equal(magiPresetDetail.checkpoint, "model.safetensors.index.json");
+    assert.equal(magiPresetDetail.defaults.fps, 12.5);
+    assert.equal((await request(base, `/v1/models/${"tela-magi2-preset-" + "f".repeat(24)}`)).status, 404,
+        "an unsaved MAGI preset id is not served by the bare-id rule");
+
+    // Dry run: MAGI family accepts fps and routes to the MAGI endpoint; H3 family rejects a non-24 fps.
+    const magiDry = await (await request(base, "/v1/videos", "POST", { model: magiId, prompt: "lantern", dry_run: true })).json();
+    assert.equal(magiDry.execution_route.workflowId, magiId);
+    assert.equal(magiDry.execution_route.nativeModel, "model.safetensors.index.json");
+    assert.equal(magiDry.values.size, "608x352");
+    assert.equal(magiDry.values.fps, 12.5);
+    assert.equal(magiDry.values.steps, 8);
+    assert.equal(magiDry.values.checkpoint, "model.safetensors.index.json");
+    const magiOverride = await (await request(base, "/v1/videos", "POST", { model: magiId, prompt: "lantern", fps: 25, width: 640, height: 384, dry_run: true })).json();
+    assert.equal(magiOverride.values.fps, 25);
+    assert.equal(magiOverride.values.size, "640x384");
+    const h3Dry = await (await request(base, "/v1/videos", "POST", { model: h3Id, prompt: "h3", dry_run: true })).json();
+    assert.equal(h3Dry.execution_route.workflowId, h3Id);
+    assert.equal(h3Dry.execution_route.nativeModel, "h3-checkpoint.safetensors");
+    assert.equal(h3Dry.values.size, "864x480");
+    assert.equal(h3Dry.values.fps, undefined);
+    assert.equal((await request(base, "/v1/videos", "POST", { model: h3Id, prompt: "h3", fps: 30, dry_run: true })).status, 400);
+    assert.equal((await request(base, "/v1/videos", "POST", { model: h3Id, prompt: "h3", width: 860, height: 480, dry_run: true })).status, 400,
+        "H3 width still requires multiples of 32");
+
+    // Real submissions hit only their own Tela service.
+    const magiSubmit = await request(base, "/v1/videos", "POST", { model: magiId, prompt: "magi submit", seed: 7 });
+    assert.equal(magiSubmit.status, 200, await magiSubmit.clone().text());
+    const magiTask = await magiSubmit.json();
+    for (let tries = 0; !magiStub.submitted.length && tries < 150; tries++) await sleep(20);
+    assert.equal(magiStub.submitted.length, 1);
+    assert.equal(h3Stub.submitted.length, 0, "MAGI submission must not touch the H3 Tela endpoint");
+    const magiBody = magiStub.submitted[0];
+    assert.equal(magiBody.prompt, "magi submit");
+    assert.equal(magiBody.size, "608x352");
+    assert.equal(magiBody.seconds, 1);
+    assert.equal(magiBody.fps, 12.5);
+    assert.equal(magiBody.seed, 7);
+    assert.equal(magiBody.model, "model.safetensors.index.json");
+    assert.equal(engine.tasks.get(magiTask.id)?.params.telaFamily, "magi2");
+    assert.ok(!h3Stub.requests.some(line => !line.startsWith("GET")), "no generation request reached H3");
+
+    const h3Submit = await request(base, "/v1/videos", "POST", { model: h3Id, prompt: "h3 submit" });
+    assert.equal(h3Submit.status, 200, await h3Submit.clone().text());
+    for (let tries = 0; !h3Stub.submitted.length && tries < 150; tries++) await sleep(20);
+    assert.equal(h3Stub.submitted.length, 1);
+    assert.equal(magiStub.submitted.length, 1, "H3 submission must not touch the MAGI endpoint");
+    assert.equal(h3Stub.submitted[0].model, "h3-checkpoint.safetensors");
+    assert.equal(h3Stub.submitted[0].size, "864x480");
+    assert.equal("fps" in h3Stub.submitted[0], false);
+
+    // A gateway with only the H3 endpoint configured does not serve the MAGI family.
+    await close(server);
+    engine.close();
+    server = undefined;
+    engine = undefined;
+    engine = createEngine({ dirs, tela: { url: h3Url } });
+    server = createEngineServer(engine, { token: "owner" });
+    const base2 = await open(server);
+    assert.equal((await request(base2, "/v1/models/tela-magi2")).status, 404);
+    assert.equal((await request(base2, `/v1/models/${magiId}`)).status, 503, "a saved MAGI preset reports the missing MAGI endpoint");
+    assert.equal((await request(base2, "/v1/videos", "POST", { model: magiId, prompt: "no endpoint", dry_run: true })).status, 503);
+    assert.equal((await request(base2, "/v1/models/tela-h3")).status, 200);
+    assert.equal((await request(base2, "/api/tela-workflows")).status, 200);
+});

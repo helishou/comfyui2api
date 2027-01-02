@@ -5,7 +5,7 @@
  * 不作为 model 出现在对外目录；model 目录只列 models 注册表条目与本文件追加的默认文本模型。
  * 两端从同一份 `catalogExtras` 派生，保证前后端模型列表一致。
  */
-import { TELA_H3_MODEL } from "../runtime/tela-h3.js";
+import { TELA_H3_MODEL, TELA_MAGI_MODEL } from "../runtime/tela-h3.js";
 import type { TelaPreset } from "../workflows/tela-preset.js";
 import { DEFAULT_TEXT_MODEL_ID, resolveTextModel, setTextModelsExposed, textModelsExposed } from "../server/text-channels.js";
 import type { Engine } from "../server/engine.js";
@@ -21,8 +21,14 @@ export const publicTelaModel = {
     tags: ["video"], field_count: 0, duration: null,
 };
 
+/** AIwood MAGI-2 Tela 端点（独立服务于 :8768）；与 H3 分开描述。 */
+export const publicTelaMagiModel = {
+    ...publicTelaModel, id: TELA_MAGI_MODEL, title: "Tela · MAGI-2",
+};
+
 export const telaCatalogItem = (preset: TelaPreset) => ({
-    ...publicTelaModel, id: preset.id, title: preset.title, created: Math.floor(Date.parse(preset.createdAt) / 1000),
+    ...(preset.family === "magi2" || preset.id.startsWith("tela-magi2-preset-") ? publicTelaMagiModel : publicTelaModel),
+    id: preset.id, title: preset.title, created: Math.floor(Date.parse(preset.createdAt) / 1000),
 });
 
 export type CatalogExtra = ReturnType<typeof catalogExtras>[number];

@@ -1,7 +1,6 @@
 import type { Engine } from "./engine.js";
 import { workflowCapability, type EngineModelEntry } from "../models/registry.js";
-import { isTelaPresetId } from "../workflows/tela-preset.js";
-import { TELA_H3_MODEL } from "../runtime/tela-h3.js";
+import { isTelaTargetId } from "../workflows/tela-preset.js";
 import { describeSlots } from "./route-inputs.js";
 
 type CandidateBound =
@@ -17,7 +16,7 @@ export async function omniReferenceBudget(engine: Engine, model: EngineModelEntr
     const candidates: CandidateBound[] = [];
     for (const workflow of ids) {
         const unknown = (reason: string) => candidates.push({ workflow, status: "unverified", reason });
-        if (workflow === TELA_H3_MODEL || isTelaPresetId(workflow)) {
+        if (isTelaTargetId(workflow)) {
             // Tela exposes array fields, not a finite number of image slots.
             unknown("array_media_capacity_unknown");
             continue;

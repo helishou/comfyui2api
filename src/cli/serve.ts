@@ -17,6 +17,9 @@ const USAGE = `Media2API · 媒体生成网关（兼容 comfyui2api 命令）
   --token <value>       Bearer 鉴权令牌（环境变量 COMFYUI2API_TOKEN）
   COMFYUI2API_LAUNCH_ON_DEMAND=0   关闭真实生成请求按需启动本机引擎（默认开启：ComfyUI 未启动时先拉起并写入任务日志）
   COMFYUI2API_TELA_URL   Tela 服务地址（配置启动路径时默认 http://127.0.0.1:8765）
+  COMFYUI2API_TELA_MAGI_URL   MAGI-2 Tela 服务地址（独立端点；设置后启用 tela-magi2 与 tela-magi2-preset-*）
+  COMFYUI2API_TELA_MAGI_AUTOSTART=0   关闭本机 MAGI-2 端点按需拉起（默认开启：调用 magi2 时若 127.0.0.1 服务不在线自动启动 tela-next.exe）
+  COMFYUI2API_TELA_MAGI_EXE / _ROOT / _MODELS / _WORK / _LOG / _VRAM / _RAM   自定义 tela-next.exe 路径、模型根目录（默认 D:\\TelaMAGI2）、显存/内存预算（默认 12gb / 40gb）
   --sync-timeout <sec>  同步接口等待上限（默认 600）`;
 
 function flag(name: string) {
@@ -42,7 +45,9 @@ function main() {
     const telaUrl = process.env.COMFYUI2API_TELA_URL?.trim()
         || (process.env.COMFYUI2API_LAUNCH_TELA_EXE?.trim() ? "http://127.0.0.1:8765" : undefined);
     const tela = telaUrl ? { url: telaUrl, model: process.env.COMFYUI2API_TELA_MODEL?.trim(), key: process.env.COMFYUI2API_TELA_API_KEY } : undefined;
-    const engine = createEngine({ dirs: { dataDir, mediaDir }, comfyUrl, mediaBaseUrl: `http://${loopback}:${port}`, tela });
+    const telaMagiUrl = process.env.COMFYUI2API_TELA_MAGI_URL?.trim();
+    const telaMagi = telaMagiUrl ? { url: telaMagiUrl, model: process.env.COMFYUI2API_TELA_MAGI_MODEL?.trim(), key: process.env.COMFYUI2API_TELA_MAGI_API_KEY?.trim() || undefined, autostart: true } : undefined;
+    const engine = createEngine({ dirs: { dataDir, mediaDir }, comfyUrl, mediaBaseUrl: `http://${loopback}:${port}`, tela, telaMagi });
     const localOnly = host === "127.0.0.1" || host === "::1" || host === "localhost";
     const server = createEngineServer(engine, { token: token || undefined, syncTimeoutMs, allowLocalEngineControl: localOnly });
     server.listen(port, host, () => {
@@ -58,6 +63,7 @@ function main() {
         // 保留期：默认 0 = 不清理，只有用户设了天数才会删；启动跑一次，之后每 6 小时一次。
         scheduleRetention(engine);
         engine.tela?.recover();
+        engine.telaMagi?.recover();
         try { engine.runningHub.recover(); }
         catch (error) { console.warn("[startup] RunningHub 任务恢复失败：", error instanceof Error ? error.message : String(error)); }
         void engine.bridge.reapOrphanTasks(true)

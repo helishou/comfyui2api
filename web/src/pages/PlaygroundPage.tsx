@@ -10,8 +10,9 @@ import { AttemptCard, type Attempt, type Cap } from "../components/AttemptCard";
 import { libraryReturnPath } from "../lib/workflow-library-location";
 import { createPlaygroundLifecycle, waitForPoll } from "../lib/playground-lifecycle";
 import {
-    TELA_CFG_OPTIONS, TELA_FRAMES_OPTIONS, TELA_SAMPLERS, TELA_SECONDS_OPTIONS, TELA_SIZE_LABELS, telaSizeChoices,
-    TELA_STEPS_OPTIONS, telaVisibleStandardParams, withFallback,
+    TELA_CFG_OPTIONS, TELA_FRAMES_OPTIONS, TELA_QUALITY_OPTIONS, TELA_SAMPLERS, TELA_SECONDS_OPTIONS,
+    TELA_SIZE_LABELS, TELA_STEPS_OPTIONS, telaAdvancedParams, telaQualityFromSteps, telaQualityToSteps,
+    telaSizeChoices, withFallback,
 } from "../lib/tela-standard-params";
 import { playgroundBody, playgroundRequest, playgroundTelaRoute } from "../lib/playground-request";
 import { runDetailPath } from "../lib/task-views";
@@ -67,6 +68,20 @@ const MEDIA_PARAM_LABEL: Record<string, { label: string; type: "number" | "text"
     sampler: { label: "采样器", type: "text" },
     knots: { label: "Sigma 序列", type: "text" },
     ref_image_size: { label: "参考图尺寸模式", type: "text" },
+};
+
+/** Tela 面板用纯中文短标签（去掉 openai 字段名后缀，降低选择压力）；技术映射保留在 meta 提示里。 */
+const TELA_FIELD_LABELS: Record<string, string> = {
+    size: "尺寸",
+    seconds: "时长",
+    frames: "帧数",
+    steps: "采样步数",
+    cfg: "引导强度 CFG",
+    sampler: "采样器",
+    seed: "随机种子",
+    audio: "音频模式",
+    ref_image_size: "参考图尺寸",
+    negative_prompt: "负面提示词",
 };
 
 const SIZE_OPTIONS = ["", "1024x1024", "1536x1024", "1024x1536", "1792x1024", "1024x1792", "1280x720", "720x1280", "1920x1080", "1080x1920"];
@@ -708,12 +723,12 @@ export function PlaygroundPage() {
                 aria-label="Tela 尺寸（宽高均为 32 的倍数）"
                 status={value && !isTelaSize(value) ? "error" : undefined}
                 options={sizeOptions}
-                placeholder={fallback === undefined ? "选择或输入尺寸（如 1280x704）" : `模型默认：${fallback}（可输入）`}
+                placeholder={fallback === undefined ? "选择或输入，如 1280x704" : `默认 ${fallback}，可改`}
                 onChange={(next: string) => setValue(next || undefined)} />
             : tela && param === "seconds"
-                ? select(numericOption(TELA_SECONDS_OPTIONS, "秒"), fallback === undefined ? "默认 6 秒" : `默认 ${fallback} 秒`)
+                ? select(numericOption(TELA_SECONDS_OPTIONS, "秒"), fallback === undefined ? "跟随模型默认（与帧数二选一）" : `默认 ${fallback} 秒`)
                 : tela && param === "frames"
-                    ? select(numericOption(TELA_FRAMES_OPTIONS, "帧"), fallback === undefined ? "跟随时长（默认 6 秒）" : `默认 ${fallback} 帧`)
+                    ? select(numericOption(TELA_FRAMES_OPTIONS, "帧"), fallback === undefined ? "跟随模型默认（与时长二选一）" : `默认 ${fallback} 帧`)
                     : tela && param === "steps"
                         ? select(numericOption(TELA_STEPS_OPTIONS, "步"), fallback === undefined ? "跟随模型默认" : `默认 ${fallback} 步`)
                         : tela && param === "cfg"

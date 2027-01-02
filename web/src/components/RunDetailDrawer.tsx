@@ -228,7 +228,7 @@ function RunDetailBody({ detail, telaPresets, auto }: { detail: RunDetail; auto:
         {live && detail.telaPreviewMode && detail.telaPreviewMode !== "enabled" &&
             <small className="run-asset-note">{detail.telaPreviewMode === "disabled"
                 ? "本次未启用实时预览" : "沿用 Tela 服务的预览配置，暂无实时帧"}
-                {destinations?.workflow && route?.workflowId.startsWith("tela-h3-preset-") && <> · <Link to={destinations.workflow}>配置后续任务预览</Link></>}</small>}
+                {destinations?.workflow && /^tela-(?:h3|magi2)-preset-/.test(route?.workflowId ?? "") && <> · <Link to={destinations.workflow}>配置后续任务预览</Link></>}</small>}
         <RunLivePreview preview={detail.task?.preview} />
         <Tabs activeKey={tab} onChange={setTab} className="run-detail-tabs" items={[
             { key: "content", label: "生成内容", children: <div className="run-content">

@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { api, ApiError, type TelaConversion, type TelaPreset, type TelaPresetDefaults } from "../../api";
 
 const LABELS: Record<keyof TelaPresetDefaults, string> = {
-    size: "尺寸", seconds: "时长（秒）", frames: "帧数", seed: "种子", steps: "步数", cfg: "提示词引导强度（CFG）", audio: "音频模式", sampler: "采样器", knots: "Sigma 序列", preview: "生成中预览", ref_image_size: "参考图尺寸模式",
+    size: "尺寸", seconds: "时长（秒）", frames: "帧数", fps: "帧率", seed: "种子", steps: "步数", cfg: "提示词引导强度（CFG）", audio: "音频模式", sampler: "采样器", knots: "Sigma 序列", preview: "生成中预览", ref_image_size: "参考图尺寸模式",
 };
 
 export function TelaConversionButton({ name, dirty }: { name: string; dirty: boolean }) {

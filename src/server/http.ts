@@ -26,9 +26,9 @@ import { retentionOf } from "../storage/retention.js";
 import { effectiveStatsMaxScan } from "./log-stats.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import type { Engine } from "./engine.js";
-import { TELA_H3_MODEL, TELA_TASK_KIND, telaH3Input, telaPreviewEnabled } from "../runtime/tela-h3.js";
+import { TELA_H3_MODEL, TELA_MAGI_MODEL, TELA_TASK_KIND, telaInput, telaPreviewEnabled, type TelaFamily } from "../runtime/tela-h3.js";
 import { telaLoraOptions } from "../workflows/tela-loras.js";
-import { isTelaPresetId, listTelaPresets, withTelaPresetDefaults, type TelaPreset } from "../workflows/tela-preset.js";
+import { isTelaPresetId, isTelaTargetId, listTelaPresets, telaTargetFamily, withTelaPresetDefaults, type TelaPreset } from "../workflows/tela-preset.js";
 import { absoluteMediaUrl, fieldValuesFor, fieldValuesForDetailed, standardAliasMap, type ParamReport, type UploadedMedia } from "./openai-mapping.js";
 import { roleCoverage } from "../workflows/standard-fields.js";
 import { convertComfyWorkflowToApi } from "../workflows/comfyui-workflow-conversion.js";
@@ -44,7 +44,7 @@ import { applyReasoningEffort, channelById, forwardChat, resolveTextModel, textM
 import { compilePrompt, resolveMaxInputChars, routeOmniModel, workflowLlmOf, type RouteConfidence } from "./llm.js";
 import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel, scenarioFromReferenceCount, ROUTE_UNSUPPORTED } from "../models/registry.js";
 import { readExecutionRoute, type ExecutionRoute } from "../runtime/execution-route.js";
-import { publicCatalogExtras, publicTelaModel, telaCatalogItem } from "../models/catalog-extras.js";
+import { publicCatalogExtras, publicTelaMagiModel, publicTelaModel, telaCatalogItem } from "../models/catalog-extras.js";
 import { bindStyleRecipeStore } from "../models/style-recipe.js";
 import { fixedLocalPromptQueue, telaWorkflowRevision, videoWorkflowRevision } from "./video-workflow-revision.js";
 import { CONSOLE_HTML } from "./console.js";
@@ -142,19 +142,27 @@ const telaRoles = [
     ["prompt", "提示词"], ["negative_prompt", "负面提示词"], ["size", "尺寸"],
     ["seconds", "时长"], ["frames", "帧数"], ["steps", "步数"], ["cfg", "提示词引导强度"], ["seed", "种子"], ["audio", "音频模式"], ["sampler", "采样器"], ["knots", "Sigma 序列"], ["ref_image_size", "参考图尺寸模式"],
 ] as const;
-function telaModelDetail(preset?: TelaPreset) {
+const telaMagiRoles = [...telaRoles, ["fps", "帧率"] as const];
+function telaPresetFamilyOf(preset?: TelaPreset): TelaFamily {
+    return preset && (preset.family === "magi2" || preset.id.startsWith("tela-magi2-preset-")) ? "magi2" : "h3";
+}
+function telaModelDetail(preset?: TelaPreset, familyHint?: TelaFamily) {
+    const family: TelaFamily = preset ? telaPresetFamilyOf(preset) : familyHint === "magi2" ? "magi2" : "h3";
+    const roles = family === "magi2" ? telaMagiRoles : telaRoles;
+    const base = preset ? telaCatalogItem(preset) : family === "magi2" ? publicTelaMagiModel : publicTelaModel;
     return {
-        ...(preset ? telaCatalogItem(preset) : publicTelaModel), workflow_revision: null,
-        // 宽高是 Tela 的可验证数值参数（32 的倍数），供画布分辨率档位按字段范围拟合。
+        ...base, workflow_revision: null,
+        ...(family === "magi2" ? { family } : {}),
+        // 宽高是 Tela 的可验证数值参数：H3 要求 32 的倍数，MAGI-2 按 16 对齐（608x352 为默认 352p）。
         fields: [
-            { id: "width", name: "宽度", type: "slider", role: "width", input: "width", min: 32, max: 4096, step: 32, default: 1280 },
-            { id: "height", name: "高度", type: "slider", role: "height", input: "height", min: 32, max: 4096, step: 32, default: 704 },
+            { id: "width", name: "宽度", type: "slider", role: "width", input: "width", min: family === "magi2" ? 64 : 32, max: 4096, step: family === "magi2" ? 16 : 32, default: family === "magi2" ? 608 : 1280 },
+            { id: "height", name: "高度", type: "slider", role: "height", input: "height", min: family === "magi2" ? 64 : 32, max: 4096, step: family === "magi2" ? 16 : 32, default: family === "magi2" ? 352 : 704 },
             { id: "preview", name: "生成中预览", type: "dropdown", input: "preview", options: ["", "off", "on", "auto", "linear", "vae", ...(typeof preset?.defaults.preview === "string" && preset.defaults.preview.includes(":") ? [preset.defaults.preview] : [])], default: "" },
         ],
         media_inputs: { images: ["images"], videos: ["videos"], audios: ["audios"] },
         standard_params: {
-            supported: telaRoles.map(([role]) => role), missing: [],
-            roles: telaRoles.map(([role, label]) => ({ role, label, openai_param: role, bound: true })),
+            supported: roles.map(([role]) => role), missing: [],
+            roles: roles.map(([role, label]) => ({ role, label, openai_param: role, bound: true })),
         },
         ...(preset ? { required_frame_inputs: preset.frameSlots, source_workflow: preset.sourceWorkflow, defaults: preset.defaults, checkpoint: preset.checkpoint, source_checkpoints: preset.sourceCheckpoints, loras: preset.loras, requires_reconversion: preset.loras === undefined } : {}),
     };
@@ -331,7 +339,7 @@ async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia
     if (resolved.ok) {
         let workflow = resolved.workflow;
         const omni = resolved.model.omni;
-        if (!omni?.enabled && (isTelaPresetId(workflow) || workflow === TELA_H3_MODEL)) {
+        if (!omni?.enabled && isTelaTargetId(workflow)) {
             throw new HttpError(409, "该场景路由指向 Tela 版，仅支持视频接口", { code: "route_tela_preset" });
         }
         let omniInfo: Awaited<ReturnType<typeof resolveWorkflow>>["omni"];
@@ -342,7 +350,7 @@ async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia
                 const {enabled, excluded} = await eligibleRoutes(engine, omni.candidates, media, mediaCheck);
                 const candidates: string[] = [];
                 for (const candidate of enabled) {
-                    if (isTelaPresetId(candidate.workflow) || candidate.workflow === TELA_H3_MODEL) {
+                    if (isTelaTargetId(candidate.workflow)) {
                         candidates.push(candidate.workflow); continue;
                     }
                     try {
@@ -368,8 +376,8 @@ async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia
             omniInfo={workflow,matchedTriggers:routed.matchedTriggers,reason:routed.reason,ms:routed.llm.ms,model:routed.llm.model,match:routed.match??"llm",confidence:routed.confidence};
         }
         const routeModel = { id: resolved.model.id, name: resolved.model.name, scenario: resolved.scenario };
-        if (isTelaPresetId(workflow) || workflow === TELA_H3_MODEL) {
-            if (workflow === TELA_H3_MODEL) return { detail: { name: workflow, workflow: {}, config: { fields: [] } as unknown as WorkflowConfig },
+        if (isTelaTargetId(workflow)) {
+            if (workflow === TELA_H3_MODEL || workflow === TELA_MAGI_MODEL) return { detail: { name: workflow, workflow: {}, config: { fields: [] } as unknown as WorkflowConfig },
                 params: resolved.params, routeModel, ...(omniInfo ? { omni: omniInfo } : {}) };
             const preset = listTelaPresets(engine.settings).find(row => row.id === workflow);
             if (!preset) throw new HttpError(404, `Tela 预设不存在：${workflow}`, { code: "tela_preset_missing" });
@@ -424,13 +432,13 @@ function assertPublicModel(engine: Engine, raw: string) {
 function telaTargetFromModelRoute(engine: Engine, model: unknown, referenceCount: number): string | null {
     const raw = String(model ?? "").trim();
     if (!raw) return null;
-    if (isTelaPresetId(raw) || raw === TELA_H3_MODEL) return raw;
+    if (isTelaTargetId(raw)) return raw;
     assertPublicModel(engine, raw);
     const name = raw.includes("::") ? raw.split("::").slice(1).join("::") : raw;
     const resolved = resolveModel(engine, name, referenceCount);
     if (!resolved.ok) return null;
     const target = resolved.workflow;
-    return isTelaPresetId(target) || target === TELA_H3_MODEL ? target : null;
+    return isTelaTargetId(target) ? target : null;
 }
 
 function routeSnapshot(engine: Engine, model: unknown, media: InputMedia, workflowId: string,
@@ -440,12 +448,12 @@ function routeSnapshot(engine: Engine, model: unknown, media: InputMedia, workfl
     const registered = resolved?.routeModel ?? directModel;
     const omni = resolved?.omni;
     const requestedScenario = scenarioFromReferenceCount(sceneCount(media));
-    const tela = isTelaPresetId(workflowId) || workflowId === TELA_H3_MODEL;
+    const tela = isTelaTargetId(workflowId);
     const driver = tela ? "tela" : detail?.config.runTarget === "cloud" ? "runninghub" : "comfyui";
     const route = readExecutionRoute({ version: 1, requestedModel, modelId: registered?.id, modelName: registered?.name,
-        workflowId, workflowTitle: preset?.title || (tela ? "Tela · MiniMax H3" : detail?.config.title),
+        workflowId, workflowTitle: preset?.title || (tela ? (telaTargetFamily(workflowId) === "magi2" ? "Tela · MAGI-2" : "Tela · MiniMax H3") : detail?.config.title),
         sourceWorkflow: preset?.sourceWorkflow, engine: driver,
-        nativeModel: tela ? engine.tela?.effectiveCheckpoint(preset?.checkpoint) : detail?.config.runTarget === "cloud" ? detail.config.runningHubProfileId : undefined,
+        nativeModel: tela ? engine.telaForTarget(workflowId)?.effectiveCheckpoint(preset?.checkpoint) : detail?.config.runTarget === "cloud" ? detail.config.runningHubProfileId : undefined,
         requestedScenario, scenario: registered?.scenario ?? requestedScenario, referenceCount: media.images, inputMedia: media,
         match: omni?.match ?? (registered ? "scene" : "direct"),
         ...(omni?.confidence ? { confidence: omni.confidence } : {}),
@@ -467,7 +475,7 @@ async function resolveVideoRoute(engine: Engine, model: string, media: InputMedi
     const resolved = pinned || discovery ? await resolveWorkflow(engine, model, media, prompt, pinned, discovery, mediaCheck, executionOnly)
         : await resolveWorkflowForRequest(engine, model, media, prompt, mediaCheck, executionOnly);
     const id = resolved.detail.name;
-    return { telaTarget: isTelaPresetId(id) || id === TELA_H3_MODEL ? id : null, resolved };
+    return { telaTarget: isTelaTargetId(id) ? id : null, resolved };
 }
 
 /** 模型自带的参数覆盖只作为默认值：请求里显式给的值优先。 */
@@ -529,7 +537,8 @@ function contentToText(content: unknown): string {
 function mediaOf(task: RuntimeTask, baseUrl: string) {
     const result = task.result as { media?: Array<{ url?: string; storageKey?: string; mimeType?: string; filename?: string }> } | null;
     const telaFrames = task.executor === "tela" ? Number(task.params?.frames) : NaN;
-    const durationMs = Number.isInteger(telaFrames) && telaFrames > 0 && telaFrames <= 1024 ? Math.round(telaFrames / 24 * 1000) : undefined;
+    const telaFps = task.executor === "tela" ? Number(task.params?.fps) : NaN;
+    const durationMs = Number.isInteger(telaFrames) && telaFrames > 0 && telaFrames <= 4096 ? Math.round(telaFrames / (Number.isFinite(telaFps) && telaFps > 0 ? telaFps : 24) * 1000) : undefined;
     return (result?.media ?? []).map((item) => ({
         url: item.url ? absoluteMediaUrl(baseUrl, item.url) : "",
         storage_key: item.storageKey,
@@ -566,7 +575,7 @@ function decodePreviewFrame(frame: PreviewFrameLike): { bytes: Buffer; mime: str
 /** 轮询只给元数据与 URL，不给 base64（几 MB 的帧会把 1s 轮询撑爆）。 */
 function previewRefOf(engine: Engine, task: RuntimeTask, baseUrl: string) {
     const url = `${baseUrl.replace(/\/$/, "")}/v1/videos/${encodeURIComponent(task.id)}/preview`;
-    if (task.kind === TELA_TASK_KIND) return engine.tela && telaPreviewEnabled(task)
+    if (task.kind === TELA_TASK_KIND) return engine.telaForTask(task) && telaPreviewEnabled(task)
         ? { preview_url: url, preview: { mime: "image/png", source: "tela", url } } : null;
     const frame = livePreviewOf(engine, task.id);
     if (!frame) return null;
@@ -970,6 +979,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             const presets = listTelaPresets(engine.settings);
             const reserved = new Set(presets.map(preset => preset.id));
             if (engine.tela) reserved.add(TELA_H3_MODEL);
+            if (engine.telaMagi) reserved.add(TELA_MAGI_MODEL);
             const data: unknown[] = models.map(model => publicModel(model) as Record<string, unknown>)
                 .filter(model => !reserved.has(String(model.id))).map(withModelType);
             // 与控制台 `/api/models` 共用同一份目录来源，避免前端看不到 Tela 预设 / default-text。
@@ -987,7 +997,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             // 模型详情只认对外暴露的登记模型、Tela 预设与已暴露文本模型；
             // 不再按工作流文件名回落，隐藏的 ComfyUI H3 也不能借详情/计划接口绕过目录。
             const exposedModel = Boolean(registeredEntry && registeredEntry.exposed !== false);
-            if (!exposedModel && !preset && !(id === TELA_H3_MODEL && engine.tela)
+            const bareTelaId = id === TELA_H3_MODEL || id === TELA_MAGI_MODEL;
+            if (!exposedModel && !preset && !(bareTelaId && engine.telaForTarget(id))
                 && !(registeredEntry && dynamicEntry) && !(textModelsExposed(engine) && resolveTextModel(engine, id))) {
                 throw new HttpError(404, `模型不存在：${id}`, { code: "model_not_found" });
             }
@@ -1006,17 +1017,18 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 const execution_only = {allowed:true,textCalls:0,workflow,scope:"route_and_declared_media",textCallScope:"gateway",enginePluginBehavior:"not_audited"};
                 if (telaTarget) {
                     const targetPreset = listTelaPresets(engine.settings).find(row=>row.id===telaTarget);
-                    return send(res,200,{...telaModelDetail(targetPreset),
-                        workflow_revision:telaWorkflowRevision(targetPreset,engine.tela?.serviceUrl(),isMocked(engine)),execution_only});
+                    const targetFamily = telaTargetFamily(telaTarget);
+                    return send(res,200,{...telaModelDetail(targetPreset, targetFamily),
+                        workflow_revision:telaWorkflowRevision(targetPreset,engine.telaForTarget(telaTarget)?.serviceUrl(),isMocked(engine)),execution_only});
                 }
                 qualifyExecutionOnlyWorkflow(resolved!.detail.workflow,resolved!.detail.config);
                 const revision=videoWorkflowRevision(resolved!,isMocked(engine),true);
                 const queue=fixedLocalPromptQueue(revision,engine.bridge.getUrl(),resolved!.detail.name);
                 return send(res,200,{...modelDetailOf(resolved!.detail),workflow_revision:revision,execution_only,...(queue?{fixed_local_prompt_queue:queue}:{})});
             }
-            if (preset || id === TELA_H3_MODEL && engine.tela) {
-                if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
-                return send(res, 200, telaModelDetail(preset));
+            if (preset || bareTelaId && engine.telaForTarget(id)) {
+                if (!engine.telaForTarget(id)) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
+                return send(res, 200, telaModelDetail(preset, telaTargetFamily(id)));
             }
             if (url.searchParams.get("omni_reference_budget") === "1") {
                 res.setHeader("cache-control", "no-store");
@@ -1032,11 +1044,11 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 if (!/^\d+$/.test(rawCount) || !Number.isSafeInteger(count)) throw new HttpError(400, "reference_count 必须是非负整数");
                 const { telaTarget, resolved } = await resolveVideoRoute(engine, id, emptyMedia(count), "", false, true);
                 if (telaTarget) {
-                    if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
+                    if (!engine.telaForTarget(telaTarget)) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
                     const targetPreset = isTelaPresetId(telaTarget)
                         ? listTelaPresets(engine.settings).find(row => row.id === telaTarget)
                         : undefined;
-                    return send(res, 200, telaModelDetail(targetPreset));
+                    return send(res, 200, telaModelDetail(targetPreset, telaTargetFamily(telaTarget)));
                 }
                 // No prompt, no LLM, no media processing and no task. Discovery reflects
                 // the same reference-count scenario as POST, not a catalog's first workflow.
@@ -1085,19 +1097,19 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 // 此处回落的第一个工作流可能是 Tela 预设 ID 而非 .json 文件，
                 // 不能当工作流文件读取（会误报「工作流名称不合法」500）。
                 const first = entry.workflows[0];
-                if (isTelaPresetId(first) || first === TELA_H3_MODEL) {
-                    if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
+                if (isTelaTargetId(first)) {
+                    if (!engine.telaForTarget(first)) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
                     const preset = isTelaPresetId(first)
                         ? listTelaPresets(engine.settings).find(row => row.id === first) : undefined;
-                    return send(res, 200, telaModelDetail(preset));
+                    return send(res, 200, telaModelDetail(preset, telaTargetFamily(first)));
                 }
                 detail = await engine.workflows.get(first);
             }
             // 解析结果可能是 Tela 预设（如全能模型路由到预设）：走 Tela 详情，带宽高字段。
-            if (resolved?.detail.name === TELA_H3_MODEL && engine.tela) return send(res, 200, telaModelDetail());
-            if (resolved && isTelaPresetId(resolved.detail.name)) {
-                const preset = listTelaPresets(engine.settings).find(row => row.id === resolved.detail.name);
-                if (preset) return send(res, 200, telaModelDetail(preset));
+            if (resolved && isTelaTargetId(resolved.detail.name) && engine.telaForTarget(resolved.detail.name)) {
+                const name = resolved.detail.name;
+                const preset = isTelaPresetId(name) ? listTelaPresets(engine.settings).find(row => row.id === name) : undefined;
+                return send(res, 200, telaModelDetail(preset, telaTargetFamily(name)));
             }
             if (revision) res.setHeader("cache-control", "no-store");
             return send(res, 200, { ...modelDetailOf(detail), ...(revision ? { workflow_revision: revision } : {}) });
@@ -1379,9 +1391,11 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                             throw error;
                         }
                     }
-                    if (!engine.tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
+                    const tela = engine.telaForTarget(telaTarget);
+                    if (!tela) throw new HttpError(503, "未配置 Tela 服务", { code: "tela_unavailable" });
+                    const family: TelaFamily = telaTargetFamily(telaTarget) ?? "h3";
                     // Freeze the exact resolved preset before provider admission.
-                    const revision = pinned && executionOnly ? telaWorkflowRevision(preset, engine.tela.serviceUrl(), isMocked(engine)) : null;
+                    const revision = pinned && executionOnly ? telaWorkflowRevision(preset, tela.serviceUrl(), isMocked(engine)) : null;
                     if (pinned && !revision) throw new HttpError(409, "Tela 固定版本要求纯执行、本地服务及完整预设", { code: "workflow_revision_unavailable" });
                     if (telaContinuation && (!pinned || !executionOnly || !preset)) throw new HttpError(409,
                         "Tela 原生视频续接要求已固定版本的本机完整预设与纯执行请求", { code: "workflow_revision_unavailable" });
@@ -1403,8 +1417,8 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         ? json.fields as Record<string, unknown> : undefined;
                     const telaBody = json.preview === undefined && nestedFields && Object.hasOwn(nestedFields, "preview")
                         ? { ...json, preview: nestedFields.preview } : json;
-                    let input: ReturnType<typeof telaH3Input>;
-                    try { input = telaH3Input(withTelaPresetDefaults(telaBody, preset?.defaults), uploads, preset?.frameSlots, parts, mediaCheck.tela(preset?.frameSlots)); }
+                    let input: ReturnType<typeof telaInput>;
+                    try { input = telaInput(withTelaPresetDefaults(telaBody, preset?.defaults), uploads, preset?.frameSlots, parts, mediaCheck.tela(preset?.frameSlots), family); }
                     catch (error) { if(error instanceof ExecutionOnlyError) throw error; throw new HttpError(400, error instanceof Error ? error.message : String(error)); }
                     let continuationSummary: TelaVideoContinuationSummary | undefined;
                     if (preset && !preset.checkpoint) throw new HttpError(409,
@@ -1432,7 +1446,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     return send(res, 200, { object: "params_preview", model, workflow: null, execution_route: executionRoute,
                             ...(revision ? { workflow_revision:revision } : {}),
                             ...(strictEvidence ? {execution_only:strictEvidence} : {}), values: {
-                            size: input.size, seconds: input.seconds, frames: input.frames, seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, preview: input.preview, checkpoint: engine.tela.effectiveCheckpoint(preset?.checkpoint), ...(preset?.loras ? { loras: preset.loras.filter(lora => lora.strength !== 0) } : {}),
+                            size: input.size, seconds: input.seconds, frames: input.frames, ...(input.fps !== undefined ? { fps: input.fps } : {}), seed: input.seed, steps: input.steps, cfg: input.cfg, negative_prompt_present: typeof input["prompt-neg"] === "string", sampler: input.sampler, knots: input.knots, audio: input.audio, preview: input.preview, checkpoint: tela.effectiveCheckpoint(preset?.checkpoint), ...(preset?.loras ? { loras: preset.loras.filter(lora => lora.strength !== 0) } : {}),
                             references: Array.isArray(refs) ? refs.length : 0,
                             ...(Array.isArray(refs) && refs.some(ref => typeof ref === "object" && ref?.size !== undefined) ? { reference_image_sizes: refs.map(ref => typeof ref === "object" ? ref?.size ?? null : null) } : {}),
                             videos: Array.isArray(videos) ? videos.length : 0,
@@ -1440,7 +1454,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                             ...(continuationSummary ? { continuation: continuationSummary } : {}),
                         } });
                     }
-                    const target = engine.tela.serviceUrl();
+                    const target = tela.serviceUrl();
                     // 调试模式：不拉起、不接触 Tela 引擎（零内存/显存占用），直接建任务并用假产物收尾。
                     if (isMocked(engine)) {
                         const mockInput = { prompt: typeof json.prompt === "string" ? (strictEvidence ? cleanText(json.prompt) : json.prompt) : null, mock: true };
@@ -1448,7 +1462,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                         const mockInputParams = { ...(input as Record<string, unknown>) };
                         delete mockInputParams.options;
                         delete mockInputParams.__canvasVideoContinuation;
-                        const mockParams = { ...(strictEvidence ? { size:input.size, seconds:input.seconds,frames:input.frames,seed:input.seed,checkpoint:engine.tela.effectiveCheckpoint(preset?.checkpoint),refs:boundMedia.images,videos:boundMedia.videos,audios:boundMedia.audios } : mockInputParams), size: `${mockSpec.width}x${mockSpec.height}`, seconds: String(mockSpec.seconds), executionRoute,
+                        const mockParams = { ...(strictEvidence ? { size:input.size, seconds:input.seconds,frames:input.frames,seed:input.seed,checkpoint:tela.effectiveCheckpoint(preset?.checkpoint),refs:boundMedia.images,videos:boundMedia.videos,audios:boundMedia.audios } : mockInputParams), size: `${mockSpec.width}x${mockSpec.height}`, seconds: String(mockSpec.seconds), executionRoute,
                             ...(streamEvidence ? { canvasVideoStream: streamEvidence } : {}),
                             ...(continuationSummary ? { telaVideoContinuation: continuationSummary } : {}),
                             ...(strictEvidence ? {executionOnly:strictEvidence} : {}) };
@@ -1474,16 +1488,19 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                     // 纯资源拒绝（未走到启动阶段）仍不产生任务行。
                     const admissionId = reservation?.row.task_id ?? crypto.randomUUID();
                     releases.push(bindAdmissionWait(admissionId));
-                    const provision = engine.tela.provisionSink(input, model, preset?.checkpoint, admissionId, requestedResolution(json), executionRoute, strictEvidence);
+                    const provision = tela.provisionSink(input, model, preset?.checkpoint, admissionId, requestedResolution(json), executionRoute, strictEvidence);
                     const notify: ProvisionNotify = provision.notify;
-                    const launchCheckpoint = engine.tela.effectiveCheckpoint(preset?.checkpoint);
+                    const launchCheckpoint = tela.effectiveCheckpoint(preset?.checkpoint);
                     if (launchCheckpoint) notify.launchModel = {checkpoints:[launchCheckpoint]};
-                    const signal = leaseSignal("tela", target);
                     let task: RuntimeTask;
                     try {
-                        signal.throwIfAborted();
-                        releases.push(await localEngines.prepareGeneration("tela", target, canStart, onDemand, signal, notify));
-                        signal.throwIfAborted();
+                        // MAGI-2 是独立常驻端点，不走 H3 的受管进程/显存交接（local-engines 只有 tela 一个槽位）。
+                        if (family !== "magi2") {
+                            const signal = leaseSignal("tela", target);
+                            signal.throwIfAborted();
+                            releases.push(await localEngines.prepareGeneration("tela", target, canStart, onDemand, signal, notify));
+                            signal.throwIfAborted();
+                        }
                         invokingExecutor = true;
                         task = provision.submit();
                     } catch (error) {
@@ -1694,7 +1711,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
             if (!task) throw new HttpError(404, "任务不存在", { code: "video_not_found" });
             let decoded: { bytes: Buffer; mime: string; headers?: Record<string, string> } | null;
             if (task.kind === TELA_TASK_KIND) {
-                decoded = await engine.tela?.livePreview(task).catch(() => {
+                decoded = await engine.telaForTask(task)?.livePreview(task).catch(() => {
                     throw new HttpError(502, "Tela 预览暂不可读取", { code: "preview_unavailable" });
                 }) ?? null;
             } else {
@@ -1968,17 +1985,17 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 if (!task) throw new HttpError(404, "任务不存在");
                 // Canvas may lose the response after Tela deleted the job. Replaying that intent
                 // must not issue a second DELETE (a later completed record could otherwise be removed).
-                const existingIntent = req.headers["x-canvas-cancel-once"] === "1" && task.kind === TELA_TASK_KIND && engine.tela?.cancellation(id);
+                const existingIntent = req.headers["x-canvas-cancel-once"] === "1" && task.kind === TELA_TASK_KIND && engine.telaForTask(task)?.cancellation(id);
                 const cancelled = existingIntent ? task : (await engine.requestCancelTask(id, canStart)) ?? task;
                 return send(res, 200, { id: cancelled.id, status: cancelled.status,
-                    ...(task.kind === TELA_TASK_KIND && { remoteCancellation: engine.tela?.cancellation(id) }) });
+                    ...(task.kind === TELA_TASK_KIND && { remoteCancellation: engine.telaForTask(task)?.cancellation(id) }) });
             }
             if (method === "GET") {
                 const task = engine.tasks.getSummary(id);
                 if (!task) throw new HttpError(404, "任务不存在");
                 return send(res, 200, {
                     id: task.id, object: "task", status: task.status, progress: task.progress,
-                    ...(task.kind === TELA_TASK_KIND && { remoteCancellation: engine.tela?.cancellation(id) }),
+                    ...(task.kind === TELA_TASK_KIND && { remoteCancellation: engine.telaForTask(task)?.cancellation(id) }),
                     model: task.model, error: task.error, media: mediaOf(task, baseUrlOf(req)),
                     created_at: task.createdAt, updated_at: task.updatedAt,
                 });

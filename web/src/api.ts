@@ -57,6 +57,22 @@ export function mediaUrl(url: string): string {
 }
 
 export type LocalEngineName = "comfyui" | "tela";
+export type LocalEngineUpdatePhase = "idle" | "checking" | "downloading" | "verifying" | "extracting" | "installing" | "restarting" | "done" | "error";
+export type LocalEngineUpdateProgressEvent = {
+    phase: LocalEngineUpdatePhase;
+    label: string;
+    at: string;
+    percent?: number;
+    receivedBytes?: number;
+    totalBytes?: number;
+};
+export type LocalEngineUpdateProgress = LocalEngineUpdateProgressEvent & {
+    driver: LocalEngineName;
+    active: boolean;
+    startedAt?: string;
+    updatedAt?: string;
+    history?: LocalEngineUpdateProgressEvent[];
+};
 export type LocalEngineUpdate = {
     driver: LocalEngineName;
     status: "current" | "available" | "unsupported" | "blocked" | "updated" | "unknown";
@@ -82,6 +98,13 @@ async function requestLocalEngineUpdate(driver: LocalEngineName, checked?: Check
     return result;
 }
 
+/** Read-only live progress of a running Tela/ComfyUI update. */
+export async function localEngineUpdateProgress(driver: LocalEngineName): Promise<LocalEngineUpdateProgress | null> {
+    const result = await call<LocalEngineUpdateProgress | null>(`/api/local-engines/${driver}/update/progress`, { cache: "no-store" });
+    return result && result.driver === driver && typeof result.active === "boolean" && typeof result.label === "string" &&
+        typeof result.phase === "string" ? result : null;
+}
+
 export type CustomCallSpec = { method: "GET" | "POST"; url: string; timeoutMs?: number };
 export type CustomCallsProfile = { enabled: boolean; before?: CustomCallSpec; after?: CustomCallSpec };
 export const customCallsDefaults: CustomCallsProfile = { enabled: false };
@@ -101,6 +124,7 @@ export type LocalEngineStatus = {
     error?: string;
     notice?: string;
     profile: LocalEngineProfile;
+    updateProgress?: LocalEngineUpdateProgress;
     attentionRequested?: "auto" | "sage" | "pytorch" | "other";
     modelLaunchPlan?: {model:string[];evidence:"header"|"file"|"unknown";weightBytes?:number;quantization?:string;vram?:"low";reserveVramGb?:number;checkpoint?:string;actualVram?:string;actualReserveVramGb?:number;actualCheckpoint?:string;reason:string;gpuGiB?:number};
     resources?: { observedAt: string; ramTotalBytes?: number; ramFreeBytes?: number; devices: Array<{ index: number; vramTotalBytes?: number; vramFreeBytes?: number; torchVramTotalBytes?: number; torchVramFreeBytes?: number }> };
@@ -289,8 +313,8 @@ export type WorkflowDetail = {
     telaConvertible?: boolean;
     source?: WorkflowSourceLink;
 };
-export type TelaPresetDefaults = Partial<Record<"size" | "seconds" | "frames" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots" | "preview" | "ref_image_size", string | number>>;
-export type TelaPreset = { id: string; title: string; sourceWorkflow: string; copyKey?: string; defaults: TelaPresetDefaults; frameSlots?: Array<"first_frame" | "last_frame">; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; loras?: Array<{ file: string; strength: number }>; checkpoint?: string; createdAt: string; updatedAt: string };
+export type TelaPresetDefaults = Partial<Record<"size" | "seconds" | "frames" | "fps" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots" | "preview" | "ref_image_size", string | number>>;
+export type TelaPreset = { id: string; title: string; sourceWorkflow: string; copyKey?: string; family?: "h3" | "magi2"; defaults: TelaPresetDefaults; frameSlots?: Array<"first_frame" | "last_frame">; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; loras?: Array<{ file: string; strength: number }>; checkpoint?: string; createdAt: string; updatedAt: string };
 export type TelaConversion = { preset: Omit<TelaPreset, "createdAt" | "updatedAt">; current?: TelaPreset; enabled: boolean; warnings: string[]; revision: string; checkpoints: string[]; catalogError?: string };
 export type FlatNode = { id: string; classType: string; title?: string; outputLike: boolean; inputs: Array<{ name: string; type: "text" | "number" | "boolean" | "link"; value?: string | number | boolean }> };
 /** 节点图上可直接改的标量 widget 输入（与后端 listGraphNodeValues 同形）。 */
@@ -680,6 +704,7 @@ export const api = {
     localEngines: (signal?: AbortSignal) => call<{ data: LocalEngineStatus[]; calls: CustomCallsProfile; callsHandoff: LocalEngineCallsHandoff }>("/api/local-engines", {signal}),
     checkLocalEngineUpdate: (name: LocalEngineName) => requestLocalEngineUpdate(name),
     applyLocalEngineUpdate: (name: LocalEngineName, checked: CheckedVersions) => requestLocalEngineUpdate(name, checked),
+    localEngineUpdateProgress,
     saveLocalEngineSettings: (name: LocalEngineName, profile: LocalEngineProfile) =>
         call<LocalEngineStatus>(`/api/local-engines/${name}/settings`, { method: "PUT", body: JSON.stringify(profile) }),
     saveLocalEngineCalls: (calls: CustomCallsProfile) =>

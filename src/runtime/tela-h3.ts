@@ -2,9 +2,16 @@ import { registerProvision, cancelProvision } from "./provision-admission.js";
 import { readResolution, type RecordedResolution } from "../workflows/recorded-resolution.js";
 import { captureManualStopFence, pinLocalTask } from "./manual-stop-fence.js";
 import { randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { MediaStore, RuntimeTask, TaskStore } from "../contracts.js";
+import { mediaToolPath } from "./media-tools.js";
+import { calibrateTelaContinuationVideo } from "./tela-video-color-calibration.js";
 
 import { retainRunInput, type LoggedInput } from "../workflows/input-references.js";
 import { safeSettings } from "./generation-settings.js";
@@ -22,6 +29,10 @@ import { TELA_DATA as DATA, telaMediaInput, withTelaRefImageSize, type TelaPart 
 import {advance, LateQueue, nativeCancelled, observationPolicy, statusReadTimeout, type ReceiptWatch, type LateWatch, type TelaJob, type TelaObservationPolicy} from "./tela-observation.js";
 
 export const TELA_H3_MODEL = "tela-h3";
+/** AIwood MAGI-2 Tela 服务的默认模型 id（与 H3 分开的第二套 Tela 端点）。 */
+export const TELA_MAGI_MODEL = "tela-magi2";
+/** Tela 家族：决定默认尺寸/帧率/采样参数校验，不影响 TelaH3 类本身。 */
+export type TelaFamily = "h3" | "magi2";
 export const TELA_TASK_KIND = "tela:video";
 /** Tela rejects any `model` containing path separators or traversal with HTTP 400;
  * ComfyUI workflows may still store prefixed names such as `H3\\xxx.safetensors`.
@@ -64,6 +75,9 @@ export function telaPreviewEnabled(task: RuntimeTask) {
     } catch { return false; } // Do not forward invalid legacy database values.
 }
 export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ field: string; sourceField?: string; mimeType: string; data: Buffer }>, frameSlots: TelaFrame[] = [], parts?: TelaPart[], boundMedia?: ReturnType<typeof telaMediaInput>) {
+    return telaInput(body, uploads, frameSlots, parts, boundMedia, "h3");
+}
+export function telaInput(body: Record<string, unknown>, uploads: Array<{ field: string; sourceField?: string; mimeType: string; data: Buffer }>, frameSlots: TelaFrame[] = [], parts?: TelaPart[], boundMedia?: ReturnType<typeof telaMediaInput>, family: TelaFamily = "h3") {
     if (body.shots !== undefined && body.shots !== null) {
         throw new Error("Media2API 暂不支持 Tela 原生多镜头参数 shots；本次未提交生成");
     }
@@ -72,19 +86,29 @@ export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ fiel
     const prompt = executionOnly ? authored : authored.trim();
     if (!prompt.trim()) {
         if (executionOnly) throw new ExecutionOnlyError("execution_only_prompt_missing","缺少已创作提示词","author_prompt",{},422);
-        throw new Error("Tela H3 需要提示词");
+        throw new Error(family === "magi2" ? "Tela MAGI-2 需要提示词" : "Tela H3 需要提示词");
     }
     const width = body.width, height = body.height;
     if ((width === undefined) !== (height === undefined)) throw new Error("width 和 height 必须同时指定");
     const dimensions = width === undefined ? undefined : `${width}x${height}`;
     if (dimensions && body.size !== undefined && body.size !== dimensions) throw new Error("size 与 width/height 不一致");
-    const size = body.size ?? dimensions ?? "1280x704";
+    const size = body.size ?? dimensions ?? (family === "magi2" ? "608x352" : "1280x704");
     if (typeof size !== "string" || !/^[1-9]\d{1,3}x[1-9]\d{1,3}$/.test(size)) throw new Error("size 必须是 宽x高");
-    if (!isTelaSize(size)) throw new Error("Tela H3 宽高必须是 32 的倍数");
-    if (body.fps !== undefined && Number(body.fps) !== 24) throw new Error("Tela H3 仅支持 24 fps");
+    if (family === "magi2") {
+        const [w, h] = size.split("x").map(Number);
+        if (w > 4096 || h > 4096) throw new Error("Tela MAGI-2 尺寸超出支持范围（最大 4096）");
+    } else if (!isTelaSize(size)) throw new Error("Tela H3 宽高必须是 32 的倍数");
+    if (family === "h3") {
+        if (body.fps !== undefined && Number(body.fps) !== 24) throw new Error("Tela H3 仅支持 24 fps");
+    }
     const out: Record<string, unknown> = { prompt, size };
     const preview = normalizeTelaPreview(body.preview);
     if (preview !== undefined) out.preview = preview;
+    if (family === "magi2" && body.fps !== undefined) {
+        const n = typeof body.fps === "string" && body.fps.trim() ? Number(body.fps) : body.fps;
+        if (typeof n !== "number" || !Number.isFinite(n) || n < 1 || n > 120) throw new Error("fps 超出支持范围（1–120）");
+        out.fps = n;
+    }
     const number = (k: string, min: number, max: number, int = true) => {
         const val = body[k];
         if (val === undefined) return;
@@ -108,7 +132,7 @@ export function telaH3Input(body: Record<string, unknown>, uploads: Array<{ fiel
         out.knots = knots;
     }
     if (out.seconds !== undefined && out.frames !== undefined) throw new Error("seconds 和 frames 只能指定一项");
-    if (out.seconds === undefined && out.frames === undefined) out.seconds = 6;
+    if (out.seconds === undefined && out.frames === undefined) out.seconds = family === "magi2" ? 1 : 6;
     if (body.audio !== undefined) {
         if (!["generate", "forced", "none"].includes(String(body.audio))) throw new Error("audio 模式无效");
         out.audio = body.audio;
@@ -166,7 +190,13 @@ export function readTelaInputSnapshot(value: unknown, media: MediaStore): TelaLo
     });
 }
 
-export type TelaOptions = { url: string; model?: string; key?: string; observation?: Partial<TelaObservationPolicy> };
+export type TelaOptions = {
+    url: string; model?: string; key?: string; family?: TelaFamily; observation?: Partial<TelaObservationPolicy>;
+    /** 可选：执行前确保服务在线（本机端点按需启动）。仅由网关在受管本机 MAGI-2 时注入。 */
+    ensureService?: (signal?: AbortSignal) => Promise<void>;
+    /** 是否允许网关按需拉起本机服务（由 createEngine 转成 ensureService）。 */
+    autostart?: boolean;
+};
 type RemoteState = TelaJob & {
     /** 运行中任务的可读进度：已用秒数、帧数与实际加载的模型。旧适配器可能不返回。 */
     elapsed_s?: number; frames?: number; model?: string;
@@ -198,6 +228,8 @@ export function describeTelaFailure(reason: string | undefined): string {
 }
 
 export class TelaH3 {
+    /** 本实例服务哪个 Tela 家族：H3 与 MAGI-2 由两个独立进程/端口提供。 */
+    readonly family: TelaFamily;
     private managed?: ManagedTela;
     private readonly policy:TelaObservationPolicy;
     private readonly late=new LateQueue(id=>this.checkLate(id));
@@ -216,6 +248,7 @@ export class TelaH3 {
     constructor(private readonly options: TelaOptions, private readonly tasks: TaskStore, private readonly media: MediaStore,
         private readonly publish: (task: RuntimeTask) => void, pollMs?: number, overrides:Partial<TelaObservationPolicy> = {}) {
         this.policy=observationPolicy({...options.observation,...(pollMs?{pollMs}:{}),...overrides});
+        this.family=options.family==="magi2"?"magi2":"h3";
         const url = new URL(options.url);
         if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
             throw new Error("Tela H3 地址必须是没有凭据或查询参数的 HTTP(S) 地址");
@@ -293,7 +326,7 @@ export class TelaH3 {
                 width: Number(size.split("x")[0]), height: Number(size.split("x")[1]),
             } : {}),
             seconds: seconds === undefined ? undefined : String(seconds),
-            frames, fps: 24, seed, steps: schedule?.steps ?? steps, cfg, sampler, knots, audio_mode: audio, checkpoint: chosenCheckpoint,
+            frames, fps: typeof input.fps === "number" ? input.fps : 24, seed, steps: schedule?.steps ?? steps, cfg, sampler, knots, audio_mode: audio, checkpoint: chosenCheckpoint,
             loras: Array.isArray(options) ? options.filter(value => typeof value === "string" && value.startsWith("lora=")) : undefined,
             reference_count: Array.isArray(refs) ? refs.length : 0,
             video_reference_count: Array.isArray(videos) ? videos.length : 0,
@@ -302,6 +335,8 @@ export class TelaH3 {
         });
         const { prompt: safePrompt, ...params } = settings;
         params.provisionPhase="waiting";
+        // 两个 Tela 实例共享同一张任务表；重启恢复时按家族认领自己的未完成任务。
+        if (this.family !== "h3") params.telaFamily = this.family;
         if (continuationSummary && typeof continuationSummary === "object") params.telaVideoContinuation = continuationSummary;
         const executionRoute = readExecutionRoute(route);
         if (executionRoute) params.executionRoute = executionRoute;
@@ -362,7 +397,7 @@ export class TelaH3 {
             },
         };
     }
-    run(input: Record<string, unknown>, model = TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string, requested?: RecordedResolution) {
+    run(input: Record<string, unknown>, model = this.family === "magi2" ? TELA_MAGI_MODEL : TELA_H3_MODEL, checkpoint?: string, clientTaskId?: string, requested?: RecordedResolution) {
         return this.provisionSink(input, model, checkpoint, clientTaskId, requested).submit();
     }
     /** Start observing and posting an already provisioned task after engine preparation. */
@@ -448,7 +483,11 @@ export class TelaH3 {
                 ids.push(...page.map(x => x.id));
                 if (page.length < 100) break;
             }
-            for (const id of ids) this.start(id);
+            for (const id of ids) {
+                const task = this.tasks.get(id);
+                const family = task?.params?.telaFamily === "magi2" ? "magi2" : "h3";
+                if (family === this.family) this.start(id);
+            }
         }
         // Former releases saved hour-long local timeouts as ordinary failures. Only
         // retry originally receipted observations, never actual generation failures.
@@ -749,11 +788,19 @@ export class TelaH3 {
         const steps = Number.isSafeInteger(recordedSteps) && recordedSteps >= 1 && recordedSteps <= 100 ? recordedSteps : undefined;
         const schedule = resolveTelaSchedule(input ?? {});
         let remote = prior?.taskId;
-        if (!remote) {
-            if (!input) {
-                if (this.cancellation(id)) this.cancelState(id, "unconfirmed", "重启时没有原 Tela 任务编号，远端取消无法核实；没有重新生成。");
-                throw new Error("重启前未保存 Tela 任务回执，无法确认是否已提交；请先检查 Tela 队列");
+        if (!remote && !input) {
+            if (this.cancellation(id)) this.cancelState(id, "unconfirmed", "重启时没有原 Tela 任务编号，远端取消无法核实；没有重新生成。");
+            throw new Error("重启前未保存 Tela 任务回执，无法确认是否已提交；请先检查 Tela 队列");
+        }
+        // Local MAGI-2 endpoint may be offline until the first request: bring it up before submitting or observing.
+        if (this.options.ensureService) {
+            try { await this.options.ensureService(signal); }
+            catch (error) {
+                if (signal.aborted) throw error;
+                throw new Error(`Tela 服务未就绪：${error instanceof Error ? error.message : String(error)}`);
             }
+        }
+        if (!remote) {
             this.update(id, { status: "running" });
             const instance = this.managed?.capture();
             const multipart = input ? this.multipartBody(input) : null;
@@ -763,7 +810,7 @@ export class TelaH3 {
                     : { "content-type": "application/json" },
                 body: multipart ? new Uint8Array(multipart.body) : JSON.stringify(input),
             }).catch(() => { throw new Error("Tela 提交结果未知；请先检查 Tela 队列，勿直接重试"); });
-            const job = await this.state(response, "提交", Array.isArray(input.options)).catch(error => {
+            const job = await this.state(response, "提交", Array.isArray(input?.options)).catch(error => {
                 // The provider may have accepted the POST even if the response body was truncated
                 // or a proxy timed out. A local task ID is not a remote receipt.
                 if (response.ok || response.status === 408 || response.status >= 500) {
@@ -1094,6 +1141,9 @@ export class TelaH3 {
         let lastIssue = "";
         for (let attempt = 0; attempt < 5; attempt++) {
             if (attempt) await sleep(1000 * 2 ** (attempt - 1), undefined, { signal });
+            const tmpDir = await mkdtemp(path.join(os.tmpdir(), "tela-archive-"));
+            const rawPath = path.join(tmpDir, filename);
+            const calibratedPath = path.join(tmpDir, `calibrated-${filename}`);
             try {
                 if(instance && !await this.original(instance,this.endpoint(remote),signal))throw new Error("原 Tela 实例已更换，未读取其他监听器的成片");
                 const output = attempt === 0 && initialResponse ? initialResponse : await this.request(url, { signal });
@@ -1105,10 +1155,35 @@ export class TelaH3 {
                 }
                 if (output.status !== 200 || output.headers.has("content-range") || !output.body || mime !== "video/mp4") {
                     await output.body?.cancel();
-                    throw new Error(`Tela 任务 ${remote} ${initialResponse ? "的" : "已生成，但"}成片读取失败（HTTP ${output.status}，需要 MP4 完整响应）`);
+                    throw new Error(`Tela 任务 ${remote} ${initialResponse ? "" : "已生成，但"}成片读取失败（HTTP ${output.status}，需要 MP4 完整响应）`);
                 }
+                // Download to temp file first (needed for optional post-processing and stable validation).
+                await pipeline(Readable.fromWeb(output.body as unknown as import("node:stream/web").ReadableStream), createWriteStream(rawPath));
+
+                let sourcePath = rawPath;
+                let calibration: Awaited<ReturnType<typeof calibrateTelaContinuationVideo>> | undefined;
+                const continuation = (this.tasks.get(id)?.params as { telaVideoContinuation?: { prefixFrames?: number } } | undefined)?.telaVideoContinuation;
+                const prefixFrames = typeof continuation?.prefixFrames === "number" ? continuation.prefixFrames : undefined;
+                if (prefixFrames && prefixFrames > 0) {
+                    try {
+                        calibration = await calibrateTelaContinuationVideo({
+                            ffmpeg: mediaToolPath("ffmpeg"),
+                            inputPath: rawPath,
+                            outputPath: calibratedPath,
+                            prefixFrames,
+                            cropPrefix: true,
+                            signal,
+                        });
+                        if (calibration.applied) sourcePath = calibratedPath;
+                    } catch (error) {
+                        // Best-effort: keep the original downloaded video if post-processing fails.
+                        telaLog().warn("Tela 续接后处理失败，保留原始成片", { taskId: id, remote, error: error instanceof Error ? error.message : String(error) });
+                        calibration = { applied: false, cropped: false, prefixFrames, calibratedFrames: 0, strengths: [], reason: "postprocess_error" };
+                    }
+                }
+
                 // storeStream publishes only after a complete pipeline; a broken response is not an output.
-                const stored = await this.media.storeStream(Readable.fromWeb(output.body as unknown as import("node:stream/web").ReadableStream),
+                const stored = await this.media.storeStream(createReadStream(sourcePath),
                     { name: filename, mimeType: "video/mp4", category: "output", resolveMimeType: (prefix, bytes) => {
                         if (!bytes) throw new Error(`Tela 任务 ${remote} 的成片响应为空`);
                         // Tela writes FFmpeg MP4s; do not archive a proxy error page mislabeled as video.
@@ -1122,14 +1197,16 @@ export class TelaH3 {
                 if(instance && this.managed?.identity?.(instance)==="gone")throw new Error("原实例在取回成片时被更换；未确认此结果");
                 if(this.tasks.get(id)?.status==="cancelled")return;
                 this.update(id, { status: "succeeded", progress: 1, error: null, result: {
-                    remoteTaskId: remote, media: [{ storageKey: stored.storageKey, url: this.media.url(stored), mimeType: stored.mimeType, filename, ...(stored.width && stored.height ? {width:stored.width,height:stored.height} : {}) }],
+                    remoteTaskId: remote, ...(calibration ? { telaContinuationColorCalibration: calibration } : {}), media: [{ storageKey: stored.storageKey, url: this.media.url(stored), mimeType: stored.mimeType, filename, ...(stored.width && stored.height ? {width:stored.width,height:stored.height} : {}) }],
                 } });
                 return;
             } catch (error) {
-                if (signal.aborted) return;
+                if (signal.aborted) { await rm(tmpDir, { recursive: true, force: true }).catch(() => {}); return; }
                 // Retry only transport failures. Local filesystem/SQLite errors and wrong media are permanent here.
-                if (!interruptedRead(error)) throw error;
-                lastIssue = "网络连接中断或超时";
+                if (!interruptedRead(error)) { await rm(tmpDir, { recursive: true, force: true }).catch(() => {}); throw error; }
+                lastIssue = "?????????";
+            } finally {
+                await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
             }
         }
         throw new Error(`Tela 任务 ${remote} 已生成，但成片下载重试后仍失败（${lastIssue}）；请从原任务取回成片，勿重新生成`);

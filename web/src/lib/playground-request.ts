@@ -44,5 +44,5 @@ export function playgroundTelaRoute(model: { driver?: string; routing?: { text?:
     const routing = model.routing;
     let target = referenceCount === 0 ? routing?.text : referenceCount === 1 ? routing?.single : routing?.multi;
     if (referenceCount === 1 && target === "__unsupported__") target = routing?.multi;
-    return typeof target === "string" && (target === "tela-h3" || target.startsWith("tela-h3-preset-"));
+    return typeof target === "string" && (target === "tela-h3" || target === "tela-magi2" || /^tela-(?:h3|magi2)-preset-/.test(target));
 }

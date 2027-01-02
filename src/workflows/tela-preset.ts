@@ -4,21 +4,28 @@ import { inspectTelaGraph } from "./tela-graph.js";
 import { telaFrameSlots, telaSampling } from "./tela-sampling.js";
 import type { TelaFrame } from "../runtime/tela-options.js";
 import { normalizeTelaRefImageSize } from "../runtime/tela-media.js";
-import { bareTelaCheckpoint, telaH3Input } from "../runtime/tela-h3.js";
+import { bareTelaCheckpoint, telaH3Input, telaInput, TELA_H3_MODEL, TELA_MAGI_MODEL, type TelaFamily } from "../runtime/tela-h3.js";
 import { estimateH3Dimensions } from "../vendor/h3/runtime-params.js";
 import { extractTelaLoras, readTelaLoraStack, type TelaLora } from "./tela-loras.js";
 import type { WorkflowDetail } from "./store.js";
 
 const SETTINGS_KEY = "tela.presets.v1";
 const PREFIX = "tela-h3-preset-";
+const MAGI_PREFIX = "tela-magi2-preset-";
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 export const telaPresetId = (workflow: string) => PREFIX + hash(workflow).slice(0, 24);
-const telaCopyId = (source: string, copyKey: string) => PREFIX + hash(JSON.stringify([source, copyKey])).slice(0, 24);
-export const isTelaPresetId = (id: string) => /^tela-h3-preset-[a-f0-9]{24}$/.test(id);
+const telaCopyId = (source: string, copyKey: string, family: TelaFamily = "h3") => (family === "magi2" ? MAGI_PREFIX : PREFIX) + hash(JSON.stringify([source, copyKey])).slice(0, 24);
+export const telaPresetFamily = (id: string): TelaFamily | undefined =>
+    /^tela-magi2-preset-[a-f0-9]{24}$/.test(id) ? "magi2" : /^tela-h3-preset-[a-f0-9]{24}$/.test(id) ? "h3" : undefined;
+export const isTelaPresetId = (id: string) => telaPresetFamily(id) !== undefined;
+/** 所有可能的 Tela 执行目标：H3 / MAGI-2 裸模型 id 与两族预设。 */
+export const isTelaTargetId = (id: string) => isTelaPresetId(id) || id === TELA_H3_MODEL || id === TELA_MAGI_MODEL;
+export const telaTargetFamily = (id: string): TelaFamily | undefined =>
+    telaPresetFamily(id) ?? (id === TELA_MAGI_MODEL ? "magi2" : id === TELA_H3_MODEL ? "h3" : undefined);
 
-type Param = "size" | "seconds" | "frames" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots" | "preview" | "ref_image_size";
+type Param = "size" | "seconds" | "frames" | "fps" | "seed" | "steps" | "cfg" | "audio" | "sampler" | "knots" | "preview" | "ref_image_size";
 export type TelaPresetDefaults = Partial<Record<Param, string | number>>;
-type Snapshot = { id: string; title: string; sourceWorkflow: string; copyKey?: string; defaults: TelaPresetDefaults; frameSlots?: TelaFrame[]; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; checkpoint?: string; loras?: TelaLora[] };
+type Snapshot = { id: string; title: string; sourceWorkflow: string; copyKey?: string; family?: TelaFamily; defaults: TelaPresetDefaults; frameSlots?: TelaFrame[]; sourceCheckpoints?: string[]; sourceCheckpointKey?: string; sourceLoraKey?: string; checkpoint?: string; loras?: TelaLora[] };
 export type TelaPreset = Snapshot & { createdAt: string; updatedAt: string };
 type GraphNode = { class_type?: string; inputs?: Record<string, unknown> };
 type Graph = Record<string, GraphNode>;
@@ -58,12 +65,12 @@ export function isH3VideoWorkflow(graph: Record<string, unknown>, declared?: str
     return [...used.keys()].some(id => expandedTypes.has(api[id]?.class_type ?? "") || nativeTypes.has(api[id]?.class_type ?? ""));
 }
 
-function validDefault(key: Param, value: unknown): string | number | undefined {
+function validDefault(key: Param, value: unknown, family: TelaFamily = "h3"): string | number | undefined {
     if (value === undefined || value === null || value === "") return;
     try {
         // One source of truth: presets go through the same validation as a video request.
         if (key === "ref_image_size") return normalizeTelaRefImageSize(value);
-        const validated = telaH3Input({ prompt: "(validation)", [key]: value }, [])[key];
+        const validated = telaInput({ prompt: "(validation)", [key]: value }, [], [], undefined, undefined, family)[key];
         if (key === "audio" && validated === "forced") return; // A forced audio reference must be provided again on use.
         if (key === "preview" && typeof validated === "boolean") return validated ? "on" : "off";
         if (typeof validated === "number" || typeof validated === "string") return validated;
@@ -238,13 +245,17 @@ export function listTelaPresets(settings: SettingStore): TelaPreset[] {
     if (!Array.isArray(value)) return [];
     const keys = ALL_PARAMS;
     return value.flatMap((row): TelaPreset[] => {
-        if (!row || typeof row.id !== "string" || typeof row.sourceWorkflow !== "string" || row.id !== (typeof row.copyKey === "string" && /^[a-f0-9-]{36}$/.test(row.copyKey)
-                ? telaCopyId(row.sourceWorkflow, row.copyKey) : telaPresetId(row.sourceWorkflow))
+        if (!row || typeof row.id !== "string" || typeof row.sourceWorkflow !== "string"
             || typeof row.title !== "string" || typeof row.createdAt !== "string" || typeof row.updatedAt !== "string"
             || !row.defaults || typeof row.defaults !== "object" || Array.isArray(row.defaults)) return [];
+        const family: TelaFamily = row.family === "magi2" || row.id.startsWith(MAGI_PREFIX) ? "magi2" : "h3";
+        if (family === "magi2") {
+            if (telaPresetFamily(row.id) !== "magi2") return [];
+        } else if (row.id !== (typeof row.copyKey === "string" && /^[a-f0-9-]{36}$/.test(row.copyKey)
+                ? telaCopyId(row.sourceWorkflow, row.copyKey) : telaPresetId(row.sourceWorkflow))) return [];
         const defaults: TelaPresetDefaults = {};
         for (const key of keys) {
-            const normalized = validDefault(key, row.defaults[key]);
+            const normalized = validDefault(key, row.defaults[key], family);
             if (normalized !== undefined && (key !== "frames" || defaults.seconds === undefined)) defaults[key] = normalized;
         }
         if (defaults.knots !== undefined) delete defaults.steps;
@@ -252,7 +263,7 @@ export function listTelaPresets(settings: SettingStore): TelaPreset[] {
             ? (["first_frame","last_frame"] as const).filter(k => row.frameSlots.includes(k)) : undefined;
         const loras = readTelaLoraStack(row.loras);
         const checkpoint = bareTelaCheckpoint(row.checkpoint);
-        return [{ id: row.id, title: row.title, sourceWorkflow: row.sourceWorkflow, ...(row.copyKey ? { copyKey: row.copyKey } : {}), defaults, ...(frameSlots ? {frameSlots} : {}), ...(loras === undefined ? {} : { loras }),
+        return [{ id: row.id, title: row.title, sourceWorkflow: row.sourceWorkflow, ...(row.copyKey ? { copyKey: row.copyKey } : {}), ...(family === "magi2" ? { family } : {}), defaults, ...(frameSlots ? {frameSlots} : {}), ...(loras === undefined ? {} : { loras }),
             ...(Array.isArray(row.sourceCheckpoints) ? { sourceCheckpoints: [...new Set<string>(row.sourceCheckpoints.map(weightName).filter(Boolean))] } : {}),
             ...(typeof row.sourceCheckpointKey === "string" && /^[a-f0-9]{64}$/.test(row.sourceCheckpointKey) ? {sourceCheckpointKey: row.sourceCheckpointKey} : {}),
             ...(typeof row.sourceLoraKey === "string" && /^[a-f0-9]{64}$/.test(row.sourceLoraKey) ? {sourceLoraKey: row.sourceLoraKey} : {}),
@@ -263,7 +274,7 @@ export function listTelaPresets(settings: SettingStore): TelaPreset[] {
 
 export function saveTelaPreset(settings: SettingStore, snapshot: Snapshot, rows: TelaPreset[]) {
     const existing = rows.find(row => row.id === snapshot.id);
-    if (existing && hash(JSON.stringify([existing.defaults, existing.frameSlots, existing.title, existing.sourceCheckpoints, existing.sourceCheckpointKey, existing.sourceLoraKey, existing.checkpoint, existing.loras])) === hash(JSON.stringify([snapshot.defaults, snapshot.frameSlots, snapshot.title, snapshot.sourceCheckpoints, snapshot.sourceCheckpointKey, snapshot.sourceLoraKey, snapshot.checkpoint, snapshot.loras]))) return existing;
+    if (existing && hash(JSON.stringify([existing.defaults, existing.frameSlots, existing.title, existing.sourceCheckpoints, existing.sourceCheckpointKey, existing.sourceLoraKey, existing.checkpoint, existing.loras, existing.family])) === hash(JSON.stringify([snapshot.defaults, snapshot.frameSlots, snapshot.title, snapshot.sourceCheckpoints, snapshot.sourceCheckpointKey, snapshot.sourceLoraKey, snapshot.checkpoint, snapshot.loras, snapshot.family]))) return existing;
     const now = new Date().toISOString();
     const saved = { ...snapshot, createdAt: existing?.createdAt ?? now, updatedAt: now };
     settings.set(SETTINGS_KEY, [...rows.filter(row => row.id !== snapshot.id), saved]);
@@ -283,8 +294,9 @@ export function duplicateTelaPreset(settings: SettingStore, id: string, title: u
         const suffix = ` (${i})`;
         uniqueTitle = base.slice(0, 200 - suffix.length) + suffix;
     }
+    const family: TelaFamily = source.family === "magi2" ? "magi2" : "h3";
     let copyKey: string, copyId: string;
-    do { copyKey = randomUUID(); copyId = telaCopyId(source.sourceWorkflow, copyKey); }
+    do { copyKey = randomUUID(); copyId = telaCopyId(source.sourceWorkflow, copyKey, family); }
     while (reservedIds.has(copyId) || rows.some(row => row.id === copyId));
     const { createdAt: _created, updatedAt: _updated, ...snapshot } = source;
     return saveTelaPreset(settings, { ...structuredClone(snapshot), id: copyId, copyKey, title: uniqueTitle }, rows);
@@ -299,13 +311,13 @@ export function removeTelaPreset(settings: SettingStore, id: string) {
 }
 
 const PARAM_LABELS: Record<Param, string> = {
-    size: "尺寸", seconds: "时长（秒）", frames: "帧数", seed: "种子", steps: "采样步数",
+    size: "尺寸", seconds: "时长（秒）", frames: "帧数", fps: "帧率", seed: "种子", steps: "采样步数",
     cfg: "提示词引导强度（CFG）", audio: "音频模式", sampler: "采样器", knots: "Sigma 序列", preview: "生成中预览", ref_image_size: "参考图尺寸模式",
 };
-const ALL_PARAMS: Param[] = ["size", "seconds", "frames", "seed", "steps", "cfg", "audio", "sampler", "knots", "preview", "ref_image_size"];
+const ALL_PARAMS: Param[] = ["size", "seconds", "frames", "fps", "seed", "steps", "cfg", "audio", "sampler", "knots", "preview", "ref_image_size"];
 
 /** 手动编辑默认参数时同样走请求级校验，避免保存后生成才发现无效值。 */
-export function normalizeTelaPresetDefaults(raw: unknown): TelaPresetDefaults {
+export function normalizeTelaPresetDefaults(raw: unknown, family: TelaFamily = "h3"): TelaPresetDefaults {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("默认参数必须是对象");
     const source = raw as Record<string, unknown>;
     for (const key of Object.keys(source)) {
@@ -315,13 +327,13 @@ export function normalizeTelaPresetDefaults(raw: unknown): TelaPresetDefaults {
     for (const key of ALL_PARAMS) {
         const value = source[key];
         if (value === undefined || value === null || value === "") continue;
-        const valid = validDefault(key, value);
+        const valid = validDefault(key, value, family);
         if (valid === undefined) throw new Error(`${PARAM_LABELS[key]}不符合 Tela 要求（${String(value)}）`);
         normalized[key] = valid;
     }
     if (normalized.seconds !== undefined && normalized.frames !== undefined) throw new Error("时长（秒）和帧数只能指定一项");
     if (normalized.steps !== undefined && normalized.knots !== undefined) throw new Error("采样步数和 Sigma 序列只能指定一项");
-    telaH3Input({ prompt: "(validation)", ...normalized }, []);
+    telaInput({ prompt: "(validation)", ...normalized }, [], [], undefined, undefined, family);
     return normalized;
 }
 
@@ -337,6 +349,7 @@ export function editTelaPreset(settings: SettingStore, id: string, patch: TelaPr
     const rows = listTelaPresets(settings);
     const current = rows.find(row => row.id === id);
     if (!current) return undefined;
+    const family: TelaFamily = current.family === "magi2" ? "magi2" : "h3";
     const next: TelaPreset = { ...current };
     if (patch.title !== undefined) {
         if (typeof patch.title !== "string" || !patch.title.trim() || patch.title.trim().length > 200) {
@@ -352,11 +365,12 @@ export function editTelaPreset(settings: SettingStore, id: string, patch: TelaPr
             // 目录前缀在此剥离并落库为裸名；basename 仍必须真实存在于 Tela 的 H3 目录。
             const bare = bareTelaCheckpoint(patch.checkpoint);
             if (!bare || /[\x00-\x1f]/.test(bare)) throw new Error("绑定模型必须是裸文件名");
-            if (bare !== current.checkpoint && checkpoints && !checkpoints.includes(bare)) throw new Error("所选模型不在 Tela 的 H3 模型目录中（ComfyUI 本地模型不能被 Tela 直接加载）");
+            if (bare !== current.checkpoint && checkpoints && !checkpoints.includes(bare)) throw new Error(family === "magi2"
+                ? "所选模型不在 MAGI-2 Tela 模型目录中" : "所选模型不在 Tela 的 H3 模型目录中（ComfyUI 本地模型不能被 Tela 直接加载）");
             next.checkpoint = bare;
         }
     }
-    if (patch.defaults !== undefined) next.defaults = normalizeTelaPresetDefaults(patch.defaults);
+    if (patch.defaults !== undefined) next.defaults = normalizeTelaPresetDefaults(patch.defaults, family);
     if (patch.loras !== undefined) {
         const loras = readTelaLoraStack(patch.loras);
         if (!loras) throw new Error("LoRA 栈格式无效：仅支持不重复的裸 .safetensors 文件名和有效数值强度");

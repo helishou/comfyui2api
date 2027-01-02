@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, App, Button, Card, Input, InputNumber, Popconfirm, Select, Space, Switch, Tag, Typography } from "antd";
+import { Alert, App, Button, Card, Input, InputNumber, Popconfirm, Progress, Select, Space, Switch, Tag, Typography } from "antd";
 
-import { api, getToken, customCallsDefaults, type CustomCallsProfile, type LocalEngineCallsHandoff, type LocalEngineName, type LocalEngineProfile, type LocalEngineStatus, type LocalEngineUpdate } from "../api";
+import { api, getToken, customCallsDefaults, type CustomCallsProfile, type LocalEngineCallsHandoff, type LocalEngineName, type LocalEngineProfile, type LocalEngineStatus, type LocalEngineUpdate, type LocalEngineUpdateProgress } from "../api";
 import { localEngineAccessIssue, type AccessIssue } from "../lib/local-engine-access";
 
 import { localEngineWait } from "../lib/local-engine-wait";
@@ -25,13 +25,25 @@ const updateLabels = {
 
 const displayVersion = (value: string) => /^[a-f0-9]{40}$/i.test(value) ? value.slice(0, 12) : value;
 
-function EngineUpdateControls({ driver, busy, setBusy, refresh }: {
+function EngineUpdateControls({ driver, busy, setBusy, refresh, initialProgress }: {
     driver: LocalEngineName; busy: EngineAction | null; setBusy: (value: EngineAction | null) => void; refresh: () => Promise<void>;
+    initialProgress?: LocalEngineUpdateProgress;
 }) {
     const [view, setView] = useState<{ source: "check" | "update"; result: LocalEngineUpdate }>();
     const result = view?.result;
     const [error, setError] = useState("");
+    const [progress, setProgress] = useState<LocalEngineUpdateProgress | null>(initialProgress ?? null);
     const pending = useRef(false);
+    useEffect(() => {
+        if (busy !== "update") return;
+        let alive = true;
+        const poll = async () => {
+            try { const next = await api.localEngineUpdateProgress(driver); if (alive && next) setProgress(next); } catch { /* 进度轮询失败不打断更新 */ }
+        };
+        void poll();
+        const id = setInterval(() => void poll(), 800);
+        return () => { alive = false; clearInterval(id); };
+    }, [busy, driver]);
     const checked = view?.source === "check" && result?.status === "available" && result.canUpdate && result.currentVersion && result.latestVersion
         ? { currentVersion: result.currentVersion, latestVersion: result.latestVersion } : undefined;
     async function run(action: "check" | "update") {
@@ -52,6 +64,12 @@ function EngineUpdateControls({ driver, busy, setBusy, refresh }: {
             setBusy(null);
         }
     }
+    const liveProgress = busy === "update" || progress?.active ? progress : null;
+    const bytesLabel = liveProgress?.receivedBytes !== undefined
+        ? liveProgress.totalBytes !== undefined
+            ? ` · 已下载 ${(liveProgress.receivedBytes / 2 ** 20).toFixed(1)} / ${(liveProgress.totalBytes / 2 ** 20).toFixed(1)} MB`
+            : ` · 已下载 ${(liveProgress.receivedBytes / 2 ** 20).toFixed(1)} MB`
+        : "";
     const latest = result?.currentVersion === result?.latestVersion ? undefined : result?.latestVersion;
     const releaseUrl = result?.releaseUrl?.startsWith("https://") ? result.releaseUrl : undefined;
     return <div aria-label={labels[driver] + " 版本更新"} role="group" style={{ overflowWrap: "anywhere" }}>
@@ -68,6 +86,19 @@ function EngineUpdateControls({ driver, busy, setBusy, refresh }: {
                 </>}
             </Space>
         </Space>
+        {liveProgress && <div role="status" aria-live="polite" style={{ marginTop: 6, maxWidth: 560 }}>
+            <Progress percent={liveProgress.percent} size="small" status={liveProgress.phase === "error" ? "exception" : "active"}
+                showInfo={liveProgress.percent !== undefined} />
+            <Typography.Text type="secondary">{liveProgress.label}{bytesLabel}
+                {liveProgress.percent !== undefined ? ` · ${liveProgress.percent.toFixed(1)}%` : ""}</Typography.Text>
+            {!!liveProgress.history?.length && <div style={{ marginTop: 4 }}>
+                {liveProgress.history.slice(-5).map((item, index) => <div key={index}>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {new Date(item.at).toLocaleTimeString()} · {item.label}{item.percent !== undefined ? ` (${item.percent.toFixed(0)}%)` : ""}
+                    </Typography.Text>
+                </div>)}
+            </div>}
+        </div>}
         {error && <div role="alert"><Typography.Text type="danger">{error}</Typography.Text></div>}
         {result && <div aria-live="polite"><Typography.Text type="secondary">{result.message}
             {view?.source === "update" && result.status === "available" ? " 请重新检查后再更新。" : ""}
@@ -171,8 +202,8 @@ function EngineCard({ row, refresh }: { row: LocalEngineStatus; refresh: () => P
                 {row.modelLaunchPlan && <Typography.Text type="secondary">
                     本次托管启动模型：{row.modelLaunchPlan.model.join("、")}；{row.modelLaunchPlan.evidence === "unknown" ? "模型文件未核实，沿用既有参数" : row.modelLaunchPlan.weightBytes === undefined ? "已核对模型" : "权重 " + (row.modelLaunchPlan.weightBytes / 2**30).toFixed(1) + " GiB"}{row.modelLaunchPlan.quantization ? " · "+row.modelLaunchPlan.quantization : ""}。{row.modelLaunchPlan.actualVram === "low" ? "本次启动请求低显存模式。" : "保留实际启动档位；运行中的引擎不自动重启。"}
                 </Typography.Text>}
-                <EngineUpdateControls key={JSON.stringify([row.driver, row.configured, row.url, row.instanceId, row.phase])}
-                    driver={row.driver} busy={busy} setBusy={setBusy} refresh={refresh} />
+                <EngineUpdateControls key={JSON.stringify([row.driver, row.configured, row.url, row.instanceId])}
+                    driver={row.driver} busy={busy} setBusy={setBusy} refresh={refresh} initialProgress={row.updateProgress} />
             </Space>
             {(row.reason || row.error || row.notice) && <Alert showIcon style={{ marginTop: 10 }} type={row.error ? "error" : "info"} message={row.error || row.reason || row.notice} />}
             {row.url && <Typography.Text type="secondary" style={{ display: "block", marginTop: 8 }}>{row.url}</Typography.Text>}
@@ -284,7 +315,7 @@ export function LocalEngineControls({ onOpenTokenSettings }: { onOpenTokenSettin
     return (
         <Space direction="vertical" size={8} style={{ width: "100%" }}>
             <Space><Typography.Title level={5} style={{ margin: 0 }}>本机引擎</Typography.Title><Button size="small" onClick={() => void refresh()}>刷新状态</Button></Space>
-            <Typography.Text type="secondary">启动 Media2API 所在主机上的已安装引擎。保存参数不会重启运行中的引擎；只有通过引擎健康检查才会显示在线。检查更新不会安装软件。支持直接更新时，检查结果里会显示“立即更新”。</Typography.Text>
+            <Typography.Text type="secondary">启动 Media2API 所在主机上的已安装引擎。保存参数不会重启运行中的引擎；只有通过引擎健康检查才会显示在线。检查更新不会安装软件。支持直接更新时，检查结果里会显示“立即更新”，更新过程会实时显示阶段与下载进度。</Typography.Text>
             {view.issue && <Alert type="warning" showIcon message={accessMessages[view.issue]}
                 action={(view.issue === "browser-token" || view.issue === "wrong-token") && <Button size="small" onClick={onOpenTokenSettings}>打开接口设置</Button>} />}
             {!view.issue && <CustomCallsCard calls={view.calls} handoff={view.callsHandoff} refresh={refresh} />}

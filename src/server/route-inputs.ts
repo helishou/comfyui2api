@@ -1,9 +1,8 @@
 import type { Engine } from "./engine.js";
 import { readRegistry, type OmniCandidate } from "../models/registry.js";
-import { isTelaPresetId, listTelaPresets } from "../workflows/tela-preset.js";
+import { isTelaPresetId, isTelaTargetId, listTelaPresets } from "../workflows/tela-preset.js";
 import { prepareTelaMedia, type TelaPart } from "../runtime/tela-media.js";
 import type { TelaFrame } from "../runtime/tela-options.js";
-import { TELA_H3_MODEL } from "../runtime/tela-h3.js";
 import { emptyMedia, type InputMedia, type MediaRole } from "../runtime/input-media.js";
 import type { WorkflowDetail } from "../workflows/store.js";
 import { workflowMediaInputs } from "../workflows/media-input-capability.js";
@@ -82,7 +81,7 @@ export async function collectMedia(engine:Engine, json:Dict, uploads:Upload[], p
         const ids=new Set(model ? [...model.workflows,...Object.values(model.routing??{}),...(model.omni?.candidates??[]).filter(c=>c.enabled).map(c=>c.workflow)] : [raw,raw+".json"]);
         const conflicts=new Set<string>();
         for(const id of ids) {
-            if(!id||isTelaPresetId(id)||id===TELA_H3_MODEL)continue;
+            if(!id||isTelaTargetId(id))continue;
             let d; try { d=await engine.workflows.get(id); } catch {continue;}
             // Use declared input fields to collect intent, including fields absent on an incompatible candidate.
             for(const [key,role] of describeSlots(d).slots) {
@@ -206,9 +205,10 @@ export async function eligibleRoutes(engine:Engine, candidates:OmniCandidate[], 
         if(!c?.enabled||!c.workflow||enabled.some(x=>x.workflow===c.workflow)||excluded.some(x=>x.workflow===c.workflow))continue;
         let reason="";
         try {
-            if(c.workflow===TELA_H3_MODEL||isTelaPresetId(c.workflow)){
+            if(isTelaTargetId(c.workflow)){
                 const preset=listTelaPresets(engine.settings).find(p=>p.id===c.workflow);
-                if(!engine.tela || (isTelaPresetId(c.workflow)&&(!preset?.checkpoint||preset.loras===undefined)))reason="Tela 服务或预设未配置完整";
+                const tela=engine.telaForTarget(c.workflow);
+                if(!tela || (isTelaPresetId(c.workflow)&&(!preset?.checkpoint||preset.loras===undefined)))reason="Tela 服务或预设未配置完整";
                 const frames=preset?.frameSlots??[];
                 if (!reason && check) {
                     try { check.tela(frames); } catch (error) { reason=error instanceof Error?error.message:"Tela 无法接收本次参考素材"; }

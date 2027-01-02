@@ -62,8 +62,9 @@ function positiveFrames(value: unknown, label: string): number {
 }
 
 /** Tela H3 supports output lengths on the 5+17k frame grid. Select the closest
- * legal total length around prefix + requested suffix; the returned media still
- * includes the locked prefix and Canvas must crop it before formal selection. */
+ * legal total length around prefix + requested suffix. Tela returns media that
+ * includes the locked prefix; media2api post-processes continuation output
+ * (color calibration + prefix crop) before archiving the final media. */
 export function applyTelaVideoContinuation(input: Record<string, unknown>, continuation: TelaVideoContinuation): Record<string, unknown> & { __canvasVideoContinuation: TelaVideoContinuationSummary } {
     const seconds = input.seconds;
     const frames = input.frames;

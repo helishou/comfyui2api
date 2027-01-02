@@ -1,11 +1,13 @@
 import type { ExecutionRoute } from "../api.js";
 
 export const TELA_NATIVE_MODEL = "tela-h3";
-const telaPresetId = /^tela-h3-preset-[a-f0-9]{24}$/;
+export const TELA_MAGI_MODEL = "tela-magi2";
+const telaPresetId = /^tela-(?:h3|magi2)-preset-[a-f0-9]{24}$/;
+const telaNativeModel = (id: string) => id === TELA_NATIVE_MODEL || id === TELA_MAGI_MODEL;
 
 export const modelDetailPath = (id: string, omni = false) =>
     `/models?${new URLSearchParams({ ...(omni ? { tab: "omni" } : {}), model: id })}`;
-export const nativeTelaDetailPath = () => `/models?${new URLSearchParams({ native: TELA_NATIVE_MODEL })}`;
+export const nativeTelaDetailPath = (model = TELA_NATIVE_MODEL) => `/models?${new URLSearchParams({ native: model })}`;
 export const telaPresetDetailPath = (id: string) => `/library?${new URLSearchParams({ engine: "tela", preset: id })}`;
 export const workflowDetailPath = (name: string) => `/w/${encodeURIComponent(name)}`;
 
@@ -14,7 +16,7 @@ export const workflowDetailPath = (name: string) => `/w/${encodeURIComponent(nam
 export function executionRouteDestinations(route: ExecutionRoute) {
     const workflow = route.engine === "tela"
         ? telaPresetId.test(route.workflowId) ? telaPresetDetailPath(route.workflowId)
-            : route.workflowId === TELA_NATIVE_MODEL ? nativeTelaDetailPath() : undefined
+            : telaNativeModel(route.workflowId) ? nativeTelaDetailPath(route.workflowId) : undefined
         : /^(?:custom\/)?[^\x00-\x1f\\/:*?"<>|]+\.json$/i.test(route.workflowId)
             ? workflowDetailPath(route.workflowId) : undefined;
     return {

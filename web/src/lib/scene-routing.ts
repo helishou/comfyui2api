@@ -11,7 +11,7 @@ export function shortWorkflowName(name: string) {
 
 export function workflowLabel(item: Pick<Candidate, "name" | "title">) {
     // Tela 预设 ID 是不透明哈希，下拉里只显示预设标题，不把哈希拼进标签。
-    if (item.name.startsWith("tela-h3-preset-")) return item.title || item.name;
+    if (/^tela-(?:h3|magi2)-preset-/.test(item.name)) return item.title || item.name;
     const short = shortWorkflowName(item.name);
     return item.title && item.title !== item.name && item.title !== short ? `${item.title} · ${short}` : short;
 }

@@ -33,6 +33,7 @@ node dist/cli/serve.js serve --port 8300
 
 - **ComfyUI**：默认地址 `http://127.0.0.1:8188`，可用 `--comfy` 参数或实例页切换到实际地址。
 - **Tela**：在网关进程启动前设置 `COMFYUI2API_TELA_URL=http://127.0.0.1:8765`；如配置了本机 Tela 可执行文件而未指定 URL，则使用该默认地址。支持 `COMFYUI2API_TELA_MODEL` 指定 checkpoint、`COMFYUI2API_TELA_API_KEY` 配置服务端访问凭据。
+- **Tela · MAGI-2**：MAGI-2 使用独立的第二个 Tela 端点（默认 `http://127.0.0.1:8768`，运行时设置 `tela.magi.url` 已配好），`GET /v1/models` 列出 `magi2`（`MAGI-2 Tela`），预设 ID 为 `tela-magi2-preset-*`。**直接 `POST /v1/videos {"model":"magi2","prompt":"…"}` 即可**：本机端点离线时网关自动启动 AIwood Tela（`tela-next.exe`，`--start-free` + 显式预算，独立进程）并等待就绪，已在线则复用；`COMFYUI2API_TELA_MAGI_AUTOSTART=0` 可关闭。路径/预算可用 `COMFYUI2API_TELA_MAGI_ROOT`（默认 `D:\TelaMAGI2`）、`_EXE`、`_MODELS`、`_WORK`、`_LOG`、`_VRAM`（默认 `12gb`）、`_RAM`（默认 `40gb`）覆盖。MAGI-2 默认 608x352、1 秒、12.5 fps，支持 1–120 的 `fps`。
 - **RunningHub / 文字模型**：在对应控制台页面配置渠道、凭据及要发布的模型，不需要把上游凭据暴露给客户端。
 
 默认绑定本机回环地址。无令牌时只建议本机直连使用；对外部署应配置服务端 `COMFYUI2API_TOKEN` 与网关访问控制。引擎启动、停止等管理操作使用专门的本机直连或 Bearer 授权，不能仅靠 URL token。

@@ -367,6 +367,7 @@ export function LibraryPage() {
     };
 
     const sourceLink = (preset: TelaPreset) => {
+        if (/^tela-magi2-preset-/.test(preset.id) || preset.family === "magi2") return <Typography.Text type="secondary">MAGI-2 独立 Tela 端点</Typography.Text>;
         const source = sourceByName.get(preset.sourceWorkflow);
         const label = telaSourceLabel(source, sourceState);
         return source
@@ -617,7 +618,8 @@ export function LibraryPage() {
                 availabilityHint={presetDetail ? (
                     presetState === "error" ? "刷新工作流库后再试。"
                         : !tela.enabled ? "配置 Tela 服务后可在这里试用。"
-                            : sourceByName.has(presetDetail.sourceWorkflow) ? "打开原工作流，重新转换并选择 Tela 视频模型。"
+                            : presetDetail.family === "magi2" || /^tela-magi2-preset-/.test(presetDetail.id) ? "MAGI-2 预设由独立 Tela 服务提供，可在「编辑参数」调整默认值。"
+                        : sourceByName.has(presetDetail.sourceWorkflow) ? "打开原工作流，重新转换并选择 Tela 视频模型。"
                                 : sourceState === "ready" ? "重新导入同名原工作流后，再转换并选择 Tela 视频模型。"
                                     : "确认原工作流状态后，再转换并选择 Tela 视频模型。"
                 ) : undefined}

@@ -33,6 +33,25 @@ test("each local engine checks without writing; only explicit apply sends an aut
         "GET /api/local-engines/tela/update", "POST /api/local-engines/tela/update"]);
 });
 
+test("live update progress is read from the dedicated read-only endpoint", async t => {
+    mockToken(t);
+    const requests: string[] = [];
+    const progress = { driver: "tela", active: true, phase: "downloading", label: "下载发行包", percent: 42.5,
+        receivedBytes: 100, totalBytes: 235, at: "2027-01-02T08:00:00.000Z" };
+    t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+        assert.equal(headersOf(init).get("authorization"), "Bearer test-token");
+        assert.equal(headersOf(init).get("x-comfyui2api-local-engine"), "1");
+        assert.equal(init.cache, "no-store");
+        requests.push((init.method ?? "GET") + " " + path);
+        return Response.json(progress);
+    });
+    const result = await api.localEngineUpdateProgress("tela");
+    assert.deepEqual(result, progress);
+    assert.deepEqual(requests, ["GET /api/local-engines/tela/update/progress"]);
+});
+
+function headersOf(init: RequestInit) { return new Headers(init.headers); }
+
 test("stale gateway, wrong-engine, invalid and rejected responses cannot be mistaken for success", async t => {
     mockToken(t);
     const valid = { driver: "tela", status: "available", message: "ok", canUpdate: true };

@@ -324,6 +324,17 @@ POST /v1/images/generations
 - 保存：`POST /api/workflows/{encoded_name}/tela-conversion`，请求体 `{"revision":"<预览返回的 revision>"}`。预览过期时返回 409，请重新预览。保存只查询 Tela 模型目录，不会生成视频。
 - 管理：`GET /api/tela-workflows`；`POST /api/tela-workflows/{preset_id}/duplicate`（可选 `{"title":"副本"}`）独立复制已保存预设及全部参数、checkpoint、LoRA、首尾帧槽位，保留原 ComfyUI 来源，不改绑原模型；`PUT /api/tela-workflows/{preset_id}` 编辑已保存参数；`DELETE /api/tela-workflows/{preset_id}` 只删除预设。`GET /api/tela-workflows/checkpoints` 返回模型/LoRA/采样器候选。未配置 Tela 时仍可保存和管理。
 - 配置 Tela 后，预设以 `driver: "tela"` 出现在 `GET /v1/models`；模型详情包含 `source_workflow` 和 `defaults`。执行用普通 `POST /v1/videos`，`model` 填预设 ID，和直接调用 `tela-h3` 使用同一套接口。`prompt` 按次提供，`dry_run: true` 可验证生效参数而不调用上游。
+
+#### 第二个 Tela 端点：MAGI-2
+
+MAGI-2（AIwood Tela `tela-next.exe`，沙盒外另起常驻进程）作为独立 Tela 家族接入，不与 H3 共用端口、进程或受管交接：
+
+- 配置：网关启动前设置 `COMFYUI2API_TELA_MAGI_URL=http://127.0.0.1:8768`（可选 `COMFYUI2API_TELA_MAGI_MODEL`、`COMFYUI2API_TELA_MAGI_API_KEY`）；也支持在运行时设置写入 `tela.magi.url` / `tela.magi.model` 后重启网关生效。未配置时 H3 行为不变。
+- 模型与预设：登记模型 `magi2`（显示名 `MAGI-2 Tela`）出现在 `GET /v1/models`，`GET /v1/models/tela-magi2` 提供裸模型详情；MAGI 预设 ID 为 `tela-magi2-preset-<24 位十六进制>`，带 `family: "magi2"`，可经 `/api/tela-workflows` 列表、编辑、复制、删除。MAGI 预设不经 H3 工作流转换创建，保存于同一 `tela.presets.v1` 设置。
+- 参数差异：默认尺寸 `608x352`、默认 1 秒；`size` 仅要求 1–4096（不要求 32 的倍数），支持 `fps`（1–120，默认 12.5）；其余 `seconds/frames/steps/seed/cfg/sampler/audio` 与 H3 相同。模型详情的 `family` 为 `magi2`，`fields.step` 为 16。
+- 执行：`POST /v1/videos` 的 `model` 填 `magi2` 登记模型名、`tela-magi2` 裸模型名或预设 ID，走普通 Tela 任务链路；MAGI 端点不参与 `local-engines` 的显存交接（只有 H3 一个受管槽位）。
+- 按需启动：MAGI 端点为回环地址（`127.0.0.1` / `localhost` / `[::1]`）且网关未显式传入 `options.telaMagi` 时，网关在提交任务或恢复旧任务前自动探测 `/health`，离线则启动 `tela-next.exe serve`（独立进程，不随网关退出）并等待就绪；已在线则直接复用。用 `COMFYUI2API_TELA_MAGI_AUTOSTART=0` 或运行时设置 `tela.magi.autostart: false` 可关闭。路径与预算用 `COMFYUI2API_TELA_MAGI_ROOT`（默认 `D:\TelaMAGI2`）、`_EXE`、`_MODELS`、`_WORK`、`_LOG`、`_VRAM`（默认 `12gb`）、`_RAM`（默认 `40gb`）覆盖。
+- 服务端要求：MAGI-2 INT4 ConvRot 约 245 GB 权重按磁盘流式加载，启动时须显式 `--vram-budget` / `--ram-budget`（"auto" 在该构建按 0 处理）并使用 `--start-free`（常驻权重约 28 GB 显存）；自动启动固定采用该配置，手动启动可用 `scripts/serve-tela-magi.ps1`。
 - 仅迁移 Tela 可验证的尺寸、时长或帧数、种子、步数和安全的音频模式。运行时显式的 `size` 或 `width`＋`height`，以及 `seconds` 或 `frames`，会覆盖预设相应默认值。Tela 固定 24 fps；提示词、参考素材、LoRA 权重文件、文本编码器/VAE 路径和 ComfyUI 专用节点设置不会复制。可等价表示的 LoRA 栈配置按下文迁移。 预设中强度 0 表示禁用：保留编辑记录，实际提交时跳过该项；显式清空启动默认栈仍生效。此功能不将 ComfyUI 节点图转换成可逐节点运行的图。
 
 转换预览从 H3 模型加载器读取原模型名，并查询 Tela 的视频模型目录。唯一同名模型会自动选中；其余情况需显式选择。POST 可传 `checkpoint`（预览中的 Tela 模型 ID）。离线转换可保存原模型名，但未绑定的预设不会提交任务；配置服务后重新预览并绑定。保存的模型 ID 优先于实例默认配置，真实异步提交及 dry_run 使用同一选择。
