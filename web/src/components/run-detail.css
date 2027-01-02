@@ -140,3 +140,18 @@
 
 .run-route-link { color: var(--accent, #5aa9ff); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .run-route-link:focus-visible { outline: 2px solid var(--accent, #5aa9ff); outline-offset: 2px; }
+
+/* Task workspace: stable compact overview, then independently browsable evidence. */
+.run-summary-cards { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px; }
+.run-summary-cards > div { min-width:0;padding:10px 12px;border:1px solid var(--border);background:var(--panel-2);border-radius:8px;display:grid;gap:5px; }
+.run-summary-cards span { color:var(--muted);font-size:11px; }
+.run-summary-cards strong { font-size:15px;font-weight:600;overflow-wrap:anywhere;font-variant-numeric:tabular-nums; }
+.run-detail-actions { display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:10px; }
+.run-detail-actions > .ant-typography { font-size:12px;min-width:0;overflow-wrap:anywhere; }
+.run-parser-summary { display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap; }
+.run-parser-columns { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start; }
+.run-parser-columns > .run-prompt { padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--panel-2); }
+.run-detail .run-execution-route { padding:14px;border:1px solid var(--border);border-radius:8px; }
+.run-detail .run-execution-route .run-facts { gap:9px 16px; }
+.run-detail .run-detail-tabs > .ant-tabs-nav { position:sticky;top:0;z-index:2;background:var(--panel); }
+@media(max-width:620px){.run-summary-cards{grid-template-columns:repeat(2,minmax(0,1fr));}.run-parser-columns{grid-template-columns:1fr;}}

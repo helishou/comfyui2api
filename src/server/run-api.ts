@@ -26,7 +26,7 @@ function readContinuation(params: Record<string, unknown> | null): Record<string
     }
     return Object.keys(out).length ? out : undefined;
 }
-const statuses = new Set(["active","queued","running","awaiting_confirmation","succeeded","success","failed","cancelled"]);
+const statuses = new Set(["active","queued","running","awaiting_confirmation","succeeded","success","failed","cancelled","reconciling","archive_failed","execution_failed"]);
 function pageNumber(raw: string | null, fallback: number, min: number, max: number) {
     if (raw === null) return fallback;
     const value = Number(raw);
@@ -120,7 +120,7 @@ export async function handleRunApi(engine: Engine, method: string, path: string,
         return typeof row?.file === "string" && /^workflow_[\w.-]+_[0-9]{10,}\.[\w.-]+$/i.test(row.file);
     });
     return { status: 200, body: {
-        ...run, outputs, ...(Object.keys(taskResolution).length && { taskResolution }), ...(engine.tela && task?.kind === TELA_TASK_KIND && ["queued", "running"].includes(task.status)
+        ...run, outputs, ...(Object.keys(taskResolution).length && { taskResolution }), ...(task?.kind === TELA_TASK_KIND && engine.telaForTask(task) && ["queued", "running"].includes(task.status)
             ? { telaPreviewMode: telaPreviewEnabled(task) ? "enabled" : task.params.preview === undefined || task.params.preview === null ? "inherited" : "disabled",
                 ...(telaPreviewEnabled(task) ? { telaPreviewAvailable: true } : {}) } : {}),
         ...(task?.kind === TELA_TASK_KIND ? { taskPrompt: typeof input?.prompt === "string" ? safeSettings({ prompt: input.prompt }).prompt : null } : {}),

@@ -317,3 +317,18 @@ test("RunningHub confirmed completion is distinct from execution failure and unk
     for(const id of ["rh-stale","rh-no-account","rh-stopped","rh-new-intent","rh-new-provider"])assert.notEqual((await json("/api/runs/task:"+id)).lifecyclePhase,"archive_failed");
     assert.deepEqual(await json("/api/runs/counts"),{running:0,queued:0,reconciling:0,archiveFailed:1,failed:5});
 });
+
+test("runtime overview filters exactly match their persisted recovery categories",async t=>{
+    const {engine:e,json}=await boot(t);
+    e.tasks.create("unknown-event","workflow",{},{});e.tasks.addEvent("unknown-event","submission_unknown",{});e.tasks.update("unknown-event",{status:"failed"});
+    e.tasks.create("unknown-result","workflow",{},{});e.tasks.update("unknown-result",{status:"failed",result:{submission:{outcome:"unknown"}}});
+    e.tasks.create("broken","workflow",{},{});e.tasks.update("broken",{status:"failed",error:"missing model"});
+    e.tasks.create("archive","tela:video",{},{});e.tasks.addEvent("archive","submitted",{provider:"tela",taskId:"original",origin:"http://fixture"});
+    e.tasks.addEvent("archive","tela.output_ready",{taskId:"original",origin:"http://fixture"});e.tasks.update("archive",{status:"failed",error:"download failed"});
+    const counts=await json("/api/runs/counts");
+    for(const [status,count,ids] of [["reconciling",counts.reconciling,["unknown-event","unknown-result"]],["archive_failed",counts.archiveFailed,["archive"]],["execution_failed",counts.failed,["broken"]]] as const){
+        const list=await json("/api/runs?status="+status);
+        assert.equal(list.total,count);assert.deepEqual(list.data.map((r:any)=>r.taskId).sort(),[...ids].sort());
+    }
+    assert.equal((await json("/api/runs?status=failed")).total,4);
+});

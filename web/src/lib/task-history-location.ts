@@ -77,7 +77,7 @@ export function taskListPath(view: TaskListView) {
     return query ? TASKS_PATH + "?" + query : TASKS_PATH;
 }
 
-const DETAIL_TABS = ["content", "events"] as const;
+const DETAIL_TABS = ["content", "events", "route", "parser"] as const;
 export type TaskDetailTab = typeof DETAIL_TABS[number];
 
 export function readTaskDetailTab(params: URLSearchParams): TaskDetailTab | undefined {

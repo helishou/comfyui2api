@@ -175,3 +175,10 @@ test("consecutive same-type info events collapse into one expandable group witho
     assert.equal(matchEvents(rows, "10%").matches.length, 1, "search still reaches individual events inside a group");
     assert.equal(matchEvents(rows, "upstream failed").counts.error, 1);
 });
+
+test("pre-parser fallback and missing remote receipts are warnings, with concrete error text",()=>{
+    const parse=describeEvent(make("llm_preparse",{model:"director",promptFormat:"magi2-t2v",ms:1200,error:"invalid timeline"}));
+    assert.equal(parse.level,"warning");assert.equal(parse.reason,"invalid timeline");assert.ok(parse.facts.includes("magi2-t2v"));
+    assert.equal(describeEvent(make("tela.status_unreachable")).level,"warning");
+    assert.equal(describeEvent(make("engine_model_incompatible",{message:"missing tensor"})).reason,"missing tensor");
+});

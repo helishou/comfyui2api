@@ -15,6 +15,7 @@ import { OutputPreview } from "../components/RunMediaPreview";
 import { useRunResource } from "../hooks/use-run-resource";
 import { useNow } from "../hooks/use-now";
 import { formatDuration, formatElapsed } from "../lib/format-duration";
+import { diagnosticText } from "../lib/run-diagnostics";
 import { formatLocalTime } from "../lib/local-time";
 import { canClearRunLogs, RUN_STATUS_OPTIONS, observedRunStatus, runStatusLabel, runTitle, shortName, telaPresetLabel, type TelaPresetName } from "../lib/run-history";
 import { sortableColumn, sortRows, sortStateFrom, type SortState } from "../lib/table-sort";
@@ -181,24 +182,33 @@ export function TasksPage() {
                 </Dropdown>
             </Space>
         </div>
-        {counts.data && <div className="tasks-page-runtime-summary" aria-label="全局执行任务汇总">
-            <Tag color="processing">运行中 {counts.data.running}</Tag><Tag color="blue">排队中 {counts.data.queued}</Tag>
-            <Tag color="warning">待核对 {counts.data.reconciling}</Tag><Tag color="warning">归档待恢复 {counts.data.archiveFailed}</Tag>
-            <Tag color="red">失败 {counts.data.failed}</Tag>
-            {counts.error && <Typography.Text type="secondary">统计刷新失败</Typography.Text>}
-        </div>}
-        {engines.data && <div className="tasks-page-runtime-summary" aria-label="本地引擎状态">
-            {engines.data.data.map(engine=><Tag key={engine.driver} color={engine.phase==="online"?"green":engine.phase==="starting"?"processing":"default"}>
-                {engine.driver==="tela"?"Tela":"ComfyUI"} · {({online:"在线",starting:"启动中",stopping:"退出中",offline:"离线",disabled:"未配置",unreachable:"连接异常",failed:"失败"} as const)[engine.phase]}
-                {engine.resourceHandoff?.waiting ? ` · 等待交接 ${engine.resourceHandoff.waiting}` : ""}
-            </Tag>)}
-            {engines.error && <Typography.Text type="secondary">引擎状态刷新失败</Typography.Text>}
-        </div>}
+        {counts.data && <section className="task-overview" aria-label="全局执行任务汇总">
+            <div className="task-overview-heading"><span>实时任务概况 · 点击筛选</span><span className="task-overview-meta">{counts.error ? "统计刷新失败" : auto ? "自动刷新" : "已暂停刷新"}</span></div>
+            <div className="task-overview-grid">
+                {([
+                    ["running","运行中","running","processing"],
+                    ["queued","排队中","queued","blue"],
+                    ["reconciling","待核对原任务","reconciling","warning"],
+                    ["archiveFailed","归档待恢复","archive_failed","warning"],
+                    ["failed","执行失败","execution_failed","red"],
+                ] as const).map(([key,label,status,tone])=><button type="button" key={key} className="task-count-card" data-tone={tone} aria-pressed={filters.status===status}
+                    onClick={()=>applyFilter({status:filters.status===status?undefined:status})}>
+                    <span><i/>{label}</span><strong>{counts.data![key]}</strong>
+                </button>)}
+            </div>
+            {engines.data && <div className="task-engine-strip"><span>引擎</span>
+                {engines.data.data.map(engine=><Tag key={engine.driver} color={engine.phase==="online"?"green":engine.phase==="starting"?"processing":"default"}>
+                    {engine.driver==="tela"?"Tela":"ComfyUI"} · {({online:"在线",starting:"启动中",stopping:"退出中",offline:"离线",disabled:"未配置",unreachable:"连接异常",failed:"失败"} as const)[engine.phase]}
+                    {engine.resourceHandoff?.waiting ? ` · 等待交接 ${engine.resourceHandoff.waiting}` : ""}
+                </Tag>)}
+                {engines.error && <Typography.Text type="secondary">引擎状态刷新失败</Typography.Text>}
+            </div>}
+        </section>}
         {manualLink === shareUrl && <label className="tasks-page-share-link">请手动复制列表链接
             <Input readOnly value={shareUrl} onFocus={e => e.target.select()} /></label>}
         <CanvasBatchJournal auto={auto} revision={revision} open={open} />
         <div className="toolbar-card run-filters">
-            <div className="run-status-filters"><Segmented aria-label="按任务状态筛选" value={filters.status ?? ""} options={RUN_STATUS_OPTIONS}
+            <div className="run-status-filters"><Segmented aria-label="按任务状态筛选" value={filters.status ?? ""} options={RUN_STATUS_OPTIONS.filter(o=>!["queued","running","reconciling","archive_failed","execution_failed"].includes(o.value)||!counts.data||filters.status===o.value)}
                 onChange={(value) => applyFilter({ status: value || undefined })} /></div>
             <div className="tasks-page-filter-fields">
                 <Input.Search aria-label="搜索任务" allowClear value={keyword} className="tasks-page-search" placeholder="任务 ID / 模型 / 提示词 / 错误" onChange={(e) => setKeyword(e.target.value)}
@@ -228,14 +238,15 @@ export function TasksPage() {
                 </Popconfirm>
             </Tooltip>
         </Space>}
-        <PrefTable<RunSummary> tableKey={compact ? "run-history-compact" : standard ? "run-history-standard" : "run-history-v1"} size="small" rowKey="id" loading={list.loading} dataSource={rows}
+        <PrefTable<RunSummary> tableKey={compact ? "run-history-compact" : standard ? "run-history-standard-v2" : "run-history-v2"} size="small" rowKey="id" loading={list.loading} dataSource={rows}
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={list.error ? "暂时无法显示任务" : "没有匹配的任务记录"} /> }}
+            rowClassName={row=>["archiving","archive_failed","reconciling"].includes(row.lifecyclePhase??"")?"task-row-attention":row.status==="failed"?"task-row-failed":row.status==="running"?"task-row-running":""}
             rowSelection={{ selectedRowKeys: selectedRows.map((row) => row.id), onChange: (keys) => setSelected(keys.map(String)) }}
             pagination={{ current: page, pageSize: size, total, showSizeChanger: true, pageSizeOptions: TASK_PAGE_SIZES, showTotal: (n) => `共 ${n} 次执行`,
                 onChange: (n, perPage) => updateView({ ...view, page: perPage === size ? n : 1, size: perPage }) }}
             onChange={(_p, _f, sorter, extra) => { if (extra.action === "sort") updateView({ ...view, sort: sortStateFrom(sorter, DEFAULT_TASK_SORT) ?? DEFAULT_TASK_SORT, page: 1 }); }}
             columns={([
-                { title: "任务 / 工作流", width: compact ? 145 : 224, ...sortableColumn("model", sort), render: (_, row) => {
+                { title: "任务 / 工作流", width: compact ? 145 : 240, ...sortableColumn("model", sort), render: (_, row) => {
                     const { name, source, raw, model } = runTitle(row, telaPresets); const id = row.taskId || row.runtimeTaskId || row.logId || row.id;
                     return <div className="run-name"><a href={`?${taskRowParams(view, row.id, params).toString()}`} title={[name, source, model && `模型：${model}`, raw].filter(Boolean).join("\n")} onClick={(event) => {
                         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -244,32 +255,34 @@ export function TasksPage() {
                         {model && model !== name && <Typography.Text type="secondary" ellipsis={{ tooltip: `模型：${model}` }}>模型：{shortName(model)}</Typography.Text>}
                         {source && <Typography.Text type="secondary" ellipsis={{ tooltip: [source, raw].filter(Boolean).join("\n") }}>子流：{shortName(source)}</Typography.Text>}
                         {!source && row.kind === "tela:video" && !row.executionRoute && !row.workflow && <Typography.Text type="secondary">子流未记录</Typography.Text>}
+                        {row.prompt && <Typography.Text className="task-prompt-snippet" type="secondary" ellipsis={{tooltip:diagnosticText(row.prompt)}}>{diagnosticText(row.prompt)}</Typography.Text>}
                         <Typography.Text type="secondary" copyable={{ text: id }} title={id}>{id.slice(0, 12)}</Typography.Text>
                         <Typography.Text className="tasks-page-compact-time" type="secondary">{formatLocalTime(row.createdAt)}</Typography.Text>
-                        {(compact || standard) && row.error && <Typography.Text className="task-inline-error" type="danger" ellipsis={{ tooltip: row.error }}>{row.error}</Typography.Text>}
+                        {(compact || standard) && row.error && <button className="task-error-cell task-inline-error" data-warning={["archive_failed","reconciling","archiving"].includes(row.lifecyclePhase??"")} title={diagnosticText(row.error)} onClick={()=>open(row.id,"events")}><span>{diagnosticText(row.error)}</span></button>}
                         {compact && row.outputCount > 0 && <div className="task-inline-output">
                             <Button size="small" type="link" onClick={() => open(row.id, "content")}>查看产物（{row.outputCount}）</Button>
                         </div>}</div>;
                 } },
-                { title: "状态 / 进度", width: compact ? 90 : 116, ...sortableColumn("status", sort), render: (_, row) => <div>
-                    <Tooltip title={row.error || undefined}><Tag color={observedRunStatus(row).color}>
+                { title: "状态 / 进度", width: compact ? 90 : 125, ...sortableColumn("status", sort), render: (_, row) => <div className="task-status-cell">
+                    <Tooltip title={row.error ? diagnosticText(row.error) : undefined}><Tag color={observedRunStatus(row).color}>
                         {observedRunStatus(row).label}</Tag></Tooltip>
                     {(row.status === "running" || row.status === "queued") && row.progress != null &&
                         <Progress size="small" percent={Math.round(row.progress * 100)} status={row.error ? "normal" : "active"} />}
                 </div> },
-                { title: "提交时间", width: 165, ...sortableColumn("createdAt", sort), render: (_, row) => formatLocalTime(row.createdAt) },
-                { title: "平台", width: 98, dataIndex: "platform", ...sortableColumn("platform", sort), render: (value: string | null) => value || "—" },
-                { key: "text", title: "错误 / 执行阶段", width: 202, ellipsis: true, render: (_, row) =>
-                    <Typography.Text ellipsis={{ tooltip: row.error || observedRunStatus(row).label }} type={row.error ? "danger" : undefined}>{row.error || observedRunStatus(row).label}</Typography.Text> },
-                { key: "outputs", title: "产物", width: 146, render: (_, row) => <Space size={4} wrap>
+                { title: "提交时间", width: 154, ...sortableColumn("createdAt", sort), render: (_, row) => formatLocalTime(row.createdAt) },
+                { title: "平台", width: 82, dataIndex: "platform", ...sortableColumn("platform", sort), render: (value: string | null) => value || "—" },
+                { key: "text", title: "异常信息", width: 188, render: (_, row) => row.error
+                    ? <button className="task-error-cell" data-warning={["archive_failed","reconciling","archiving"].includes(row.lifecyclePhase??"")} title={diagnosticText(row.error)} onClick={()=>open(row.id,"events")}><span>{diagnosticText(row.error)}</span><small>查看执行记录 ›</small></button>
+                    : <Typography.Text type="secondary">—</Typography.Text> },
+                { key: "outputs", title: "产物", width: 110, render: (_, row) => <Space size={4} wrap>
                     {row.previewOutputs.map((output, index) => <OutputPreview key={output.url} output={output} index={index} />)}
                     {row.outputCount > row.previewOutputs.length && <Button type="link" size="small" onClick={() => open(row.id, "content")}>+{row.outputCount - row.previewOutputs.length}</Button>}
                     {!row.outputCount && "—"}
                 </Space> },
-                { title: "耗时", width: 86, ...sortableColumn("durationMs", sort), render: (_, row) => row.status === "running" || row.status === "queued"
+                { title: "耗时", width: 74, ...sortableColumn("durationMs", sort), render: (_, row) => row.status === "running" || row.status === "queued"
                     ? formatElapsed(now - new Date(row.createdAt).getTime())
                     : formatDuration(row.durationMs) },
-                { key: "actions", title: "操作", width: compact ? 94 : 146, render: (_, row) => <Space size={2} wrap>
+                { key: "actions", title: "操作", width: compact ? 94 : 135, fixed: compact ? undefined : "right", render: (_, row) => <Space size={2} wrap>
                     <Button size="small" type="link" onClick={() => open(row.id)}>详情</Button>
                     {row.canCancel && row.taskId && <Popconfirm title="取消这次执行？" description={shortName(runTitle(row, telaPresets).name)} onConfirm={() => action(row, "cancel")} okText="取消执行" cancelText="保留">
                         <Button size="small" disabled={Boolean(pendingAction)} loading={pendingAction === row.id}>取消</Button></Popconfirm>}
@@ -291,6 +304,9 @@ export function TasksPage() {
                     { title: "最近一次", width: 180, ...sortableColumn("lastAt", summarySort), render: (_, row) => <Tooltip title={runStatusLabel(row.lastStatus)}>{formatLocalTime(row.lastAt)}</Tooltip> },
                 ]} />
         </Modal>
-        <RunDetailDrawer id={params.get("run")} auto={auto} revision={revision} telaPresets={telaPresets} close={() => open(null)} />
+        <RunDetailDrawer id={params.get("run")} auto={auto} revision={revision} telaPresets={telaPresets} close={() => open(null)}
+            pendingAction={pendingAction} onAction={action} navigateRun={id=>open(id)}
+            previousId={rows[rows.findIndex(row=>row.id===params.get("run"))-1]?.id}
+            nextId={rows.findIndex(row=>row.id===params.get("run"))>=0 ? rows[rows.findIndex(row=>row.id===params.get("run"))+1]?.id : undefined}/>
     </div>;
 }

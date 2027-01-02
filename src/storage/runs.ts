@@ -14,6 +14,7 @@ export type RunRow = {
     workflowPhase?: string | null;
     lifecycleEvent?: string | null;
     lifecycleReason?: string | null;
+    recoveryBucket?: "archiveFailed" | "reconciling" | "failed" | null;
     outputReady?: number | null;
     telaObservation?: "checking"|"archived"|null;
     platform: string | null; prompt: string | null; error: string | null;
@@ -77,6 +78,23 @@ const completedEvidence = `(${telaCompletedEvidence} OR ${comfyCompletedEvidence
 export function hasCompletedArchiveEvidence(db: EngineDatabase, taskId: string) {
     return Boolean(db.prepare(`SELECT 1 FROM tasks t WHERE t.id=? AND t.status='failed' AND ${completedEvidence}`).get(taskId));
 }
+// Same persisted evidence for the status badge, quick filters, and runtime counters.
+const phaseJoin = `LEFT JOIN task_events phase ON phase.id=(
+            SELECT e.id FROM task_events e WHERE e.task_id=t.id
+                AND e.type IN ('engine_handoff_wait','engine_autostart','engine_spawned','engine_ready','h3_queued','h3_dispatching',
+                    'submission_intent','submission_accepted','submission_not_submitted','submission_unknown','submitted',
+                    'tela.progress','tela.output_ready','comfy.output_ready','runninghub.output_ready','tela.archive_recheck_started','tela.archive_recheck_failed','tela.observation_recheck_started','tela.observation_recheck_pending','tela.observation_resumed','execution_started','sampling_started','progress')
+            ORDER BY e.id DESC LIMIT 1)`;
+const recoveryBucket = `CASE WHEN t.status='failed' THEN CASE
+    WHEN ${completedEvidence} THEN 'archiveFailed'
+    WHEN ${get('t.result_json','$.telaObservationArchived')}=1
+        OR ${get('t.result_json','$.workflowObservation.phase')} IN ('checking','archived')
+        OR ${get('t.result_json','$.submission.outcome')}='unknown'
+        OR phase.type='submission_unknown'
+        OR instr(coalesce(t.error,''),'提交状态未确认')>0
+        OR instr(coalesce(t.error,''),'提交结果未知')>0
+        OR instr(coalesce(t.error,''),'未保存 Tela 任务回执')>0
+    THEN 'reconciling' ELSE 'failed' END END`;
 const oldStatus = (value: string): GenerationLog["status"] => (value === "succeeded" ? "success" : value) as GenerationLog["status"];
 
 // Runtime state always wins, even when a workflow crashes before updating its log. Only the latest
@@ -97,6 +115,7 @@ function runs(keyClause = "") {
             CASE WHEN t.kind='workflow' AND coalesce(h.long_parent,0)=0 AND json_valid(t.result_json)
                  THEN json_extract(t.result_json,'$.workflowObservation.phase') END AS workflowPhase,
             phase.type AS lifecycleEvent,
+            ${recoveryBucket} AS recoveryBucket,
             CASE WHEN ${completedEvidence} THEN 1 ELSE 0 END AS outputReady,
             CASE WHEN json_valid(phase.payload_json) THEN json_extract(phase.payload_json,'$.reason') END AS lifecycleReason,
             coalesce(json_extract(h.execution_route,'$.requestedModel'),json_extract(s.execution_route,'$.requestedModel'),
@@ -131,12 +150,7 @@ function runs(keyClause = "") {
             SELECT i.owner FROM run_sources i WHERE i.run_id=o.run_id AND i.source='log'
             ORDER BY i.created_at DESC,i.owner DESC LIMIT 1)
         LEFT JOIN run_sources s ON s.source='log' AND s.owner=l.id
-        LEFT JOIN task_events phase ON phase.id=(
-            SELECT e.id FROM task_events e WHERE e.task_id=t.id
-                AND e.type IN ('engine_handoff_wait','engine_autostart','engine_spawned','engine_ready','h3_queued','h3_dispatching',
-                    'submission_intent','submission_accepted','submission_not_submitted','submission_unknown','submitted',
-                    'tela.progress','tela.output_ready','comfy.output_ready','runninghub.output_ready','tela.archive_recheck_started','tela.archive_recheck_failed','tela.observation_recheck_started','tela.observation_recheck_pending','tela.observation_resumed','execution_started','sampling_started','progress')
-            ORDER BY e.id DESC LIMIT 1)
+        ${phaseJoin}
     )`;
 }
 
@@ -144,6 +158,9 @@ function where(filter: RunFilter) {
     const terms: string[] = [], args: string[] = [];
     const add = (sql: string, ...values: string[]) => { terms.push(sql); args.push(...values); };
     if (filter.status === "active") add("status IN ('running','queued')");
+    else if (filter.status === "reconciling") add("recoveryBucket='reconciling'");
+    else if (filter.status === "archive_failed") add("recoveryBucket='archiveFailed'");
+    else if (filter.status === "execution_failed") add("recoveryBucket='failed'");
     else if (filter.status) add("status=?", filter.status === "success" ? "succeeded" : filter.status);
     if (filter.from) add("createdAt >= ?", filter.from);
     if (filter.to) add("createdAt <= ?", filter.to);
@@ -216,7 +233,7 @@ function lifecycle(row: RunRow) {
     const live = active(row.status);
     if (row.status === "cancelled" || row.status === "succeeded" || row.status === "awaiting_confirmation") return undefined;
     if (row.outputReady) return live || row.status === "failed" && row.lifecycleEvent === "tela.archive_recheck_started" ? "archiving" : row.status === "failed" ? "archive_failed" : undefined;
-    if (row.telaObservation === "checking" || row.telaObservation === "archived" || row.workflowPhase === "checking" || row.workflowPhase === "archived"
+    if (row.recoveryBucket === "reconciling" || row.telaObservation === "checking" || row.telaObservation === "archived" || row.workflowPhase === "checking" || row.workflowPhase === "archived"
         || row.lifecycleEvent === "submission_unknown" || /提交状态未确认|提交结果未知|未保存 Tela 任务回执/.test(row.error ?? "")) return "reconciling";
     if (!live) return undefined;
     switch (row.lifecycleEvent) {
@@ -230,7 +247,7 @@ function lifecycle(row: RunRow) {
     }
 }
 function item(row: RunRow, outputs: RunOutput[]) {
-    const { reclaimTarget, telaObservation, workflowPhase, executionRouteJson, historicalOmni, workflowTitle: _title, lifecycleEvent: _event, lifecycleReason: _reason, outputReady: _ready, ...value } = row;
+    const { reclaimTarget, telaObservation, workflowPhase, executionRouteJson, historicalOmni, workflowTitle: _title, lifecycleEvent: _event, lifecycleReason: _reason, outputReady: _ready, recoveryBucket: _bucket, ...value } = row;
     const phase = lifecycle(row);
     const executionRoute = readExecutionRoute(parseJson<unknown>(executionRouteJson ?? "", null));
     return { ...value, ...(phase ? { lifecyclePhase: phase } : {}), ...(workflowPhase ? {workflowPhase} : {}), ...(telaObservation?{telaObservation}:{}), outputCount: outputs.length, previewOutputs: outputs.slice(0,3),
@@ -268,11 +285,8 @@ export function runtimeRunCounts(db: EngineDatabase) {
     const live = db.prepare("SELECT status,count(*) AS n FROM tasks WHERE status IN ('running','queued') GROUP BY status").all();
     for (const row of live) counts[row.status as "running"|"queued"] = Number(row.n);
     // Only failed runtime rows need recovery classification; avoid reading full result blobs into JS.
-    const rows = db.prepare(`SELECT
-        CASE WHEN ${completedEvidence} THEN 'archiveFailed'
-        WHEN json_valid(t.result_json) AND (json_extract(t.result_json,'$.telaObservationArchived')=1 OR json_extract(t.result_json,'$.workflowObservation.phase') IN ('checking','archived')
-            OR json_extract(t.result_json,'$.submission.outcome')='unknown') THEN 'reconciling' ELSE 'failed' END AS bucket,
-        count(*) AS n FROM tasks t WHERE status='failed' GROUP BY bucket`).all();
+    const rows = db.prepare(`SELECT ${recoveryBucket} AS bucket,
+        count(*) AS n FROM tasks t ${phaseJoin} WHERE t.status='failed' GROUP BY bucket`).all();
     for (const row of rows) counts[row.bucket as "archiveFailed"|"reconciling"|"failed"]=Number(row.n);
     return counts;
 }

@@ -4,6 +4,11 @@ type Level = "info" | "error" | "warning";
 export type EventFilter = "all" | Exclude<Level, "info">;
 
 const problems = new Map<string, [Level, string]>([
+    ["tela.status_unreachable", ["warning","原任务状态暂不可读"]],
+    ["tela.observation_archived", ["warning","本地等待结束，保留回执"]],
+    ["tela.observation_recheck_pending", ["warning","原任务结果仍未核实"]],
+    ["tela.archive_recheck_failed", ["warning","归档恢复未完成"]],
+    ["engine_model_incompatible", ["error","模型格式不兼容"]],
     ["error", ["error", "执行报错"]], ["ws_execution_error", ["error", "上游执行报错"]],
     ["oom_retry_exhausted", ["error", "显存恢复未成功"]], ["watchdog_stalled", ["error", "执行长时间无进展"]],
     ["cancel_error", ["error", "取消请求出错"]], ["remote_cancel_failed", ["error", "上游取消失败"]],
@@ -112,6 +117,14 @@ export function describeEvent(event: RunEvent) {
         if(p.evidence==="unknown") facts.push("文件未核实");
         if(event.type==="engine_model_incompatible") facts.push("原加载错误已证实，未重投");
     }
+    if (event.type === "llm_preparse") {
+        const model = excerpt(p.model, 160), format = excerpt(p.promptFormat,80);
+        if (model) facts.push(model);
+        if (format) facts.push(format);
+        if (typeof p.ms==="number" && Number.isFinite(p.ms)) facts.push(`${Math.round(p.ms)} ms`);
+        if(p.cached===true) facts.push("缓存");
+        if (p.error) { level="warning"; reason=excerpt(p.error); facts.push("解析降级"); }
+    }
     if (event.type === "custom_http_call") {
         const phase = p.phase === "before" ? "before" : p.phase === "after" ? "after" : "HTTP";
         const method = excerpt(p.method, 8), url = excerpt(p.url, 240);
@@ -142,7 +155,7 @@ export function describeEvent(event: RunEvent) {
         if (model) facts.push(model);
     }
     if (level !== "info" && !reason) {
-        reason = excerpt(p.error) || excerpt(p.originalError) || excerpt(p.reason);
+        reason = excerpt(p.error) || excerpt(p.originalError) || excerpt(p.reason) || excerpt(p.message) || excerpt(p.detail);
         if (!reason && Array.isArray(p.errors)) reason = p.errors.slice(0, 3).map(v => excerpt(v, 180)).filter(Boolean).join("；");
     }
     const safeType = excerpt(event.type, 160), safeLabel = excerpt(label, 200);

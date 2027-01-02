@@ -1,6 +1,7 @@
 import type { RunOutput, RunSummary } from "../api";
 
 const LABELS: Record<string, [string, string]> = {
+    reconciling: ["待核对", "warning"], archive_failed: ["归档待恢复", "warning"], execution_failed: ["确认失败", "red"],
     awaiting_confirmation: ["待确认", "gold"], active: ["进行中", "processing"], running: ["运行中", "processing"], queued: ["排队中", "blue"],
     succeeded: ["成功", "green"], success: ["成功", "green"], failed: ["失败", "red"], cancelled: ["已取消", "default"],
 };
@@ -13,7 +14,7 @@ export function observedRunStatus(run: Pick<RunSummary, "status" | "kind" | "err
         waiting_dispatch:["等待调度","blue"], waiting_resource:["等待资源","blue"], switching_engine:["引擎切换","blue"],
         startup_protection:["等待启动保护期","blue"], starting_engine:["启动引擎","processing"], submitting:["正在提交","processing"],
         accepted:["引擎已接收","processing"], executing:["执行中","processing"], archiving:["归档中","processing"],
-        reconciling:["待核对原任务","warning"], archive_failed:["归档失败","red"],
+        reconciling:["待核对原任务","warning"], archive_failed:["归档待恢复","warning"],
     };
     const phase = run.lifecyclePhase && stages[run.lifecyclePhase];
     // Provider observation has more precise sampling/quiet semantics after acceptance.
@@ -31,7 +32,7 @@ export function observedRunStatus(run: Pick<RunSummary, "status" | "kind" | "err
 }
 export const RUN_STATUS_OPTIONS = [
     { value: "", label: "全部状态" },
-    ...["active", "queued", "running", "succeeded", "failed", "cancelled", "awaiting_confirmation"].map((value) => ({ value, label: runStatusLabel(value) })),
+    ...["active", "queued", "running", "succeeded", "failed", "cancelled", "awaiting_confirmation", "reconciling", "archive_failed", "execution_failed"].map((value) => ({ value, label: runStatusLabel(value) })),
 ];
 export const canClearRunLogs = (run: Pick<RunSummary, "logCount" | "status">) =>
     run.logCount > 0 && ["succeeded", "failed", "cancelled"].includes(run.status);
@@ -62,7 +63,7 @@ export function runTitle(run: Pick<RunSummary, "model" | "workflow" | "kind" | "
     const preset = presets && typeof run.model === "string" && TELA_PRESET_ID_RE.test(run.model) ? presets.get(run.model) : undefined;
     return {
         name: preset ? telaTitleOf(preset.title) : runName(run),
-        source: preset ? shortName(preset.sourceWorkflow) : run.workflow && run.workflow !== run.model ? shortName(run.workflow) : undefined,
+        source: preset ? preset.sourceWorkflow.startsWith("native/tela/") ? undefined : shortName(preset.sourceWorkflow) : run.workflow && run.workflow !== run.model ? shortName(run.workflow) : undefined,
         raw: run.model ?? undefined,
         model: undefined,
     };
