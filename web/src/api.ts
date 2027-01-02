@@ -400,7 +400,6 @@ export type OmniConfig = {
 export type EngineModel = {
     id: string;
     name: string;
-    alias?: string;
     capability?: ModelCapability;
     workflows: string[];
     routing: Partial<Record<InputScenario, string>>;
@@ -463,7 +462,7 @@ export type WorkflowStatsResponse = {
 export type RunningHubField = { id?: string; nodeId: string; fieldName: string; fieldValue?: unknown; fieldType?: string; label?: string; enabled?: boolean; required?: boolean; source?: "constant" | "prompt" | "image" | "video" | "audio" | "param"; paramKey?: string; index?: number };
 export type RunningHubProfile = { id: string; name?: string; workflowId?: string; site?: string; fields?: RunningHubField[]; workflowJson?: unknown; updatedAt?: string };
 export type RunningHubSession = { connected: boolean; source?: string; expiresAt?: string | null; site?: string };
-/** 风格配方：底模 id 口径 = publicModel().id = alias || name。 */
+/** 风格配方：底模 id 口径 = publicModel().id = name。 */
 export type StyleRecipe = {
     id: string;
     label: string;
@@ -746,9 +745,9 @@ export const api = {
         return call<{ data: StandardParamOption[] }>(`/api/stats/params${query ? `?${query}` : ""}`);
     },
     models: (capability?: string) => call<{ data: EngineModel[] }>(`/api/models${capability ? `?capability=${capability}` : ""}`),
-    saveModel: (id: string, patch: Partial<Pick<EngineModel, "name" | "alias" | "exposed" | "description" | "tags" | "capability" | "workflows" | "routing" | "params" | "omni">>) =>
+    saveModel: (id: string, patch: Partial<Pick<EngineModel, "name" | "exposed" | "description" | "tags" | "capability" | "workflows" | "routing" | "params" | "omni">>) =>
         call<EngineModel>(`/api/models/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(patch) }),
-    createModel: (payload: { name: string; workflows: string[]; capability?: ModelCapability; routing?: Partial<Record<InputScenario, string>>; params?: Partial<Record<InputScenario, Record<string, unknown>>>; exposed?: boolean; alias?: string; description?: string; origin?: "omni"; omni?: OmniConfig }) =>
+    createModel: (payload: { name: string; workflows: string[]; capability?: ModelCapability; routing?: Partial<Record<InputScenario, string>>; params?: Partial<Record<InputScenario, Record<string, unknown>>>; exposed?: boolean; description?: string; origin?: "omni"; omni?: OmniConfig }) =>
         call<EngineModel>("/api/models", { method: "POST", body: JSON.stringify(payload) }),
     analyzeOmni: (payload: { workflows?: string[]; hint?: string; model?: string; capability?: ModelCapability; reasoningEffort?: string }) =>
         call<{ recommendations: OmniCandidate[]; indexPrompt: string; llm: { model: string; ms: number; error?: string }; scope?: { capability: string | null; requested: number; matched: number } }>("/api/models/omni/analyze", { method: "POST", body: JSON.stringify(payload) }),
@@ -760,7 +759,7 @@ export const api = {
     deleteModel: (id: string) => call<{ ok: boolean }>(`/api/models/${encodeURIComponent(id)}`, { method: "DELETE" }),
     duplicateModel: (id: string) => call<EngineModel>(`/api/models/${encodeURIComponent(id)}/duplicate`, { method: "POST", body: JSON.stringify({}) }),
 
-    /** 风格配方库：按底模 id 隔离（publicModel().id = alias || name）。 */
+    /** 风格配方库：按底模 id 隔离（publicModel().id = name）。 */
     styleRecipes: (baseModelId?: string) =>
         call<{ data: StyleRecipe[] }>(`/api/style-recipes${baseModelId ? `?baseModelId=${encodeURIComponent(baseModelId)}` : ""}`),
     saveStyleRecipe: (recipe: { id?: string; label: string; baseModelId: string; loraSlots: Array<{ name: string; strength: number }> }) =>

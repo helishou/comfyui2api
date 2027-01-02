@@ -260,7 +260,7 @@ export function fieldValuesForDetailed(
 
     // 风格配方：按 (recipeId, 底模 id) 查库，展开成同一条 __loras 通道，
     // 后面的执行链完全复用动态 LoRA（追加到工作流原链，不覆盖预置 LoRA）。
-    // 底模 id 口径 = 客户端看到的 publicModel().id = alias || name；
+    // 底模 id 口径 = 客户端看到的 publicModel().id = name；
     // 显式传了 loras 时以它为准，避免覆盖调用方意图。
     const styleRecipeId = request.styleRecipeId ?? paramsObject?.styleRecipeId;
     if (loras === undefined && styleRecipeId !== undefined && styleRecipeId !== null && styleRecipeId !== "") {

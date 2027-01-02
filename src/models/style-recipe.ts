@@ -6,14 +6,15 @@
  * [{id, label, baseModelId, loraSlots:[{name, strength}]}]。照抄 models/registry.ts
  * 的数组档案 CRUD 与 runninghub 的 list/save/remove 形状，不建表、不造真值链。
  *
- * baseModelId 口径固定为 publicModel().id = alias || name（见 registry.ts）。
- * 别名改了旧配方会失配：这里保留旧值原样可读，只在 view 上报 missing，绝不重写。
+ * baseModelId 口径固定为 publicModel().id = name（见 registry.ts）。
+ * 已有唯一旧别名按当前登记名称解析；不明确的旧配方保持原样，不猜测归属。
  *
  * 应用只走动态 LoRA 通道（parseDynamicLoras / applyDynamicLoras），
  * 不碰 setLoraChain，不会覆盖工作流预置的 LoRA 链。H3 的 loraSlots 是
  * bridge/runtime-params 的另一条链路，与本模块无关，不要混用。
  */
 
+import { findRegisteredModel } from "./registry.js";
 import type { SettingStore } from "../contracts.js";
 import { parseDynamicLoras, type DynamicLora } from "../workflows/dynamic-lora.js";
 
@@ -26,13 +27,13 @@ export type StyleLoraSlot = { name: string; strength: number };
 export type StyleRecipe = {
     id: string;
     label: string;
-    /** publicModel().id = alias || name */
+    /** publicModel().id = name */
     baseModelId: string;
     loraSlots: StyleLoraSlot[];
 };
 
 export type StyleRecipeAvailability = {
-    /** 当前仍存在的底模 id 集合（alias || name）；不传表示无法判断，不报缺失。 */
+    /** 当前仍存在的底模 id 集合（name）；不传表示无法判断，不报缺失。 */
     modelIds?: Set<string>;
     /** 当前可用的 LoRA 文件名集合；不传表示无法判断，不报缺失。 */
     loraNames?: Set<string>;
@@ -65,17 +66,18 @@ function asRecipe(value: unknown): StyleRecipe | null {
 function readAll(settings: SettingStore): StyleRecipe[] {
     const stored = settings.get(STYLE_RECIPES_KEY);
     if (!Array.isArray(stored)) return [];
-    return stored.map(asRecipe).filter((recipe): recipe is StyleRecipe => Boolean(recipe));
+    return stored.map(asRecipe).filter((recipe): recipe is StyleRecipe => Boolean(recipe)).map(recipe => ({ ...recipe, baseModelId: findRegisteredModel(settings, recipe.baseModelId)?.name ?? recipe.baseModelId }));
 }
 
 function writeAll(settings: SettingStore, recipes: StyleRecipe[]): void {
     settings.set(STYLE_RECIPES_KEY, recipes);
 }
 
-/** 列配方；传 baseModelId 时只取该底模的（口径：publicModel().id = alias || name）。 */
+/** 列配方；传 baseModelId 时只取该底模的（口径：publicModel().id = name）。 */
 export function listStyleRecipes(settings: SettingStore, baseModelId?: string): StyleRecipe[] {
     const all = readAll(settings);
-    return baseModelId ? all.filter((recipe) => recipe.baseModelId === baseModelId) : all;
+    const canonical = baseModelId && (findRegisteredModel(settings, baseModelId)?.name ?? baseModelId);
+    return canonical ? all.filter((recipe) => recipe.baseModelId === canonical) : all;
 }
 
 export function saveStyleRecipe(
@@ -83,7 +85,8 @@ export function saveStyleRecipe(
     input: { id?: string; label?: string; baseModelId?: string; loraSlots?: unknown },
 ): StyleRecipe {
     const label = String(input.label ?? "").trim();
-    const baseModelId = String(input.baseModelId ?? "").trim();
+    const requestedModel = String(input.baseModelId ?? "").trim();
+    const baseModelId = findRegisteredModel(settings, requestedModel)?.name ?? requestedModel;
     if (!label) throw new Error("配方名不能为空");
     if (!baseModelId) throw new Error("配方必须绑定一个底模（baseModelId）");
     const slots = parseDynamicLoras(input.loraSlots).loras.slice(0, STYLE_RECIPE_MAX_LORAS).map((slot) => ({ ...slot }));
@@ -127,7 +130,7 @@ export function listStyleRecipeViews(
 export function buildStyleRecipeView(recipe: StyleRecipe, available: StyleRecipeAvailability = {}): StyleRecipeView {
     const missing: string[] = [];
     const missingModel = Boolean(available.modelIds && !available.modelIds.has(recipe.baseModelId));
-    if (missingModel) missing.push(`底模不存在或别名已改动：${recipe.baseModelId}`);
+    if (missingModel) missing.push(`底模不存在或名称已改动：${recipe.baseModelId}`);
     const missingLoras = available.loraNames
         ? recipe.loraSlots.filter((slot) => !available.loraNames!.has(slot.name)).map((slot) => slot.name)
         : [];
@@ -137,8 +140,8 @@ export function buildStyleRecipeView(recipe: StyleRecipe, available: StyleRecipe
 
 /** 把配方展开成动态 LoRA 列表，交给现有 dynamic loras 通道（不做任何节点级操作）。 */
 export function styleRecipeLoras(settings: SettingStore, id: string, baseModelId?: string): DynamicLora[] | undefined {
-    const recipe = listStyleRecipes(settings).find((item) =>
-        item.id === id && (!baseModelId || item.baseModelId === baseModelId),
+    const recipe = listStyleRecipes(settings, baseModelId).find((item) =>
+        item.id === id,
     );
     return recipe?.loraSlots.map((slot) => ({ name: slot.name, strength: slot.strength }));
 }

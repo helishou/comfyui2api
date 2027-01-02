@@ -251,7 +251,7 @@ export function ModelsPage() {
         return regularRows.filter((row) => {
             if (cap !== "all" && (row.capability_resolved ?? row.capability) !== cap) return false;
             if (!text) return true;
-            return [row.name, row.alias ?? "", ...(row.workflows ?? []), row.description ?? ""].join(" ").toLowerCase().includes(text);
+            return [row.name, ...(row.workflows ?? []), row.description ?? ""].join(" ").toLowerCase().includes(text);
         });
     }, [regularRows, cap, keyword]);
 
@@ -386,14 +386,9 @@ export function ModelsPage() {
                             ...sortableColumn("name", sort),
                             render: (_, row) => (
                                 <div className="model-cell">
-                                    <Tooltip title={row.description ? `${row.description} · ${row.alias || row.name}` : row.alias ? `${row.name}（对外 ID：${row.alias}）` : row.name} mouseEnterDelay={0.4}>
-                                        <span className="model-name">{shortName(row.alias || row.name)}</span>
+                                    <Tooltip title={row.description ? `${row.description} · ${row.name}` : row.name} mouseEnterDelay={0.4}>
+                                        <span className="model-name">{shortName(row.name)}</span>
                                     </Tooltip>
-                                    {row.alias ? (
-                                        <Tag className="mini-tag" color="cyan">
-                                            {row.name}
-                                        </Tag>
-                                    ) : null}
                                     {(() => {
                                         const meta = ORIGIN_META[row.origin ?? "manual"] ?? { label: row.origin ?? "未知" };
                                         return <Tag className="mini-tag" color={meta.color}>{meta.label}</Tag>;
@@ -619,7 +614,7 @@ export function ModelsPage() {
                 title={
                     opened ? (
                         <Space size={8}>
-                            <span>{shortName(opened.alias || opened.name)}</span>
+                            <span>{shortName(opened.name)}</span>
                             <Tag color={CAP_META[(opened.capability_resolved ?? "workflow") as ModelCapability].color}>
                                 {CAP_META[(opened.capability_resolved ?? "workflow") as ModelCapability].label}
                             </Tag>
@@ -641,14 +636,6 @@ export function ModelsPage() {
                                         const name = event.target.value.trim();
                                         if (name && name !== opened.name) patch(opened.id, { name });
                                     }}
-                                />
-                            </div>
-                            <div className="kv">
-                                <span className="kv-label">别名</span>
-                                <Input
-                                    defaultValue={opened.alias ?? ""}
-                                    placeholder="可选，调用时也能用"
-                                    onBlur={(event) => patch(opened.id, { alias: event.target.value.trim() })}
                                 />
                             </div>
                             <div className="kv">

@@ -45,7 +45,7 @@ import { isMocked, mockDelay, mockImageSize, mockMediaFile, mockVideoSpec, recor
 import { applyReasoningEffort, channelById, forwardChat, resolveTextModel, textModelsExposed } from "./text-channels.js";
 import { compilePrompt, resolveMaxInputChars, routeOmniModel, workflowLlmOf, type RouteConfidence } from "./llm.js";
 import { isMagi2Format } from "./magi2-prompts.js";
-import { buildModelViews, listModelEntries, publicModel, readRegistry, resolveModel, scenarioFromReferenceCount, ROUTE_UNSUPPORTED } from "../models/registry.js";
+import { buildModelViews, listModelEntries, publicModel, findRegisteredModel, resolveModel, scenarioFromReferenceCount, ROUTE_UNSUPPORTED } from "../models/registry.js";
 import { readExecutionRoute, type ExecutionRoute } from "../runtime/execution-route.js";
 import { publicCatalogExtras, publicTelaMagiModel, publicTelaModel, telaCatalogItem } from "../models/catalog-extras.js";
 import { bindStyleRecipeStore } from "../models/style-recipe.js";
@@ -336,7 +336,7 @@ async function resolveWorkflow(engine: Engine, model: unknown, media: InputMedia
 
     const count = sceneCount(media);
     const modelRoute = resolveModel(engine, name, count);
-    const modelEntry = !modelRoute.ok ? readRegistry(engine.settings).find(m=>m.name===name||m.alias===name) : undefined;
+    const modelEntry = !modelRoute.ok ? findRegisteredModel(engine.settings,name) : undefined;
     // Omni doesn't need a default workflow to select an eligible candidate.
     const resolved = modelEntry?.omni?.enabled ? {ok:true as const, model:modelEntry, workflow:"", scenario:scenarioFromReferenceCount(count), params:modelEntry.params?.[scenarioFromReferenceCount(count)]??{}} : modelRoute;
     if (resolved.ok) {
@@ -428,7 +428,7 @@ async function resolveWorkflowForRequest(engine: Engine, model: unknown, media: 
 /** /v1/* 只认对外暴露的登记模型；隐藏模型不得以 name/alias/工作流文件名被查到或执行。 */
 function assertPublicModel(engine: Engine, raw: string) {
     const name = raw.includes("::") ? raw.split("::").slice(1).join("::") : raw;
-    const entry = readRegistry(engine.settings).find(item => item.name === name || item.alias === name);
+    const entry = findRegisteredModel(engine.settings,name);
     if (entry && entry.exposed === false) throw new HttpError(404, `模型不存在：${raw}`, { code: "model_not_found" });
 }
 
@@ -471,7 +471,7 @@ async function resolveVideoRoute(engine: Engine, model: string, media: InputMedi
     const name = model.includes("::") ? model.split("::").slice(1).join("::") : model;
     const count=sceneCount(media);
     const registered = resolveModel(engine, name, count);
-    const dynamic = registered.ok ? registered.model.omni?.enabled : executionOnly && readRegistry(engine.settings).some(entry => (entry.name === name || entry.alias === name) && entry.omni?.enabled);
+    const dynamic = registered.ok ? registered.model.omni?.enabled : executionOnly && findRegisteredModel(engine.settings,name)?.omni?.enabled;
     const directTela = dynamic ? null : telaTargetFromModelRoute(engine, model, count);
     if (directTela) return { telaTarget: directTela, resolved: undefined, directModel: registered.ok
         ? { id: registered.model.id, name: registered.model.name, scenario: registered.scenario } : undefined };
@@ -1033,7 +1033,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
         if (modelMatch && method === "GET") {
             const id = decodeURIComponent(modelMatch[1]);
             const bareId = id.includes("::") ? id.split("::").slice(1).join("::") : id;
-            const registeredEntry = readRegistry(engine.settings).find(item => item.name === bareId || item.alias === bareId);
+            const registeredEntry = findRegisteredModel(engine.settings,bareId);
             const dynamicEntry = registeredEntry?.omni?.enabled ? registeredEntry : undefined;
             const preset = isTelaPresetId(id) ? listTelaPresets(engine.settings).find(row => row.id === id) : undefined;
             // 模型详情只认对外暴露的登记模型、Tela 预设与已暴露文本模型；
@@ -1133,7 +1133,7 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
                 revision = videoWorkflowRevision(resolved, isMocked(engine));
             } catch (error) {
                 const name = id.includes("::") ? id.split("::").slice(1).join("::") : id;
-                const entry = readRegistry(engine.settings).find((item) => item.name === name || item.alias === name);
+                const entry = findRegisteredModel(engine.settings,name);
                 if (!entry || !entry.workflows.length) throw error;
                 // 模型路由指向 Tela 版时 resolveWorkflow 按设计抛「仅支持视频接口」；
                 // 此处回落的第一个工作流可能是 Tela 预设 ID 而非 .json 文件，

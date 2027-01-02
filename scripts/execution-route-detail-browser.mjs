@@ -21,7 +21,7 @@ await engine.workflows.saveConfig(source, { title: "真实的 ComfyUI 子流", d
 saveTelaPreset(engine.settings, { id: preset, title: "特拉 · Tela 测试", sourceWorkflow: source,
     defaults: { size: "960x544", seed: 42, steps: 8 }, checkpoint: "fixture.safetensors",
     frameSlots: ["first_frame", "last_frame"], loras: [{ file: "motion.safetensors", strength: 0.75 }] }, []);
-const standard = createModel(engine, { name: "新模型名", alias: "新别名", workflows: [source] });
+const standard = createModel(engine, { name: "新模型名", workflows: [source] });
 const omni = createModel(engine, { name: "真实的全能模型", workflows: [source], origin: "omni",
     omni: { enabled: true, candidates: [{ workflow: preset, triggers: ["测试"], enabled: true }] } });
 const makeTask = (id, route) => {
@@ -97,6 +97,8 @@ try {
     equalQuery("model", standard.id);
     const modelDrawer = page.getByRole("dialog");
     await visible(modelDrawer.getByText(standard.id, { exact: true }));
+    assert.equal(await modelDrawer.getByText("别名",{exact:true}).count(),0);
+    assert.equal(await modelDrawer.getByPlaceholder("可选，调用时也能用").count(),0);
     await page.goBack();
     await workflowLink.click();
     await visible(page.getByText("真实的 ComfyUI 子流", { exact: true }).first());

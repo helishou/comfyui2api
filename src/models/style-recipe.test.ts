@@ -187,3 +187,13 @@ test("HTTP：GET/POST/DELETE /api/style-recipes 走控制面并返回 ApiResult"
         try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* ignore */ }
     }
 });
+
+test("legacy model alias recipe remains usable by canonical model name without changing stored history",()=>{
+    const settings=store({"models.registry":[{id:"m-one",name:"canonical",alias:"old-alias",workflows:["a.json"]}],
+        [STYLE_RECIPES_KEY]:[{id:"recipe",label:"Old",baseModelId:"old-alias",loraSlots:SLOTS_A}]});
+    const original=JSON.stringify(settings.get(STYLE_RECIPES_KEY));
+    assert.equal(listStyleRecipes(settings,"canonical")[0].baseModelId,"canonical");
+    assert.deepEqual(styleRecipeLoras(settings,"recipe","canonical"),SLOTS_A);
+    assert.deepEqual(styleRecipeLoras(settings,"recipe","old-alias"),SLOTS_A);
+    assert.equal(JSON.stringify(settings.get(STYLE_RECIPES_KEY)),original);
+});

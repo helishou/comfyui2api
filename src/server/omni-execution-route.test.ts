@@ -213,7 +213,7 @@ test("video submission chooses one actual Omni route, persists it before executi
         const exact = await submit("武戏","全能模型V",reqId);
         assert.equal((await terminal(exact.id)).status,"succeeded");
         const before=telaPosts.length;
-        updateModel(engine,primary.id,{name:"全能新名",alias:"全能模型V",routing:{text:comfyName,single:comfyName,multi:comfyName}});
+        updateModel(engine,primary.id,{name:"全能新名",routing:{text:comfyName,single:comfyName,multi:comfyName}});
         const replay=await submit("武戏","全能模型V",reqId);
         assert.equal(replay.id,exact.id);
         assert.deepEqual(replay.execution_route,{...exact.execution_route,observedModel:"observed-fixture.safetensors"});
@@ -317,7 +317,7 @@ test("video submission chooses one actual Omni route, persists it before executi
         engine.settings.set("tela.presets.v1",[{...slotsPreset,frameSlots:[]}]);
         // Deliberate native failure remains a failed row owned by this route.
         telaFail=true;
-        const bad=await submit("武戏","全能模型V");
+        const bad=await submit("武戏","全能新名");
         assert.equal((await terminal(bad.id)).status,"failed");
         assert.equal((await json("/api/runs/"+encodeURIComponent("task:"+bad.id))).executionRoute.workflowId,presetId);
 

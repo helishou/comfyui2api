@@ -211,10 +211,11 @@ async function handleComfyImport(engine: Engine, method: string, pathname: strin
 }
 
 /** 上游 apiKey 只留在服务端，列表/详情一律掩码（画布那边也是这么做的）。 */
-function maskModel<T extends { endpoint?: { apiKey?: string } }>(model: T): T & { hasApiKey?: boolean } {
-    if (!model.endpoint) return model;
-    const { apiKey, ...rest } = model.endpoint;
-    return { ...model, endpoint: rest as T["endpoint"], ...(apiKey ? { hasApiKey: true } : {}) };
+function maskModel<T extends { endpoint?: { apiKey?: string }; alias?: string }>(model: T): Omit<T,"alias"> & { hasApiKey?: boolean } {
+    const { alias: _legacyAlias, ...visible } = model;
+    if (!visible.endpoint) return visible;
+    const { apiKey, ...rest } = visible.endpoint;
+    return { ...visible, endpoint: rest as T["endpoint"], ...(apiKey ? { hasApiKey: true } : {}) };
 }
 
 async function handleModels(engine: Engine, method: string, path: string, url: URL, body: ControlBody): Promise<ApiResult | null> {

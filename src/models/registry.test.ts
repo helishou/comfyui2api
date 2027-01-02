@@ -7,7 +7,7 @@ import test from "node:test";
 import { createEngine } from "../server/engine.js";
 import { createEngineServer } from "../server/http.js";
 import { listTelaPresets, saveTelaPreset, telaPresetId } from "../workflows/tela-preset.js";
-import { buildModelViews, capabilityOf, createModel, listModelEntries, syncModels, workflowCapability } from "./registry.js";
+import { buildModelViews, capabilityOf, createModel, findRegisteredModel, listModelEntries, syncModels, workflowCapability } from "./registry.js";
 
 test("能力从输出节点派生，不认工作流名", () => {
     assert.equal(capabilityOf([{ id: "9", classType: "SaveImage" }]), "image");
@@ -64,13 +64,31 @@ test("模型注册表：工作流派生能力与输入槽，覆盖项生效，/v
 
         // 关掉暴露 → /v1/models 不再列它
         const hidden = await call(`/api/models/${encodeURIComponent(i2i.id)}`, { method: "PUT", body: JSON.stringify({ exposed: false, alias: "i2i-fast" }) });
-        assert.equal((await hidden.json() as { alias: string }).alias, "i2i-fast");
+        assert.equal(Object.hasOwn(await hidden.json() as object, "alias"), false);
+        assert.equal(findRegisteredModel(engine.settings,"i2i-fast"),undefined);
         const listed = (await (await call("/v1/models")).json() as { data: Array<{ id: string }> }).data;
         assert.equal(listed.some((model) => model.id === name || model.id === "i2i-fast"), false, "关掉暴露后 /v1/models 不应再列它");
 
         // 多对一：再建一个模型绑同一张图，两个模型同时存在
         const twin = await call("/api/models", { method: "POST", body: JSON.stringify({ name: "i2i-preset", workflows: [name] }) });
         assert.equal(twin.status, 201);
+        // Existing settings may contain historical public IDs. They are callable
+        // but not shown or editable; renamed model name is the public ID.
+        const rows=engine.settings.get("models.registry") as Array<Record<string,unknown>>;
+        engine.settings.set("models.registry",rows.map(row=>row.name==="i2i-preset"?{...row,alias:"old-public-id"}:row));
+        const listedCanonical=(await (await call("/v1/models")).json() as {data:Array<{id:string}>}).data;
+        assert.ok(listedCanonical.some(row=>row.id==="i2i-preset"));
+        assert.ok(!listedCanonical.some(row=>row.id==="old-public-id"));
+        assert.equal((await call("/v1/models/old-public-id")).status,200);
+        const control=(await (await call("/api/models")).json() as {data:Array<Record<string,unknown>>}).data;
+        const legacy=control.find(row=>row.name==="i2i-preset")!;
+        assert.equal(Object.hasOwn(legacy,"alias"),false);
+        const edited=await call("/api/models/"+legacy.id,{method:"PUT",body:JSON.stringify({description:"edited",alias:"new-alias"})});
+        assert.equal(edited.status,200);
+        assert.equal(Object.hasOwn(await edited.json() as object,"alias"),false);
+        assert.equal(findRegisteredModel(engine.settings,"old-public-id")?.id,legacy.id);
+        assert.equal(findRegisteredModel(engine.settings,"new-alias"),undefined);
+        assert.equal((await call("/api/models",{method:"POST",body:JSON.stringify({name:"old-public-id",workflows:[name]})})).status,400);
         const after = await buildModelViews(engine);
         assert.equal(after.filter((model) => model.workflows.includes(name)).length, 2, "同一工作流可被多个模型绑定");
     } finally {

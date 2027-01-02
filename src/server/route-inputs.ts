@@ -1,5 +1,5 @@
 import type { Engine } from "./engine.js";
-import { readRegistry, type OmniCandidate } from "../models/registry.js";
+import { findRegisteredModel, type OmniCandidate } from "../models/registry.js";
 import { isTelaPresetId, isTelaTargetId, listTelaPresets } from "../workflows/tela-preset.js";
 import { prepareTelaMedia, type TelaPart } from "../runtime/tela-media.js";
 import type { TelaFrame } from "../runtime/tela-options.js";
@@ -76,7 +76,7 @@ export function normalizeMirroredVideoFields(json: Dict, entries: readonly Entry
 
 export async function collectMedia(engine:Engine, json:Dict, uploads:Upload[], parts?:Part[]) {
     const supplied=obj(json.fields), namedKeys=Object.keys(supplied), known=new Map<string,MediaRole>();
-    const raw=String(json.model??"").split("::").pop()??"", model=readRegistry(engine.settings).find(m=>m.name===raw||m.alias===raw);
+    const raw=String(json.model??"").split("::").pop()??"", model=findRegisteredModel(engine.settings,raw);
     if(namedKeys.length || Object.keys(json).some(k=>/^(?:reference_|f_)/.test(k)) || uploads.some(u=>u.sourceField&&!keyRole(u.sourceField))) {
         const ids=new Set(model ? [...model.workflows,...Object.values(model.routing??{}),...(model.omni?.candidates??[]).filter(c=>c.enabled).map(c=>c.workflow)] : [raw,raw+".json"]);
         const conflicts=new Set<string>();

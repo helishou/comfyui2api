@@ -77,6 +77,7 @@ export const ROUTE_UNSUPPORTED = "__unsupported__";
 export type EngineModelEntry = {
     id: string;
     name: string;
+    /** Legacy stored API identifier; never exposed or edited as a model setting. */
     alias?: string;
     capability?: ModelCapability;
     /** 绑定的工作流（可多个；同一工作流可被多个模型共用）。driver=openai 时为空。 */
@@ -100,7 +101,7 @@ export type EngineModelEntry = {
     updatedAt: string;
 };
 
-export type ModelPatch = Partial<Omit<EngineModelEntry, "id" | "createdAt" | "updatedAt">>;
+export type ModelPatch = Partial<Omit<EngineModelEntry, "id" | "createdAt" | "updatedAt" | "alias">>;
 export type ResolvedModel =
     | { ok: true; model: EngineModelEntry; workflow: string; scenario: InputScenario; params: Record<string, unknown> }
     | { ok: false; reason: "not_found" | "unsupported" | "no_workflow"; scenario: InputScenario };
@@ -261,7 +262,7 @@ export function createModel(engine: Engine, payload: ModelPatch & { name?: strin
     if (!name) throw new Error("模型名不能为空");
     if (driver === "comfyui" && !workflows.length) throw new Error("至少要绑定一个工作流");
     const existing = readRegistry(engine.settings);
-    if (existing.some((model) => model.name === name)) throw new Error(`模型名已存在：${name}`);
+    if (existing.some((model) => model.name === name || model.alias === name)) throw new Error(`模型名已存在或被旧调用标识占用：${name}`);
     const now = new Date().toISOString();
     const entry: EngineModelEntry = {
         id: `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -271,7 +272,6 @@ export function createModel(engine: Engine, payload: ModelPatch & { name?: strin
         origin: payload.origin ?? "manual",
         createdAt: now,
         updatedAt: now,
-        ...(payload.alias ? { alias: payload.alias } : {}),
         ...(payload.capability ? { capability: payload.capability } : {}),
         ...(driver === "openai" && payload.endpoint ? { driver: "openai" as const, endpoint: payload.endpoint } : {}),
         ...(payload.params ? { params: payload.params } : {}),
@@ -289,12 +289,14 @@ export function updateModel(engine: Engine, id: string, patch: ModelPatch): Engi
     const index = models.findIndex((model) => model.id === id || model.name === id);
     if (index < 0) throw new Error(`模型不存在：${id}`);
     const current = models[index];
-    if (patch.name && patch.name !== current.name && models.some((model) => model.name === patch.name)) {
+    if (patch.name && patch.name !== current.name && models.some((model) => model.id !== current.id && (model.name === patch.name || model.alias === patch.name))) {
         throw new Error(`模型名已存在：${patch.name}`);
     }
+    // Older clients may still send an alias. Do not create or change one.
+    const { alias: _legacyAlias, ...editable } = patch as ModelPatch & { alias?: unknown };
     const next: EngineModelEntry = {
         ...current,
-        ...patch,
+        ...editable,
         workflows: patch.workflows?.length ? patch.workflows.map(String) : current.workflows,
         updatedAt: new Date().toISOString(),
     };
@@ -352,19 +354,26 @@ export function duplicateModel(engine: Engine, id: string, name?: string): Engin
     const existing = readRegistry(engine.settings);
     let candidate = base;
     let index = 2;
-    while (existing.some((model) => model.name === candidate)) candidate = `${base} ${index++}`;
+    while (existing.some((model) => model.name === candidate || model.alias === candidate)) candidate = `${base} ${index++}`;
     return createModel(engine, { ...source, name: candidate });
 }
 
-/**
- * 按模型名（或 alias）+ 参考图数量决定这次跑哪个工作流、带哪些参数覆盖。
- * 名字既可以是模型 name 也可以是 alias。
- */
+/** Canonical names take precedence. Old unique aliases remain lookup-only so
+ * previously saved Canvas model IDs and task replays do not break. */
+export function findRegisteredModel(settings: SettingStore, name: string): EngineModelEntry | undefined {
+    const models = readRegistry(settings);
+    const exact = models.find(entry => entry.name === name);
+    if (exact) return exact;
+    const legacy = models.filter(entry => entry.alias === name);
+    return legacy.length === 1 ? legacy[0] : undefined;
+}
+
+/** 按模型名和参考图数量决定工作流及参数覆盖。 */
 export function resolveModel(engine: Engine, value: unknown, referenceCount = 0): ResolvedModel {
     const scenario = scenarioFromReferenceCount(referenceCount);
     const raw = String(value ?? "").trim();
     if (!raw) return { ok: false, reason: "not_found", scenario };
-    const model = readRegistry(engine.settings).find((entry) => entry.name === raw || entry.alias === raw);
+    const model = findRegisteredModel(engine.settings, raw);
     if (!model) return { ok: false, reason: "not_found", scenario };
     let workflow = model.routing?.[scenario] ?? model.workflows[0];
     let effective = scenario;
@@ -499,7 +508,7 @@ export function publicModel(view: ModelView) {
         ...(driver === "openai" && view.endpoint
             ? { upstream: { baseUrl: view.endpoint.baseUrl, model: view.endpoint.upstreamModel ?? view.name, apiFormat: view.endpoint.apiFormat ?? "openai" } }
             : {}),
-        id: view.alias || view.name,
+        id: view.name,
         object: "model" as const,
         created: 0,
         owned_by: "comfyui2api",
@@ -525,7 +534,6 @@ export type SyncedModelInput = {
     workflows?: string[];
     workflowRouting?: Partial<Record<InputScenario, string>>;
     workflowParams?: Partial<Record<InputScenario, Record<string, unknown>>>;
-    alias?: string;
     exposed?: boolean;
     description?: string;
 };
@@ -589,7 +597,7 @@ export async function syncModels(
             ...(item.capability ? { capability: item.capability } : {}),
             ...(driver === "openai" && item.endpoint ? { driver: "openai" as const, endpoint: item.endpoint } : {}),
             ...(item.workflowParams ? { params: item.workflowParams } : {}),
-            ...(item.alias ? { alias: item.alias } : {}),
+            ...(byName.get(name)?.alias ? { alias: byName.get(name)!.alias } : {}),
             ...(item.description ? { description: item.description } : {}),
             ...(item.exposed === false ? { exposed: false } : {}),
             origin: "canvas-sync",
@@ -610,7 +618,6 @@ export async function syncModels(
                 JSON.stringify(model.endpoint ?? null) === JSON.stringify(replacement.endpoint ?? null) &&
                 (model.driver ?? "comfyui") === (replacement.driver ?? "comfyui") &&
                 model.capability === replacement.capability &&
-                model.alias === replacement.alias &&
                 (model.exposed !== false) === (replacement.exposed !== false);
             if (same) {
                 result.unchanged.push(model.name);

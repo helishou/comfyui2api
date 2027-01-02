@@ -33,17 +33,17 @@ test("read-only dynamic budget unions all declared enabled candidates without ro
     };
     const short=await makeWorkflow("short.json",2), wide=await makeWorkflow("wide.json",5), disabled=await makeWorkflow("disabled.json",9);
     const candidate=(workflow:string,enabled=true)=>({workflow,enabled,triggers:["untrusted keyword"]});
-    const model=createModel(engine,{name:"omni-budget",alias:"budget-alias",capability:"video",workflows:[short,wide],
+    const model=createModel(engine,{name:"omni-budget",capability:"video",workflows:[short,wide],
         omni:{enabled:true,indexPrompt:"",candidates:[candidate(short),candidate(wide),candidate(disabled,false)],defaultByScenario:{multi:short}}});
     let providerCalls=0;
     t.mock.method(engine.executor,"runBackground",async()=>{providerCalls++;throw new Error("unexpected provider");});
     const get=async()=>{
-        const response=await fetch(base+"/v1/models/budget-alias?omni_reference_budget=1");
+        const response=await fetch(base+"/v1/models/omni-budget?omni_reference_budget=1");
         assert.equal(response.status,200);
         assert.equal(response.headers.get("cache-control"),"no-store");
         const body=await response.json() as any;
-        assert.equal(body.id,"budget-alias");
-        assert.equal(body.requested_model,"budget-alias");
+        assert.equal(body.id,"omni-budget");
+        assert.equal(body.requested_model,"omni-budget");
         assert.equal(body.routing_mode,"llm");
         assert.equal(body.workflow_capability_provisional,true);
         assert.equal(body.workflow_revision,undefined);
@@ -77,7 +77,7 @@ test("read-only dynamic budget unions all declared enabled candidates without ro
     updateModel(engine,model.id,{omni:{...model.omni!,candidates:[]}});
     await expectUnknown();
     updateModel(engine,model.id,{omni:model.omni});
-    const plan=await fetch(base+"/v1/models/budget-alias?video_workflow_plan=1&reference_count=2");
+    const plan=await fetch(base+"/v1/models/omni-budget?video_workflow_plan=1&reference_count=2");
     assert.equal(plan.status,409);
     assert.equal((await plan.json() as any).error.code,"workflow_revision_unavailable");
     assert.equal(providerCalls,0);

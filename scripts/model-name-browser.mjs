@@ -1,0 +1,38 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import {once} from "node:events";
+import {createServer} from "vite";
+import {createEngine} from "../src/server/engine.ts";
+import {createEngineServer} from "../src/server/http.ts";
+import {createModel} from "../src/models/registry.ts";
+const {chromium}=await import(process.env.PLAYWRIGHT_MODULE||"playwright");
+const root=await fs.mkdtemp(path.join(os.tmpdir(),"model-name-browser-"));
+const engine=createEngine({dirs:{dataDir:root,mediaDir:path.join(root,"media")}});
+const server=createEngineServer(engine,{token:"model-name-test"});
+const workflow=(await engine.workflows.upload("fixture.json",{"1":{class_type:"SaveVideo",inputs:{}}})).name;
+const model=createModel(engine,{name:"正式模型名称",workflows:[workflow]});
+const rows=engine.settings.get("models.registry");
+engine.settings.set("models.registry",rows.map(row=>row.id===model.id?{...row,alias:"旧模型别名"}:row));
+server.listen(0,"127.0.0.1");await once(server,"listening");
+const backend="http://127.0.0.1:"+server.address().port;
+const vite=await createServer({configFile:path.resolve(import.meta.dirname,"../web/vite.config.ts"),server:{host:"127.0.0.1",port:0,hmr:false,proxy:{"/api":backend,"/v1":backend,"/media":backend,"/health":backend}}});await vite.listen();
+let browser;
+try{
+    browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH,args:["--no-sandbox"]});
+    const page=await browser.newPage();await page.addInitScript(()=>localStorage.setItem("comfyui2api-token","model-name-test"));
+    await page.goto("http://127.0.0.1:"+vite.httpServer.address().port+"/models");
+    const row=page.getByRole("row").filter({hasText:"正式模型名称"});await row.waitFor({timeout:60000});
+    assert.equal(await page.getByText("旧模型别名",{exact:true}).count(),0);
+    await row.click();const drawer=page.getByRole("dialog");await drawer.waitFor();
+    assert.equal(await drawer.getByText("别名",{exact:true}).count(),0);
+    assert.equal(await drawer.getByPlaceholder("可选，调用时也能用").count(),0);
+    const input=drawer.locator("input").filter({hasNot:page.locator("[type=hidden]")}).first();
+    assert.equal(await input.inputValue(),"正式模型名称");
+    await input.fill("更新模型名称");await input.blur();
+    await page.getByRole("row").filter({hasText:"更新模型名称"}).waitFor();
+    const models=await (await fetch(backend+"/v1/models",{headers:{authorization:"Bearer model-name-test"}})).json();
+    assert.ok(models.data.some(row=>row.id==="更新模型名称"));assert.ok(!models.data.some(row=>row.id==="旧模型别名"));
+    console.log("PASS model list and edit drawer show name only; legacy alias is not advertised");
+}finally{await browser?.close();await vite.close();await new Promise(resolve=>server.close(resolve));engine.close();await fs.rm(root,{recursive:true,force:true});}

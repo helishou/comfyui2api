@@ -17,9 +17,9 @@ import type { Engine } from "./engine.js";
 
 const err = (status: number, message: string): ApiResult => ({ status, body: { error: { message } } });
 
-/** 底模 id 口径与 publicModel().id 一致：alias || name。 */
+/** 底模 id 口径与 publicModel().id 一致：name。 */
 function modelIdsOf(engine: Engine): Set<string> {
-    return new Set(readRegistry(engine.settings).map((model) => model.alias || model.name));
+    return new Set(readRegistry(engine.settings).map((model) => model.name));
 }
 
 /** LoRA 目录可能要连 ComfyUI；读不到就不报缺失（不把整套配方误判成坏配方）。 */

@@ -283,7 +283,7 @@ POST /v1/images/generations
 - `POST /api/style-recipes` → body `{ id?, label, baseModelId, loraSlots: [{name, strength}] }`，返回保存后的配方
 - `DELETE /api/style-recipes/{id}` → `{ ok, id }`
 
-`StyleRecipe = { id, label, baseModelId, loraSlots, missing, missingModel, missingLoras }`。`baseModelId` 口径固定为 `/v1/models` 里的 `id`（= `alias || name`）；别名改动后旧配方仍能读出，只是 `missing` 里提示底模失配，**不会自动改写或替换**。底模/LoRA 缺失同样只报不换，`loraSlots` 原样保留。每条配方最多 10 个 LoRA（全局动态上限仍是 12，不受影响）。
+`StyleRecipe = { id, label, baseModelId, loraSlots, missing, missingModel, missingLoras }`。`baseModelId` 口径固定为 `/v1/models` 里的 `id`（即模型名称）；旧的唯一别名仍可解析到原登记模型，无法确定的旧配方保留原值并提示失配。模型管理与对外目录不再提供别名字段。底模/LoRA 缺失同样只报不换，`loraSlots` 原样保留。每条配方最多 10 个 LoRA（全局动态上限仍是 12，不受影响）。
 
 生成请求可以直接带配方 id，服务端按 `(styleRecipeId, model)` 查库并展开成同一条动态 LoRA 通道：
 

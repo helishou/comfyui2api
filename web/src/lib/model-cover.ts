@@ -17,7 +17,6 @@ export type LogLike = {
 
 export type ModelLike = {
     name: string;
-    alias?: string;
     workflows?: string[];
     capability?: string;
     capability_resolved?: string;
@@ -35,9 +34,9 @@ export function readCover(output: { url?: string; mimeType?: string; type?: stri
     return null;
 }
 
-/** 日志是否属于这个模型（名字/别名/绑定的工作流任一命中）。 */
+/** 日志是否属于这个模型（名字/绑定的工作流任一命中）。 */
 export function logMatchesModel(log: LogLike, model: ModelLike): boolean {
-    const names = new Set([model.name, model.alias ?? "", ...(model.workflows ?? [])].filter(Boolean));
+    const names = new Set([model.name, ...(model.workflows ?? [])].filter(Boolean));
     const candidates = [String(log.model ?? ""), String(log.workflow ?? "")];
     for (const candidate of candidates) {
         if (!candidate) continue;
