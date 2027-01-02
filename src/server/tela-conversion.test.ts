@@ -189,6 +189,16 @@ test("local HTTP: convert, persist, discover, dry-run, and submit via stub Tela 
             assert.equal(result.status, 200);
             assert.equal((await result.json()).values.preview, expected);
         }
+        for (const [fields, explicit, expected] of [
+            [{preview:""}, {}, "vae:fps=3"],
+            [{preview:"off"}, {}, false],
+            [{preview:"on"}, {preview:null}, undefined],
+            [{preview:"off"}, {preview:"linear"}, "linear"],
+        ] as const) {
+            const response = await request("/v1/videos", "POST", {model:preset.id,prompt:"Canvas preview field",fields,...explicit,dry_run:true});
+            assert.equal(response.status,200,await response.clone().text());
+            assert.equal((await response.json()).values.preview,expected);
+        }
         const sizeConfig = (value: unknown) => request(presetPath, "PUT", {defaults:{...preview.preset.defaults, preview:"vae:fps=3", ref_image_size:value}});
         assert.equal((await sizeConfig("invalid")).status, 400);
         assert.equal((await sizeConfig("max")).status, 200);

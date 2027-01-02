@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { bareTelaCheckpoint, TelaH3, TELA_TASK_KIND } from "../runtime/tela-h3.js";
 import { createEngine } from "./engine.js";
 import { createEngineServer } from "./http.js";
+import { createModel } from "../models/registry.js";
 import { TELA_SIZE_OPTIONS, telaSizeChoices } from "../../web/src/lib/tela-standard-params.js";
 import { playgroundBody, playgroundRequest } from "../../web/src/lib/playground-request.js";
 
@@ -303,9 +304,15 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7koAAAAASUVORK5CYII=", "base64");
     let state = "queued", frame = "missing";
     const posts: unknown[] = [], previews: string[] = [];
+    let routeCalls = 0;
     const upstream = http.createServer(async (req, res) => {
         const json = (body: unknown) => res.writeHead(200, {"content-type": "application/json"}).end(JSON.stringify(body));
         if (req.url === "/health") return json({ok:true,ready:true,jobs_queued:0,jobs_in_progress:0});
+        if (req.url === "/v1/chat/completions" && req.method === "POST") {
+            routeCalls++;
+            for await (const _ of req) { /* consume mock router input */ }
+            return json({choices:[{message:{content:JSON.stringify({workflow:"tela-h3",confidence:"high",reason:"fixture route"})}}]});
+        }
         if (req.method === "POST") {
             const chunks = [];
             for await (const chunk of req) chunks.push(chunk);
@@ -396,7 +403,27 @@ test("Tela previews are opt-in, use the original task receipt and end with the t
         assert.equal((await fetch(base + "/v1/videos", playgroundRequest(conflict, [], "", {authorization:"Bearer client"}))).status,400);
         assert.equal(engine.db.prepare("SELECT COUNT(*) AS count FROM tasks").get()?.count, initialCount);
         assert.equal(posts.length, 0);
-        const {id} = await (await post({preview: true})).json() as any;
+        for (const [fields, explicit, expected] of [
+            [{preview: "linear"}, {}, "linear"],
+            [{preview: "on"}, {preview: false}, false],
+            [{preview: "on"}, {preview: null}, undefined],
+            [{preview: false}, {preview: "vae:fps=3"}, "vae:fps=3"],
+        ] as const) {
+            const response = await post({fields, ...explicit, dry_run:true});
+            assert.equal(response.status, 200, await response.clone().text());
+            assert.equal((await response.json() as any).values.preview, expected);
+        }
+        assert.equal((await post({fields:{preview:"invalid"},dry_run:true})).status,400);
+        const textChannel = await fetch(base + "/api/text-channels", {method:"POST",headers:{authorization:"Bearer client","content-type":"application/json"},
+            body:JSON.stringify({name:"Preview router fixture",baseUrl:upstreamUrl,apiKey:"fixture-key",models:["fixture-router"]})});
+        assert.equal(textChannel.status,201,await textChannel.clone().text());
+        createModel(engine,{name:"preview-omni",capability:"video",workflows:["tela-h3"],
+            omni:{enabled:true,indexPrompt:"",candidates:[{workflow:"tela-h3",enabled:true,triggers:[]}]}});
+        const routed = await post({model:"preview-omni",fields:{preview:true}});
+        assert.equal(routed.status,200,await routed.clone().text());
+        const {id,execution_route} = await routed.json() as any;
+        assert.equal(execution_route.engine,"tela");
+        assert.equal(routeCalls,1);
         await eventually(() => engine.tasks.events(id).some(e => e.type === "submitted"));
         const {id: other} = await (await post({preview: false})).json() as any;
         await eventually(() => engine.tasks.events(other).some(e => e.type === "submitted"));

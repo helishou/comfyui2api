@@ -1395,8 +1395,16 @@ export function createEngineServer(engine: Engine, options: EngineServerOptions 
 
                     if (preset && preset.loras === undefined) throw new HttpError(409,
                         "此 Tela 预设没有已验证的 LoRA 栈，请从原工作流重新转换后再生成", { code: "tela_lora_reconversion_required" });
+                    // Canvas dynamic routes and generic workflow callers carry model fields
+                    // in fields. Once Tela is the verified destination, honor that explicit
+                    // preview choice; the top-level native API still takes precedence,
+                    // including false and null (inherit service).
+                    const nestedFields = json.fields && typeof json.fields === "object" && !Array.isArray(json.fields)
+                        ? json.fields as Record<string, unknown> : undefined;
+                    const telaBody = json.preview === undefined && nestedFields && Object.hasOwn(nestedFields, "preview")
+                        ? { ...json, preview: nestedFields.preview } : json;
                     let input: ReturnType<typeof telaH3Input>;
-                    try { input = telaH3Input(withTelaPresetDefaults(json, preset?.defaults), uploads, preset?.frameSlots, parts, mediaCheck.tela(preset?.frameSlots)); }
+                    try { input = telaH3Input(withTelaPresetDefaults(telaBody, preset?.defaults), uploads, preset?.frameSlots, parts, mediaCheck.tela(preset?.frameSlots)); }
                     catch (error) { if(error instanceof ExecutionOnlyError) throw error; throw new HttpError(400, error instanceof Error ? error.message : String(error)); }
                     let continuationSummary: TelaVideoContinuationSummary | undefined;
                     if (preset && !preset.checkpoint) throw new HttpError(409,
