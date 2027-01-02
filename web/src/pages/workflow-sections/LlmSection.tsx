@@ -3,6 +3,7 @@ import { Alert, Button, Card, Input, InputNumber, Select, Space, Switch, Typogra
 import { Link } from "react-router-dom";
 
 import { JsonBlock, PromptBlock } from "../../lib/prompt-display";
+import { textModelOptions } from "../../lib/text-model-options";
 
 type LlmSectionProps = {
     config: any;
@@ -44,12 +45,13 @@ export function LlmSection(props: LlmSectionProps) {
                     <Space size={4}>
                         <Typography.Text type="secondary">模型</Typography.Text>
                         <Select
-                            allowClear
+                            aria-label="文字模型"
+                            showSearch
+                            optionFilterProp="label"
                             style={{ width: 260 }}
-                            placeholder={llmDefault ? `跟随全局默认（${llmDefault}）` : "跟随全局默认"}
-                            value={config.llm?.model}
-                            onChange={(model) => update({ llm: { ...(config.llm ?? { enabled: false }), enabled: Boolean(config.llm?.enabled), model: model ?? undefined } })}
-                            options={llmModels.map((item) => ({ value: item.qualifiedId, label: `${item.id}（${item.channel}）` }))}
+                            value={config.llm?.model || ""}
+                            onChange={(model) => update({ llm: { ...(config.llm ?? { enabled: false }), enabled: Boolean(config.llm?.enabled), model: model || undefined } })}
+                            options={textModelOptions(llmModels, llmDefault, config.llm?.model)}
                         />
                     </Space>
                     <Space size={4}>

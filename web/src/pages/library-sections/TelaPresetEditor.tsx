@@ -4,6 +4,7 @@ import { DeleteOutlined, PlusOutlined, SettingOutlined, ExperimentOutlined, Vide
 import { api, type TelaPreset, type TelaPresetDefaults, type WorkflowLlmConfig } from "../../api";
 
 import { telaSamplerChoices } from "../../lib/tela-standard-params";
+import { textModelOptions } from "../../lib/text-model-options";
 
 import "./tela-preset-editor.css";
 
@@ -389,10 +390,8 @@ export function TelaPresetEditorModal({ preset, open, onClose, onSaved }: {
             </Space>
             <Alert type="info" showIcon message={magi ? "MAGI-2 官方提示词编译" : "H3 提示词解析"} description={magi ? "默认按实际素材自动识别：无参考为文生，首尾帧为图生，普通参考素材为多参考，改写为对应官方结构。只改写正文，不改变时长、尺寸或参考图。纯执行 / 固定版本 / 调试模拟跳过解析。" : "普通生成先解析提示词和未指定的原生参数；纯执行与调试模拟跳过解析。"} />
             <div style={grid}>
-                {field("文字模型", <Select allowClear showSearch value={draft.llm?.model} onChange={model => patchLlm({ model })}
-                    placeholder={llmState?.settings.defaultModel ? "全局默认：" + llmState.settings.defaultModel : "跟随全局默认"}
-                    options={[...(llmState?.models ?? []).map(m => ({value:m.qualifiedId,label:m.id + "（" + m.channel + "）"})),
-                        ...(draft.llm?.model && !llmState?.models.some(m => m.qualifiedId === draft.llm?.model) ? [{ value: draft.llm.model, label: draft.llm.model }] : [])]}
+                {field("文字模型", <Select aria-label="文字模型" showSearch optionFilterProp="label" value={draft.llm?.model || ""} onChange={model => patchLlm({ model: model || undefined })}
+                    options={textModelOptions(llmState?.models ?? [], llmState?.settings.defaultModel ?? "", draft.llm?.model)}
                 />)}
                 {field("思考等级", <Select allowClear value={draft.llm?.reasoningEffort} onChange={reasoningEffort => patchLlm({ reasoningEffort })}
                     placeholder="跟随全局" options={["off","minimal","low","medium","high"].map(value => ({ value }))} />)}

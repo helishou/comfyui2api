@@ -1,4 +1,5 @@
 import "./omni-routing.css";
+import { textModelOptions } from "../lib/text-model-options";
 import { confidenceLabels, emptyMedia, mediaKeys, mediaLabels, mediaScenario, mediaText, previewEvidence, validMedia } from "../lib/route-evidence";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, App as AntApp, Button, Card, Input, InputNumber, Select, Space, Switch, Table, Tag, Typography } from "antd";
@@ -65,6 +66,7 @@ export function OmniPage({ embedded = false, linkedModelId, onPickModel }: {
     const { message } = AntApp.useApp();
     const [models, setModels] = useState<EngineModel[]>([]);
     const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
+    const [llmDefault, setLlmDefault] = useState("");
     const [llmModels, setLlmModels] = useState<Array<{ qualifiedId: string; id: string; channel: string }>>([]);
     const [draft, setDraft] = useState<Draft>(emptyDraft());
     const [hint, setHint] = useState("");
@@ -136,6 +138,7 @@ export function OmniPage({ embedded = false, linkedModelId, onPickModel }: {
                 const telaEntries: WorkflowSummary[] = telaResult.data.map(row => ({ name: row.id, title: row.title, capability: "video", config: null }));
                 setWorkflows([...workflowResult.data, ...telaEntries]);
                 setLlmModels(llmResult.models);
+                setLlmDefault(llmResult.settings.defaultModel);
                 const defaults = llmResult.defaults ?? { analyze: "", index: "", route: "" };
                 setTplDefault(defaults);
                 // 没设覆盖时显示引擎内置默认原文，让用户看得见、也能基于它改。
@@ -668,12 +671,13 @@ export function OmniPage({ embedded = false, linkedModelId, onPickModel }: {
                                 <span className="form-row__label">解析模型</span>
                                 <div className="form-row__control">
                                     <Select
-                                        allowClear
+                                        aria-label="解析模型"
+                                        showSearch
+                                        optionFilterProp="label"
                                         style={{ width: 320 }}
-                                        placeholder="跟随全局默认"
-                                        value={draft.model || undefined}
-                                        onChange={(value) => patch({ model: value ?? "" })}
-                                        options={llmModels.map((item) => ({ value: item.qualifiedId, label: `${item.id}（${item.channel}）` }))}
+                                        value={draft.model || ""}
+                                        onChange={(value) => patch({ model: value || "" })}
+                                        options={textModelOptions(llmModels, llmDefault, draft.model)}
                                     />
                                     <Button type="link" size="small" onClick={() => document.getElementById("omni-cases")?.scrollIntoView({ behavior: "smooth", block: "center" })}>编辑 / 跑解析用例 ↓</Button>
                                 </div>

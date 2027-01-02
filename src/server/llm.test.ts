@@ -798,3 +798,40 @@ test("LLM dropdowns accept legacy strings and preserve numeric and literal-comma
         await ctx.upstream.close();
     }
 });
+
+test("工作流显式清除文字模型后，后续解析跟随当前全局默认而非固定旧模型", async t => {
+    const ctx = await boot();
+    t.after(async () => {
+        ctx.engine.close();
+        ctx.server.closeAllConnections();
+        await new Promise<void>(resolve => ctx.server.close(() => resolve()));
+        await ctx.upstream.close();
+        fs.rmSync(ctx.root, { recursive: true, force: true });
+    });
+    const put = async (url: string, payload: unknown) => {
+        const res = await ctx.call(url, { method: "PUT", body: JSON.stringify(payload) });
+        assert.equal(res.status, 200, await res.clone().text());
+        return res.json();
+    };
+    const channel = await ctx.call("/api/text-channels", {
+        method: "POST", body: JSON.stringify({ name: "第二渠道", baseUrl: ctx.upstream.url, apiKey: "fake", models: ["other-llm"] }),
+    });
+    assert.equal(channel.status, 201);
+    const url = `/api/workflows/${encodeURIComponent(WORKFLOW)}/llm`;
+    await put(url, { enabled: true, model: "mock-llm", instructions: "保留" });
+    await put("/api/llm", { defaultModel: "第二渠道::other-llm" });
+    const preview = async (model: string) => {
+        const res = await ctx.call(url + "/preview", { method: "POST", body: JSON.stringify({ prompt: "默认模型回归" }) });
+        assert.equal(res.status, 200, await res.clone().text());
+        assert.equal(ctx.upstream.calls.at(-1)?.body.model, model);
+    };
+    await preview("mock-llm");
+    const cleared = await put(url, { model: "" });
+    assert.equal(cleared.llm.model, undefined);
+    assert.equal(cleared.llm.instructions, "保留");
+    assert.equal(cleared.llm.enabled, true);
+    await preview("other-llm");
+    await put("/api/llm", { defaultModel: "mock-llm" });
+    await preview("mock-llm");
+    assert.equal((await ctx.engine.workflows.get(WORKFLOW)).config.llm?.model, undefined);
+});
